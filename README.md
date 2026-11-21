@@ -63,9 +63,9 @@ macOS/Linux 上将 `curl.exe` 换成 `curl`（第二条也可用 `printf '%s' '{
 ## 用真实 Hermes Hook 验证
 
 1. 更新 Evolis 并重跑 `install` 和 `doctor`。在同一台机器开一个终端运行 `evolis dashboard --port 0`，记下打印的端口。
-2. 在另一个 PowerShell 终端设置 `$env:EVOLIS_DASHBOARD_PORT = '<实际端口>'`（macOS/Linux 用 `export EVOLIS_DASHBOARD_PORT=<实际端口>`），再运行 `evolis start --profile evolis`。端口只从启动环境读取；未设置或无效时不发送事件。
+2. 运行 `hermes --profile evolis config set plugins.entries.evolis.settings.dashboard_port <实际端口>`，再运行 `evolis start --profile evolis`。端口由执行 Hook 的 Hermes 进程从专用 Profile 读取。若 TUI 复用已加载插件的 Gateway，需在该 Gateway 上重新加载插件或重启后再验证。未设置或非有效整数端口时不发送事件。
 3. 在 TUI 请 Agent 用 `read_file` 只读一次无敏感信息的文本文件，并核对回复。刷新页面，应依次看到 `pre_llm_call`、`pre_tool_call`、`post_tool_call`、`post_llm_call`。按 `session_id` 与 `turn_id` 查找该轮；工具前后用相同的 `tool_call_id` 关联。宿主没给的字段显示 `unknown`，不使用 `task_id` 代填。
-4. 停止 Dashboard（不是仅关闭浏览器），在同一个 TUI 重做同一操作。Agent 应仍能读到文件并回复。测试结束后退出 TUI，清除 `EVOLIS_DASHBOARD_PORT`。
+4. 停止 Dashboard（不是仅关闭浏览器），在同一个 TUI 重做同一操作。Agent 应仍能读到文件并回复。测试结束后退出 TUI，将 `plugins.entries.evolis.settings.dashboard_port` 设为 `0` 并重新加载插件（禁用发送）。
 
 插件只向本机 `/events` 发送原生 Hook 名、宿主 ID、工具名及宿主提供的结果状态和耗时。不发送提示词、工具参数、工具结果正文、错误消息或凭据。`201` 仅表示记录被接收；`post_tool_call.status` 是宿主状态，不是任务验收。发送由有界后台队列尽力交付，不重试；面板断开、队列满或进程退出时可能丢失记录，但回调不等待网络，也不修改 Hermes 的执行。
 

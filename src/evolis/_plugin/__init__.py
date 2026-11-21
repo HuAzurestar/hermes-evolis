@@ -3,9 +3,7 @@
 from functools import partial
 from http.client import HTTPConnection
 import json
-import os
 from queue import Full, Queue
-import re
 from threading import Thread
 
 
@@ -64,11 +62,11 @@ def _disabled(**facts):
 
 
 def register(ctx):
-    port = os.environ.get("EVOLIS_DASHBOARD_PORT", "")
+    port = ctx.get_config("dashboard_port")
     relay = None
-    if re.fullmatch(r"[0-9]{1,5}", port) and 1 <= int(port) <= 65535:
+    if type(port) is int and 1 <= port <= 65535:
         try:
-            relay = _Relay(int(port))
+            relay = _Relay(port)
         except RuntimeError:
             pass  # Thread unavailable: leave the hooks passive.
     for hook in HOOKS:

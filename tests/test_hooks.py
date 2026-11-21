@@ -1,7 +1,6 @@
 from contextlib import closing
 from http.client import HTTPConnection
 import json
-import os
 import threading
 import unittest
 from unittest.mock import patch
@@ -11,8 +10,13 @@ from evolis.dashboard import DashboardServer
 
 
 class Context:
-    def __init__(self):
+    def __init__(self, port=None):
         self.hooks = {}
+        self.port = port
+
+    def get_config(self, key):
+        assert key == "dashboard_port"
+        return self.port
 
     def register_hook(self, name, hook):
         self.hooks[name] = hook
@@ -24,9 +28,8 @@ class HookTests(unittest.TestCase):
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
-                ctx = Context()
-                with patch.dict(os.environ, EVOLIS_DASHBOARD_PORT=str(server.server_port)):
-                    plugin.register(ctx)
+                ctx = Context(server.server_port)
+                plugin.register(ctx)
                 self.assertEqual(tuple(ctx.hooks), ('pre_llm_call', 'post_llm_call',
                                                      'pre_tool_call', 'post_tool_call'))
                 ids = dict(session_id='session', turn_id='turn')
@@ -102,10 +105,10 @@ class HookTests(unittest.TestCase):
             self.assertTrue(relay.events.empty())
 
     def test_disabled_or_non_port_configuration_stays_passive(self):
-        for value in ('', '0', '65536', 'https://example.com', '１２'):
-            with self.subTest(value=value), patch.dict(os.environ, EVOLIS_DASHBOARD_PORT=value):
+        for value in (None, 0, 65536, 'https://example.com', '8765', True):
+            with self.subTest(value=value):
                 with patch.object(plugin, '_Relay') as relay:
-                    ctx = Context()
+                    ctx = Context(value)
                     plugin.register(ctx)
                     self.assertEqual(len(ctx.hooks), 4)
                     self.assertTrue(all(callback() is None for callback in ctx.hooks.values()))
