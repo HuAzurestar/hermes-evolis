@@ -34,7 +34,7 @@ macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip inst
 
 ## 安装、修复与卸载
 
-- `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据；如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
+- `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
 - Evolis 管理 `plugins/evolis` 下的两个插件入口文件、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。插件注册四个原生观察回调，不注册工作流工具或发送对话消息。
 - `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
 - 退出正在运行的 Evolis TUI/服务后运行 `evolis uninstall`。它移除 Evolis 的注册和权限，保留专用 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；再次 `install` 可恢复组件。

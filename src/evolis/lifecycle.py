@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import stat
 import subprocess
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable
 
 from ruamel.yaml import YAML
@@ -52,14 +52,15 @@ def atomic_write(path: Path, data: bytes) -> None:
             temporary.unlink(missing_ok=True)
 
 
-def resolve_root(python: Path) -> Path:
+def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
     code = (
         "import json; from hermes_constants import get_default_hermes_root; "
         "from hermes_cli.plugins_context import PluginContext; "
         "assert callable(PluginContext.inject_message); "
         "print(json.dumps(str(get_default_hermes_root().resolve())))"
     )
-    result = subprocess.run([str(python), "-I", "-c", code], capture_output=True, text=True)
+    result = subprocess.run([str(python), "-I", "-c", code], capture_output=True,
+                            encoding="utf-8", errors="replace", env=env)
     if result.returncode:
         raise LifecycleError("HERMES_PYTHON must point to a compatible Hermes runtime")
     try:
@@ -94,15 +95,45 @@ class Installation:
     def ensure_profile(self) -> None:
         if not self.home.exists():
             env = {**os.environ, "HERMES_HOME": str(self.root)}
+            # A local install must not be redirected by the invoking TUI's attach URL.
+            env.pop("HERMES_TUI_GATEWAY_URL", None)
             command = [str(self.python), "-I", "-m", "hermes_cli.main", "--profile", "default",
-                       "profile", "create", PROFILE, "--no-alias", "--no-credentials", "--no-skills"]
-            subprocess.run(command, env=env, check=True)
-            if not self.home.is_dir() or self.home.resolve() != self.home or self.marker.exists():
-                raise LifecycleError("Hermes did not create the expected dedicated profile")
-            with self.marker.open("xb") as stream:
-                stream.write(OWNER)
+                       "profile", "create"]
+            options = subprocess.run([*command, "--help"], env=env, check=True,
+                                     stdout=subprocess.PIPE).stdout
+            if b"--no-credentials" in options:
+                subprocess.run([*command, PROFILE, "--no-alias", "--no-credentials", "--no-skills"],
+                               env=env, check=True)
+                self.mark_profile()
+            else:
+                self.create_legacy_profile(command, env)
+
         if not self.config.exists():
             atomic_write(self.config, b"{}\n")
+
+    def mark_profile(self) -> None:
+        if not self.home.is_dir() or self.home.resolve() != self.home or self.marker.exists():
+            raise LifecycleError("Hermes did not create the expected dedicated profile")
+        with self.marker.open("xb") as stream:
+            stream.write(OWNER)
+
+    def create_legacy_profile(self, command: list[str], env: dict[str, str]) -> None:
+        # Older fresh-create can seed a model AND inline provider settings from
+        # the default profile. Never retry it against the user's live data root.
+        self.home.parent.mkdir(parents=True, exist_ok=True)
+        # Under the root, not profiles/: Hermes interprets a direct child of
+        # profiles/ as a named profile and would resolve it back to the live root.
+        with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root) as temp:
+            staging = Path(temp).resolve()
+            isolated = {**env, "HERMES_HOME": str(staging)}
+            if resolve_root(self.python, isolated) != staging:
+                raise LifecycleError("Hermes did not honor isolated profile creation")
+            subprocess.run([*command, PROFILE, "--no-alias", "--no-skills"], env=isolated, check=True)
+            created = Installation(staging, self.python)
+            created.mark_profile()
+            if self.home.exists() or self.home.is_symlink():
+                raise LifecycleError("dedicated profile appeared during creation; left untouched")
+            created.home.rename(self.home)
 
     def payload(self) -> tuple[str, str]:
         if self.plugin.exists() and not self.plugin.is_dir():
