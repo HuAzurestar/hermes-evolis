@@ -113,4 +113,3 @@ class HookTests(unittest.TestCase):
                     self.assertEqual(len(ctx.hooks), 4)
                     self.assertTrue(all(callback() is None for callback in ctx.hooks.values()))
                     relay.assert_not_called()
-
