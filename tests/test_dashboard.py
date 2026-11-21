@@ -54,10 +54,11 @@ class DashboardTests(unittest.TestCase):
                                 ({"Content-Length": "invalid"}, 400),
                                 ({"Transfer-Encoding": "chunked"}, 400)]:
             with self.subTest(headers=headers):
-                self.assertEqual(self.request("POST", "/events", b"synthetic", headers)[0], status)
+                body = None if {"Content-Length", "Transfer-Encoding"}.intersection(headers) else b"synthetic"
+                self.assertEqual(self.request("POST", "/events", body, headers)[0], status)
         self.assertEqual(self.request("POST", "/events", b"\xff")[0], 400)
         self.assertEqual(self.request("POST", "/events", b"\0")[0], 400)
-        self.assertEqual(self.request("POST", "/events", b"x" * (MAX_BODY_BYTES + 1),
+        self.assertEqual(self.request("POST", "/events", None,
                                       {"Content-Length": str(MAX_BODY_BYTES + 1)})[0], 413)
         self.assertIn("Events (0)", self.request("GET", "/")[1])
 

@@ -97,19 +97,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.OK, _render(self.dashboard.events), html=True)
 
     def do_POST(self):
-        if not self._local_request():
-            return
-        path, _, query = self.path.partition("?")
-        if path != "/events":
-            self._reply(HTTPStatus.NOT_FOUND)
-            return
-        origins = self.headers.get_all("Origin", [])
-        if (origins and origins != [self.dashboard.url]) or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
-            self._reply(HTTPStatus.FORBIDDEN, b"Cross-origin submissions are not allowed.\n")
-            return
-        if any(key in self.headers for key in ("Authorization", "Proxy-Authorization", "Cookie")):
-            self._reply(HTTPStatus.BAD_REQUEST, b"Do not send credential headers.\n")
-            return
         lengths = self.headers.get_all("Content-Length", [])
         if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
             self._reply(HTTPStatus.BAD_REQUEST, b"A single Content-Length is required.\n")
@@ -124,6 +111,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if len(data) != size:
                 self._reply(HTTPStatus.BAD_REQUEST, b"Incomplete request body.\n")
                 return
+        except TimeoutError:
+            self._reply(HTTPStatus.REQUEST_TIMEOUT)
+            return
+        # Consume a bounded body before rejecting its metadata, so closing the
+        # connection with unread bytes does not abort the response on Windows.
+        if not self._local_request():
+            return
+        path, _, query = self.path.partition("?")
+        if path != "/events":
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        origins = self.headers.get_all("Origin", [])
+        if (origins and origins != [self.dashboard.url]) or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+            self._reply(HTTPStatus.FORBIDDEN, b"Cross-origin submissions are not allowed.\n")
+            return
+        if any(key in self.headers for key in ("Authorization", "Proxy-Authorization", "Cookie")):
+            self._reply(HTTPStatus.BAD_REQUEST, b"Do not send credential headers.\n")
+            return
+        try:
             body = data.decode("utf-8")
         except UnicodeDecodeError:
             self._reply(HTTPStatus.BAD_REQUEST, b"Send UTF-8 text or JSON.\n")
