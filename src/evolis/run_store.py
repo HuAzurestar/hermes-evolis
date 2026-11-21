@@ -1,0 +1,169 @@
+"""Local Run snapshots. The committed JSON file is the only read source."""
+
+from collections.abc import Mapping
+from contextlib import contextmanager, suppress
+from dataclasses import asdict
+import errno
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+from uuid import uuid4
+
+from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
+
+
+_SCHEMA = 'evolis.run/v1'
+_TASK_STATES = frozenset('CPRQBEFS')
+
+
+class RunConflictError(ValueError):
+    """A decision was based on an older committed Run revision."""
+
+
+@contextmanager
+def _writer_lock(path):
+    # Lock a stable inode, never the snapshot that gets replaced. The OS releases
+    # the lock when the handle closes, including on process death. Keep the file.
+    with path.open('a+b') as lock:
+        if os.name == 'nt':
+            import msvcrt
+
+            deadline = time.monotonic() + 10
+            while True:
+                try:
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EAGAIN):
+                        raise
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f'Run writer lock timed out: {path}') from exc
+                    time.sleep(0.02)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+        yield
+
+
+def _replace(source, destination):
+    # A normal Windows reader can briefly prevent replacement while its handle
+    # is open. If the sharing violation persists, fail without changing state.
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            os.replace(source, destination)
+            return
+        except PermissionError as exc:
+            if getattr(exc, 'winerror', None) not in (5, 32) or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def _publish(path, snapshot):
+    data = (json.dumps(snapshot, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf-8')
+    staging = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.run-', suffix='.tmp',
+                                         delete=False) as draft:
+            staging = Path(draft.name)
+            draft.write(data)
+            draft.flush()
+            os.fsync(draft.fileno())
+        _replace(staging, path)  # The only publication point; no in-place writes.
+    except BaseException:
+        if staging is not None:
+            with suppress(OSError):
+                staging.unlink()
+        raise
+
+
+def _validate_states(nodes, states):
+    if not isinstance(states, dict) or states.keys() != {node['id'] for node in nodes}:
+        raise ValueError('task states must match the Run definition')
+    for node in nodes:
+        task_id = node['id']
+        status = states[task_id]
+        if not isinstance(status, str) or status not in _TASK_STATES:
+            raise ValueError(f'invalid state for task {task_id!r}: {status!r}')
+        locked = any(states[predecessor] != 'S' for predecessor in node['rely'])
+        if (status == 'C') != locked:
+            raise ValueError(f'task {task_id!r} state {status!r} conflicts with its dependencies')
+
+
+class RunStore:
+    """Create, read and atomically update Runs beneath an explicit Profile root."""
+
+    def __init__(self, profile_root: str | Path):
+        self._profile = Path(profile_root).expanduser().resolve()
+        self._runs = self._profile / 'evolis' / 'runs'
+
+    def _path(self, run_id):
+        if not isinstance(run_id, str) or not re.fullmatch(r'[0-9a-f]{32}', run_id):
+            raise ValueError('invalid run_id: expected 32 lowercase hexadecimal characters')
+        return self._runs / run_id / 'run.json'
+
+    def create(self, workflow_id: str, registry: CapabilityRegistry) -> dict:
+        """Validate the template first, then freeze the resolved definition in a new Run."""
+        definition = load_workflow(self._profile, workflow_id, registry)
+        run_id = uuid4().hex
+        path = self._path(run_id)
+        snapshot = {
+            'schema': _SCHEMA,
+            'run_id': run_id,
+            'revision': 0,
+            # Normalize the resolved dataclasses and tuples to the on-disk form.
+            'definition': json.loads(json.dumps(asdict(definition))),
+            'task_states': {node.id: 'C' if node.rely else 'P' for node in definition.tasks},
+            'decisions': [],
+        }
+        path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
+        with _writer_lock(path.with_name('writer.lock')):
+            _publish(path, snapshot)
+        return snapshot
+
+    def read(self, run_id: str) -> dict:
+        """Read one committed revision; never load live YAML, providers, or temp files."""
+        path = self._path(run_id)
+        try:
+            snapshot = json.loads(path.read_bytes().decode('utf-8'))
+            if (snapshot['schema'] != _SCHEMA or snapshot['run_id'] != run_id
+                    or type(snapshot['revision']) is not int or snapshot['revision'] < 0
+                    or snapshot['definition']['schema'] != SCHEMA_V1
+                    or not isinstance(snapshot['decisions'], list)
+                    or len(snapshot['decisions']) != snapshot['revision']):
+                raise ValueError('invalid schema, identity or revision')
+            _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
+        except (ValueError, TypeError, KeyError) as exc:
+            raise ValueError(f'invalid committed Run {path}: {exc}') from exc
+        return snapshot
+
+    def commit(self, run_id: str, *, expected_revision: int,
+               task_states: Mapping[str, str], decision: dict) -> dict:
+        """Append one decision and all its state changes, or raise without publishing.
+
+        Callers adjudicate against a read revision. On RunConflictError, re-read
+        and adjudicate again. This is a storage primitive, not the Checkout engine.
+        """
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError('expected_revision must be a non-negative integer')
+        if not isinstance(decision, dict) or not decision:
+            raise ValueError('decision must be a non-empty JSON object')
+        # Detach input and normalize to the representation that readers will see.
+        record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+        path = self._path(run_id)
+        with _writer_lock(path.with_name('writer.lock')):
+            snapshot = self.read(run_id)
+            if snapshot['revision'] != expected_revision:
+                raise RunConflictError(f'Run {run_id}: expected revision {expected_revision}, '
+                                       f'found {snapshot["revision"]}')
+            snapshot['task_states'].update(task_states)
+            _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
+            snapshot['decisions'].append(record)
+            snapshot['revision'] += 1
+            _publish(path, snapshot)
+        return snapshot
