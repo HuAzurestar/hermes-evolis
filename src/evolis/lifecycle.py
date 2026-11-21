@@ -1,0 +1,250 @@
+"""Install, inspect and unregister the components of the dedicated Evolis profile."""
+
+from dataclasses import dataclass
+from io import StringIO
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+from tempfile import NamedTemporaryFile
+from typing import Callable
+
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+PROFILE = "evolis"
+OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
+PERMISSION = "allow_gateway_injection"
+PAYLOAD = Path(__file__).with_name("_plugin")
+FILES = ("plugin.yaml", "__init__.py")
+DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
+
+
+class LifecycleError(Exception):
+    """Invalid or unsafe installation state."""
+
+
+def child(parent: Path, name: str) -> Path:
+    path = parent / name
+    if path.is_symlink() or path.resolve() != path:
+        raise LifecycleError(f"refusing redirected path: {path}")
+    return path
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
+    with NamedTemporaryFile(dir=path.parent, prefix=".evolis-", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            stream.write(data)
+            stream.close()
+            if mode is not None:
+                temporary.chmod(mode)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def resolve_root(python: Path) -> Path:
+    code = (
+        "import json; from hermes_constants import get_default_hermes_root; "
+        "from hermes_cli.plugins_context import PluginContext; "
+        "assert callable(PluginContext.inject_message); "
+        "print(json.dumps(str(get_default_hermes_root().resolve())))"
+    )
+    result = subprocess.run([str(python), "-I", "-c", code], capture_output=True, text=True)
+    if result.returncode:
+        raise LifecycleError("HERMES_PYTHON must point to a compatible Hermes runtime")
+    try:
+        root = Path(json.loads(result.stdout.splitlines()[-1]))
+    except (IndexError, ValueError, TypeError) as exc:
+        raise LifecycleError("could not resolve Hermes data root") from exc
+    if not root.is_absolute() or root.parent == root:
+        raise LifecycleError("invalid Hermes data root")
+    return root.resolve()
+
+
+class Installation:
+    def __init__(self, root: Path, python: Path):
+        self.python = python
+        self.root = root.resolve()
+        self.home = child(child(self.root, "profiles"), PROFILE)
+        self.marker = child(self.home, ".evolis-install.json")
+        self.config = child(self.home, "config.yaml")
+        self.plugin = child(child(self.home, "plugins"), PROFILE)
+
+    def profile(self) -> tuple[str, str]:
+        if not self.home.exists():
+            return "MISSING", str(self.home)
+        if not self.home.is_dir() or not self.marker.is_file() or self.marker.read_bytes() != OWNER:
+            return "CONFLICT", "existing profile is not managed by Evolis; left untouched"
+        if not self.config.exists():
+            return "MISSING", "managed profile config.yaml is missing"
+        if not self.config.is_file():
+            return "CONFLICT", "profile config.yaml is not a file"
+        return "OK", str(self.home)
+
+    def ensure_profile(self) -> None:
+        if not self.home.exists():
+            env = {**os.environ, "HERMES_HOME": str(self.root)}
+            command = [str(self.python), "-I", "-m", "hermes_cli.main", "--profile", "default",
+                       "profile", "create", PROFILE, "--no-alias", "--no-credentials", "--no-skills"]
+            subprocess.run(command, env=env, check=True)
+            if not self.home.is_dir() or self.home.resolve() != self.home or self.marker.exists():
+                raise LifecycleError("Hermes did not create the expected dedicated profile")
+            with self.marker.open("xb") as stream:
+                stream.write(OWNER)
+        if not self.config.exists():
+            atomic_write(self.config, b"{}\n")
+
+    def payload(self) -> tuple[str, str]:
+        if self.plugin.exists() and not self.plugin.is_dir():
+            return "CONFLICT", str(self.plugin)
+        missing = []
+        for name in FILES:
+            path = child(self.plugin, name)
+            if not path.exists():
+                missing.append(name)
+            elif not path.is_file() or path.read_bytes() != (PAYLOAD / name).read_bytes():
+                return "CONFLICT", f"modified or foreign plugin file: {path}"
+        return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
+
+    def copy_payload(self) -> None:
+        self.plugin.mkdir(parents=True, exist_ok=True)
+        for name in FILES:
+            path = child(self.plugin, name)
+            if not path.exists():
+                with path.open("xb") as stream:
+                    stream.write((PAYLOAD / name).read_bytes())
+
+    def remove_payload(self) -> None:
+        for name in FILES:
+            child(self.plugin, name).unlink(missing_ok=True)
+        # Never remove a whole directory: user additions and caches are not ours.
+
+    def read_config(self):
+        yaml = YAML()
+        yaml.preserve_quotes = True
+        cfg = yaml.load(self.config.read_text(encoding="utf-8-sig")) if self.config.exists() else {}
+        cfg = {} if cfg is None else cfg
+        if not isinstance(cfg, dict):
+            raise LifecycleError("profile config must be a mapping")
+        plugins = cfg.get("plugins", {})
+        if not isinstance(plugins, dict):
+            raise LifecycleError("plugins config must be a mapping")
+        for key in ("enabled", "disabled"):
+            if not isinstance(plugins.get(key, []), list):
+                raise LifecycleError(f"plugins.{key} must be a list")
+        entries = plugins.get("entries", {})
+        if not isinstance(entries, dict) or not isinstance(entries.get(PROFILE, {}), dict):
+            raise LifecycleError("plugins.entries.evolis must be a mapping")
+        return yaml, cfg, plugins
+
+    def update_config(self, key: str, install: bool) -> None:
+        yaml, cfg, plugins = self.read_config()
+        if key == "plugin_enabled":
+            enabled = plugins.get("enabled", [])
+            if (PROFILE in enabled) == install:
+                return
+            if install:
+                cfg.setdefault("plugins", {}).setdefault("enabled", []).append(PROFILE)
+            else:
+                plugins["enabled"][:] = [name for name in enabled if name != PROFILE]
+        else:
+            entry = plugins.get("entries", {}).get(PROFILE, {})
+            if install and entry.get(PERMISSION) is not True:
+                cfg.setdefault("plugins", {}).setdefault("entries", {}).setdefault(PROFILE, {})[PERMISSION] = True
+            elif not install and entry.get(PERMISSION) is True:
+                del entry[PERMISSION]
+                if not entry:
+                    del plugins["entries"][PROFILE]
+            else:
+                return
+        text = StringIO()
+        yaml.dump(cfg, text)
+        atomic_write(self.config, text.getvalue().encode("utf-8"))
+
+    def enabled(self) -> tuple[str, str]:
+        _, _, plugins = self.read_config()
+        if PROFILE in plugins.get("disabled", []):
+            return "CONFLICT", "evolis is explicitly disabled in plugins.disabled"
+        return ("OK" if PROFILE in plugins.get("enabled", []) else "MISSING", "plugins.enabled[evolis]")
+
+    def injection(self) -> tuple[str, str]:
+        _, _, plugins = self.read_config()
+        entry = plugins.get("entries", {}).get(PROFILE, {})
+        key = f"plugins.entries.{PROFILE}.{PERMISSION}"
+        if PERMISSION not in entry:
+            return "MISSING", key
+        return ("OK", key) if entry[PERMISSION] is True else ("CONFLICT", f"{key} is explicitly not true")
+
+    def data(self) -> tuple[str, str]:
+        missing = []
+        for name in DATA:
+            path = child(self.home, name)
+            if not path.exists():
+                missing.append(name)
+            elif not path.is_dir():
+                return "CONFLICT", f"not a data directory: {path}"
+        return ("MISSING", ", ".join(missing)) if missing else ("OK", ", ".join(DATA))
+
+    def ensure_data(self) -> None:
+        for name in DATA:
+            child(self.home, name).mkdir(exist_ok=True)
+
+
+@dataclass(frozen=True)
+class Component:
+    name: str
+    check: Callable
+    install: Callable
+    uninstall: Callable | None = None  # None means retain on uninstall.
+
+
+COMPONENTS = (
+    Component("profile", Installation.profile, Installation.ensure_profile),
+    Component("plugin_entry", Installation.payload, Installation.copy_payload, Installation.remove_payload),
+    Component("plugin_enabled", Installation.enabled,
+              lambda i: i.update_config("plugin_enabled", True), lambda i: i.update_config("plugin_enabled", False)),
+    Component("message_injection", Installation.injection,
+              lambda i: i.update_config("message_injection", True), lambda i: i.update_config("message_injection", False)),
+    Component("data_directories", Installation.data, Installation.ensure_data),
+)
+
+
+def inspect(target: Installation) -> dict[str, tuple[str, str]]:
+    result = {}
+    for component in COMPONENTS:
+        try:
+            result[component.name] = component.check(target)
+        except (OSError, ValueError, YAMLError, LifecycleError) as exc:
+            result[component.name] = ("CONFLICT", str(exc))
+        if component.name == "profile" and result["profile"][0] == "CONFLICT":
+            break
+    return result
+
+
+def lifecycle(command: str, target: Installation) -> int:
+    before = inspect(target)
+    conflict = any(status == "CONFLICT" for status, _ in before.values())
+    if command == "install" and not conflict:
+        for component in COMPONENTS:
+            if before[component.name][0] == "MISSING":
+                component.install(target)
+    elif command == "uninstall" and not conflict and target.marker.is_file():
+        for component in reversed(COMPONENTS):
+            if component.uninstall is not None:
+                component.uninstall(target)
+    after = inspect(target) if command != "doctor" and not conflict else before
+    for component in COMPONENTS:
+        status, detail = after.get(component.name, ("SKIPPED", "profile is not managed"))
+        if command == "uninstall" and not conflict:
+            if component.uninstall is None and status == "OK":
+                status = "RETAINED"
+            elif component.uninstall is not None and status == "MISSING":
+                status = "ABSENT"
+        print(f"{status:9} {component.name}: {detail}")
+    if command == "uninstall":
+        return int(conflict or any(after[c.name][0] != "MISSING" for c in COMPONENTS if c.uninstall))
+    return int(any(status != "OK" for status, _ in after.values()))

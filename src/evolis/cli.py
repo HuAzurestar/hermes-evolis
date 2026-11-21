@@ -17,6 +17,9 @@ def main(argv: list[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
     start.add_argument("--profile", help="Existing Hermes profile (default: EVOLIS_PROFILE or evolis)")
+    commands.add_parser("install", help="Install or repair the dedicated evolis profile")
+    commands.add_parser("doctor", help="Inspect the Evolis installation without changing it")
+    commands.add_parser("uninstall", help="Unregister Evolis and retain profile data")
     dashboard = commands.add_parser("dashboard", help="Run the local dummy event dashboard")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
@@ -39,11 +42,13 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
-    profile = args.profile
-    if profile is None:
-        profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or "evolis")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
-        parser.error("--profile / EVOLIS_PROFILE must be a valid Hermes profile name")
+    profile = "evolis"
+    if args.command == "start":
+        profile = args.profile
+        if profile is None:
+            profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or "evolis")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
+            parser.error("--profile / EVOLIS_PROFILE must be a valid Hermes profile name")
 
     configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
     if not configured:
@@ -54,6 +59,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(f"HERMES_PYTHON is not a file: {python}")
         if os.name == "nt" and python.suffix.lower() != ".exe":
             parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
+        if args.command != "start":
+            from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
+
+            try:
+                return lifecycle(args.command, Installation(resolve_root(python), python))
+            except (LifecycleError, OSError, subprocess.CalledProcessError) as exc:
+                print(f"evolis {args.command}: {exc}", file=sys.stderr)
+                return 1
         result = subprocess.run(
             [str(python), "-I", "-m", "hermes_cli.main", "--profile", profile, "--tui"],
             check=False,

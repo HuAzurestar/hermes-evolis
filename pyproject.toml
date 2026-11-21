@@ -8,10 +8,13 @@ version = "0.1.0"
 description = "Launch Hermes Agent with a dedicated Evolis profile"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["python-dotenv>=1.0,<2"]
+dependencies = ["python-dotenv>=1.0,<2", "ruamel.yaml>=0.18,<0.20"]
 
 [project.scripts]
 evolis = "evolis.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"evolis._plugin" = ["plugin.yaml"]

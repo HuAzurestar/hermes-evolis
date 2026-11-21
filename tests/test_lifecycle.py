@@ -1,0 +1,131 @@
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evolis.lifecycle import Installation, LifecycleError, OWNER, lifecycle
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.target = Installation(self.root, Path(sys.executable))
+
+    def invoke(self, command):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            code = lifecycle(command, self.target)
+        return code, stdout.getvalue()
+
+    def managed(self):
+        self.target.home.mkdir(parents=True)
+        self.target.marker.write_bytes(OWNER)
+        self.target.config.write_text(
+            '# Keep this comment\nmodel: test\nplugins:\n  enabled: [other]\n'
+            '  entries:\n    other: {key: value}\n', encoding='utf-8',
+        )
+
+    def test_install_repair_uninstall_and_preservation(self):
+        self.managed()
+        ordinary = self.root / 'profiles' / 'ordinary'
+        ordinary.mkdir()
+        ordinary_config = ordinary / 'config.yaml'
+        ordinary_config.write_bytes(b'ordinary: true\n')
+        self.assertEqual(self.invoke('install')[0], 0)
+        run = self.target.home / 'evolis' / 'runs' / 'run.json'
+        run.write_bytes(b'{"seq":1}\n')
+        before = self.target.config.read_bytes()
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertEqual(self.target.config.read_bytes(), before)
+        (self.target.plugin / 'plugin.yaml').unlink()
+        code, output = self.invoke('doctor')
+        self.assertEqual(code, 1)
+        self.assertIn('MISSING   plugin_entry: plugin.yaml', output)
+        self.assertEqual(self.target.config.read_bytes(), before)
+        self.assertEqual(self.invoke('install')[0], 0)
+        extra = self.target.plugin / 'notes.txt'
+        extra.write_bytes(b'not owned')
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        post_uninstall = self.target.config.read_bytes()
+        self.assertIn(b'# Keep this comment', post_uninstall)
+        self.assertNotIn(b'allow_gateway_injection', post_uninstall)
+        self.assertNotIn(b'evolis', post_uninstall)
+        self.assertIn(b'other', post_uninstall)
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        self.assertEqual(self.target.config.read_bytes(), post_uninstall)
+        self.assertEqual(extra.read_bytes(), b'not owned')
+        self.assertEqual(run.read_bytes(), b'{"seq":1}\n')
+        self.assertEqual(ordinary_config.read_bytes(), b'ordinary: true\n')
+
+    def test_missing_profile_is_read_only_for_doctor_and_uninstall(self):
+        self.assertEqual(self.invoke('doctor')[0], 1)
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_uses_native_profile_creation_without_cloning(self):
+        def native(command, **kwargs):
+            self.assertEqual(command[-7:], ['default', 'profile', 'create', 'evolis',
+                                           '--no-alias', '--no-credentials', '--no-skills'])
+            self.assertEqual(kwargs['env']['HERMES_HOME'], str(self.root))
+            self.target.home.mkdir(parents=True)
+            self.target.config.write_bytes(b'{}\n')
+
+        with patch('evolis.lifecycle.subprocess.run', side_effect=native) as run:
+            self.assertEqual(self.invoke('install')[0], 0)
+            self.assertEqual(self.invoke('install')[0], 0)
+            self.assertEqual(run.call_count, 1)
+
+    def test_never_adopts_existing_unmarked_profile(self):
+        self.target.home.mkdir(parents=True)
+        self.target.config.write_bytes(b'foreign: true\n')
+        for command in ('doctor', 'install', 'uninstall'):
+            code, output = self.invoke(command)
+            self.assertEqual(code, 1)
+            self.assertIn('not managed by Evolis', output)
+        self.assertEqual(self.target.config.read_bytes(), b'foreign: true\n')
+        self.assertFalse(self.target.marker.exists())
+
+    def test_does_not_overwrite_or_delete_changed_entry(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        changed = self.target.plugin / '__init__.py'
+        changed.write_bytes(b'# modified\n')
+        for command in ('doctor', 'install', 'uninstall'):
+            code, output = self.invoke(command)
+            self.assertEqual(code, 1)
+            self.assertIn('modified or foreign plugin file', output)
+        self.assertEqual(changed.read_bytes(), b'# modified\n')
+
+    def test_rejects_redirected_profile(self):
+        self.target.home.parent.mkdir(parents=True)
+        elsewhere = self.root / 'ordinary'
+        elsewhere.mkdir()
+        try:
+            self.target.home.symlink_to(elsewhere, target_is_directory=True)
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        with self.assertRaisesRegex(LifecycleError, 'redirected path'):
+            Installation(self.root, Path(sys.executable))
+
+    def test_permission_conflict_does_not_enable_plugin(self):
+        self.managed()
+        manual = b'plugins: {entries: {evolis: {allow_gateway_injection: false}}}\n'
+        self.target.config.write_bytes(manual)
+        self.assertEqual(self.invoke('install')[0], 1)
+        self.assertEqual(self.target.config.read_bytes(), manual)
+        self.assertFalse(self.target.plugin.exists())
+
+    def test_cli_management_does_not_use_launch_profile(self):
+        from evolis.cli import main
+
+        env = {'HERMES_PYTHON': sys.executable, 'EVOLIS_PROFILE': 'ordinary'}
+        with patch.dict('os.environ', env), patch('evolis.lifecycle.resolve_root', return_value=self.root):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main(['doctor']), 1)
+                self.assertEqual(main(['uninstall']), 0)
+        self.assertFalse(self.target.home.exists())
