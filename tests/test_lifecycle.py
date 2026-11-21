@@ -1,4 +1,5 @@
 import contextlib
+from subprocess import CompletedProcess
 import io
 from pathlib import Path
 import sys
@@ -6,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evolis.lifecycle import Installation, LifecycleError, OWNER, lifecycle
+from evolis.lifecycle import Installation, LifecycleError, OWNER, PAYLOAD, lifecycle
 
 
 class LifecycleTests(unittest.TestCase):
@@ -69,16 +70,40 @@ class LifecycleTests(unittest.TestCase):
 
     def test_uses_native_profile_creation_without_cloning(self):
         def native(command, **kwargs):
+            self.assertEqual(kwargs['env']['HERMES_HOME'], str(self.root))
+            self.assertNotIn('HERMES_TUI_GATEWAY_URL', kwargs['env'])
+            if command[-1] == '--help':
+                return CompletedProcess(command, 0, stdout=b'--no-credentials')
             self.assertEqual(command[-7:], ['default', 'profile', 'create', 'evolis',
                                            '--no-alias', '--no-credentials', '--no-skills'])
-            self.assertEqual(kwargs['env']['HERMES_HOME'], str(self.root))
             self.target.home.mkdir(parents=True)
             self.target.config.write_bytes(b'{}\n')
 
         with patch('evolis.lifecycle.subprocess.run', side_effect=native) as run:
             self.assertEqual(self.invoke('install')[0], 0)
             self.assertEqual(self.invoke('install')[0], 0)
-            self.assertEqual(run.call_count, 1)
+            self.assertEqual(run.call_count, 2)
+
+    def test_legacy_creation_never_uses_live_root_as_seed(self):
+        (self.root / 'config.yaml').write_text('model: never-copy-this', encoding='utf-8')
+        (self.root / 'auth.json').write_text('test sentinel', encoding='utf-8')
+
+        def native(command, **kwargs):
+            if command[-1] == '--help':
+                return CompletedProcess(command, 0, stdout=b'--no-skills')
+            staging = Path(kwargs['env']['HERMES_HOME'])
+            self.assertNotEqual(staging, self.root)
+            self.assertEqual(list(staging.iterdir()), [])
+            self.assertEqual(command[-4:], ['create', 'evolis', '--no-alias', '--no-skills'])
+            (staging / 'profiles' / 'evolis').mkdir(parents=True)
+
+        with patch('evolis.lifecycle.subprocess.run', side_effect=native), patch(
+                'evolis.lifecycle.resolve_root', side_effect=lambda _, env: Path(env['HERMES_HOME'])):
+            self.assertEqual(self.invoke('install')[0], 0)
+            self.assertEqual(self.invoke('doctor')[0], 0)
+        self.assertEqual(self.target.config.read_text().count('never-copy-this'), 0)
+        self.assertFalse((self.target.home / 'auth.json').exists())
+        self.assertEqual(list(self.target.home.parent.iterdir()), [self.target.home])
 
     def test_never_adopts_existing_unmarked_profile(self):
         self.target.home.mkdir(parents=True)
@@ -100,6 +125,33 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn('modified or foreign plugin file', output)
         self.assertEqual(changed.read_bytes(), b'# modified\n')
+
+    def test_recognizes_exact_pr02_payload_for_upgrade_and_uninstall(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        old = {
+            '__init__.py': b'"""Hermes plugin entry for the Evolis installer (no hooks or tools in PR02)."""\n\n\n'
+                           b'def register(ctx):\n'
+                           b'    """Allow Hermes to load the entry; hook and tool registration land separately."""\n',
+            'plugin.yaml': b'name: evolis\nversion: 0.1.0\ndescription: Evolis workflow integration\n',
+        }
+        before = self.target.config.read_bytes()
+        for name, data in old.items():
+            (self.target.plugin / name).write_bytes(data)
+        code, output = self.invoke('doctor')
+        self.assertEqual(code, 1)
+        self.assertIn('upgrade required', output)
+        for name, data in old.items():
+            self.assertEqual((self.target.plugin / name).read_bytes(), data)
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertEqual(self.target.config.read_bytes(), before)
+        for name in old:
+            self.assertEqual((self.target.plugin / name).read_bytes(), (PAYLOAD / name).read_bytes())
+        for name, data in old.items():
+            (self.target.plugin / name).write_bytes(data)
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        for name in old:
+            self.assertFalse((self.target.plugin / name).exists())
 
     def test_rejects_redirected_profile(self):
         self.target.home.parent.mkdir(parents=True)
