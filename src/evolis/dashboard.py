@@ -1,0 +1,141 @@
+"""Local, in-memory HTTP viewer for synthetic Hook development events."""
+
+from collections import deque
+from dataclasses import dataclass
+from html import escape
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import re
+from typing import cast
+
+
+HOST = "127.0.0.1"
+DEFAULT_PORT = 8765
+MAX_BODY_BYTES = 64 * 1024
+MAX_EVENTS = 100
+
+
+@dataclass(frozen=True)
+class Event:
+    method: str
+    path: str
+    query: str
+    body: str
+
+
+def _text(value: str) -> str:
+    # A numeric reference preserves CR through HTML's newline normalization.
+    return escape(value).replace("\r", "&#13;")
+
+
+def _render(events: deque[Event]) -> bytes:
+    rows = []
+    for event in events:
+        rows.append(
+            '<li><dl>'
+            f'<dt>Method</dt><dd>{_text(event.method)}</dd>'
+            f'<dt>Path</dt><dd>{_text(event.path)}</dd>'
+            f'<dt>Query</dt><dd>{_text(event.query)}</dd>'
+            f'<dt>Body</dt><dd>{_text(event.body)}</dd>'
+            '</dl></li>'
+        )
+    return (
+        '<!doctype html><html lang="en"><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
+        '<title>Evolis Dummy Dashboard</title>'
+        '<style>body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:60rem}'
+        'dt{font-weight:bold}dd{margin:0 0 .75rem;font-family:monospace;'
+        'white-space:pre-wrap;overflow-wrap:anywhere}li{border-top:1px solid #aaa;padding-top:1rem}</style>'
+        '<h1>Evolis Dummy Dashboard</h1>'
+        '<p>Local debug viewer. Send only synthetic data, never secrets or sensitive tool results.</p>'
+        f'<h2>Events ({len(events)})</h2><ol>{"".join(rows)}</ol></html>'
+    ).encode('utf-8')
+
+
+class DashboardServer(HTTPServer):
+    def __init__(self, port: int):
+        self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
+        # Serial handling keeps accepted events in receive order without shared locks.
+        super().__init__((HOST, port), DashboardHandler)
+        self.authority = f"{HOST}:{self.server_port}"
+        self.url = f"http://{self.authority}"
+
+
+class DashboardHandler(BaseHTTPRequestHandler):
+    timeout = 5
+
+    @property
+    def dashboard(self) -> DashboardServer:
+        return cast(DashboardServer, self.server)
+
+    def log_message(self, format, *args):
+        # Request URLs can contain private data; never print them to the console.
+        pass
+
+    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False):
+        self.send_response(status)
+        self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _local_request(self) -> bool:
+        if self.headers.get_all("Host") != [self.dashboard.authority]:
+            self._reply(HTTPStatus.FORBIDDEN, b"Use the printed dashboard URL.\n")
+            return False
+        return True
+
+    def do_GET(self):
+        if not self._local_request():
+            return
+        if self.path.partition("?")[0] != "/":
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        self._reply(HTTPStatus.OK, _render(self.dashboard.events), html=True)
+
+    def do_POST(self):
+        if not self._local_request():
+            return
+        path, _, query = self.path.partition("?")
+        if path != "/events":
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        origins = self.headers.get_all("Origin", [])
+        if (origins and origins != [self.dashboard.url]) or self.headers.get("Sec-Fetch-Site") in {"cross-site", "same-site"}:
+            self._reply(HTTPStatus.FORBIDDEN, b"Cross-origin submissions are not allowed.\n")
+            return
+        if any(key in self.headers for key in ("Authorization", "Proxy-Authorization", "Cookie")):
+            self._reply(HTTPStatus.BAD_REQUEST, b"Do not send credential headers.\n")
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            self._reply(HTTPStatus.BAD_REQUEST, b"A single Content-Length is required.\n")
+            return
+        digits = lengths[0].lstrip("0") or "0"
+        if len(digits) > len(str(MAX_BODY_BYTES)) or int(digits) > MAX_BODY_BYTES:
+            self._reply(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            return
+        size = int(digits)
+        try:
+            data = self.rfile.read(size)
+            if len(data) != size:
+                self._reply(HTTPStatus.BAD_REQUEST, b"Incomplete request body.\n")
+                return
+            body = data.decode("utf-8")
+        except UnicodeDecodeError:
+            self._reply(HTTPStatus.BAD_REQUEST, b"Send UTF-8 text or JSON.\n")
+            return
+        if "\0" in body:
+            self._reply(HTTPStatus.BAD_REQUEST, b"NUL bytes are not supported.\n")
+            return
+        self.dashboard.events.append(Event(self.command, path, query, body))
+        self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
+
+
+def serve(port: int) -> None:
+    with DashboardServer(port) as server:
+        print(f"{server.url}/", flush=True)
+        server.serve_forever()

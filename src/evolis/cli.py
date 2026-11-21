@@ -9,13 +9,29 @@ import sys
 
 from dotenv import dotenv_values
 
+from .dashboard import DEFAULT_PORT, serve
+
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
     start.add_argument("--profile", help="Existing Hermes profile (default: EVOLIS_PROFILE or evolis)")
+    dashboard = commands.add_parser("dashboard", help="Run the local dummy event dashboard")
+    dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
+                           help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
     args = parser.parse_args(argv)
+
+    if args.command == "dashboard":
+        if not 0 <= args.port <= 65535:
+            dashboard.error("--port must be between 0 and 65535")
+        try:
+            serve(args.port)
+        except OSError as exc:
+            dashboard.error(f"cannot run dashboard: {exc}")
+        except KeyboardInterrupt:
+            return 0
+        return 0
 
     env_file = Path.cwd() / ".env"
     try:
