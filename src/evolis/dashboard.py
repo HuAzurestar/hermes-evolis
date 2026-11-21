@@ -1,4 +1,4 @@
-"""Local, in-memory HTTP viewer for synthetic Hook development events."""
+"""Local, in-memory HTTP viewer for Hook metadata and synthetic test events."""
 
 from collections import deque
 from dataclasses import dataclass
@@ -47,7 +47,8 @@ def _render(events: deque[Event]) -> bytes:
         'dt{font-weight:bold}dd{margin:0 0 .75rem;font-family:monospace;'
         'white-space:pre-wrap;overflow-wrap:anywhere}li{border-top:1px solid #aaa;padding-top:1rem}</style>'
         '<h1>Evolis Dummy Dashboard</h1>'
-        '<p>Local debug viewer. Send only synthetic data, never secrets or sensitive tool results.</p>'
+        '<p>Local debug viewer for Hook metadata and synthetic data. '
+        'Event receipt does not indicate tool or task success. Never send secrets or sensitive tool results.</p>'
         f'<h2>Events ({len(events)})</h2><ol>{"".join(rows)}</ol></html>'
     ).encode('utf-8')
 

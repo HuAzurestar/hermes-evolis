@@ -1,6 +1,7 @@
 """Install, inspect and unregister the components of the dedicated Evolis profile."""
 
 from dataclasses import dataclass
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -18,6 +19,11 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "__init__.py")
+# Exact PR02 installer payloads; never upgrade an edited or foreign entry.
+LEGACY_PAYLOAD = {
+    "__init__.py": "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
+    "plugin.yaml": "7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474",
+}
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
 
 
@@ -106,17 +112,27 @@ class Installation:
             path = child(self.plugin, name)
             if not path.exists():
                 missing.append(name)
-            elif not path.is_file() or path.read_bytes() != (PAYLOAD / name).read_bytes():
+                continue
+            if not path.is_file():
                 return "CONFLICT", f"modified or foreign plugin file: {path}"
+            data = path.read_bytes()
+            if data == (PAYLOAD / name).read_bytes():
+                continue
+            if sha256(data).hexdigest() != LEGACY_PAYLOAD[name]:
+                return "CONFLICT", f"modified or foreign plugin file: {path}"
+            missing.append(f"{name} (upgrade required)")
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
 
     def copy_payload(self) -> None:
         self.plugin.mkdir(parents=True, exist_ok=True)
         for name in FILES:
             path = child(self.plugin, name)
+            data = (PAYLOAD / name).read_bytes()
             if not path.exists():
                 with path.open("xb") as stream:
-                    stream.write((PAYLOAD / name).read_bytes())
+                    stream.write(data)
+            elif sha256(path.read_bytes()).hexdigest() == LEGACY_PAYLOAD[name]:
+                atomic_write(path, data)
 
     def remove_payload(self) -> None:
         for name in FILES:

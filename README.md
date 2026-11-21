@@ -35,8 +35,8 @@ macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip inst
 ## 安装、修复与卸载
 
 - `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据；如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
-- Evolis 管理 `plugins/evolis` 下的两个插件入口文件、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。当前插件入口不注册 Hook 或工作流工具，也不发送消息。
-- `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
+- Evolis 管理 `plugins/evolis` 下的两个插件入口文件、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。插件注册四个原生观察回调，不注册工作流工具或发送对话消息。
+- `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
 - 退出正在运行的 Evolis TUI/服务后运行 `evolis uninstall`。它移除 Evolis 的注册和权限，保留专用 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；再次 `install` 可恢复组件。
 
 ## 配置与排错
@@ -58,7 +58,16 @@ curl.exe -H 'Content-Type: text/plain' --data-binary 'manual <demo> & text' 'htt
 
 macOS/Linux 上将 `curl.exe` 换成 `curl`（第二条也可用 `printf '%s' '{"hook": "manual", "step": 2}'` 作管道输入）。两次 POST 均应返回 `201 Created` 和 `Event recorded.`。在浏览器打开打印的 URL，按顺序查看两条记录的方法、路径、未经 URL 解码的查询串和原始正文。JSON 不重新格式化，正文只作为文本渲染；刷新页面不会增加事件。
 
-只监听 `127.0.0.1`，使用打印的地址访问。每条接受带 `Content-Length` 的 UTF-8 正文（最多 64 KiB，不含 NUL），最近 100 条存在内存中，`Ctrl+C` 停止即清空。**只发送手工构造的演示数据；不要把凭据或敏感工具结果放入查询串或正文。** 服务拒绝带认证或 Cookie 请求头的 POST，但不会猜测和擦除原文里的秘密。真实 Hook 的字段筛选与发送由 PR04 接入。
+只监听 `127.0.0.1`，使用打印的地址访问。每条接受带 `Content-Length` 的 UTF-8 正文（最多 64 KiB，不含 NUL），最近 100 条存在内存中，`Ctrl+C` 停止即清空。手工 POST 仅使用演示数据；服务不会擦除正文里的秘密。
+
+## 用真实 Hermes Hook 验证
+
+1. 更新 Evolis 并重跑 `install` 和 `doctor`。在同一台机器开一个终端运行 `evolis dashboard --port 0`，记下打印的端口。
+2. 在另一个 PowerShell 终端设置 `$env:EVOLIS_DASHBOARD_PORT = '<实际端口>'`（macOS/Linux 用 `export EVOLIS_DASHBOARD_PORT=<实际端口>`），再运行 `evolis start --profile evolis`。端口只从启动环境读取；未设置或无效时不发送事件。
+3. 在 TUI 请 Agent 用 `read_file` 只读一次无敏感信息的文本文件，并核对回复。刷新页面，应依次看到 `pre_llm_call`、`pre_tool_call`、`post_tool_call`、`post_llm_call`。按 `session_id` 与 `turn_id` 查找该轮；工具前后用相同的 `tool_call_id` 关联。宿主没给的字段显示 `unknown`，不使用 `task_id` 代填。
+4. 停止 Dashboard（不是仅关闭浏览器），在同一个 TUI 重做同一操作。Agent 应仍能读到文件并回复。测试结束后退出 TUI，清除 `EVOLIS_DASHBOARD_PORT`。
+
+插件只向本机 `/events` 发送原生 Hook 名、宿主 ID、工具名及宿主提供的结果状态和耗时。不发送提示词、工具参数、工具结果正文、错误消息或凭据。`201` 仅表示记录被接收；`post_tool_call.status` 是宿主状态，不是任务验收。发送由有界后台队列尽力交付，不重试；面板断开、队列满或进程退出时可能丢失记录，但回调不等待网络，也不修改 Hermes 的执行。
 
 ## 自测
 
