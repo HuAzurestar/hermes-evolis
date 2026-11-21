@@ -60,6 +60,23 @@ macOS/Linux 上将 `curl.exe` 换成 `curl`（第二条也可用 `printf '%s' '{
 
 只监听 `127.0.0.1`，使用打印的地址访问。每条接受带 `Content-Length` 的 UTF-8 正文（最多 64 KiB，不含 NUL），最近 100 条存在内存中，`Ctrl+C` 停止即清空。**只发送手工构造的演示数据；不要把凭据或敏感工具结果放入查询串或正文。** 服务拒绝带认证或 Cookie 请求头的 POST，但不会猜测和擦除原文里的秘密。真实 Hook 的字段筛选与发送由 PR04 接入。
 
+## Workflow v1 定义加载（PR06）
+
+在 Profile 中用 `workflow/<id>.yaml` 定义编排，入口声明 `schema: evolis.workflow/v1`，`id` 与文件名一致。每个节点必须声明唯一的 `id`、引用 `task/<uses>.yaml` 的 `uses` 和前驱节点列表 `rely`。首节点显式写 `rely: []`；后续节点各有一个前驱，书写顺序不影响加载顺序。分叉、汇合和断链均不支持。
+
+Task 卡必填 `title`、`guide`、`tools: [{ref: 工具名}]` 和 `acceptance: [{method: 验收器名}]`，两个列表可显式留空。工具清单就是允许列表；节点可选的 `prompt` 和 `hint` 只进入该节点的 `build_model_context()`，不会改写任务卡或改变允许列表。验收器名不进入模型上下文；未支持的字段会报错。
+
+```python
+from evolis.workflow import CapabilityRegistry, load_workflow
+
+# tools 和 acceptance 是调用方分别提供的「已注册名称 → 可调用对象」映射。
+definition = load_workflow(profile_root, 'change-review', CapabilityRegistry(tools, acceptance))
+node = definition.tasks[0]
+context = node.build_model_context()
+```
+
+成功时返回按依赖顺序排列的只读定义，保留能力引用名供后续内核使用；失败抛出 `WorkflowLoadError`，并指出错误字段和来源。此接口不扫描或执行 `providers/`，不调用能力，也不创建 Run 或接入 TUI。
+
 ## 自测
 
-安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。这些测试覆盖启动参数、配置优先级和 Dummy Dashboard 的 HTTP 行为；实际 TUI 启动需在终端中按上面的步骤验证。
+安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为，以及用临时 Profile 验证 Workflow v1。实际 TUI 启动需在终端中按上面的步骤验证。
