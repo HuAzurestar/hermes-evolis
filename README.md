@@ -11,15 +11,7 @@ git clone https://github.com/HuAzurestar/hermes-evolis.git
 cd hermes-evolis
 ```
 
-在仓库根目录创建 `.env`（可参考 `.env.example`），将 `HERMES_PYTHON` 指向**现有 Hermes 安装环境的 Python**，即能导入 `hermes_cli.main` 的解释器，而非 `hermes.exe`。例如：
-
-```dotenv
-# macOS / Linux 路径示例
-HERMES_PYTHON="/path/to/hermes/venv/bin/python"
-# Windows 请改用自己的路径，例如 C:/path/to/hermes/venv/Scripts/python.exe
-```
-
-用 Python 直接运行仓库里的脚本，无需先安装 Evolis 包或生成 `.exe`：
+确保同一终端能运行 `hermes --version`。默认使用 `PATH` 中的 Hermes，不用创建 `.env` 或查找 Hermes 的 Python。用 Python 直接运行仓库脚本：
 
 ```sh
 python evolis.py install
@@ -29,7 +21,9 @@ hermes --profile evolis model
 python evolis.py start --profile evolis
 ```
 
-若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。解释器需有 `python-dotenv` 和 `ruamel.yaml`；已有依赖可直接运行，否则在选用的虚拟环境中执行 `python -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"`。也可以直接用已具备这些依赖的 Hermes Python 执行脚本。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
+若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
+
+当前 Python 缺少 Evolis 依赖时，源码入口会优先复用可用的本地环境，否则自动在仓库创建 `.evolis-venv` 并用 pip 安装。首次补齐依赖可能需要联网；无需手动创建或激活 `.venv`，也不修改全局 Python。已有依赖时直接使用当前 Python，`--help` 和 `dashboard` 不触发自动安装。
 
 ## 安装、修复与卸载
 
@@ -44,7 +38,7 @@ python evolis.py start --profile evolis
 - 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
 - `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
 - 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
-- `HERMES_PYTHON` 推荐使用绝对路径；相对路径以当前工作目录为准，不搜索 `PATH`。路径不正确时会明确指出 `HERMES_PYTHON`；若 Python 提示找不到 `hermes_cli.main`，检查是否误用了 Evolis venv 或系统 Python。
+- `HERMES_PYTHON` 仅用于自定义安装覆盖。它应指向能在 `-I` 模式下导入 `hermes_cli.main` 的 Hermes Python，不是 Evolis 虚拟环境。相对路径以当前工作目录为准。旧配置如指向已失效的安装代次，删除这项即可恢复自动发现。
 
 ## Dummy Dashboard（无需启动 Hermes）
 

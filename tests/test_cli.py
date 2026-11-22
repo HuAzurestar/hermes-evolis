@@ -41,10 +41,10 @@ class LauncherTests(unittest.TestCase):
                 call([*prefix, '--tui'], env=env, check=False),
             ])
 
-    def assert_error(self, args, message):
+    def assert_error(self, args, message, **kwargs):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as failure:
-            main(args)
+            main(args, **kwargs)
         self.assertEqual(failure.exception.code, 2)
         self.assertIn(message, stderr.getvalue())
 
@@ -69,8 +69,54 @@ class LauncherTests(unittest.TestCase):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.assert_launch(['start'], Path(sys.executable), 'evolis')
 
+    def test_source_without_dependencies_requests_automatic_setup(self):
+        source = Path.cwd().resolve() / 'src'
+        with patch.dict(sys.modules, {'dotenv': None}), patch('evolis.bootstrap.retry_source', return_value=7) as retry:
+            for command in ('install', 'doctor', 'uninstall'):
+                with self.subTest(command=command):
+                    self.assertEqual(main([command], source_dir=source), 7)
+            self.assertEqual(retry.call_args_list, [call(source, [cmd]) for cmd in ('install', 'doctor', 'uninstall')])
+
+    def test_source_retries_management_with_checkout_venv(self):
+        checkout = Path.cwd().resolve() / 'checkout with spaces'
+        venv = checkout / '.venv'
+        python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        python.parent.mkdir(parents=True)
+        python.touch()
+        (venv / 'pyvenv.cfg').touch()
+        source = checkout / 'src'
+        with patch.dict(sys.modules, {'dotenv': None}), patch('evolis.bootstrap.usable', side_effect=lambda p: p == venv), \
+                patch('evolis.cli.subprocess.run') as run:
+            for command in ('install', 'doctor', 'uninstall'):
+                with self.subTest(command=command):
+                    run.return_value = subprocess.CompletedProcess([], 7)
+                    self.assertEqual(main([command], source_dir=source), 7)
+                    args = run.call_args.args[0]
+                    self.assertEqual(args[:3], [str(python), '-I', '-c'])
+                    self.assertEqual(args[4:], [str(source), command])
+            self.assertEqual(run.call_count, 3)
+
     def test_missing_interpreter_config(self):
-        self.assert_error(['start'], 'HERMES_PYTHON is required')
+        with patch('evolis.cli.shutil.which', return_value=None):
+            self.assert_error(['start'], 'Hermes command not found on PATH')
+
+    def test_start_defaults_to_native_launcher(self):
+        launcher = Path.cwd() / 'hermes launcher'
+        with patch('evolis.cli.shutil.which', return_value=str(launcher)) as which, \
+                patch('evolis.cli.subprocess.run') as run:
+            run.side_effect = [subprocess.CompletedProcess([], 0, stdout='"ready"'),
+                               subprocess.CompletedProcess([], 0)]
+            self.assertEqual(main(['start']), 0)
+            which.assert_called_once_with('hermes')
+            self.assertEqual(run.call_args.args[0], [str(launcher), '--profile', 'evolis', '--tui'])
+
+    def test_management_without_override_uses_verified_runtime(self):
+        launcher = Path.cwd() / 'hermes launcher'
+        with patch('evolis.cli.shutil.which', return_value=str(launcher)), \
+                patch('evolis.hermes_runtime.discover_runtime', return_value=(Path.cwd(), self.executable)) as discover, \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(['uninstall']), 0)
+        discover.assert_called_once_with(launcher)
 
     def test_bad_interpreter_path(self):
         self.config('HERMES_PYTHON=missing.exe\n')

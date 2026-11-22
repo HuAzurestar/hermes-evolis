@@ -5,23 +5,33 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
-from typing import NoReturn
 
 from .dashboard import DEFAULT_PORT, serve
 
 
-def dependency_error(parser: argparse.ArgumentParser, exc: ModuleNotFoundError) -> NoReturn:
+def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError,
+                       source_dir: Path | None, argv: list[str]) -> int:
     if exc.name not in ('dotenv', 'ruamel', 'ruamel.yaml'):
         raise exc
+    if source_dir is not None:
+        from .bootstrap import retry_source
+        try:
+            code = retry_source(source_dir, argv)
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+            parser.error(f'could not prepare or run the local Evolis environment: {error}')
+        except KeyboardInterrupt:
+            return 130
+        return code if code >= 0 else 128 - code
     parser.error(f'Missing Python dependency ({exc.name}). In your chosen Python 3.10+ environment run:\n'
                  f'  "{sys.executable}" -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"\n'
                  'Then retry with that Python (or use a Hermes interpreter that already has these dependencies).')
 
 
-def launch_tui(python, profile, settings, env_file):
-    prefix = [str(python), '-I', '-m', 'hermes_cli.main', '--profile', profile]
+def launch_tui(command, profile, settings, env_file):
+    prefix = [*command, '--profile', profile]
     env = dict(os.environ)
     env['EVOLIS_LAUNCHER_ENV_FILE'] = str(env_file.resolve())
     external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
@@ -54,7 +64,8 @@ def launch_tui(python, profile, settings, env_file):
     return subprocess.run([*prefix, '--tui'], env=env, check=False).returncode
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
@@ -76,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .run_store import RunStore
         except ModuleNotFoundError as exc:
-            dependency_error(parser, exc)
+            return missing_dependency(parser, exc, source_dir, argv)
 
         try:
             snapshot = RunStore(args.profile_root).read(args.run_id)
@@ -102,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         from dotenv import dotenv_values
         settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
     except ModuleNotFoundError as exc:
-        dependency_error(parser, exc)
+        return missing_dependency(parser, exc, source_dir, argv)
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
@@ -115,28 +126,39 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("--profile / EVOLIS_PROFILE must be a valid Hermes profile name")
 
     configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
-    if not configured:
-        parser.error("HERMES_PYTHON is required; set it to the Python executable in your Hermes installation")
     try:
-        python = Path(os.path.abspath(Path(configured).expanduser()))
-        if not python.is_file():
-            parser.error(f"HERMES_PYTHON is not a file: {python}")
-        if os.name == "nt" and python.suffix.lower() != ".exe":
-            parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
+        python = None
+        if configured:
+            python = Path(os.path.abspath(Path(configured).expanduser()))
+            if not python.is_file():
+                parser.error(f"HERMES_PYTHON is not a file: {python}")
+            if os.name == "nt" and python.suffix.lower() != ".exe":
+                parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
+            command = [str(python), '-I', '-m', 'hermes_cli.main']
+        else:
+            launcher = shutil.which('hermes')
+            if not launcher:
+                parser.error("Hermes command not found on PATH; install Hermes and verify `hermes --version`")
+            command = [os.path.abspath(launcher)]
         if args.command != "start":
             try:
                 from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
             except ModuleNotFoundError as exc:
-                dependency_error(parser, exc)
+                return missing_dependency(parser, exc, source_dir, argv)
 
             try:
-                return lifecycle(args.command, Installation(resolve_root(python), python))
-            except (LifecycleError, OSError, subprocess.CalledProcessError) as exc:
+                if python is not None:
+                    root = resolve_root(python)
+                else:
+                    from .hermes_runtime import discover_runtime
+                    root, python = discover_runtime(Path(command[0]))
+                return lifecycle(args.command, Installation(root, python))
+            except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
-        code = launch_tui(python, profile, settings, env_file)
+        code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:
-        parser.error(f"cannot launch HERMES_PYTHON: {exc}")
+        parser.error(f"cannot launch {'HERMES_PYTHON' if configured else 'Hermes'}: {exc}")
     except KeyboardInterrupt:
         return 130
     return code if code >= 0 else 128 - code
