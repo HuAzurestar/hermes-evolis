@@ -115,6 +115,21 @@ evolis run show <run_id> --profile-root <Profile 路径>
 
 `evolis_run(run_id="…")` 只供同一主控重连仍绑定的 Run；换主控、解绑后接回和压缩后的 Session 迁移留待后续。`evolis_logout()` 拒绝直接解绑仍有 `R` 任务的 Run；正常解绑在同一修订中撤销绑定、执行许可和认领，保留任务进度。实际 Checkout、授权给子 Agent 和定向投递不在本 PR；Task 引用的验收器也尚未接入宿主工具入口，首版模板应使用 `acceptance: []`。
 
+## Git Run 与受控任务工具（PR10）
+
+在需要仓库的 `workflow/<id>.yaml` 顶层加 `workspace: git`；其他 Workflow 不需要仓库配置。使用支持 `rev-parse --path-format=absolute` 的 Git（2.31+），在 Evolis Profile 的 `.env` 写入以下两项（Windows 建议使用 `/`）：
+
+```dotenv
+TEST_REPO_DIR="C:/dev/experiment-repo"
+WORKSPACE_ROOT="C:/dev/evolis-worktrees"
+```
+
+相对路径以所在 `.env` 的目录为准。若 Profile 的 `.env` 未设置这两项，且宿主由 `evolis start` 启动并继承其环境，则可放在启动目录的 `.env`；连接到已有 TUI 宿主时请用 Profile 配置。两项须在同一个文件内。`TEST_REPO_DIR` 必须是已有提交的可信本地 Git 工作树根目录，`WORKSPACE_ROOT` 必须在该目录之外。
+
+Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `WORKSPACE_ROOT/<run_id>` 创建 detached Git worktree。创建、查看或重连返回该 Run 固定的 `workspace`；修改 `.env` 或移动源仓库的 `HEAD` 只影响新 Run。Worktree 的工作文件和索引独立，但 Git 对象与仓库级配置是共享的，不是 OS 沙箱。
+
+可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
+
 ## 自测
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。

@@ -52,6 +52,8 @@ def require_execution(snapshot, caller, *, task_id, claim_id=None):
 
 def _view(snapshot):
     view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+    if workspace := snapshot.get('workspace'):
+        view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:
         state = snapshot['task_states'][node['id']]
         if state in 'CS':

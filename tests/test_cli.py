@@ -33,7 +33,8 @@ class LauncherTests(unittest.TestCase):
                                subprocess.CompletedProcess([], status)]
             self.assertEqual(main(args), status)
             prefix = [str(executable), '-I', '-m', 'hermes_cli.main', '--profile', profile]
-            env = {**os.environ, **(extra_env or {})}
+            env = {**os.environ, **(extra_env or {}),
+                   'EVOLIS_LAUNCHER_ENV_FILE': str(Path('.env').resolve())}
             self.assertEqual(run.call_args_list, [
                 call([*prefix, 'config', 'get', 'model', '--json'], env=env,
                      stdout=subprocess.PIPE, encoding='utf-8', check=False),

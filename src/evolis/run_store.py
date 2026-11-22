@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
+from .workspace import create_workspace, discard_workspace
 
 
 _SCHEMA = 'evolis.run/v1'
@@ -137,8 +138,18 @@ class RunStore:
         if control is not None:
             snapshot['control'] = control
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
-        with _writer_lock(path.with_name('writer.lock')):
-            _publish(path, snapshot)
+        workspace = None
+        try:
+            with _writer_lock(path.with_name('writer.lock')):
+                if definition.workspace == 'git':
+                    workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
+                else:
+                    snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
+                _publish(path, snapshot)
+        except BaseException:
+            if workspace is not None and not path.exists():
+                discard_workspace(workspace)
+            raise
         return snapshot
 
     def read(self, run_id: str) -> dict:

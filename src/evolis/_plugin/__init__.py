@@ -83,9 +83,13 @@ def _register_run_tools(ctx):
     if __package__ == 'evolis._plugin':
         from ..session_binding import Caller, SessionBinding
         from ..workflow import CapabilityRegistry
+        from ..task_tools import dispatch_task_tool
+        from ..workspace import WORKSPACE_TOOLS
     else:
         from .session_binding import Caller, SessionBinding
         from .workflow import CapabilityRegistry
+        from .task_tools import dispatch_task_tool
+        from .workspace import WORKSPACE_TOOLS
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
@@ -94,8 +98,10 @@ def _register_run_tools(ctx):
         def handler(args, *, session_id=None):
             try:
                 caller = Caller(*_host_caller(session_id, root))
-                if set(args) - properties.keys() or required - args.keys() or any(
-                        type(value) is not str or not value.strip() for value in args.values()):
+                if (not isinstance(args, dict) or set(args) - properties.keys() or required - args.keys()
+                        or any(not isinstance(value, dict) if properties[key]['type'] == 'object'
+                               else type(value) is not str or not value.strip()
+                               for key, value in args.items())):
                     raise ValueError('Invalid Evolis tool arguments.')
                 return json.dumps(execute(caller, args), ensure_ascii=False)
             except (PermissionError, ValueError) as exc:
@@ -112,7 +118,7 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
-        return service.run(caller, args, CapabilityRegistry(tools, {}))
+        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, {}))
 
     register_tool('evolis_list', 'List workflow definitions or the Run controlled by this session.',
                   {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']}},
@@ -121,6 +127,11 @@ def _register_run_tools(ctx):
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
                   {}, set(), lambda caller, args: service.logout(caller))
+    register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in its bound Git worktree.',
+                  {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
+                   'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
+                  {'task_name', 'tool_name', 'tool_args'},
+                  lambda caller, args: dispatch_task_tool(service, caller, **args))
 
 
 def register(ctx):

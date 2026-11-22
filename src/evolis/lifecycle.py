@@ -18,10 +18,15 @@ PROFILE = "evolis"
 OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
-FILES = ("plugin.yaml", "workflow.py", "run_store.py", "session_binding.py", "__init__.py")
+FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
+         "task_tools.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "__init__.py": {"c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
+    "workflow.py": {"2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b"},
+    "run_store.py": {"773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5"},
+    "session_binding.py": {"67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae"},
+    "__init__.py": {"fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3",
+                    "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
                     "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
