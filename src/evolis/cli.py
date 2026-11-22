@@ -30,9 +30,10 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
                  'Then retry with that Python (or use a Hermes interpreter that already has these dependencies).')
 
 
-def launch_tui(command, profile, settings):
+def launch_tui(command, profile, settings, env_file):
     prefix = [*command, '--profile', profile]
     env = dict(os.environ)
+    env['EVOLIS_LAUNCHER_ENV_FILE'] = str(env_file.resolve())
     external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
     if external:
         directory = Path(external).expanduser().resolve()
@@ -155,7 +156,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
             except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
-        code = launch_tui(command, profile, settings)
+        code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(f"cannot launch {'HERMES_PYTHON' if configured else 'Hermes'}: {exc}")
     except KeyboardInterrupt:

@@ -18,17 +18,26 @@ PROFILE = "evolis"
 OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
-FILES = ("plugin.yaml", "workflow.py", "run_store.py", "session_binding.py", "checkout.py", "__init__.py")
+FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
+         "checkout.py", "task_tools.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "__init__.py": {"c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
+    "workflow.py": {"194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
+                    "2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b",
+                    "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
+                    "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc"},
+    "run_store.py": {"3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
+                     "773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5"},
+    "session_binding.py": {"10287253ed1c7c78f789f89bc8ac426d18cc096c5ec07df73cf70e34c864d9bb",
+                           "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
+                           "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
+                           "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
+    "__init__.py": {"7babb9e9c331824efbaa873f0ea0c227838beb5afb174b78366b3960cef2ca90",
+                    "8d84c7c889fcfdf89233af36aebc50e9317956bb1d93692a057ec6d286faea1e",
+                    "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
+                    "f57885d9f8bcb1eb629d681da6f85ded571761243841b9ea029660e1ca84c4b5",
                     "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb",
-                    "fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3",
-                    "8d84c7c889fcfdf89233af36aebc50e9317956bb1d93692a057ec6d286faea1e"},
-    "workflow.py": {"2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b",
-                    "194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664"},
-    "session_binding.py": {"67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
-                           "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943"},
+                    "fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

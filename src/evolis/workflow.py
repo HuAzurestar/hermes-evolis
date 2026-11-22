@@ -66,6 +66,7 @@ class WorkflowDefinition:
     schema: str
     id: str
     tasks: tuple[WorkflowNode, ...]
+    workspace: str | None = None
 
 
 @dataclass(frozen=True)
@@ -261,7 +262,9 @@ def load_workflow(profile_root: str | Path, workflow_id: str,
         raise _error(source, 'schema', f'缺少入口格式标识 {SCHEMA_V1}')
     if raw['schema'] != SCHEMA_V1:
         raise _error(source, 'schema', f'不支持的格式 {raw["schema"]!r}，仅支持 {SCHEMA_V1}')
-    _fields(raw, source, '', ('schema', 'id', 'tasks'))
+    _fields(raw, source, '', ('schema', 'id', 'tasks'), ('workspace',))
+    if 'workspace' in raw and raw['workspace'] != 'git':
+        raise _error(source, 'workspace', '仅支持 git')
     if raw['id'] != workflow_id:
         raise _error(source, 'id', f'必须与入口文件名一致：{workflow_id}')
 
@@ -274,4 +277,4 @@ def load_workflow(profile_root: str | Path, workflow_id: str,
         if node.uses not in cards:
             cards[node.uses] = _load_task(root, workflow_id, node, registry)
         tasks.append(WorkflowNode(node.id, node.uses, node.rely, cards[node.uses], node.prompt, node.hint))
-    return WorkflowDefinition(SCHEMA_V1, workflow_id, tuple(tasks))
+    return WorkflowDefinition(SCHEMA_V1, workflow_id, tuple(tasks), raw.get('workspace'))

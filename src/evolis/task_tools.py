@@ -1,0 +1,57 @@
+"""Authorize task tools at admission; late results are facts, not transitions."""
+
+from uuid import uuid4
+
+from .run_store import RunConflictError
+from .session_binding import ControlDenied, require_execution
+from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
+
+
+def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
+    owned = service._owned(caller)
+    if not owned:
+        raise ControlDenied('This session has no bound Run.')
+    snapshot, = owned
+    control = snapshot['control']
+    claim = (control.get('claims', {}).get(task_name) or {}).get('claim_id')
+    if not claim:
+        raise ControlDenied('The task has no current claim.')
+    require_execution(snapshot, caller, task_id=task_name, claim_id=claim)
+    current = next((node for node in snapshot['definition']['tasks']
+                    if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
+    if current is None or current['id'] != task_name:
+        raise ControlDenied('Only the current task can use task tools.')
+    if tool_name not in current['task']['tools'] or tool_name not in WORKSPACE_TOOLS:
+        raise ControlDenied('Tool is not authorized for the current task/worktree.')
+
+    args = dict(tool_args)
+    if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
+        raise WorkspaceError('cwd must be an absolute worktree path.')
+    cwd = bound_worktree(snapshot.get('workspace'), args.pop('cwd', None))
+    store, run_id = service.store, snapshot['run_id']
+    call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim}
+    # Compare-and-swap is the admission point: no handler runs if the claim
+    # or other persisted state changed after our read. Do not replay the call.
+    started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
+                           decision={**call, 'kind': 'task_tool_started'})
+    try:
+        result = WORKSPACE_TOOLS[tool_name](cwd, args)
+        status = 'ok'
+    except WorkspaceError as exc:
+        result, status = {'error': str(exc)}, 'error'
+    except Exception:
+        result, status = {'error': 'Workspace tool execution failed.'}, 'error'
+
+    # Attach the outcome to the original call, even if checkout moved on.
+    # Retrying the record never repeats the side effect or changes task state.
+    latest = started
+    for _ in range(8):
+        try:
+            store.commit(run_id, expected_revision=latest['revision'], task_states={},
+                         decision={**call, 'kind': 'task_tool_finished', 'status': status})
+            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result}
+        except RunConflictError:
+            latest = store.read(run_id)
+        except OSError as exc:
+            raise WorkspaceError(f'Tool call {call["call_id"]} ran but its outcome could not be recorded.') from exc
+    raise RunConflictError(f'Tool call {call["call_id"]} ran but its outcome could not be recorded.')
