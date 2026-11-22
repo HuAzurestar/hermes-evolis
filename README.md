@@ -2,52 +2,53 @@
 
 Evolis 是独立的 Python 项目，不修改 Hermes 源码。它可安装、诊断和卸载专用 Profile 的 Evolis 组件；`evolis start` 打开指定 Profile 的 Hermes TUI，`evolis dashboard` 独立运行本机调试页。不切换全局默认 Profile，也不创建 PR11 的业务验收仓库。
 
-## 从干净检出启动（Windows PowerShell）
+## 从源码安装 Profile（Windows / macOS / Linux）
 
-准备 Git、Python 3.10+，以及已经能启动 TUI 的 Hermes 安装。实机验证目标为 Hermes `647db4dd`。不要预先手工创建同名 Profile；安装器会创建并标记自己管理的 `evolis`。
+准备 Git、Python 3.10+，以及已经能启动 TUI 的 Hermes 安装。实机目标为 Hermes `647db4dd`。不要预先创建同名 Profile。
 
-```powershell
+```sh
 git clone https://github.com/HuAzurestar/hermes-evolis.git
 cd hermes-evolis
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\evolis.exe --help
-Copy-Item .env.example .env
 ```
 
-编辑当前目录的 `.env`。将 `HERMES_PYTHON` 指向 **Hermes 安装环境的 Python**（能导入 `hermes_cli.main`），不是新建的 Evolis `.venv`，也不是 `hermes.exe`。下面是路径格式示例，不是固定安装位置；Windows 建议用 `/`：
+在仓库根目录创建 `.env`（可参考 `.env.example`），将 `HERMES_PYTHON` 指向**现有 Hermes 安装环境的 Python**，即能导入 `hermes_cli.main` 的解释器，而非 `hermes.exe`。例如：
 
 ```dotenv
-HERMES_PYTHON="C:/path/to/Hermes environment/Scripts/python.exe"
-EVOLIS_PROFILE=evolis
+# macOS / Linux 路径示例
+HERMES_PYTHON="/path/to/hermes/venv/bin/python"
+# Windows 请改用自己的路径，例如 C:/path/to/hermes/venv/Scripts/python.exe
 ```
 
-```powershell
-.\.venv\Scripts\evolis.exe install
-.\.venv\Scripts\evolis.exe doctor
-.\.venv\Scripts\evolis.exe start --profile evolis
-# 或显式指定一个已存在的测试 Profile：
-.\.venv\Scripts\evolis.exe start --profile evolis-test
+用 Python 直接运行仓库里的脚本，无需先安装 Evolis 包或生成 `.exe`：
+
+```sh
+python evolis.py install
+python evolis.py doctor
+# 首次启动前，为专用 Profile 单独选择模型和提供商
+hermes --profile evolis model
+python evolis.py start --profile evolis
 ```
 
-macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip install .`、`cp .env.example .env` 和 `.venv/bin/evolis`。如果激活了 venv，可以直接运行 `evolis`。
+若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。解释器需有 `python-dotenv` 和 `ruamel.yaml`；已有依赖可直接运行，否则在选用的虚拟环境中执行 `python -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"`。也可以直接用已具备这些依赖的 Hermes Python 执行脚本。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
 
 ## 安装、修复与卸载
 
 - `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
-- Evolis 管理 `plugins/evolis` 下的两个插件入口文件、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。插件注册四个原生观察回调，不注册工作流工具或发送对话消息。
+- Evolis 管理 `plugins/evolis` 下的插件入口及其 Run 控制模块、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。普通 Profile 不安装此插件。
 - `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
 - 退出正在运行的 Evolis TUI/服务后运行 `evolis uninstall`。它移除 Evolis 的注册和权限，保留专用 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；再次 `install` 可恢复组件。
 
 ## 配置与排错
 
-- 只从当前工作目录读 `.env`，不向上查找。启动器仅从中读取 `HERMES_PYTHON` 和 `EVOLIS_PROFILE`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`EVOLIS_PROFILE`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
+- `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
 - 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
 - `HERMES_PYTHON` 推荐使用绝对路径；相对路径以当前工作目录为准，不搜索 `PATH`。路径不正确时会明确指出 `HERMES_PYTHON`；若 Python 提示找不到 `hermes_cli.main`，检查是否误用了 Evolis venv 或系统 Python。
 
 ## Dummy Dashboard（无需启动 Hermes）
 
-安装 Evolis 后，在已激活的 venv 中运行 `evolis dashboard`（Windows 也可直接运行 `.\.venv\Scripts\evolis.exe dashboard`）。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此命令不读取 `.env`、不启动 Hermes，也不需要 Workflow 或 Profile。
+在仓库根目录运行 `python evolis.py dashboard`。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此命令不读取 `.env`、不启动 Hermes，也不需要 Workflow 或 Profile。
 
 另开终端，替换下方端口为实际端口。以下命令也适用于 Windows PowerShell（保留 `curl.exe`，避免调用别名）：
 
@@ -105,6 +106,14 @@ evolis run show <run_id> --profile-root <Profile 路径>
 ```
 
 命令仅输出已提交的 JSON，不启动 Hermes 或写入 Profile。唯一权威文件为 `<Profile>/evolis/runs/<run_id>/run.json`；同目录临时文件先刷盘，再原子替换。进程中断留下的临时文件不会被读取。本协议面向同机本地文件系统上的写入失败和进程中断，不承诺断电或网络文件系统上的持久性。
+
+## 主 Session 绑定 Run（PR08）
+
+在专用 `evolis` Profile 的 Hermes 会话中，`evolis_list(instance="workflow")` 列出模板；`evolis_run(workflow_name="…")` 创建并绑定 Run，返回 Run ID 及当前 Task 的状态、Guide 和下一步。`evolis_list(instance="workflow_run")` 只显示当前主 Session 控制的 Run。每个主 Session 同时最多控制一个 Run。
+
+授权依据是宿主分发的 Session ID 与本轮宿主身份一致，而不是 `session_key`。后者只取自宿主本轮的路由上下文，用于后续定向投递；三项工具都不接受模型提供的身份或路由字段。子 Agent 不具备 Run 管理权限。工具入口权限不是操作系统沙箱，不能隔离已获本机 Profile 写权限的程序。
+
+`evolis_run(run_id="…")` 只供同一主控重连仍绑定的 Run；换主控、解绑后接回和压缩后的 Session 迁移留待后续。`evolis_logout()` 拒绝直接解绑仍有 `R` 任务的 Run；正常解绑在同一修订中撤销绑定、执行许可和认领，保留任务进度。实际 Checkout、授权给子 Agent 和定向投递不在本 PR；Task 引用的验收器也尚未接入宿主工具入口，首版模板应使用 `acceptance: []`。
 
 ## 自测
 

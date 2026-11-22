@@ -23,6 +23,12 @@ class Context:
 
 
 class HookTests(unittest.TestCase):
+    def setUp(self):
+        # These tests observe the relay without loading the Hermes tool registry.
+        probe = patch.object(plugin, '_register_run_tools')
+        self.addCleanup(probe.stop)
+        probe.start()
+
     def test_local_http_preserves_native_identity_and_not_business_success(self):
         with DashboardServer(0) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)

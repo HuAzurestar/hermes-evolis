@@ -18,13 +18,19 @@ PROFILE = "evolis"
 OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
-FILES = ("plugin.yaml", "__init__.py")
-# Exact PR02 installer payloads; never upgrade an edited or foreign entry.
+FILES = ("plugin.yaml", "workflow.py", "run_store.py", "session_binding.py", "__init__.py")
+# Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "__init__.py": "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
-    "plugin.yaml": "7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474",
+    "__init__.py": {"c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
+                    "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb"},
+    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
+
+
+def payload_bytes(name):
+    directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
+    return (directory / name).read_bytes()
 
 
 class LifecycleError(Exception):
@@ -121,9 +127,9 @@ class Installation:
         # Older fresh-create can seed a model AND inline provider settings from
         # the default profile. Never retry it against the user's live data root.
         self.home.parent.mkdir(parents=True, exist_ok=True)
-        # Under the root, not profiles/: Hermes interprets a direct child of
-        # profiles/ as a named profile and would resolve it back to the live root.
-        with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root) as temp:
+        # Hermes folds any descendant of its native data root back to that root.
+        # Stage beside it, not underneath it; retain a same-volume atomic rename.
+        with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
             isolated = {**env, "HERMES_HOME": str(staging)}
             if resolve_root(self.python, isolated) != staging:
@@ -147,9 +153,9 @@ class Installation:
             if not path.is_file():
                 return "CONFLICT", f"modified or foreign plugin file: {path}"
             data = path.read_bytes()
-            if data == (PAYLOAD / name).read_bytes():
+            if data == payload_bytes(name):
                 continue
-            if sha256(data).hexdigest() != LEGACY_PAYLOAD[name]:
+            if sha256(data).hexdigest() not in LEGACY_PAYLOAD.get(name, ()):
                 return "CONFLICT", f"modified or foreign plugin file: {path}"
             missing.append(f"{name} (upgrade required)")
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
@@ -158,11 +164,11 @@ class Installation:
         self.plugin.mkdir(parents=True, exist_ok=True)
         for name in FILES:
             path = child(self.plugin, name)
-            data = (PAYLOAD / name).read_bytes()
+            data = payload_bytes(name)
             if not path.exists():
                 with path.open("xb") as stream:
                     stream.write(data)
-            elif sha256(path.read_bytes()).hexdigest() == LEGACY_PAYLOAD[name]:
+            elif sha256(path.read_bytes()).hexdigest() in LEGACY_PAYLOAD.get(name, ()):
                 atomic_write(path, data)
 
     def remove_payload(self) -> None:

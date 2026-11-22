@@ -1,4 +1,4 @@
-"""Passive Hermes observers for the local Evolis debug dashboard."""
+"""Hermes Run control and passive observers for the local debug dashboard."""
 
 from functools import partial
 from http.client import HTTPConnection
@@ -61,6 +61,68 @@ def _disabled(**facts):
     return None
 
 
+def _host_caller(session_id, root):
+    # 647db4dd: dispatch supplies the acting agent's ID; check it against
+    # the task-local ID, not get_session_env's ambient environment fallback.
+    from agent.delegation_context import is_delegated_child_process_context
+    from gateway.session_context import _bound_session_value, bound_session_key
+    from hermes_constants import get_hermes_home
+    if (is_delegated_child_process_context() or get_hermes_home().resolve() != root
+            or _host_text(session_id) == UNKNOWN
+            or _bound_session_value('HERMES_SESSION_ID') != session_id):
+        raise PermissionError('A confirmed main Hermes session is required.')
+    route = bound_session_key()
+    return session_id, route if _host_text(route) != UNKNOWN else ''
+
+
+def _register_run_tools(ctx):
+    from hermes_constants import get_hermes_home
+    from tools.registry import registry
+    # The launcher and Hermes run in separate interpreters. The installer
+    # ships the same core sources beside the deployed plugin entry point.
+    if __package__ == 'evolis._plugin':
+        from ..session_binding import Caller, SessionBinding
+        from ..workflow import CapabilityRegistry
+    else:
+        from .session_binding import Caller, SessionBinding
+        from .workflow import CapabilityRegistry
+
+    root = get_hermes_home().resolve()
+    service = SessionBinding(root)
+
+    def register_tool(name, description, properties, required, execute):
+        def handler(args, *, session_id=None):
+            try:
+                caller = Caller(*_host_caller(session_id, root))
+                if set(args) - properties.keys() or required - args.keys() or any(
+                        type(value) is not str or not value.strip() for value in args.values()):
+                    raise ValueError('Invalid Evolis tool arguments.')
+                return json.dumps(execute(caller, args), ensure_ascii=False)
+            except (PermissionError, ValueError) as exc:
+                return json.dumps({'error': str(exc)}, ensure_ascii=False)
+            except OSError:
+                return json.dumps({'error': 'Could not access Run storage; no successful change was confirmed.'})
+
+        ctx.register_tool(name=name, toolset='evolis', schema={
+            'name': name, 'description': description,
+            'parameters': {'type': 'object', 'properties': properties,
+                           'required': sorted(required), 'additionalProperties': False},
+        }, handler=handler)
+
+    def run(caller, args):
+        tools = {name: entry.handler for name in registry.get_all_tool_names()
+                 if (entry := registry.get_entry(name)) is not None}
+        return service.run(caller, args, CapabilityRegistry(tools, {}))
+
+    register_tool('evolis_list', 'List workflow definitions or the Run controlled by this session.',
+                  {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']}},
+                  {'instance'}, lambda caller, args: service.list(caller, args['instance']))
+    register_tool('evolis_run', 'Create and bind a Run, or reconnect your current Run. Supply exactly one argument.',
+                  {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
+    register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
+                  {}, set(), lambda caller, args: service.logout(caller))
+
+
 def register(ctx):
     port = ctx.get_config("dashboard_port")
     relay = None
@@ -71,3 +133,4 @@ def register(ctx):
             pass  # Thread unavailable: leave the hooks passive.
     for hook in HOOKS:
         ctx.register_hook(hook, partial(relay.observe, hook) if relay else _disabled)
+    _register_run_tools(ctx)

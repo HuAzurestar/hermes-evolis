@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from evolis.cli import main
 
@@ -27,14 +27,18 @@ class LauncherTests(unittest.TestCase):
     def config(self, contents):
         Path('.env').write_text(contents, encoding='utf-8-sig')
 
-    def assert_launch(self, args, executable, profile, status=0):
+    def assert_launch(self, args, executable, profile, status=0, extra_env=None):
         with patch('evolis.cli.subprocess.run') as run:
-            run.return_value = subprocess.CompletedProcess([], status)
+            run.side_effect = [subprocess.CompletedProcess([], 0, stdout='{"default":"ready"}'),
+                               subprocess.CompletedProcess([], status)]
             self.assertEqual(main(args), status)
-            run.assert_called_once_with(
-                [str(executable), '-I', '-m', 'hermes_cli.main', '--profile', profile, '--tui'],
-                check=False,
-            )
+            prefix = [str(executable), '-I', '-m', 'hermes_cli.main', '--profile', profile]
+            env = {**os.environ, **(extra_env or {})}
+            self.assertEqual(run.call_args_list, [
+                call([*prefix, 'config', 'get', 'model', '--json'], env=env,
+                     stdout=subprocess.PIPE, encoding='utf-8', check=False),
+                call([*prefix, '--tui'], env=env, check=False),
+            ])
 
     def assert_error(self, args, message):
         stderr = io.StringIO()
@@ -80,3 +84,22 @@ class LauncherTests(unittest.TestCase):
         with patch('evolis.cli.subprocess.run') as run:
             self.assert_error(['start', '--profile=--bogus'], 'valid Hermes profile name')
         run.assert_not_called()
+
+    def test_built_tui_outside_python_workspace(self):
+        directory = Path.cwd().resolve() / 'checkout ui-tui'
+        (directory / 'dist').mkdir(parents=True)
+        (directory / 'dist' / 'entry.js').touch()
+        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\nHERMES_TUI_DIR="{directory.as_posix()}"\n')
+        for args in (['start'], ['start', '--profile', 'evolis']):
+            self.assert_launch(args, self.executable, 'evolis', extra_env={'HERMES_TUI_DIR': str(directory)})
+
+    def test_empty_model_stops_before_tui(self):
+        os.environ['HERMES_PYTHON'] = str(self.executable)
+        for empty in ('""', '{"provider":"auto"}'):
+            with patch('evolis.cli.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=empty)) as run:
+                stderr = io.StringIO()
+                with contextlib.redirect_stderr(stderr):
+                    self.assertEqual(main(['start']), 1)
+                self.assertIn('hermes --profile evolis model', stderr.getvalue())
+                self.assertNotIn('--tui', run.call_args.args[0])
+                self.assertEqual(run.call_count, 1)

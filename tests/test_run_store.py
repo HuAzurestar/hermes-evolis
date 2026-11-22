@@ -209,7 +209,7 @@ except run_store.RunConflictError:
         files = {p: p.read_bytes() for p in self.profile.rglob('*') if p.is_file()}
         args = ['run', 'show', '--profile-root', str(self.profile)]
         output = io.StringIO()
-        with contextlib.redirect_stdout(output), patch('evolis.cli.dotenv_values') as dotenv:
+        with contextlib.redirect_stdout(output), patch('dotenv.dotenv_values') as dotenv:
             self.assertEqual(main([*args, run_id]), 0)
             dotenv.assert_not_called()
         self.assertEqual(json.loads(output.getvalue()), self.store.read(run_id))

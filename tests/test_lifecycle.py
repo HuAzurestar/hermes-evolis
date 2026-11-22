@@ -92,13 +92,17 @@ class LifecycleTests(unittest.TestCase):
             if command[-1] == '--help':
                 return CompletedProcess(command, 0, stdout=b'--no-skills')
             staging = Path(kwargs['env']['HERMES_HOME'])
-            self.assertNotEqual(staging, self.root)
+            self.assertFalse(staging.is_relative_to(self.root))
             self.assertEqual(list(staging.iterdir()), [])
             self.assertEqual(command[-4:], ['create', 'evolis', '--no-alias', '--no-skills'])
             (staging / 'profiles' / 'evolis').mkdir(parents=True)
 
+        def resolve(_, env):
+            staging = Path(env['HERMES_HOME'])
+            return self.root if staging.is_relative_to(self.root) else staging
+
         with patch('evolis.lifecycle.subprocess.run', side_effect=native), patch(
-                'evolis.lifecycle.resolve_root', side_effect=lambda _, env: Path(env['HERMES_HOME'])):
+                'evolis.lifecycle.resolve_root', side_effect=resolve):
             self.assertEqual(self.invoke('install')[0], 0)
             self.assertEqual(self.invoke('doctor')[0], 0)
         self.assertEqual(self.target.config.read_text().count('never-copy-this'), 0)
