@@ -150,6 +150,12 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+## System Guide 与 Task Guide（PR12）
+
+Evolis 插件把固定协议注册为 Hermes System Guide。`pre_llm_call` 只给已绑定且有执行许可的主会话注入指导，每个新 Turn 读取已提交 Run，不重新读取模板。指导带 Run 修订、当前任务、`guide_version` 与 `task_tools`；任务卡 Guide 和节点 `prompt` 构成稳定内容，节点 `hint` 则单独显示，只适用于当前可认领或已有效认领的任务。`guide_version` 标识任务指导内容，不随普通裁决修订变化。
+
+Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `next_call`。例如 A 的成功回执指示 `evolis_checkout(task_name="B", action="claim")`，无需新用户输入；成功不会替 B 认领。旧任务指令可能仍在历史消息中，但不能授权新的旧任务调用；受控工具入口仍核对当前 Run 的执行许可、认领及白名单。压缩后的 Guide 恢复由 PR13 处理。
+
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
 1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。
