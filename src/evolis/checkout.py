@@ -1,0 +1,237 @@
+"""Adjudicate Checkout against the caller's frozen Run definition."""
+
+from itertools import islice
+import json
+import re
+from pathlib import Path, PurePosixPath, PureWindowsPath
+import stat
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from .run_store import RunConflictError
+from .session_binding import ControlDenied, require_controller, require_execution, _view
+
+ACTIONS = ('claim', 'attempt', 'success', 'fail')
+RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
+            'Do not resend Checkout automatically, even if the task is still R.')
+_METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
+_WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
+_INVALID_URL_ESCAPE = re.compile(r'%(?![0-9A-Fa-f]{2})')
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _url(ref):
+    if any(c.isspace() or ord(c) < 32 for c in ref) or '\\' in ref:
+        raise ValueError('expected an HTTP(S) URL without credentials')
+    # urlsplit separates components but does not validate percent escapes.
+    if _INVALID_URL_ESCAPE.search(ref):
+        raise ValueError('URL has an invalid percent escape (expected % followed by two hexadecimal digits)')
+    try:
+        url = urlsplit(ref)
+        port = url.port  # Check malformed port syntax too.
+        if (url.scheme in ('http', 'https') and url.hostname and url.username is None
+                and url.password is None and port != 0):
+            return ref
+    except ValueError:
+        pass
+    raise ValueError('expected an HTTP(S) URL without credentials')
+
+
+def _file(root, ref):
+    relative = PurePosixPath(ref)
+    win = PureWindowsPath(ref)
+    if (relative.as_posix() != ref or relative.is_absolute() or win.drive or win.root
+            or any(p == '..' or p.endswith(('.', ' ')) or _WINDOWS_DEVICE.fullmatch(p.split('.')[0].rstrip())
+                   for p in relative.parts) or re.search(r'[\x00-\x1f\\:<>"|?*]', ref)):
+        raise ValueError('expected a portable path relative to the Run evidence directory')
+    try:
+        candidate = root.joinpath(*relative.parts)
+        resolved = candidate.resolve(strict=True)
+        if resolved != candidate or not resolved.is_relative_to(root):
+            raise ValueError('redirected or outside the Run evidence directory')
+        if not stat.S_ISREG(resolved.stat().st_mode):
+            raise ValueError('not a regular file')
+        with resolved.open('rb') as stream:
+            stream.read(1)
+        return resolved
+    except (OSError, RuntimeError) as exc:
+        raise ValueError('file has not been staged or is not readable') from exc
+
+
+def _validate(rule, action, metadata, evidence, root):
+    missing, verified, values = [], {}, {}
+    required_metadata = dict(rule.get('metadata', ()))
+    if action == 'attempt' and 'external_question' in metadata:
+        required_metadata['external_question'] = 'string'
+    for name, kind in required_metadata.items():
+        value = metadata.get(name)
+        if type(value) is not _METADATA_TYPES[kind] or (kind == 'string' and not _text(value)):
+            missing.append(f'metadata.{name}: expected {kind}')
+    required_evidence = dict(rule.get('evidence', ()))
+    for name in dict.fromkeys([*required_evidence, *evidence]):
+        item = evidence.get(name)
+        expected = required_evidence.get(name)
+        if (not isinstance(item, dict) or item.keys() != {'kind', 'ref'}
+                or item['kind'] not in ('file', 'url') or not _text(item['ref'])
+                or (expected and item['kind'] != expected)):
+            missing.append(f'evidence.{name}: expected {expected or "file or url"} reference')
+            continue
+        kind, ref = item['kind'], item['ref']
+        try:
+            values[name] = _file(root, ref) if kind == 'file' else _url(ref)
+        except ValueError as exc:
+            missing.append(f'evidence.{name}: {exc}')
+            continue
+        verified[name] = item
+    return missing, verified, values
+
+
+def _nonzero_exit(_metadata, values):
+    """Example failure predicate for a task-produced structured test report."""
+    report = values.get('failure_report')
+    if isinstance(report, Path):
+        with report.open('rb') as stream:
+            data = stream.read(65537)
+        if len(data) <= 65536:
+            try:
+                parsed = json.loads(data)
+            except (ValueError, RecursionError):
+                parsed = None
+            code = parsed.get('exit_code') if isinstance(parsed, dict) else None
+            if type(code) is int and code > 0:
+                return []
+    return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
+
+
+BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit}
+
+
+def _receipt(snapshot, decision, revision):
+    return {**decision, 'run_id': snapshot['run_id'], 'revision': revision}
+
+
+def _decisions(snapshot, *, task_name=None, call_id=None, turn_id=None):
+    for revision in range(snapshot['revision'], 0, -1):
+        record = snapshot['decisions'][revision - 1]
+        if (record.get('kind') == 'checkout'
+                and (task_name is None or record['task_name'] == task_name)
+                and (call_id is None or record.get('call_id') == call_id)
+                and (turn_id is None or record.get('turn_id') == turn_id)):
+            yield _receipt(snapshot, record, revision)
+
+
+class Checkout:
+    def __init__(self, binding, acceptance):
+        self.binding = binding
+        self.acceptance = acceptance
+
+    def receipt(self, caller, task_name, call_id=None):
+        """Read-only recovery; a missing receipt does not prove an in-flight write failed."""
+        snapshot = self.binding.bound_run(caller)
+        if task_name not in snapshot['task_states']:
+            raise ValueError('Task does not exist in the bound Run.')
+        receipts = _decisions(snapshot, task_name=task_name, call_id=call_id)
+        matches = list(receipts) if call_id else list(islice(receipts, 1))
+        return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
+                'state': snapshot['task_states'][task_name], 'receipts': matches, 'recovery': RECOVERY}
+
+    def submit(self, caller, task_name, action, metadata=None, evidence=None, *, call_id=None, turn_id=None):
+        if not _text(task_name) or action not in ACTIONS:
+            raise ValueError('Expected task_name and one of claim, attempt, success, fail.')
+        metadata, evidence = {} if metadata is None else metadata, {} if evidence is None else evidence
+        if any(not isinstance(arg, dict) or not all(_text(key) for key in arg) for arg in (metadata, evidence)):
+            raise ValueError('metadata and evidence must be JSON objects with nonempty keys.')
+        # Detach model input before passing it to any trusted acceptance method.
+        metadata, evidence = json.loads(json.dumps([metadata, evidence], allow_nan=False))
+        if action == 'claim' and (metadata or evidence):
+            raise ValueError('claim does not accept metadata or evidence.')
+
+        snapshot = self.binding.bound_run(caller)
+        control = require_controller(snapshot, caller)
+        binding_id = control['binding']['binding_id']
+        nodes = snapshot['definition']['tasks']
+        node = next((node for node in nodes if node['id'] == task_name), None)
+        if node is None:
+            raise ValueError('Task does not exist in the bound Run.')
+        if control.get('execution_allowed') is not True:
+            raise ControlDenied('Run execution is not permitted.')
+        if call_id and turn_id:
+            old = next(_decisions(snapshot, call_id=call_id, turn_id=turn_id), None)
+            if old is not None:
+                if (old['action'], old['task_name'], old['binding_id']) != (action, task_name, binding_id):
+                    raise ControlDenied('This host call already has a different Checkout receipt.')
+                return self._result(snapshot, old)
+
+        before = snapshot['task_states'][task_name]
+        claim = control['claims'].get(task_name, {})
+        missing, verified, error, question = [], {}, None, None
+        if action == 'claim':
+            require_execution(snapshot, caller, task_id=task_name)
+            claim = {'claim_id': uuid4().hex, 'binding_id': binding_id}
+            control['claims'][task_name] = claim
+            after = 'R'
+        else:
+            claim_id = claim.get('claim_id')
+            if not claim_id:
+                raise ControlDenied('An effective claim is required.')
+            require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+            task = node['task']
+            rule = dict(task.get('checkout', ())).get(action, {})
+            methods = [*rule.get('methods', ())]
+            if action == 'success':
+                methods = list(dict.fromkeys([*task['acceptance'], *methods]))
+            root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
+            missing, verified, values = _validate(rule, action, metadata, evidence, root)
+            if action == 'fail' and not methods:
+                missing.append('failure condition: Task does not define a failure verifier')
+            if not missing:
+                for name in methods:
+                    try:
+                        issues = self.acceptance[name](json.loads(json.dumps(metadata)), dict(values))
+                        if not isinstance(issues, (tuple, list)) or not all(_text(x) for x in issues):
+                            raise ValueError('invalid verifier response')
+                        missing.extend(f'{name}: {issue}' for issue in issues)
+                    except Exception:
+                        error = f'Acceptance method {name} could not run or returned an invalid result.'
+                        break
+            after = 'R'
+            if error:
+                after = 'E'
+            elif not missing:
+                if action == 'attempt' and (question := metadata.get('external_question')):
+                    after = 'B'
+                elif action in ('success', 'fail'):
+                    after = 'S' if action == 'success' else 'F'
+                    del control['claims'][task_name]
+
+        states = {task_name: after}
+        if after == 'S':
+            projected = {**snapshot['task_states'], **states}
+            for successor in nodes:
+                sid = successor['id']
+                if projected[sid] == 'C' and all(projected[p] == 'S' for p in successor['rely']):
+                    states[sid] = 'P'
+        decision = {'kind': 'checkout', 'task_name': task_name, 'action': action,
+                    'from': before, 'to': after, 'task_states': states, 'binding_id': binding_id,
+                    'claim_id': claim['claim_id'], 'call_id': call_id, 'turn_id': turn_id,
+                    'metadata': metadata, 'evidence': verified, 'missing': missing}
+        if question is not None:
+            decision['external_question'] = question
+        if error:
+            decision['error'] = error
+        try:
+            committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                                                  task_states=states, decision=decision, control=control)
+        except (RunConflictError, OSError):
+            # Never replay the mutation. The caller can correlate by the original host call ID.
+            return {'error': 'Checkout commit not confirmed.', 'run_id': snapshot['run_id'],
+                    'task_name': task_name, 'call_id': call_id, 'turn_id': turn_id, 'recovery': RECOVERY}
+        return self._result(committed, _receipt(committed, committed['decisions'][-1], committed['revision']))
+
+    @staticmethod
+    def _result(snapshot, receipt):
+        return {'accepted': not (receipt['missing'] or receipt.get('error')),
+                'receipt': receipt, 'current': _view(snapshot)}
