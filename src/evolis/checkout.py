@@ -16,6 +16,7 @@ RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run"
             'Do not resend Checkout automatically, even if the task is still R.')
 _METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
 _WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
+_INVALID_URL_ESCAPE = re.compile(r'%(?![0-9A-Fa-f]{2})')
 
 
 def _text(value):
@@ -25,6 +26,9 @@ def _text(value):
 def _url(ref):
     if any(c.isspace() or ord(c) < 32 for c in ref) or '\\' in ref:
         raise ValueError('expected an HTTP(S) URL without credentials')
+    # urlsplit separates components but does not validate percent escapes.
+    if _INVALID_URL_ESCAPE.search(ref):
+        raise ValueError('URL has an invalid percent escape (expected % followed by two hexadecimal digits)')
     try:
         url = urlsplit(ref)
         port = url.port  # Check malformed port syntax too.

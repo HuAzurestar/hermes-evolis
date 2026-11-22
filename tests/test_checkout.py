@@ -133,6 +133,31 @@ acceptance: []
         done = self.checkout.submit(self.caller, 'B', 'success')
         self.assertEqual((done['current']['state'], done['current']['next']), ('S', 'logout'))
 
+    def test_malformed_url_escape_cannot_unlock_successor(self):
+        self.submit('claim')
+        (self.files / 'report.txt').write_text('count=3', encoding='utf-8')
+        report = {'kind': 'file', 'ref': 'report.txt'}
+        for ref in ('https://%ZZ/report', 'https://example.invalid/report%',
+                    'https://example.invalid/report?value=%A', 'https://example.invalid/report#%GG'):
+            with self.subTest(ref=ref):
+                result = self.submit('success', {'count': 3}, {
+                    'report': report, 'link': {'kind': 'url', 'ref': ref},
+                })
+                self.assertFalse(result['accepted'])
+                self.assertEqual(result['receipt']['to'], 'R')
+                self.assertEqual([item.split(':')[0] for item in result['receipt']['missing']],
+                                 ['evidence.link'])
+                committed = self.read()
+                self.assertEqual(committed['task_states'], {'A': 'R', 'B': 'C'})
+                self.assertEqual(committed['decisions'][-1]['evidence'], {'report': report})
+
+        link = {'kind': 'url', 'ref': 'https://example.invalid/a%20b?value=%2f#%25'}
+        result = self.submit('success', {'count': 3}, {'report': report, 'link': link})
+        self.assertTrue(result['accepted'])
+        committed = self.read()
+        self.assertEqual(committed['task_states'], {'A': 'S', 'B': 'P'})
+        self.assertEqual(committed['decisions'][-1]['evidence']['link'], link)
+
     def test_commit_receipt_lost_after_successful_r_to_r_attempt(self):
         self.submit('claim')
         commit = self.binding.store.commit
