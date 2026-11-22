@@ -19,21 +19,33 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "workflow.py": {"194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
+    "checkout.py": {"e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800"},
+    "task_tools.py": {"6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694"},
+    "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
+                    "77bfbd7efe1cd59b34dc0cb54c46fa132f2d34a14d71a254d1be61cd072753b7",
+                    "194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
                     "2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b",
                     "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
                     "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc"},
-    "run_store.py": {"3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
+    "run_store.py": {"a0ffd8dab99ab155912caf43bd14d164088197d8e8b1415df73d53fc7b3be8ae",
+                     "76ee8f38dc90e1a91320058af8c0d130d58f879a709266c06bd8ef308559226b",
+                     "3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
                      "773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5"},
-    "session_binding.py": {"984eb204791d7c017e595f2dbaf4d5efc8dd29212bbaab93471b9ba75c13e779",
+    "session_binding.py": {"50480c413cc7003d99b696d24505759ec28fdbe902865000578c5c68a37b0f1e",
+                           "984eb204791d7c017e595f2dbaf4d5efc8dd29212bbaab93471b9ba75c13e779",
+                           "3c819d2998c793d946c9204ad9f169fb2c1aa043da98ecf026bc3797bb88ce85",
                            "10287253ed1c7c78f789f89bc8ac426d18cc096c5ec07df73cf70e34c864d9bb",
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
-    "__init__.py": {"54d79323a4fa17dec0fd9a51321ef8f7cbbc9e67234ce7d5b7015ffed0ebe814",
+    "__init__.py": {"c4c06ffee30842e1d8553b145409375234b5eb0d1daac382f12d588bfc46f9ea",
+                    "54d79323a4fa17dec0fd9a51321ef8f7cbbc9e67234ce7d5b7015ffed0ebe814",
+                    "38698b2c023fffc9f08bd4b53e5f31c1ec73942e7343f24ebeed8074a989a22c",
+                    "5dedd5faf80659faae61662891993c1a07aee39eaa49cbcba9cf0f61e3d8a6ef",
+                    "19a77aad9834d981aa91e027a2899dfe44fe92297941f9d27a0e3e86f43eeea4",
                     "7babb9e9c331824efbaa873f0ea0c227838beb5afb174b78366b3960cef2ca90",
                     "8d84c7c889fcfdf89233af36aebc50e9317956bb1d93692a057ec6d286faea1e",
                     "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",

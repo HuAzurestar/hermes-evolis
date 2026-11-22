@@ -1,0 +1,16 @@
+title: Publish one experiment commit
+guide: >-
+  Explicitly claim Task A via evolis_checkout. Then call evolis_task_tool
+  with task_name=A, tool_name=evolis_experiment_publish, tool_args={}.
+  If the tool returns an error, stop and report it without retrying or claiming success.
+  Otherwise submit action=success with metadata branch, head_sha, and worktree
+  exactly as returned. Use evidence remote_file with kind=url and ref equal
+  to the returned url. On success, confirm B appears as P. Do not claim B until instructed by the controller.
+tools:
+  - {ref: evolis_experiment_publish}
+acceptance:
+  - {method: evolis.experiment_published}
+checkout:
+  success:
+    metadata: {branch: string, head_sha: string, worktree: string}
+    evidence: {remote_file: url}

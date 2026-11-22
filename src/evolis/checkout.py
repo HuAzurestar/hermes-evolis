@@ -8,6 +8,7 @@ import stat
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_execution, _view
 
@@ -106,7 +107,7 @@ def _nonzero_exit(_metadata, values):
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
 
 
-BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit}
+BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, **EXPERIMENT_ACCEPTANCE}
 
 
 def _receipt(snapshot, decision, revision):
@@ -190,7 +191,12 @@ class Checkout:
             if not missing:
                 for name in methods:
                     try:
-                        issues = self.acceptance[name](json.loads(json.dumps(metadata)), dict(values))
+                        method = self.acceptance[name]
+                        args = (json.loads(json.dumps(metadata)), dict(values))
+                        if isinstance(method, ExperimentVerifier):
+                            issues = method(snapshot, task_name, claim_id, *args)
+                        else:
+                            issues = method(*args)
                         if not isinstance(issues, (tuple, list)) or not all(_text(x) for x in issues):
                             raise ValueError('invalid verifier response')
                         missing.extend(f'{name}: {issue}' for issue in issues)

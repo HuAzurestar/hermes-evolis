@@ -2,9 +2,13 @@
 
 from uuid import uuid4
 
+from .git_experiment import PUBLISH, READ, execute, is_experiment_tool
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_execution
 from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
+
+
+TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute}
 
 
 def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
@@ -21,7 +25,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
                     if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
     if current is None or current['id'] != task_name:
         raise ControlDenied('Only the current task can use task tools.')
-    if tool_name not in current['task']['tools'] or tool_name not in WORKSPACE_TOOLS:
+    if tool_name not in current['task']['tools'] or tool_name not in TASK_TOOL_REGISTRY:
+        raise ControlDenied('Tool is not authorized for the current task/worktree.')
+    experiment = is_experiment_tool(tool_name)
+    if experiment and (snapshot['definition']['id'] != 'github-experiment'
+                       or task_name != ('A' if tool_name == PUBLISH else 'B')):
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
 
     args = dict(tool_args)
@@ -35,7 +43,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
     try:
-        result = WORKSPACE_TOOLS[tool_name](cwd, args)
+        result = execute(tool_name, snapshot, cwd, args) if experiment else WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
     except WorkspaceError as exc:
         result, status = {'error': str(exc)}, 'error'
@@ -44,11 +52,14 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
 
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
+    receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
+    if experiment and status == 'ok':
+        receipt['experiment_result'] = result
     latest = started
     for _ in range(8):
         try:
             store.commit(run_id, expected_revision=latest['revision'], task_states={},
-                         decision={**call, 'kind': 'task_tool_finished', 'status': status})
+                         decision=receipt)
             return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result}
         except RunConflictError:
             latest = store.read(run_id)

@@ -3,6 +3,7 @@
 from functools import partial
 from http.client import HTTPConnection
 import json
+import logging
 from queue import Full, Queue
 from threading import Thread
 
@@ -29,6 +30,18 @@ def _host_text(value):
     return value if type(value) is str and 0 < len(value) <= 512 and value.strip() else UNKNOWN
 
 
+
+def _hook_event(hook, facts):
+    event = {"hook": hook, **{key: _host_text(facts.get(key)) for key in IDS}}
+    if hook in ("pre_tool_call", "post_tool_call"):
+        event["tool_name"] = _host_text(facts.get("tool_name"))
+    if hook == "post_tool_call":
+        event["status"] = _host_text(facts.get("status"))
+        duration = facts.get("duration_ms")
+        if type(duration) is int and 0 <= duration <= 2**63 - 1:
+            event["duration_ms"] = duration
+    return event
+
 class _Relay:
     def __init__(self, port):
         self.port = port
@@ -36,14 +49,9 @@ class _Relay:
         Thread(target=self._run, name="evolis-hook-relay", daemon=True).start()
 
     def observe(self, hook, **facts):
-        event = {"hook": hook, **{key: _host_text(facts.get(key)) for key in IDS}}
-        if hook in ("pre_tool_call", "post_tool_call"):
-            event["tool_name"] = _host_text(facts.get("tool_name"))
-        if hook == "post_tool_call":
-            event["status"] = _host_text(facts.get("status"))
-            duration = facts.get("duration_ms")
-            if type(duration) is int and 0 <= duration <= 2**63 - 1:
-                event["duration_ms"] = duration
+        self.enqueue(_hook_event(hook, facts))
+
+    def enqueue(self, event):
         try:
             self.events.put_nowait(event)
         except Full:
@@ -68,9 +76,6 @@ class _Relay:
         finally:
             conn.close()
 
-
-def _disabled(**facts):
-    return None
 
 
 def _host_caller(session_id, root):
@@ -106,16 +111,16 @@ def _register_run_tools(ctx):
     # ships the same core sources beside the deployed plugin entry point.
     if __package__ == 'evolis._plugin':
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
-        from ..session_binding import Caller, SessionBinding
+        from ..run_events import record_hook
+        from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
-        from ..task_tools import dispatch_task_tool
-        from ..workspace import WORKSPACE_TOOLS
+        from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
     else:
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
-        from .session_binding import Caller, SessionBinding
+        from .run_events import record_hook
+        from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
-        from .task_tools import dispatch_task_tool
-        from .workspace import WORKSPACE_TOOLS
+        from .task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
@@ -164,7 +169,7 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
-        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, BUILTIN_ACCEPTANCE))
+        return service.run(caller, args, CapabilityRegistry({**tools, **TASK_TOOL_REGISTRY}, BUILTIN_ACCEPTANCE))
 
     def list_runs(caller, args):
         if 'task_name' in args and args['instance'] == 'workflow_run':
@@ -198,6 +203,26 @@ def _register_run_tools(ctx):
                   lambda caller, args: dispatch_task_tool(service, caller, **args))
 
 
+    def persist(event):
+        try:
+            caller = Caller(*_host_caller(event['session_id'], root))
+            record_hook(service, caller, event)
+        except (PermissionError, ControlDenied):
+            pass  # Missing/unconfirmed host session, or not bound to a Run.
+        except (OSError, ValueError):
+            # Hook observation must not veto the host action. Do not log event contents.
+            logging.getLogger(__name__).warning('Could not retain a bound Evolis Hook event.')
+
+    return persist
+
+
+def _observe(hook, persist, relay, **facts):
+    event = _hook_event(hook, facts)
+    persist(event)
+    if relay:
+        relay.enqueue(event)
+
+
 def register(ctx):
     port = ctx.get_config("dashboard_port")
     relay = None
@@ -206,6 +231,6 @@ def register(ctx):
             relay = _Relay(port)
         except RuntimeError:
             pass  # Thread unavailable: leave the hooks passive.
+    persist = _register_run_tools(ctx)
     for hook in HOOKS:
-        ctx.register_hook(hook, partial(relay.observe, hook) if relay else _disabled)
-    _register_run_tools(ctx)
+        ctx.register_hook(hook, partial(_observe, hook, persist, relay))
