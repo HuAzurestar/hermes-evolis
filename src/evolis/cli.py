@@ -98,9 +98,10 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     commands.add_parser("install", help="Install or repair the dedicated evolis profile")
     commands.add_parser("doctor", help="Inspect the Evolis installation without changing it")
     commands.add_parser("uninstall", help="Unregister Evolis and retain profile data")
-    dashboard = commands.add_parser("dashboard", help="Run the local dummy event dashboard")
+    dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
+    dashboard.add_argument("--profile-root", type=Path, help="Read committed Runs from this Evolis Profile")
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
@@ -125,7 +126,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
         try:
-            serve(args.port)
+            serve(args.port, args.profile_root)
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
         except OSError as exc:
             dashboard.error(f"cannot run dashboard: {exc}")
         except KeyboardInterrupt:

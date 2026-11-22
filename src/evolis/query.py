@@ -66,7 +66,9 @@ class Queries:
 
     def run_show(self, run_id):
         run = self.run_snapshot(run_id)
-        return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run))
+        workspace = run.get('workspace') or {}
+        return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
+                     base_sha=workspace.get('base_sha'))
 
     @staticmethod
     def _task(run, task_name):
