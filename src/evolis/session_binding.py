@@ -1,0 +1,135 @@
+"""Profile-local Run control. Only the host adapter constructs a Caller."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+from .run_store import RunStore
+from .workflow import _file_id
+
+
+class ControlDenied(ValueError):
+    """This call has no authority to perform the requested operation."""
+
+
+@dataclass(frozen=True)
+class Caller:
+    session_id: str
+    session_key: str
+
+
+def require_controller(snapshot, caller):
+    """Authorize by host identity, never by the saved delivery route."""
+    if not isinstance(caller, Caller) or not caller.session_id:
+        raise ControlDenied('A confirmed main Hermes session is required.')
+    control = snapshot.get('control') or {}
+    binding = control.get('binding') or {}
+    if binding.get('session_id') != caller.session_id or not binding.get('binding_id'):
+        raise ControlDenied('This session does not control the Run.')
+    return control
+
+
+def require_execution(snapshot, caller, *, task_id, claim_id=None):
+    """Check a checkout or subsequent task action on the revision to be committed.
+
+    Omit claim_id only for the initial claim of a P task. For existing tasks,
+    use the server-held claim identity tied to this generation of the binding.
+    Commit with expected_revision from this snapshot; recheck after a conflict.
+    """
+    control = require_controller(snapshot, caller)
+    if control.get('execution_allowed') is not True:
+        raise ControlDenied('Run execution is not permitted.')
+    state = snapshot['task_states'].get(task_id)
+    claim = control.get('claims', {}).get(task_id) or {}
+    if claim_id is None:
+        if state == 'P' and not claim:
+            return
+    elif (state == 'R' and claim_id and claim.get('claim_id') == claim_id
+          and claim.get('binding_id') == control['binding']['binding_id']):
+        return
+    raise ControlDenied('The task is not claimable or the current claim is invalid.')
+
+
+def _view(snapshot):
+    view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+    for node in snapshot['definition']['tasks']:
+        state = snapshot['task_states'][node['id']]
+        if state in 'CS':
+            continue
+        task = node['task']
+        guide = '\n\n'.join(part for part in (task['guide'], node['prompt'], node['hint']) if part)
+        permitted = snapshot['control']['execution_allowed']
+        return {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
+                'guide': guide, 'next': ('claim' if state == 'P' and permitted else 'none')}
+    return {**view, 'state': 'S', 'next': 'logout'}
+
+
+class SessionBinding:
+    def __init__(self, profile_root):
+        self.profile_root = Path(profile_root)
+        self.store = RunStore(profile_root)
+
+    def _owned(self, caller):
+        matches = []
+        for snapshot in self.store.list_runs():
+            try:
+                require_controller(snapshot, caller)
+            except ControlDenied:
+                continue
+            matches.append(snapshot)
+        if len(matches) > 1:
+            raise ControlDenied('Conflicting Run bindings; no Run can be controlled.')
+        return matches
+
+    def list(self, caller, instance):
+        if instance == 'workflow':
+            workflows = []
+            for path in (self.profile_root / 'workflow').glob('*.yaml'):
+                if not path.is_file():
+                    continue
+                try:
+                    workflows.append(_file_id(path.stem, 'workflow', 'workflow_name'))
+                except ValueError:
+                    continue
+            return {'workflows': sorted(workflows)}
+        if instance == 'workflow_run':
+            return {'runs': [_view(run) for run in self._owned(caller)]}
+        raise ValueError('instance must be workflow or workflow_run.')
+
+    def run(self, caller, args, registry):
+        if set(args) not in ({'workflow_name'}, {'run_id'}):
+            raise ValueError('Supply exactly one of workflow_name or run_id.')
+        if not caller.session_key or not caller.session_id:
+            raise ControlDenied('A confirmed host session and delivery route are required.')
+        with self.store.binding_lock():
+            current = self._owned(caller)
+            if 'run_id' in args:
+                # This is an explicit reconnect of the same controller, not a takeover.
+                if not current or args['run_id'] != current[0]['run_id']:
+                    raise ControlDenied('Only the current controller may reconnect. Takeover is not available.')
+                snapshot = current[0]
+                control = require_controller(snapshot, caller)
+                if control['binding']['session_key'] != caller.session_key:
+                    control['binding']['session_key'] = caller.session_key
+                    snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                                                 task_states={}, decision={'kind': 'route_refresh'}, control=control)
+                return _view(snapshot)
+            if current:
+                raise ControlDenied('This session already controls a Run. Log out before creating another.')
+            control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
+                                   'binding_id': uuid4().hex},
+                       'execution_allowed': True, 'claims': {}}
+            return _view(self.store.create(args['workflow_name'], registry, control=control))
+
+    def logout(self, caller):
+        with self.store.binding_lock():
+            current = self._owned(caller)
+            if not current:
+                raise ControlDenied('This session has no bound Run.')
+            snapshot = current[0]
+            if 'R' in snapshot['task_states'].values():
+                raise ControlDenied('Submit the running task result before logging out.')
+            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
+                              decision={'kind': 'logout'},
+                              control={'binding': None, 'execution_allowed': False, 'claims': {}})
+            return {'run_id': snapshot['run_id'], 'unbound': True}

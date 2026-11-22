@@ -35,7 +35,7 @@ macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip inst
 ## 安装、修复与卸载
 
 - `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
-- Evolis 管理 `plugins/evolis` 下的两个插件入口文件、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。插件注册四个原生观察回调，不注册工作流工具或发送对话消息。
+- Evolis 管理 `plugins/evolis` 下的插件入口及其 Run 控制模块、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。普通 Profile 不安装此插件。
 - `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
 - 退出正在运行的 Evolis TUI/服务后运行 `evolis uninstall`。它移除 Evolis 的注册和权限，保留专用 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；再次 `install` 可恢复组件。
 
@@ -105,6 +105,14 @@ evolis run show <run_id> --profile-root <Profile 路径>
 ```
 
 命令仅输出已提交的 JSON，不启动 Hermes 或写入 Profile。唯一权威文件为 `<Profile>/evolis/runs/<run_id>/run.json`；同目录临时文件先刷盘，再原子替换。进程中断留下的临时文件不会被读取。本协议面向同机本地文件系统上的写入失败和进程中断，不承诺断电或网络文件系统上的持久性。
+
+## 主 Session 绑定 Run（PR08）
+
+在专用 `evolis` Profile 的 Hermes 会话中，`evolis_list(instance="workflow")` 列出模板；`evolis_run(workflow_name="…")` 创建并绑定 Run，返回 Run ID 及当前 Task 的状态、Guide 和下一步。`evolis_list(instance="workflow_run")` 只显示当前主 Session 控制的 Run。每个主 Session 同时最多控制一个 Run。
+
+授权依据是宿主分发的 Session ID 与本轮宿主身份一致，而不是 `session_key`。后者只取自宿主本轮的路由上下文，用于后续定向投递；三项工具都不接受模型提供的身份或路由字段。子 Agent 不具备 Run 管理权限。工具入口权限不是操作系统沙箱，不能隔离已获本机 Profile 写权限的程序。
+
+`evolis_run(run_id="…")` 只供同一主控重连仍绑定的 Run；换主控、解绑后接回和压缩后的 Session 迁移留待后续。`evolis_logout()` 拒绝直接解绑仍有 `R` 任务的 Run；正常解绑在同一修订中撤销绑定、执行许可和认领，保留任务进度。实际 Checkout、授权给子 Agent 和定向投递不在本 PR；Task 引用的验收器也尚未接入宿主工具入口，首版模板应使用 `acceptance: []`。
 
 ## 自测
 

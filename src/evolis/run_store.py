@@ -107,7 +107,20 @@ class RunStore:
             raise ValueError('invalid run_id: expected 32 lowercase hexadecimal characters')
         return self._runs / run_id / 'run.json'
 
-    def create(self, workflow_id: str, registry: CapabilityRegistry) -> dict:
+    def list_runs(self):
+        """Yield committed snapshots only; abandoned staging files are not Runs."""
+        for path in sorted(self._runs.glob('*/run.json')):
+            if re.fullmatch(r'[0-9a-f]{32}', path.parent.name):
+                yield self.read(path.parent.name)
+
+    @contextmanager
+    def binding_lock(self):
+        """Serialize profile-wide binding changes before acquiring any Run lock."""
+        self._runs.mkdir(parents=True, exist_ok=True)
+        with _writer_lock(self._runs / 'binding.lock'):
+            yield
+
+    def create(self, workflow_id: str, registry: CapabilityRegistry, *, control=None) -> dict:
         """Validate the template first, then freeze the resolved definition in a new Run."""
         definition = load_workflow(self._profile, workflow_id, registry)
         run_id = uuid4().hex
@@ -121,6 +134,8 @@ class RunStore:
             'task_states': {node.id: 'C' if node.rely else 'P' for node in definition.tasks},
             'decisions': [],
         }
+        if control is not None:
+            snapshot['control'] = control
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
         with _writer_lock(path.with_name('writer.lock')):
             _publish(path, snapshot)
@@ -143,7 +158,7 @@ class RunStore:
         return snapshot
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict) -> dict:
+               task_states: Mapping[str, str], decision: dict, control=None) -> dict:
         """Append one decision and all its state changes, or raise without publishing.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
@@ -165,5 +180,7 @@ class RunStore:
             _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
             snapshot['decisions'].append(record)
             snapshot['revision'] += 1
+            if control is not None:
+                snapshot['control'] = control
             _publish(path, snapshot)
         return snapshot
