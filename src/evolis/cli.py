@@ -7,14 +7,34 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from typing import NoReturn
 
 from .dashboard import DEFAULT_PORT, serve
 
 
-def dependency_error(parser: argparse.ArgumentParser, exc: ModuleNotFoundError) -> NoReturn:
+def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError,
+                       source_dir: Path | None, argv: list[str]) -> int:
     if exc.name not in ('dotenv', 'ruamel', 'ruamel.yaml'):
         raise exc
+    if source_dir is not None:
+        venv = source_dir.parent / '.venv'
+        python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        if ((venv / 'pyvenv.cfg').is_file() and python.is_file()
+                and Path(sys.prefix).resolve() != venv.resolve()):
+            # Use this checkout, not an installed copy. Omitting source_dir in
+            # the child prevents a retry loop if dependencies are still missing.
+            code = ('import sys; sys.path.insert(0, sys.argv.pop(1)); '
+                    'from evolis.cli import main; sys.exit(main())')
+            try:
+                result = subprocess.run([str(python), '-I', '-c', code, str(source_dir), *argv], check=False)
+            except OSError as error:
+                parser.error(f'cannot launch the checkout virtual environment: {error}')
+            except KeyboardInterrupt:
+                return 130
+            return result.returncode if result.returncode >= 0 else 128 - result.returncode
+        parser.error(f'Missing Python dependency ({exc.name}). From the checkout root, set up .venv once:\n'
+                     f'  "{sys.executable}" -m venv .venv\n'
+                     f'  "{python}" -m pip install -e .\n'
+                     'Then retry the original command. No global Python packages are needed.')
     parser.error(f'Missing Python dependency ({exc.name}). In your chosen Python 3.10+ environment run:\n'
                  f'  "{sys.executable}" -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"\n'
                  'Then retry with that Python (or use a Hermes interpreter that already has these dependencies).')
@@ -53,7 +73,8 @@ def launch_tui(python, profile, settings):
     return subprocess.run([*prefix, '--tui'], env=env, check=False).returncode
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
@@ -75,7 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             from .run_store import RunStore
         except ModuleNotFoundError as exc:
-            dependency_error(parser, exc)
+            return missing_dependency(parser, exc, source_dir, argv)
 
         try:
             snapshot = RunStore(args.profile_root).read(args.run_id)
@@ -101,7 +122,7 @@ def main(argv: list[str] | None = None) -> int:
         from dotenv import dotenv_values
         settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
     except ModuleNotFoundError as exc:
-        dependency_error(parser, exc)
+        return missing_dependency(parser, exc, source_dir, argv)
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
@@ -126,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
             except ModuleNotFoundError as exc:
-                dependency_error(parser, exc)
+                return missing_dependency(parser, exc, source_dir, argv)
 
             try:
                 return lifecycle(args.command, Installation(resolve_root(python), python))

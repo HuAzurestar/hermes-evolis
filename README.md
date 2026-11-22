@@ -19,7 +19,14 @@ HERMES_PYTHON="/path/to/hermes/venv/bin/python"
 # Windows 请改用自己的路径，例如 C:/path/to/hermes/venv/Scripts/python.exe
 ```
 
-用 Python 直接运行仓库里的脚本，无需先安装 Evolis 包或生成 `.exe`：
+用 Python 运行仓库里的脚本。如果当前 Python 缺少 `python-dotenv` 或 `ruamel.yaml`，在仓库根目录一次性配置本地虚拟环境（macOS / Linux）：
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -e .
+```
+
+Windows 使用 `py -m venv .venv` 和 `.venv\Scripts\python.exe -m pip install -e .`。之后无需激活虚拟环境：源码脚本在当前 Python 缺依赖时会尝试仓库的 `.venv`，不会自动联网或安装依赖。`.venv` 只供 Evolis 命令使用，`HERMES_PYTHON` 仍指向现有 Hermes 安装。
 
 ```sh
 python evolis.py install
@@ -29,7 +36,7 @@ hermes --profile evolis model
 python evolis.py start --profile evolis
 ```
 
-若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。解释器需有 `python-dotenv` 和 `ruamel.yaml`；已有依赖可直接运行，否则在选用的虚拟环境中执行 `python -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"`。也可以直接用已具备这些依赖的 Hermes Python 执行脚本。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
+若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
 
 ## 安装、修复与卸载
 

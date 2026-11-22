@@ -40,10 +40,10 @@ class LauncherTests(unittest.TestCase):
                 call([*prefix, '--tui'], env=env, check=False),
             ])
 
-    def assert_error(self, args, message):
+    def assert_error(self, args, message, **kwargs):
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as failure:
-            main(args)
+            main(args, **kwargs)
         self.assertEqual(failure.exception.code, 2)
         self.assertIn(message, stderr.getvalue())
 
@@ -67,6 +67,32 @@ class LauncherTests(unittest.TestCase):
     def test_default_profile_is_passed_explicitly(self):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.assert_launch(['start'], Path(sys.executable), 'evolis')
+
+    def test_source_without_dependencies_or_venv_gives_isolated_setup(self):
+        source = Path.cwd().resolve() / 'src'
+        with patch.dict(sys.modules, {'dotenv': None}), patch('evolis.cli.subprocess.run') as run:
+            for command in ('install', 'doctor', 'uninstall'):
+                with self.subTest(command=command):
+                    self.assert_error([command], '-m venv .venv', source_dir=source)
+            run.assert_not_called()
+
+    def test_source_retries_management_with_checkout_venv(self):
+        checkout = Path.cwd().resolve() / 'checkout with spaces'
+        venv = checkout / '.venv'
+        python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        python.parent.mkdir(parents=True)
+        python.touch()
+        (venv / 'pyvenv.cfg').touch()
+        source = checkout / 'src'
+        with patch.dict(sys.modules, {'dotenv': None}), patch('evolis.cli.subprocess.run') as run:
+            for command in ('install', 'doctor', 'uninstall'):
+                with self.subTest(command=command):
+                    run.return_value = subprocess.CompletedProcess([], 7)
+                    self.assertEqual(main([command], source_dir=source), 7)
+                    args = run.call_args.args[0]
+                    self.assertEqual(args[:3], [str(python), '-I', '-c'])
+                    self.assertEqual(args[4:], [str(source), command])
+            self.assertEqual(run.call_count, 3)
 
     def test_missing_interpreter_config(self):
         self.assert_error(['start'], 'HERMES_PYTHON is required')

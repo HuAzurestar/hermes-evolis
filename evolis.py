@@ -13,7 +13,7 @@ if __name__ == '__main__':
     sys.path.insert(0, str(_SRC))
     from evolis.cli import main
 
-    sys.exit(main())
+    sys.exit(main(source_dir=_SRC))
 else:
     # From the checkout root, this file can shadow the installed evolis package.
     # Let ordinary imports (including unittest) resolve the checkout's submodules.
