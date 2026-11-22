@@ -4,6 +4,8 @@
 !.env.example
 
 .venv/
+.evolis-venv/
+.evolis-venv-build-*/
 __pycache__/
 *.py[cod]
 *.egg-info/
