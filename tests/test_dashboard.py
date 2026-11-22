@@ -68,7 +68,9 @@ class DashboardCLITests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             Path(directory, ".env").write_bytes(b"\xff")
             env = dict(os.environ, HERMES_PYTHON="missing-hermes-python")
-            with subprocess.Popen([sys.executable, "-m", "evolis.cli", "dashboard", "--port", "0"],
+            env.pop("PYTHONPATH", None)
+            launcher = Path(__file__).resolve().parents[1] / "evolis.py"
+            with subprocess.Popen([sys.executable, str(launcher), "dashboard", "--port", "0"],
                                   cwd=directory, env=env, stdout=subprocess.PIPE, text=True) as process:
                 try:
                     line = []

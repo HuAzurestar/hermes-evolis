@@ -2,35 +2,32 @@
 
 Evolis 是独立的 Python 项目，不修改 Hermes 源码。它可安装、诊断和卸载专用 Profile 的 Evolis 组件；`evolis start` 打开指定 Profile 的 Hermes TUI，`evolis dashboard` 独立运行本机调试页。不切换全局默认 Profile，也不创建 PR11 的业务验收仓库。
 
-## 从干净检出启动（Windows PowerShell）
+## 从源码安装 Profile（Windows / macOS / Linux）
 
-准备 Git、Python 3.10+，以及已经能启动 TUI 的 Hermes 安装。实机验证目标为 Hermes `647db4dd`。不要预先手工创建同名 Profile；安装器会创建并标记自己管理的 `evolis`。
+准备 Git、Python 3.10+，以及已经能启动 TUI 的 Hermes 安装。实机目标为 Hermes `647db4dd`。不要预先创建同名 Profile。
 
-```powershell
+```sh
 git clone https://github.com/HuAzurestar/hermes-evolis.git
 cd hermes-evolis
-py -m venv .venv
-.\.venv\Scripts\python.exe -m pip install .
-.\.venv\Scripts\evolis.exe --help
-Copy-Item .env.example .env
 ```
 
-编辑当前目录的 `.env`。将 `HERMES_PYTHON` 指向 **Hermes 安装环境的 Python**（能导入 `hermes_cli.main`），不是新建的 Evolis `.venv`，也不是 `hermes.exe`。下面是路径格式示例，不是固定安装位置；Windows 建议用 `/`：
+在仓库根目录创建 `.env`（可参考 `.env.example`），将 `HERMES_PYTHON` 指向**现有 Hermes 安装环境的 Python**，即能导入 `hermes_cli.main` 的解释器，而非 `hermes.exe`。例如：
 
 ```dotenv
-HERMES_PYTHON="C:/path/to/Hermes environment/Scripts/python.exe"
-EVOLIS_PROFILE=evolis
+# macOS / Linux 路径示例
+HERMES_PYTHON="/path/to/hermes/venv/bin/python"
+# Windows 请改用自己的路径，例如 C:/path/to/hermes/venv/Scripts/python.exe
 ```
 
-```powershell
-.\.venv\Scripts\evolis.exe install
-.\.venv\Scripts\evolis.exe doctor
-.\.venv\Scripts\evolis.exe start --profile evolis
-# 或显式指定一个已存在的测试 Profile：
-.\.venv\Scripts\evolis.exe start --profile evolis-test
+用 Python 直接运行仓库里的脚本，无需先安装 Evolis 包或生成 `.exe`：
+
+```sh
+python evolis.py install
+python evolis.py doctor
+python evolis.py start --profile evolis
 ```
 
-macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip install .`、`cp .env.example .env` 和 `.venv/bin/evolis`。如果激活了 venv，可以直接运行 `evolis`。
+若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。解释器需有 `python-dotenv` 和 `ruamel.yaml`；已有依赖可直接运行，否则在选用的虚拟环境中执行 `python -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"`。也可以直接用已具备这些依赖的 Hermes Python 执行脚本。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
 
 ## 安装、修复与卸载
 
@@ -47,7 +44,7 @@ macOS/Linux 上，使用 `python3 -m venv .venv`、`.venv/bin/python -m pip inst
 
 ## Dummy Dashboard（无需启动 Hermes）
 
-安装 Evolis 后，在已激活的 venv 中运行 `evolis dashboard`（Windows 也可直接运行 `.\.venv\Scripts\evolis.exe dashboard`）。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此命令不读取 `.env`、不启动 Hermes，也不需要 Workflow 或 Profile。
+在仓库根目录运行 `python evolis.py dashboard`。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此命令不读取 `.env`、不启动 Hermes，也不需要 Workflow 或 Profile。
 
 另开终端，替换下方端口为实际端口。以下命令也适用于 Windows PowerShell（保留 `curl.exe`，避免调用别名）：
 
