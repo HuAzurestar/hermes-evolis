@@ -110,9 +110,16 @@ class RunStore:
 
     def list_runs(self):
         """Yield committed snapshots only; abandoned staging files are not Runs."""
-        for path in sorted(self._runs.glob('*/run.json')):
-            if re.fullmatch(r'[0-9a-f]{32}', path.parent.name):
-                yield self.read(path.parent.name)
+        try:
+            entries = sorted(self._runs.iterdir())
+        except FileNotFoundError:
+            return
+        for path in entries:
+            if re.fullmatch(r'[0-9a-f]{32}', path.name):
+                try:
+                    yield self.read(path.name)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue  # Not yet published, or not a Run directory.
 
     @contextmanager
     def binding_lock(self):
@@ -137,6 +144,8 @@ class RunStore:
         }
         if control is not None:
             snapshot['control'] = control
+            if binding := control.get('binding'):
+                snapshot['initial_binding'] = {key: binding[key] for key in ('session_id', 'binding_id')}
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
         workspace = None
         try:

@@ -158,6 +158,34 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 4. 同一个主会话中，下一轮显式认领 B，再调用 `evolis_experiment_read` 并提交 B 的 Checkout。B 从新的临时 Git 对象库读取远端分支、完整 SHA 和精确文件内容，不读 A 工作树或相信 A 的摘要；没有当前认领的成功工具回执，不能用手填结果通过。
 5. 记录实验分支、SHA、工作树和两次成功回执的 `run_id`/`revision`/`call_id`。用 `evolis_list(instance="workflow_run", task_name="A")` 或对应的 B 读取持久化回执；也可用 `evolis run show <run_id>` 独立回读。A 的裁决应同时显示 `A=S, B=P`，然后才有显式 B 认领 `P → R` 与 B 的成功 `R → S`。
 
-## 测试
+## 离线查询（PR15）
+
+传入专用 Profile 的**目录**（也可通过源码入口 `python evolis.py` 执行）。不需要启动 Hermes、Dashboard 或配置 `HERMES_PYTHON`。
+
+```text
+evolis workflow list --profile-root <Profile> --json
+evolis workflow show <workflow_id> --profile-root <Profile> --json
+evolis run list --profile-root <Profile> --json
+evolis run show <run_id> --profile-root <Profile> --json
+evolis task show <run_id> <task_name> --profile-root <Profile> --json
+evolis events <run_id> --task <task_name> --profile-root <Profile> --json
+```
+
+- `--json` 输出一个带 `schema`（`evolis.query.*/v1`）的 JSON 对象。CLI 和 Web 可复用 `evolis.query.Queries(profile_root)` 的同名查询方法。旧版不带 `--json` 的 `run show` 保留原始快照输出，其余命令默认缩进显示。
+- 查到已裁决失败的 Run／Task（`F`）仍返回 `0`；查询目标不存在返回 `3`，读取失败或数据损坏返回 `1`，参数解析错误返回 `2`。旧版 `run show` 不带 `--json` 时缺失仍返回 `1`。列表为空返回 `0`；未有裁决或提交时相应字段为 `null`。
+- `workflow show` 检查当前 YAML 的结构及任务依赖，但不加载或核验已注册工具/验收器；执行入口仍严格检查注册情况。Run/Task 则使用冻结定义与已提交修订；不重读模板，不打开或重新验证 Evidence 指向的文件／URL。Task 的 Metadata 和 Evidence 对应 `submission_revision`，此前提交可从 `decisions` 查到。
+- `events` 按 Run 汇总绑定、Checkout 等业务事实及确认绑定的主 Session 原生 Hook。Hook 不依赖 Dashboard，本地原子写入，和业务裁决分开；不保存提示词、工具参数或结果正文。可用 `--task` 精确筛选；无法确认所属 Task 的事件只在 Run 时间线显示。旧 Run 不会补造历史绑定或 Hook；没有历史时间戳的裁决 `observed_at` 为 `null`。在线查询时事件仅包含读取时可见、且不晚于所选修订的已发布观察；没有记录不表示宿主没有执行过。查询不会写快照、绑定、认领或唤醒。
+
+## 查看离线 Dashboard（PR16）
+
+```text
+evolis dashboard --profile-root <Profile> --port 0
+```
+
+打开打印的本机 URL。首页是 Run 列表，点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不传 `--profile-root` 时仍默认打开请求查看器。
+
+投递观察与 Hook 使用同一 Run 事件目录。宿主需独立落盘 `delivery_accepted` 或 `delivery_consumed`（`source: hermes`、`revision`、`observed_at`、`binding_id`、`delivery_id`，消费另需实际 `turn_id`；可含 `task_name`）。CLI 和 Web 只显示这些已落盘事实。收尾续行的正式记录生产方属 PR14；本 PR 不新增发送或唤醒动作。
+
+## 自测
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。

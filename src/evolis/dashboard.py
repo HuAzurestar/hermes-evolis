@@ -54,7 +54,11 @@ def _render(events: deque[Event]) -> bytes:
 
 
 class DashboardServer(HTTPServer):
-    def __init__(self, port: int):
+    def __init__(self, port: int, profile_root=None):
+        self.run_views = None
+        if profile_root is not None:
+            from .dashboard_runs import RunViews
+            self.run_views = RunViews(profile_root)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         # Serial handling keeps accepted events in receive order without shared locks.
         super().__init__((HOST, port), DashboardHandler)
@@ -92,10 +96,28 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_request():
             return
-        if self.path.partition("?")[0] != "/":
+        path = self.path.partition("?")[0]
+        if path == '/favicon.ico':
+            self._reply(HTTPStatus.NO_CONTENT)
+            return
+        views = self.dashboard.run_views
+        if path == '/requests' or (path == '/' and views is None):
+            self._reply(HTTPStatus.OK, _render(self.dashboard.events), html=True)
+            return
+        if views is None:
             self._reply(HTTPStatus.NOT_FOUND)
             return
-        self._reply(HTTPStatus.OK, _render(self.dashboard.events), html=True)
+        from .dashboard_runs import page
+        from .query import QueryNotFound
+        try:
+            body = views.render(path)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND, page('Not found', '<p>No matching committed record.</p>'), html=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
+                        page('Could not read records', '<p>Check the selected Profile locally.</p>'), html=True)
+        else:
+            self._reply(HTTPStatus.OK, body, html=True)
 
     def do_POST(self):
         lengths = self.headers.get_all("Content-Length", [])
@@ -142,7 +164,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
 
-def serve(port: int) -> None:
-    with DashboardServer(port) as server:
+def serve(port: int, profile_root=None) -> None:
+    with DashboardServer(port, profile_root) as server:
         print(f"{server.url}/", flush=True)
         server.serve_forever()

@@ -64,6 +64,31 @@ def launch_tui(command, profile, settings, env_file):
     return subprocess.run([*prefix, '--tui'], env=env, check=False).returncode
 
 
+def _offline_query(args, parser, source_dir, argv):
+    try:
+        from .query import Queries, QueryNotFound
+        from .workflow import WorkflowNotFoundError
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+
+    queries = Queries(args.profile_root)
+    action = getattr(args, "query_action", "")
+    name = (args.command + " " + action).strip()
+    method = name.replace(" ", "_")
+    parameters = [getattr(args, key) for key in ("workflow_id", "run_id", "task_name") if hasattr(args, key)]
+    legacy = method == "run_show" and not args.json
+    try:
+        result = getattr(queries, "run_snapshot" if legacy else method)(*parameters)
+    except (QueryNotFound, WorkflowNotFoundError) as exc:
+        print(f"evolis {name}: {exc}", file=sys.stderr)
+        return 1 if legacy else 3
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"evolis {name}: could not read records: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=None if args.json else 2))
+    return 0
+
+
 def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
@@ -73,35 +98,37 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     commands.add_parser("install", help="Install or repair the dedicated evolis profile")
     commands.add_parser("doctor", help="Inspect the Evolis installation without changing it")
     commands.add_parser("uninstall", help="Unregister Evolis and retain profile data")
-    dashboard = commands.add_parser("dashboard", help="Run the local dummy event dashboard")
+    dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
-    run = commands.add_parser("run", help="Query committed Run snapshots offline")
-    run_commands = run.add_subparsers(dest="run_command", required=True)
-    show = run_commands.add_parser("show", help="Print one Run as JSON")
-    show.add_argument("run_id")
-    show.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
+    dashboard.add_argument("--profile-root", type=Path, help="Read committed Runs from this Evolis Profile")
+    query_options = argparse.ArgumentParser(add_help=False)
+    query_options.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
+    query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
+    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show")), ("task", ("show",))):
+        group = commands.add_parser(name, help=f"Query {name} records offline")
+        sub = group.add_subparsers(dest="query_action", required=True)
+        for action in actions:
+            leaf = sub.add_parser(action, parents=[query_options])
+            if action == "show":
+                leaf.add_argument("workflow_id" if name == "workflow" else "run_id")
+                if name == "task":
+                    leaf.add_argument("task_name")
+    events = commands.add_parser("events", parents=[query_options], help="Read the committed Run timeline")
+    events.add_argument("run_id")
+    events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
 
-    if args.command == "run":
-        try:
-            from .run_store import RunStore
-        except ModuleNotFoundError as exc:
-            return missing_dependency(parser, exc, source_dir, argv)
-
-        try:
-            snapshot = RunStore(args.profile_root).read(args.run_id)
-        except (OSError, ValueError) as exc:
-            print(f"evolis run show: {exc}", file=sys.stderr)
-            return 1
-        print(json.dumps(snapshot, indent=2))
-        return 0
+    if args.command in {"workflow", "run", "task", "events"}:
+        return _offline_query(args, parser, source_dir, argv)
 
     if args.command == "dashboard":
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
         try:
-            serve(args.port)
+            serve(args.port, args.profile_root)
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
         except OSError as exc:
             dashboard.error(f"cannot run dashboard: {exc}")
         except KeyboardInterrupt:
