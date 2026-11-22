@@ -14,6 +14,7 @@ from evolis.run_store import RunStore
 class Host:
     def __init__(self):
         self.sections, self.hooks, self.tools = {}, {}, {}
+        self.middleware = {}
 
     def get_config(self, key):
         return None
@@ -23,6 +24,9 @@ class Host:
 
     def register_hook(self, name, callback):
         self.hooks.setdefault(name, []).append(callback)
+
+    def register_middleware(self, name, callback):
+        self.middleware[name] = callback
 
     def register_tool(self, *, name, handler, **kwargs):
         self.tools[name] = handler
@@ -80,6 +84,20 @@ tasks:
 
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
+
+    def compact(self, **facts):
+        for callback in self.host.hooks['post_compaction']:
+            callback(session_id=self.session, **facts)
+
+    def wire(self, request, api_mode='chat_completions', **facts):
+        return self.host.middleware['llm_request'](request=request, api_mode=api_mode,
+                                                   **{'session_id': self.session, 'turn_id': 'B-turn', **facts})
+
+    def claim_b(self):
+        self.call('evolis_run', workflow_name='demo')
+        self.checkout('A', 'claim')
+        self.checkout('A', 'success')
+        return self.checkout('B', 'claim')['current']
 
     def test_checkout_delivers_frozen_successor_and_preserves_tool_authority(self):
         self.assertEqual(self.host.sections, {'evolis.system-guide': plugin.SYSTEM_GUIDE})
@@ -147,3 +165,99 @@ tasks:
                      control=snapshot['control'])
         self.assertIsNone(self.hook())
         self.assertIn('error', self.checkout('A', 'claim'))
+
+    def test_compaction_restores_exact_committed_b_and_preserves_history(self):
+        b = self.claim_b()
+        (self.root / 'task/b.yaml').unlink()
+        tool_msg = {'role': 'tool', 'tool_call_id': 'claim-b', 'content': 'retained tool output'}
+        request = {'messages': [{'role': 'system', 'content': 'unrelated system text'}, tool_msg]}
+        self.assertIsNone(self.wire(request))  # no compaction yet
+        self.compact()
+        self.assertEqual(self.checkout('B', 'success')['error'], plugin.GUIDE_PAUSED)
+        self.assertIsNone(self.wire(request, turn_id='B-turn:side_question'))
+        self.assertEqual(self.checkout('B', 'success')['error'], plugin.GUIDE_PAUSED)
+        result = self.wire(request)
+        restored = result['request']
+        text = restored['messages'][0]['content']
+        self.assertTrue(text.startswith('unrelated system text\n\n' + plugin.SYSTEM_GUIDE))
+        view = json.loads(text.split(plugin.GUIDE_PREFIX, 1)[1])
+        self.assertEqual(view, self.current_context())
+        self.assertEqual((view['task_name'], view['state'], view['guide'], view['guide_version']),
+                         ('B', 'R', b['guide'], b['guide_version']))
+        self.assertNotIn('frozen-a', text)
+        self.assertEqual(result['reason'], 'committed guide version=' + b['guide_version'])
+        self.assertEqual(restored['messages'][1:], [tool_msg])
+        self.assertEqual(request['messages'][0]['content'], 'unrelated system text')
+        self.assertEqual(self.wire(restored)['request'], restored)  # idempotent
+        self.assertEqual(self.wire(request)['request'], restored)  # fresh retry kwargs
+        self.assertIn('error', self.call('evolis_task_tool', task_name='A',
+                                        tool_name='evolis_git_status', tool_args={}))
+        self.assertTrue(self.checkout('B', 'success')['accepted'])
+        self.assertTrue(self.call('evolis_logout')['unbound'])
+        self.assertIsNone(self.wire(request))
+
+    def test_failed_recovery_pauses_side_effects_and_recovers_on_later_request(self):
+        started = self.call('evolis_run', workflow_name='demo')
+        self.checkout('A', 'claim')
+        self.compact()
+        good = {'input': [], 'instructions': 'host system'}
+        self.assertIsNotNone(self.wire(good, 'codex_responses'))
+        before = RunStore(self.root).read(started['run_id'])['revision']
+        with self.assertLogs(plugin.__name__, level='WARNING') as logs:
+            with patch.object(RunStore, 'list_runs', side_effect=OSError('private path')):
+                self.assertIsNone(self.wire(good, 'codex_responses'))
+        self.assertNotIn('private path', str(logs.output))
+        self.assertEqual(self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status',
+                                   tool_args={})['error'], plugin.GUIDE_PAUSED)
+        self.assertEqual(self.checkout('A', 'success')['error'], plugin.GUIDE_PAUSED)
+        self.assertEqual(self.call('evolis_list', instance='workflow_run')['runs'][0]['state'], 'R')
+        self.assertEqual(RunStore(self.root).read(started['run_id'])['revision'], before)
+        with self.assertLogs(plugin.__name__, level='WARNING'):
+            self.assertIsNone(self.wire({'input': None}, 'codex_responses'))
+        self.assertEqual(self.checkout('A', 'success')['error'], plugin.GUIDE_PAUSED)
+        self.assertIn(plugin.SYSTEM_GUIDE, self.wire(good, 'codex_responses')['request']['instructions'])
+        self.assertTrue(self.checkout('A', 'success')['accepted'])
+        self.assertEqual(self.checkout('B', 'claim')['error'], plugin.GUIDE_PAUSED)
+        self.assertIn('frozen-b', self.wire(good, 'codex_responses')['request']['instructions'])
+        self.assertEqual(self.checkout('B', 'claim')['current']['state'], 'R')
+
+    def test_compaction_is_scoped_and_never_grants_rotated_session_authority(self):
+        request = {'messages': []}
+        self.compact()  # unbound session
+        self.assertIsNone(self.wire(request))
+        self.claim_b()
+        self.child = True
+        self.compact()
+        self.child = False
+        self.assertIsNone(self.wire(request))
+        self.compact()
+        self.assertIsNone(self.wire(request, session_id='unrelated'))
+        self.session = 'unrelated'
+        self.assertIsNone(self.wire(request))
+        self.session = 'rotated'
+        with self.assertLogs(plugin.__name__, level='WARNING'):
+            self.compact(old_session_id='main')
+        self.assertIsNone(self.wire(request))
+        self.assertEqual(self.checkout('B', 'success')['error'], plugin.GUIDE_PAUSED)
+        self.assertEqual(self.call('evolis_list', instance='workflow_run')['runs'], [])
+
+    def test_block_payloads_preserve_host_cache_metadata_and_fixed_guide(self):
+        self.claim_b()
+        self.compact()
+        for mode, source, get_blocks in (
+            ('anthropic_messages', {'messages': [], 'system': [
+                {'type': 'text', 'text': plugin.SYSTEM_GUIDE, 'cache_control': {'type': 'ephemeral'}}]},
+             lambda request: request['system']),
+            ('bedrock_converse', {'messages': [], 'system': [
+                {'text': plugin.SYSTEM_GUIDE}, {'cachePoint': {'type': 'default'}}]},
+             lambda request: request['system']),
+            ('chat_completions', {'messages': [{'role': 'system', 'content': [
+                {'type': 'text', 'text': plugin.SYSTEM_GUIDE}]}]},
+             lambda request: request['messages'][0]['content']),
+        ):
+            with self.subTest(mode=mode):
+                original = get_blocks(source)
+                result = get_blocks(self.wire(source, mode)['request'])
+                self.assertEqual(result[:-1], original)
+                self.assertIn('frozen-b', result[-1]['text'])
+                self.assertNotIn(plugin.SYSTEM_GUIDE, result[-1]['text'])

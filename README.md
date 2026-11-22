@@ -154,7 +154,15 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 Evolis 插件把固定协议注册为 Hermes System Guide。`pre_llm_call` 只给已绑定且有执行许可的主会话注入指导，每个新 Turn 读取已提交 Run，不重新读取模板。指导带 Run 修订、当前任务、`guide_version` 与 `task_tools`；任务卡 Guide 和节点 `prompt` 构成稳定内容，节点 `hint` 则单独显示，只适用于当前可认领或已有效认领的任务。`guide_version` 标识任务指导内容，不随普通裁决修订变化。
 
-Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `next_call`。例如 A 的成功回执指示 `evolis_checkout(task_name="B", action="claim")`，无需新用户输入；成功不会替 B 认领。旧任务指令可能仍在历史消息中，但不能授权新的旧任务调用；受控工具入口仍核对当前 Run 的执行许可、认领及白名单。压缩后的 Guide 恢复由 PR13 处理。
+Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `next_call`。例如 A 的成功回执指示 `evolis_checkout(task_name="B", action="claim")`，无需新用户输入；成功不会替 B 认领。旧任务指令可能仍在历史消息中，但不能授权新的旧任务调用；受控工具入口仍核对当前 Run 的执行许可、认领及白名单。
+
+### 压缩后恢复（PR13 / POLA-23）
+
+`post_compaction` 标记受影响的已绑定主会话。下一次相关 Turn 的 `llm_request` 从已提交 Run 重读当前 Guide，在提供商请求的 system 字段补齐固定协议与当前 Task 指导，并在中间件 trace 记录 `guide_version`（不记录请求正文）。恢复只改出站副本；后续请求仍重新检查，避免同一 Turn 的重试或工具后续请求再次丢失指导。
+
+恢复待定、读取失败或请求格式不支持时，Evolis 暂停 Run 创建／重连、Checkout 和受控任务工具，保留只读查询及既有的安全 Logout；不会阻止 Hermes 继续发送请求或调用其原生工具。主机若在压缩时更换 Session ID，不自动迁移 Evolis 主控权限。该恢复状态属于当前插件进程，不是跨进程恢复协议。
+
+A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的测试工作流完成 A 并在 B 的 Turn 中实际触发原生压缩。比对紧随压缩之后、同一 Turn 的第一个主模型请求：固定 System Guide 全文及 B 的 `guide` / `guide_version` 应与代码和已提交 Run 一致；旧 A 工具应被拒，而 B 可继续核验 A 的已提交结果。只保留关联标识、脱敏的固定／测试指导片段及其比对结果，不保存认证头或无关对话。中间件 trace、Hook 日志和单元测试不能单独证明提供商收到指导。
 
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
