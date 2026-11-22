@@ -4,8 +4,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from uuid import UUID
 
-from evolis.run_store import RunConflictError
+from evolis.run_store import RunConflictError, _publish
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.task_tools import dispatch_task_tool
 from evolis.workflow import CapabilityRegistry
@@ -148,8 +149,62 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 self.create()
         self.assertEqual(list(self.service.store.list_runs()), [])
+        self.assertEqual(list((self.profile / 'evolis/runs').iterdir()),
+                         [self.profile / 'evolis/runs/binding.lock'])
         self.assertEqual(list((self.root / 'work trees').iterdir()), [])
         self.assertEqual(self.git(self.repo, 'worktree', 'list', '--porcelain').count('worktree '), 1)
+
+    def test_repeated_invalid_workspace_does_not_accumulate_run_directories(self):
+        (self.root / 'blocked').write_text('not a directory', encoding='utf-8')
+        self.configure(self.repo, 'blocked')
+        runs = self.profile / 'evolis/runs'
+        existing = runs / ('f' * 32)
+        existing.mkdir(parents=True)
+        (existing / 'writer.lock').touch()
+        for _ in range(3):
+            with self.assertRaises(OSError):
+                self.create()
+        self.assertEqual(list(self.service.store.list_runs()), [])
+        self.assertEqual(set(runs.iterdir()), {existing, runs / 'binding.lock'})
+        self.assertTrue((existing / 'writer.lock').is_file())
+
+    def test_unpublished_run_cannot_create_writer_lock_or_remove_existing_reservation(self):
+        run_id = UUID(int=1)
+        path = self.profile / 'evolis/runs' / run_id.hex
+        path.mkdir(parents=True)
+        with self.assertRaises(FileNotFoundError):
+            self.service.store.commit(run_id.hex, expected_revision=0, task_states={}, decision={'kind': 'test'})
+        with patch('evolis.run_store.uuid4', return_value=run_id), self.assertRaises(FileExistsError):
+            self.create()
+        self.assertTrue(path.is_dir())
+        self.assertEqual(list(path.iterdir()), [])
+        self.assertFalse((self.root / 'work trees').exists())
+
+    def test_failed_publication_preserves_modified_worktree(self):
+        def fail_after_edit(path, snapshot):
+            worktree = Path(snapshot['workspace']['worktree'])
+            (worktree / 'keep.txt').write_text('uncommitted work', encoding='utf-8')
+            raise OSError('unpublished')
+
+        with patch('evolis.run_store._publish', side_effect=fail_after_edit):
+            with self.assertRaisesRegex(OSError, 'unpublished'):
+                self.create()
+        self.assertEqual(list(self.service.store.list_runs()), [])
+        self.assertEqual(list((self.profile / 'evolis/runs').glob('*/')), [])
+        kept, = (self.root / 'work trees').glob('*/keep.txt')
+        self.assertEqual(kept.read_text(encoding='utf-8'), 'uncommitted work')
+
+    def test_failure_after_publication_preserves_published_run_and_worktree(self):
+        def fail_after_publish(path, snapshot):
+            _publish(path, snapshot)
+            raise OSError('after publication')
+
+        with patch('evolis.run_store._publish', side_effect=fail_after_publish):
+            with self.assertRaisesRegex(OSError, 'after publication'):
+                self.create()
+        committed, = self.service.store.list_runs()
+        self.assertTrue(Path(committed['workspace']['worktree']).is_dir())
+        self.claim(committed['run_id'])
 
     def test_launcher_dotenv_fallback_does_not_mix_sources(self):
         launcher = self.root / '.env'

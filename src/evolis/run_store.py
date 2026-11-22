@@ -140,15 +140,19 @@ class RunStore:
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
         workspace = None
         try:
-            with _writer_lock(path.with_name('writer.lock')):
-                if definition.workspace == 'git':
-                    workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
-                else:
-                    snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
-                _publish(path, snapshot)
+            # Exclusive mkdir reserves this ID. Writers cannot commit until
+            # run.json is published, so creation does not need a writer.lock.
+            if definition.workspace == 'git':
+                workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
+            else:
+                snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
+            _publish(path, snapshot)
         except BaseException:
-            if workspace is not None and not path.exists():
-                discard_workspace(workspace)
+            if not path.exists():
+                if workspace is not None:
+                    discard_workspace(workspace)
+                with suppress(OSError):
+                    path.parent.rmdir()  # Only this attempt's empty reservation.
             raise
         return snapshot
 
@@ -182,6 +186,9 @@ class RunStore:
         # Detach input and normalize to the representation that readers will see.
         record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
+        # Do not leave a sidecar in a reservation that has not been published.
+        if not path.is_file():
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
         with _writer_lock(path.with_name('writer.lock')):
             snapshot = self.read(run_id)
             if snapshot['revision'] != expected_revision:
