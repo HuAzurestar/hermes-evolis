@@ -160,7 +160,7 @@ Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `
 
 `post_llm_call` 只读已提交的任务状态和事实，不用模型的最终回复推断完成情况。插件可向原主会话发送待认领提示、已声明的下一步提示，或补交 Checkout 的提示。等待、终态、未绑定及撤权时不续行。相同缺项没有新的已确认进展时只提醒一次；提示被接受或消费不算业务进展。
 
-需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
+需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。已通过并保留 `R` 的 Checkout `attempt`，若提交的 Evidence 与元数据满足 `success` 的字段要求，也可用于补交，不需要另设下一步提示。文件 Evidence 在提交时记录内容摘要：原路径更新内容、且新证据已提交后，才算新进展；不会探测未提交的文件变化或访问 URL。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
 
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 

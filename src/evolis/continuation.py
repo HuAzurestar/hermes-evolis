@@ -5,6 +5,7 @@ import json
 import re
 from uuid import uuid4
 
+from .checkout import has_success_payload
 from .run_events import read_observations, record_delivery
 from .session_binding import ControlDenied, _view, require_controller, require_execution
 
@@ -17,6 +18,17 @@ def _message(delivery_id):
 
 def _fingerprint(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=True).encode('ascii')).hexdigest()
+
+
+def _checkout_material(history, node):
+    rule = dict(node['task'].get('checkout', ())).get('success', {})
+    for record in reversed(history):
+        is_attempt = (record['kind'] == 'checkout' and record['action'] == 'attempt'
+                      and record['from'] == record['to'] == 'R' and not record.get('missing'))
+        if ((record['kind'] == 'checkout_evidence' or is_attempt)
+                and has_success_payload(rule, record['metadata'], record['evidence'])):
+            return record
+    return None
 
 
 def _candidate(snapshot, caller):
@@ -42,10 +54,12 @@ def _candidate(snapshot, caller):
         action, progress = 'claim', None
     else:
         history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
-        recorded = next((d for d in reversed(history) if d['kind'] == 'checkout_evidence'), None)
+        recorded = _checkout_material(history, node)
         if recorded:
             draft = {key: recorded[key] for key in ('metadata', 'evidence')}
             action, progress = 'checkout', draft['evidence']
+            if digests := recorded.get('evidence_file_digests'):
+                progress = [progress, digests]
         elif node['hint']:
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute'

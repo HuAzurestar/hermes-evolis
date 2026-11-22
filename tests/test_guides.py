@@ -1,3 +1,4 @@
+from hashlib import sha256
 import json
 from pathlib import Path
 import subprocess
@@ -161,6 +162,63 @@ tasks:
                      decision={'kind': 'fixture_terminal'})
         self.finish('terminal')
         self.assertEqual(self.host.sent, [])
+
+    def test_attempt_evidence_prompts_checkout_without_a_next_step_hint(self):
+        workflow = self.root / 'workflow/demo.yaml'
+        workflow.write_text(workflow.read_text().replace(', hint: advisory-A', ''), encoding='utf-8')
+        card = self.root / 'task/a.yaml'
+        card.write_text(card.read_text() + 'checkout:\n  success:\n    metadata: {marker: string}\n'
+                        '    evidence: {input: url}\n', encoding='utf-8')
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        evidence = {'input': {'kind': 'url', 'ref': 'https://example.test/evidence'}}
+        attempt = self.call('evolis_checkout', task_name='A', action='attempt', metadata={}, evidence=evidence)
+        self.assertTrue(attempt['accepted'])
+        self.finish('incomplete')
+        self.assertEqual(self.host.sent, [])
+        metadata = {'marker': 'read marker'}
+        attempt = self.call('evolis_checkout', task_name='A', action='attempt', metadata=metadata, evidence=evidence)
+        self.assertTrue(attempt['accepted'])
+        self.assertEqual(attempt['current']['state'], 'R')
+        self.finish('original')
+        self.assertEqual(len(self.host.sent), 1)
+        context = self.hook(turn_id='repair', user_message=self.host.sent[0][0])
+        assert context is not None
+        args = json.loads(context.split('Arguments: ', 1)[1])
+        self.assertEqual(args, dict(task_name='A', action='success', metadata=metadata, evidence=evidence))
+        self.assertTrue(self.call('evolis_checkout', **args)['accepted'])
+        self.finish('repair')
+        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(RunStore(self.root).read(run)['task_states'], {'A': 'S', 'B': 'P'})
+
+    def test_changed_file_at_same_ref_counts_only_after_committed_evidence(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        file = self.root / 'evolis' / 'evidence' / run / 'fixture.txt'
+        file.parent.mkdir(parents=True)
+        evidence = {'input': {'kind': 'file', 'ref': 'fixture.txt'}}
+        args = dict(task_name='A', evidence=evidence, metadata={})
+        file.write_bytes(b'fixture A')
+        self.assertTrue(self.call('evolis_record_evidence', **args)['recorded'])
+        self.finish('original')
+        self.assertEqual(len(self.host.sent), 1)
+        original_token = self.host.sent[0][0]
+        self.assertTrue(self.call('evolis_record_evidence', **args)['recorded'])
+        self.finish('same-bytes')
+        self.assertEqual(len(self.host.sent), 1)
+        file.write_bytes(b'fixture B')
+        self.finish('uncommitted-file-change')
+        self.assertEqual(len(self.host.sent), 1)
+        result = self.call('evolis_checkout', action='attempt', **args)
+        self.assertTrue(result['accepted'])
+        self.assertEqual(result['receipt']['evidence_file_digests'], {'input': sha256(b'fixture B').hexdigest()})
+        self.finish('committed-new-bytes')
+        self.assertEqual(len(self.host.sent), 2)
+        hook = self.host.hooks['pre_llm_call'][0]
+        self.assertEqual(hook(session_id='main', turn_id='stale', user_message=original_token)['action'], 'block')
+        self.assertTrue(self.call('evolis_record_evidence', **args)['recorded'])
+        self.finish('same-new-bytes-via-other-tool')
+        self.assertEqual(len(self.host.sent), 2)
 
     def test_queued_hint_is_blocked_after_revocation(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']

@@ -23,7 +23,9 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "checkout.py": {"e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
-                    "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4"},
+                    "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
+                    "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62"},
+    "continuation.py": {"ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7"},
     "run_events.py": {"ea2d6b2bcfea81b79f70823ea5568166b1c699790d148a70e6e11f424ce85439"},
     "task_tools.py": {"6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694"},
     "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
