@@ -11,6 +11,7 @@ from unittest.mock import patch
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.query import Queries
 from evolis.run_events import record_hook
+from evolis.run_store import _publish
 from evolis.session_binding import Caller, SessionBinding
 from evolis.workflow import CapabilityRegistry, WorkflowLoadError, load_workflow
 
@@ -127,6 +128,24 @@ checkout:
         self.assertIn('invalid committed Run', self.cli('run', 'show', run, code=1))
         self.assertIn('invalid committed Run', self.cli('run', 'list', code=1))
         self.cli('run', 'show', '../outside', code=1)
+
+    def test_delivery_observations_are_independent_and_allowlisted(self):
+        run = self.binding.run(self.actor, {'workflow_name': 'demo'}, self.registry)['run_id']
+        self.checkout.submit(self.actor, 'A', 'claim')
+        directory = self.root / 'evolis/runs' / run / 'events'
+        directory.mkdir()
+        common = dict(source='hermes', revision=1, binding_id='binding', delivery_id='delivery-1',
+                      task_name='A', route='private-route')
+        _publish(directory / ('1' * 32 + '.json'), dict(common, kind='delivery_accepted', observed_at='2026-11-22T12:00:00Z'))
+        first = self.cli('events', run, '--task', 'A')['events']
+        self.assertEqual([e['kind'] for e in first], ['checkout', 'delivery_accepted'])
+        _publish(directory / ('2' * 32 + '.json'), dict(common, kind='delivery_consumed', turn_id='turn-2',
+                                                        observed_at='2026-11-22T12:00:01Z'))
+        events = self.cli('events', run, '--task', 'A')['events']
+        self.assertEqual([e['kind'] for e in events], ['checkout', 'delivery_accepted', 'delivery_consumed'])
+        self.assertNotIn('private-route', json.dumps(events))
+        self.assertEqual(self.queries.task_show(run, 'A')['state'], 'R')
+        self.assertEqual(self.queries.events(run, 'B')['events'], [])
 
     def test_failed_hook_publication_does_not_change_run(self):
         run = self.binding.run(self.actor, {'workflow_name': 'demo'}, self.registry)['run_id']

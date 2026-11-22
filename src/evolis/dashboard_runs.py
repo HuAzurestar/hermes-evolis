@@ -69,7 +69,8 @@ def timeline(model):
                        f'<strong>{text(title)}</strong>' + facts(
                            Revision=event['revision'], Task=event.get('task_name'), Time=event.get('observed_at'),
                            **{'Call ID': event.get('tool_call_id') or decision.get('call_id'),
-                              'Turn ID': event.get('turn_id') or decision.get('turn_id')}) +
+                              'Turn ID': event.get('turn_id') or decision.get('turn_id'),
+                              **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {})}) +
                        f'<details><summary>Recorded fields</summary>{dump(event)}</details></article></li>')
     return ('<ol>' + ''.join(entries) + '</ol>') if entries else '<p>No matching events recorded.</p>'
 
