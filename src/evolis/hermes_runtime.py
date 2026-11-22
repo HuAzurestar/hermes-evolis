@@ -1,5 +1,6 @@
 """Locate the Hermes runtime belonging to the CLI on PATH."""
 
+import ast
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -33,14 +34,48 @@ def recorded_python(project: Path, data_root: Path) -> Path | None:
     return None
 
 
+def reported_project(launcher: Path) -> Path | None:
+    # Published forwarding scripts are not always symlinks. Ask the same
+    # launcher for its runtime command and read the checkout literal from the
+    # managed launcher format. Never execute or evaluate the reported code:
+    # the interpreter it names is only the bootstrap interpreter.
+    try:
+        result = subprocess.run([str(launcher), '--print-runtime-command'],
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=10)
+        if result.returncode:
+            return None
+        argv = json.loads(result.stdout)
+        if (not isinstance(argv, list) or len(argv) != 4 or argv[1:3] != ['-I', '-c']
+                or not isinstance(argv[3], str)):
+            return None
+        projects = set()
+        for statement in ast.parse(argv[3]).body:
+            if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Call):
+                continue
+            call = statement.value
+            if (ast.unparse(call.func) == 'sys.path.insert' and not call.keywords and len(call.args) == 2
+                    and isinstance(call.args[0], ast.Constant) and type(call.args[0].value) is int
+                    and call.args[0].value == 0 and isinstance(call.args[1], ast.Constant)
+                    and isinstance(call.args[1].value, str)):
+                path = Path(call.args[1].value)
+                if path.is_absolute():
+                    projects.add(path.resolve())
+        if len(projects) == 1:
+            return projects.pop()
+    except (OSError, subprocess.SubprocessError, SyntaxError, ValueError):
+        pass
+    return None
+
+
 def discover_runtime(launcher: Path) -> tuple[Path, Path]:
     root = cli_root(launcher)
     bound = launcher.resolve()
     candidates = []
     # A packaged console script normally lives next to its interpreter. A
     # managed source launcher lives under <checkout>/.hermes/bin instead.
-    if bound.parent.name == 'bin' and bound.parent.parent.name == '.hermes':
-        project = bound.parent.parent.parent
+    managed = bound.parent.name == 'bin' and bound.parent.parent.name == '.hermes'
+    project = bound.parent.parent.parent if managed else reported_project(launcher)
+    if project is not None:
         for owner in dict.fromkeys((root, project.parent)):
             python = recorded_python(project, owner)
             if python is not None:
