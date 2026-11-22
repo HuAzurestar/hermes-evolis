@@ -1,6 +1,7 @@
 """Installable entry point for the Evolis launcher."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -23,7 +24,23 @@ def main(argv: list[str] | None = None) -> int:
     dashboard = commands.add_parser("dashboard", help="Run the local dummy event dashboard")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
+    run = commands.add_parser("run", help="Query committed Run snapshots offline")
+    run_commands = run.add_subparsers(dest="run_command", required=True)
+    show = run_commands.add_parser("show", help="Print one Run as JSON")
+    show.add_argument("run_id")
+    show.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
     args = parser.parse_args(argv)
+
+    if args.command == "run":
+        from .run_store import RunStore
+
+        try:
+            snapshot = RunStore(args.profile_root).read(args.run_id)
+        except (OSError, ValueError) as exc:
+            print(f"evolis run show: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(snapshot, indent=2))
+        return 0
 
     if args.command == "dashboard":
         if not 0 <= args.port <= 65535:

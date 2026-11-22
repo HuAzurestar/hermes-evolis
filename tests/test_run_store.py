@@ -1,0 +1,219 @@
+import contextlib
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evolis.cli import main
+from evolis import run_store
+from evolis.run_store import RunConflictError, RunStore
+from evolis.workflow import CapabilityRegistry, WorkflowLoadError
+
+
+WORKFLOW = '''schema: evolis.workflow/v1
+id: example
+tasks:
+  - {id: B, uses: check, rely: [A], hint: 检查已提交的结果}
+  - {id: A, uses: check, rely: []}
+'''
+CARD = '''title: 核验
+guide: 使用原始规则。
+tools: [{ref: example.read}]
+acceptance: [{method: example.accept}]
+'''
+DECISION = {'task': 'A', 'action': 'success', 'evidence': ['fixture']}
+
+
+def must_not_run(*args):
+    raise AssertionError('storage must not invoke provider code')
+
+
+class RunStoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.profile = Path(directory.name)
+        self.workflow = self.profile / 'workflow' / 'example.yaml'
+        self.card = self.profile / 'task' / 'check.yaml'
+        for path, text in ((self.workflow, WORKFLOW), (self.card, CARD)):
+            path.parent.mkdir()
+            path.write_text(text, encoding='utf-8')
+        self.store = RunStore(self.profile)
+        self.acceptance = {'example.accept': must_not_run}
+        self.registry = CapabilityRegistry({'example.read': must_not_run}, self.acceptance)
+
+    def create(self):
+        return self.store.create('example', self.registry)['run_id']
+
+    def claim(self, run_id):
+        return self.store.commit(run_id, expected_revision=0, task_states={'A': 'R'},
+                                 decision={'task': 'A', 'action': 'claim'})
+
+    def succeed(self, run_id):
+        return self.store.commit(run_id, expected_revision=1, task_states={'A': 'S', 'B': 'P'},
+                                 decision=DECISION)
+
+    def test_initial_states_and_definition_survive_template_changes(self):
+        run_id = self.create()
+        before = self.store.read(run_id)
+        self.assertEqual(before['task_states'], {'A': 'P', 'B': 'C'})
+        self.assertEqual(before['revision'], 0)
+        self.assertEqual(before['decisions'], [])
+        a, b = before['definition']['tasks']
+        self.assertEqual((a['id'], b['id'], b['rely']), ('A', 'B', ['A']))
+        self.assertEqual(b['hint'], '检查已提交的结果')
+        self.assertEqual(b['task']['guide'], '使用原始规则。')
+        self.assertEqual(b['task']['acceptance'], ['example.accept'])
+        self.assertEqual(b['task']['tools'], ['example.read'])
+
+        self.card.write_text(CARD.replace('原始', '新版').replace('example.accept', 'example.other'),
+                             encoding='utf-8')
+        self.workflow.write_text(WORKFLOW.replace('检查已提交的结果', '新版节点指引'), encoding='utf-8')
+        self.acceptance['example.other'] = must_not_run
+        other = self.create()
+        self.assertNotEqual(other, run_id)
+        new_def = self.store.read(other)['definition']['tasks'][1]
+        self.assertEqual(new_def['task']['acceptance'], ['example.other'])
+        self.assertEqual(new_def['hint'], '新版节点指引')
+        self.card.unlink()
+        self.workflow.unlink()
+        self.assertEqual(RunStore(self.profile).read(run_id), before)
+        self.claim(run_id)
+        self.assertEqual(self.succeed(run_id)['definition'], before['definition'])
+        self.assertEqual(self.store.read(other)['task_states'], {'A': 'P', 'B': 'C'})
+
+    def test_invalid_template_cannot_create_a_run(self):
+        self.acceptance.clear()
+        with self.assertRaises(WorkflowLoadError):
+            self.create()
+        self.assertFalse((self.profile / 'evolis').exists())
+
+    def test_partial_state_update_and_stale_revision_are_rejected(self):
+        run_id = self.create()
+        old = self.claim(run_id)
+        with self.assertRaisesRegex(ValueError, 'dependencies'):
+            self.store.commit(run_id, expected_revision=1, task_states={'A': 'S'}, decision=DECISION)
+        with self.assertRaises(RunConflictError):
+            self.store.commit(run_id, expected_revision=0, task_states={}, decision=DECISION)
+        self.assertEqual(RunStore(self.profile).read(run_id), old)
+
+    def test_failed_write_never_shows_partial_json_or_advances_state(self):
+        run_id = self.create()
+        old = self.claim(run_id)
+        real_temp = tempfile.NamedTemporaryFile
+
+        @contextlib.contextmanager
+        def interrupted_temp(*args, **kwargs):
+            with real_temp(*args, **kwargs) as file:
+                def partial_write(data):
+                    file.write(data[:len(data) // 2])
+                    file.flush()
+                    self.assertEqual(RunStore(self.profile).read(run_id), old)
+                    raise OSError('injected partial write')
+
+                class InterruptedFile:
+                    name = file.name
+                    write = staticmethod(partial_write)
+
+                yield InterruptedFile()
+
+        with patch.object(run_store.tempfile, 'NamedTemporaryFile', interrupted_temp):
+            with self.assertRaisesRegex(OSError, 'injected partial write'):
+                self.succeed(run_id)
+        self.assertEqual(RunStore(self.profile).read(run_id), old)
+        self.assertFalse(list((self.profile / 'evolis').rglob('.run-*.tmp')))
+
+        replace = run_store._replace
+
+        def check_publication(source, target):
+            self.assertEqual(RunStore(self.profile).read(run_id), old)
+            replace(source, target)
+            after = RunStore(self.profile).read(run_id)
+            self.assertEqual(after['task_states'], {'A': 'S', 'B': 'P'})
+            self.assertEqual(after['decisions'], old['decisions'] + [DECISION])
+
+        with patch.object(run_store, '_replace', check_publication):
+            new = self.succeed(run_id)
+        self.assertEqual(RunStore(self.profile).read(run_id), new)
+        self.assertEqual(new['revision'], 2)
+
+    def test_process_exit_before_publication_releases_lock_and_ignores_staging(self):
+        run_id = self.create()
+        old = self.claim(run_id)
+        code = '''
+import os, sys
+from evolis import run_store
+
+def crash(*args):
+    os._exit(73)
+
+run_store._replace = crash
+run_store.RunStore(sys.argv[1]).commit(sys.argv[2], expected_revision=1,
+    task_states={'A': 'S', 'B': 'P'}, decision={'action': 'success'})
+'''
+        result = subprocess.run([sys.executable, '-c', code, str(self.profile), run_id], timeout=20)
+        self.assertEqual(result.returncode, 73)
+        self.assertEqual(len(list((self.profile / 'evolis').rglob('.run-*.tmp'))), 1)
+        self.assertEqual(RunStore(self.profile).read(run_id), old)
+        self.assertEqual(self.succeed(run_id)['task_states'], {'A': 'S', 'B': 'P'})
+
+    def test_concurrent_processes_cannot_commit_same_revision(self):
+        run_id = self.create()
+        code = '''
+import sys, time
+from pathlib import Path
+from evolis import run_store
+
+profile, ident, worker = sys.argv[1:]
+(root := Path(profile)).joinpath(worker).touch()
+deadline = time.monotonic() + 10
+while not (root / ('second' if worker == 'first' else 'first')).exists():
+    if time.monotonic() >= deadline:
+        sys.exit(75)
+    time.sleep(.01)
+
+replace = run_store._replace
+
+def slow_replace(*args):
+    time.sleep(.25)
+    replace(*args)
+
+run_store._replace = slow_replace
+try:
+    run_store.RunStore(profile).commit(ident, expected_revision=0,
+        task_states={'A': 'R'}, decision={'worker': worker})
+except run_store.RunConflictError:
+    sys.exit(74)
+'''
+        args = [sys.executable, '-c', code, str(self.profile), run_id]
+        with subprocess.Popen([*args, 'first']) as first, subprocess.Popen([*args, 'second']) as second:
+            try:
+                codes = {name: proc.wait(timeout=20) for name, proc in (('first', first), ('second', second))}
+            finally:
+                for process in (first, second):
+                    if process.poll() is None:
+                        process.kill()
+        self.assertCountEqual(codes.values(), [0, 74])
+        winner = next(name for name, code in codes.items() if code == 0)
+        current = self.store.read(run_id)
+        self.assertEqual(current['revision'], 1)
+        self.assertEqual(current['decisions'], [{'worker': winner}])
+        self.assertEqual(current['task_states'], {'A': 'R', 'B': 'C'})
+
+    def test_cli_is_read_only_and_missing_or_invalid_ids_fail(self):
+        run_id = self.create()
+        files = {p: p.read_bytes() for p in self.profile.rglob('*') if p.is_file()}
+        args = ['run', 'show', '--profile-root', str(self.profile)]
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output), patch('evolis.cli.dotenv_values') as dotenv:
+            self.assertEqual(main([*args, run_id]), 0)
+            dotenv.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue()), self.store.read(run_id))
+        for bad_id in ('0' * 32, '../outside'):
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(main([*args, bad_id]), 1)
+        self.assertEqual({p: p.read_bytes() for p in self.profile.rglob('*') if p.is_file()}, files)

@@ -86,6 +86,26 @@ context = node.build_model_context()
 
 成功时返回按依赖顺序排列的只读定义，保留能力引用名供后续内核使用；失败抛出 `WorkflowLoadError`，并指出错误字段和来源。此接口不扫描或执行 `providers/`，不调用能力，也不创建 Run 或接入 TUI。
 
+## Run 定义快照与离线查询（PR07）
+
+```python
+from evolis.run_store import RunStore
+
+store = RunStore(profile_root)
+created = store.create('change-review', registry)  # 同 PR06 的 CapabilityRegistry
+snapshot = store.read(created['run_id'])
+```
+
+创建时保存解析后的定义（依赖、Guide、节点 prompt/hint、工具与验收器的引用名），不保存或执行 provider 代码。根 Task 初始为 `P`，后继为 `C`。现有 Run 的读取和更新只使用创建时的快照，不再读取原模板。
+
+内部接口 `store.commit(run_id, expected_revision=..., task_states=..., decision=...)` 将本次受影响的 Task 状态及一条裁决 JSON 对象一起提交。例如已认领的 A 验收成功时，同一调用传入 `{'A': 'S', 'B': 'P'}`，不能先只提交 `A=S`。同一 Run 的写入跨进程序列化；修订冲突应重读并重新裁决，不能盲重试。此接口不实现认领、授权或 Checkout 规则，也不注册 Hermes 工具。
+
+```text
+evolis run show <run_id> --profile-root <Profile 路径>
+```
+
+命令仅输出已提交的 JSON，不启动 Hermes 或写入 Profile。唯一权威文件为 `<Profile>/evolis/runs/<run_id>/run.json`；同目录临时文件先刷盘，再原子替换。进程中断留下的临时文件不会被读取。本协议面向同机本地文件系统上的写入失败和进程中断，不承诺断电或网络文件系统上的持久性。
+
 ## 自测
 
-安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为，以及用临时 Profile 验证 Workflow v1。实际 TUI 启动需在终端中按上面的步骤验证。
+安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
