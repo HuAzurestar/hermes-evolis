@@ -32,6 +32,14 @@ class TaskDefinition:
     guide: str
     tools: tuple[str, ...]
     acceptance: tuple[str, ...]
+    checkout: tuple[tuple[str, 'CheckoutRule'], ...] = ()
+
+
+@dataclass(frozen=True)
+class CheckoutRule:
+    metadata: tuple[tuple[str, str], ...]
+    evidence: tuple[tuple[str, str], ...]
+    methods: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -198,17 +206,47 @@ def _references(raw, source, field, key, expected, other, kind):
     return tuple(refs)
 
 
+def _requirements(raw, source, field, kinds):
+    if not isinstance(raw, dict):
+        raise _error(source, field, '应为映射')
+    result = []
+    for name, kind in raw.items():
+        _text(name, source, field)
+        if kind not in kinds:
+            raise _error(source, f'{field}.{name}', f'支持类型：{", ".join(kinds)}')
+        result.append((name, kind))
+    return tuple(result)
+
+
+def _checkout_rules(raw, source, registry):
+    _fields(raw, source, 'checkout', (), ('attempt', 'success', 'fail'))
+    rules = []
+    for action, rule in raw.items():
+        field = f'checkout.{action}'
+        _fields(rule, source, field, (), ('metadata', 'evidence', 'methods'))
+        metadata = _requirements(rule.get('metadata', {}), source, f'{field}.metadata',
+                                 ('string', 'integer', 'boolean', 'object', 'array'))
+        if action == 'attempt' and dict(metadata).get('external_question', 'string') != 'string':
+            raise _error(source, f'{field}.metadata.external_question', '必须为 string')
+        evidence = _requirements(rule.get('evidence', {}), source, f'{field}.evidence', ('file', 'url'))
+        methods = _references(rule.get('methods', []), source, f'{field}.methods', 'method',
+                              registry.acceptance, registry.tools, '验收器')
+        rules.append((action, CheckoutRule(metadata, evidence, methods)))
+    return tuple(rules)
+
+
 def _load_task(root, source, node, registry):
     path = f'task/{node.uses}.yaml'
     source = f'{source} → 节点 {node.id} → {path}'
     raw = _read_yaml(root, path, source, 'uses')
-    _fields(raw, source, '', ('title', 'guide', 'tools', 'acceptance'))
+    _fields(raw, source, '', ('title', 'guide', 'tools', 'acceptance'), ('checkout',))
     return TaskDefinition(
         _text(raw['title'], source, 'title'),
         _text(raw['guide'], source, 'guide'),
         _references(raw['tools'], source, 'tools', 'ref', registry.tools, registry.acceptance, '工具'),
         _references(raw['acceptance'], source, 'acceptance', 'method',
                     registry.acceptance, registry.tools, '验收器'),
+        _checkout_rules(raw.get('checkout', {}), source, registry),
     )
 
 

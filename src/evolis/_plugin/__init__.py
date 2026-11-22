@@ -75,17 +75,31 @@ def _host_caller(session_id, root):
     return session_id, route if _host_text(route) != UNKNOWN else ''
 
 
+def _host_call_ids():
+    # Pinned Hermes uses task-local observability IDs during model_tools dispatch;
+    # registry.dispatch does not pass tool_call_id as a handler kwarg on 647db4dd.
+    try:
+        from tools.approval_context import _approval_tool_call_id, _approval_turn_id
+    except ImportError:
+        return {}
+    ids = {'call_id': _host_text(_approval_tool_call_id.get()),
+           'turn_id': _host_text(_approval_turn_id.get())}
+    return {key: value for key, value in ids.items() if value != UNKNOWN}
+
+
 def _register_run_tools(ctx):
     from hermes_constants import get_hermes_home
     from tools.registry import registry
     # The launcher and Hermes run in separate interpreters. The installer
     # ships the same core sources beside the deployed plugin entry point.
     if __package__ == 'evolis._plugin':
+        from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from ..session_binding import Caller, SessionBinding
         from ..workflow import CapabilityRegistry
         from ..task_tools import dispatch_task_tool
         from ..workspace import WORKSPACE_TOOLS
     else:
+        from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .session_binding import Caller, SessionBinding
         from .workflow import CapabilityRegistry
         from .task_tools import dispatch_task_tool
@@ -93,15 +107,16 @@ def _register_run_tools(ctx):
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
+    checkout = Checkout(service, BUILTIN_ACCEPTANCE)
 
     def register_tool(name, description, properties, required, execute):
         def handler(args, *, session_id=None):
             try:
                 caller = Caller(*_host_caller(session_id, root))
-                if (not isinstance(args, dict) or set(args) - properties.keys() or required - args.keys()
-                        or any(not isinstance(value, dict) if properties[key]['type'] == 'object'
-                               else type(value) is not str or not value.strip()
-                               for key, value in args.items())):
+                types = {'string': str, 'object': dict}
+                if not isinstance(args, dict) or set(args) - properties.keys() or required - args.keys() or any(
+                        type(value) is not types[properties[key]['type']]
+                        or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
                 return json.dumps(execute(caller, args), ensure_ascii=False)
             except (PermissionError, ValueError) as exc:
@@ -118,11 +133,29 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
-        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, {}))
+        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, BUILTIN_ACCEPTANCE))
 
-    register_tool('evolis_list', 'List workflow definitions or the Run controlled by this session.',
-                  {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']}},
-                  {'instance'}, lambda caller, args: service.list(caller, args['instance']))
+    def list_runs(caller, args):
+        if 'task_name' in args and args['instance'] == 'workflow_run':
+            return checkout.receipt(caller, args['task_name'], args.get('call_id'))
+        if 'task_name' in args or 'call_id' in args:
+            raise ValueError('Receipt lookup requires workflow_run and task_name.')
+        return service.list(caller, args['instance'])
+
+    register_tool('evolis_list', 'List workflow definitions or the bound Run. For a Checkout receipt, use '
+                  'workflow_run and task_name; include the original call_id when known.',
+                  {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']},
+                   'task_name': {'type': 'string'}, 'call_id': {'type': 'string'}},
+                  {'instance'}, list_runs)
+    register_tool('evolis_checkout', 'Request a Task decision. Claim before submitting an attempt, success or fail. '
+                  'Metadata and evidence must satisfy the Task Guide. For an attempt waiting on necessary external '
+                  'information, put a concrete question in metadata.external_question. ' + RECOVERY,
+                  {'task_name': {'type': 'string'}, 'action': {'type': 'string', 'enum': list(ACTIONS)},
+                   'metadata': {'type': 'object'}, 'evidence': {'type': 'object', 'additionalProperties': {
+                        'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['url', 'file']},
+                                                        'ref': {'type': 'string'}},
+                        'required': ['kind', 'ref'], 'additionalProperties': False}}},
+                  {'task_name', 'action'}, lambda caller, args: checkout.submit(caller, **args, **_host_call_ids()))
     register_tool('evolis_run', 'Create and bind a Run, or reconnect your current Run. Supply exactly one argument.',
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',

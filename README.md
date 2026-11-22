@@ -113,7 +113,33 @@ evolis run show <run_id> --profile-root <Profile 路径>
 
 授权依据是宿主分发的 Session ID 与本轮宿主身份一致，而不是 `session_key`。后者只取自宿主本轮的路由上下文，用于后续定向投递；三项工具都不接受模型提供的身份或路由字段。子 Agent 不具备 Run 管理权限。工具入口权限不是操作系统沙箱，不能隔离已获本机 Profile 写权限的程序。
 
-`evolis_run(run_id="…")` 只供同一主控重连仍绑定的 Run；换主控、解绑后接回和压缩后的 Session 迁移留待后续。`evolis_logout()` 拒绝直接解绑仍有 `R` 任务的 Run；正常解绑在同一修订中撤销绑定、执行许可和认领，保留任务进度。实际 Checkout、授权给子 Agent 和定向投递不在本 PR；Task 引用的验收器也尚未接入宿主工具入口，首版模板应使用 `acceptance: []`。
+`evolis_run(run_id="…")` 只供同一主控重连仍绑定的 Run；换主控、解绑后接回和压缩后的 Session 迁移留待后续。`evolis_logout()` 拒绝直接解绑仍有 `R` 任务的 Run；正常解绑在同一修订中撤销绑定、执行许可和认领，保留任务进度。授权给子 Agent 和定向投递留待后续。
+
+## Task Checkout（PR09）
+
+专用 Profile 注册 `evolis_checkout(task_name, action, metadata, evidence)`；后两参是可省略的对象，`task_name` 对应当前 Run 的节点 ID。工具不接受 `status`、`run_id`、Session 或认领标识作为参数。主控必须先 `claim`（`P → R`），后续动作只接受该绑定下的有效认领。子 Agent 即使能够访问工具入口也不能提交。
+
+Task 卡可选 `checkout`，分 `attempt`、`success`、`fail` 声明规则。例如：
+
+```yaml
+title: Verify report
+guide: Submit count and report; if the test fails, submit its JSON report as failure_report.
+tools: []
+acceptance: []
+checkout:
+  success:
+    metadata: {count: integer}
+    evidence: {report: file, link: url}
+  fail:
+    evidence: {failure_report: file}
+    methods: [{method: evolis.nonzero_exit}]
+```
+
+- `metadata` 约束必填字段及类型（`string`、`integer`、`boolean`、`object`、`array`）。`evidence` 是具名引用，如 `{"report": {"kind": "file", "ref": "report.txt"}}`。文件须先落盘到 `<Profile>/evolis/evidence/<run_id>/`，用相对路径引用；Checkout 不负责上传。普通 URL 校验格式并保存 HTTP(S) 引用，不发网络请求；若要核查内容，须使用 Task 验收方法。
+- `attempt` 通常保留 `R`；待外部信息时，在 `metadata.external_question` 中登记具体问题，满足 Task 的尝试规则后进入 `B`。缺项保留 `R`，不等同于等待或失败。`success` 通过时同一修订持久化当前任务 `S`、已满足依赖的后继 `P`、认领变化及裁决，并返回后继 Guide（不替后继认领）。
+- `fail` 必须有 Task 明确指定的失败验收方法；仅有模型声明或一个任意可读文件不够。内置 `evolis.nonzero_exit` 核对 `failure_report` 是包含正整数 `exit_code` 的 JSON 文件。`success` 也调用已有 `acceptance` 列表。方法接收 Metadata 和已验证的 URL／本机 `Path`，返回缺项列表（空列表表示通过）；只读且不应产生副作用。方法运行错误记为 `E`，提交写入失败则不得报已确认。`B/E` 恢复不在本次范围。规则引用及字段约束来自创建 Run 时的冻结定义。
+
+回执超时或不明时，**先读裁决，不自动重送**：调用 `evolis_list(instance="workflow_run", task_name="A")` 读最新已提交回执；已知原调用 ID 时加 `call_id` 精确查找，并用回执中的 `turn_id` 和修订区分调用。也可离线用 `evolis run show` 核对 `decisions`。`R → R` 的 `attempt` 也有独立修订；状态仍是 `R` 或暂未读到回执都不是自动重送的依据。
 
 ## Git Run 与受控任务工具（PR10）
 

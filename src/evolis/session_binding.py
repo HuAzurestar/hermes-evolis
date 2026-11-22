@@ -83,6 +83,12 @@ class SessionBinding:
             raise ControlDenied('Conflicting Run bindings; no Run can be controlled.')
         return matches
 
+    def bound_run(self, caller):
+        current = self._owned(caller)
+        if not current:
+            raise ControlDenied('This session has no bound Run.')
+        return current[0]
+
     def list(self, caller, instance):
         if instance == 'workflow':
             workflows = []
