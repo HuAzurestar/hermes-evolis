@@ -127,9 +127,9 @@ class Installation:
         # Older fresh-create can seed a model AND inline provider settings from
         # the default profile. Never retry it against the user's live data root.
         self.home.parent.mkdir(parents=True, exist_ok=True)
-        # Under the root, not profiles/: Hermes interprets a direct child of
-        # profiles/ as a named profile and would resolve it back to the live root.
-        with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root) as temp:
+        # Hermes folds any descendant of its native data root back to that root.
+        # Stage beside it, not underneath it; retain a same-volume atomic rename.
+        with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
             isolated = {**env, "HERMES_HOME": str(staging)}
             if resolve_root(self.python, isolated) != staging:

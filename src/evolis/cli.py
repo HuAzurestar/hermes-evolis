@@ -7,10 +7,50 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-
-from dotenv import dotenv_values
+from typing import NoReturn
 
 from .dashboard import DEFAULT_PORT, serve
+
+
+def dependency_error(parser: argparse.ArgumentParser, exc: ModuleNotFoundError) -> NoReturn:
+    if exc.name not in ('dotenv', 'ruamel', 'ruamel.yaml'):
+        raise exc
+    parser.error(f'Missing Python dependency ({exc.name}). In your chosen Python 3.10+ environment run:\n'
+                 f'  "{sys.executable}" -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"\n'
+                 'Then retry with that Python (or use a Hermes interpreter that already has these dependencies).')
+
+
+def launch_tui(python, profile, settings):
+    prefix = [str(python), '-I', '-m', 'hermes_cli.main', '--profile', profile]
+    env = dict(os.environ)
+    external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
+    if external:
+        directory = Path(external).expanduser().resolve()
+        if not (directory / 'dist' / 'entry.js').is_file():
+            print('evolis start: HERMES_TUI_DIR must point to a built Hermes ui-tui directory '
+                  '(containing dist/entry.js).', file=sys.stderr)
+            return 1
+        env['HERMES_TUI_DIR'] = str(directory)
+
+    # Read the effective config from the same Hermes runtime and explicit Profile
+    # as the TUI. Do not mutate the profile, or infer a storage error from a blank model.
+    model = subprocess.run([*prefix, 'config', 'get', 'model', '--json'],
+                           env=env, stdout=subprocess.PIPE, encoding='utf-8', check=False)
+    if model.returncode:
+        return model.returncode
+    try:
+        selection = json.loads(model.stdout)
+    except ValueError:
+        print('evolis start: could not read the selected Profile model from Hermes.', file=sys.stderr)
+        return 1
+    if isinstance(selection, dict):
+        selection = selection.get('default')
+    if not isinstance(selection, str) or not selection.strip():
+        print(f'evolis start: no model configured for Profile {profile!r}. '
+              f'Run `hermes --profile {profile} model` to select a model and provider, then retry.',
+              file=sys.stderr)
+        return 1
+    return subprocess.run([*prefix, '--tui'], env=env, check=False).returncode
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -32,7 +72,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.command == "run":
-        from .run_store import RunStore
+        try:
+            from .run_store import RunStore
+        except ModuleNotFoundError as exc:
+            dependency_error(parser, exc)
 
         try:
             snapshot = RunStore(args.profile_root).read(args.run_id)
@@ -55,7 +98,10 @@ def main(argv: list[str] | None = None) -> int:
 
     env_file = Path.cwd() / ".env"
     try:
+        from dotenv import dotenv_values
         settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
+    except ModuleNotFoundError as exc:
+        dependency_error(parser, exc)
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
@@ -77,22 +123,22 @@ def main(argv: list[str] | None = None) -> int:
         if os.name == "nt" and python.suffix.lower() != ".exe":
             parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
         if args.command != "start":
-            from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
+            try:
+                from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
+            except ModuleNotFoundError as exc:
+                dependency_error(parser, exc)
 
             try:
                 return lifecycle(args.command, Installation(resolve_root(python), python))
             except (LifecycleError, OSError, subprocess.CalledProcessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
-        result = subprocess.run(
-            [str(python), "-I", "-m", "hermes_cli.main", "--profile", profile, "--tui"],
-            check=False,
-        )
+        code = launch_tui(python, profile, settings)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(f"cannot launch HERMES_PYTHON: {exc}")
     except KeyboardInterrupt:
         return 130
-    return result.returncode if result.returncode >= 0 else 128 - result.returncode
+    return code if code >= 0 else 128 - code
 
 
 if __name__ == "__main__":

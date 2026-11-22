@@ -24,6 +24,8 @@ HERMES_PYTHON="/path/to/hermes/venv/bin/python"
 ```sh
 python evolis.py install
 python evolis.py doctor
+# 首次启动前，为专用 Profile 单独选择模型和提供商
+hermes --profile evolis model
 python evolis.py start --profile evolis
 ```
 
@@ -38,7 +40,9 @@ python evolis.py start --profile evolis
 
 ## 配置与排错
 
-- 只从当前工作目录读 `.env`，不向上查找。启动器仅从中读取 `HERMES_PYTHON` 和 `EVOLIS_PROFILE`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`EVOLIS_PROFILE`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
+- `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
 - 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
 - `HERMES_PYTHON` 推荐使用绝对路径；相对路径以当前工作目录为准，不搜索 `PATH`。路径不正确时会明确指出 `HERMES_PYTHON`；若 Python 提示找不到 `hermes_cli.main`，检查是否误用了 Evolis venv 或系统 Python。
 
