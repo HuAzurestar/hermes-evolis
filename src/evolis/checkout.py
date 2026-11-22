@@ -129,6 +129,29 @@ class Checkout:
         self.binding = binding
         self.acceptance = acceptance
 
+    def record_evidence(self, caller, task_name, metadata, evidence):
+        """Commit a candidate success payload, without running a verifier or changing state."""
+        snapshot = self.binding.bound_run(caller)
+        control = require_controller(snapshot, caller)
+        claim_id = control['claims'].get(task_name, {}).get('claim_id')
+        if not claim_id:
+            raise ControlDenied('An effective claim is required.')
+        require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+        task = next(node['task'] for node in snapshot['definition']['tasks'] if node['id'] == task_name)
+        rule = dict(task.get('checkout', ())).get('success', {})
+        root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
+        if not evidence or not all(_text(key) for key in (*metadata, *evidence)):
+            raise ValueError('Supply at least one named Evidence reference and nonempty keys.')
+        missing, verified, _ = _validate(rule, 'success', metadata, evidence, root)
+        if missing:
+            return {'recorded': False, 'missing': missing}
+        decision = {'kind': 'checkout_evidence', 'task_name': task_name, 'claim_id': claim_id,
+                    'metadata': metadata, 'evidence': verified}
+        committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                                              task_states={}, decision=decision)
+        return {'recorded': True, 'run_id': snapshot['run_id'], 'revision': committed['revision'],
+                'task_name': task_name}
+
     def receipt(self, caller, task_name, call_id=None):
         """Read-only recovery; a missing receipt does not prove an in-flight write failed."""
         snapshot = self.binding.bound_run(caller)

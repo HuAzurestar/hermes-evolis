@@ -156,6 +156,12 @@ Evolis 插件把固定协议注册为 Hermes System Guide。`pre_llm_call` 只�
 
 Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `next_call`。例如 A 的成功回执指示 `evolis_checkout(task_name="B", action="claim")`，无需新用户输入；成功不会替 B 认领。旧任务指令可能仍在历史消息中，但不能授权新的旧任务调用；受控工具入口仍核对当前 Run 的执行许可、认领及白名单。压缩后的 Guide 恢复由 PR13 处理。
 
+## 正常收尾后的跨 Turn 续行（PR14）
+
+`post_llm_call` 只读已提交的任务状态和事实，不用模型的最终回复推断完成情况。插件可向原主会话发送待认领提示、已声明的下一步提示，或补交 Checkout 的提示。等待、终态、未绑定及撤权时不续行。相同缺项没有新的已确认进展时只提醒一次；提示被接受或消费不算业务进展。
+
+需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
+
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
 1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。

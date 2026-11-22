@@ -8,12 +8,19 @@ import unittest
 from unittest.mock import patch
 
 from evolis import _plugin as plugin
+from evolis.run_events import read_observations
 from evolis.run_store import RunStore
 
 
 class Host:
     def __init__(self):
         self.sections, self.hooks, self.tools = {}, {}, {}
+        self.sent = []
+        self.accept_delivery = True
+
+    def inject_message(self, text, *, session_key):
+        self.sent.append((text, session_key))
+        return self.accept_delivery
 
     def get_config(self, key):
         return None
@@ -80,6 +87,107 @@ tasks:
 
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
+
+    def finish(self, turn_id):
+        for hook in self.host.hooks['post_llm_call']:
+            self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, assistant_response='DONE!'))
+
+    def record(self, ref='https://example.test/read-only', **metadata):
+        return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
+                         evidence={'input': {'kind': 'url', 'ref': ref}})
+
+    def test_later_turn_consumes_then_real_checkout_unlocks_b_without_claiming(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        payload = self.record(value='read marker')
+        self.assertTrue(payload['recorded'])
+        store = RunStore(self.root)
+        self.assertEqual(store.read(run)['task_states'], {'A': 'R', 'B': 'C'})
+        self.finish('original')
+        self.finish('original')
+        self.assertEqual(len(self.host.sent), 1)
+        message, route = self.host.sent[0]
+        self.assertEqual(route, 'route')
+        context = self.hook(turn_id='repair', user_message=message)
+        arguments = json.loads(context.split('Arguments: ', 1)[1])
+        self.assertEqual(arguments['metadata'], {'value': 'read marker'})
+        result = self.call('evolis_checkout', **arguments)
+        self.assertTrue(result['accepted'])
+        self.finish('repair')
+        self.assertEqual(len(self.host.sent), 1)
+        snapshot = store.read(run)
+        self.assertEqual(snapshot['task_states'], {'A': 'S', 'B': 'P'})
+        events = {e['kind']: e for e in read_observations(store, snapshot) if 'delivery_id' in e}
+        self.assertEqual(events['delivery_accepted']['delivery_id'], events['delivery_consumed']['delivery_id'])
+        self.assertEqual((events['delivery_accepted']['turn_id'], events['delivery_consumed']['turn_id']),
+                         ('original', 'repair'))
+        self.finish('manual')
+        message = self.host.sent[-1][0]
+        self.assertIn('Claim the current Task "B"', self.hook(turn_id='claim-B', user_message=message))
+
+    def test_no_progress_ignores_own_hint_and_repeated_payload(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.finish('execute')
+        self.assertIn('next-step hint', self.hook(turn_id='retry', user_message=self.host.sent[0][0]))
+        self.finish('retry')
+        self.assertEqual(len(self.host.sent), 1)
+        self.record()
+        self.finish('evidence')
+        self.assertEqual(len(self.host.sent), 2)
+        self.record(value='changed metadata is not new evidence')
+        self.finish('no-progress')
+        self.assertEqual(len(self.host.sent), 2)
+        store = RunStore(self.root)
+        snapshot = store.read(run)
+        self.assertEqual(sum(e['kind'] == 'continuation_paused' for e in read_observations(store, snapshot)), 2)
+        self.record(ref='https://example.test/another')
+        self.finish('new-evidence')
+        self.assertEqual(len(self.host.sent), 3)
+
+    def test_waiting_terminal_and_revoked_do_not_send(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        waiting = self.call('evolis_checkout', task_name='A', action='attempt',
+                            metadata={'external_question': 'Need a human answer'})
+        self.assertEqual(waiting['current']['state'], 'B')
+        self.finish('waiting')
+        self.assertEqual(self.host.sent, [])
+        store = RunStore(self.root)
+        # Drive the remaining negative states via committed control snapshots;
+        # neither completion nor withdrawal may be inferred from model text.
+        snapshot = store.read(run)
+        store.commit(run, expected_revision=snapshot['revision'], task_states={'A': 'F'},
+                     decision={'kind': 'fixture_terminal'})
+        self.finish('terminal')
+        self.assertEqual(self.host.sent, [])
+
+    def test_queued_hint_is_blocked_after_revocation(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.record()
+        self.finish('original')
+        store = RunStore(self.root)
+        snapshot = store.read(run)
+        snapshot['control']['execution_allowed'] = False
+        store.commit(run, expected_revision=snapshot['revision'], task_states={},
+                     decision={'kind': 'permit_revoked'}, control=snapshot['control'])
+        verdict = self.host.hooks['pre_llm_call'][0](session_id='main', turn_id='queued',
+                                                    user_message=self.host.sent[0][0])
+        self.assertEqual(verdict['action'], 'block')
+        self.assertIn('error', self.checkout('A', 'success'))
+        self.finish('after-revoke')
+        self.assertEqual(len(self.host.sent), 1)
+        self.assertFalse(any(e['kind'] == 'delivery_consumed' for e in read_observations(store, store.read(run))))
+
+    def test_rejected_delivery_remains_unconsumed_and_is_not_retried(self):
+        self.call('evolis_run', workflow_name='demo')
+        self.host.accept_delivery = False
+        self.finish('original')
+        self.finish('later')
+        self.assertEqual(len(self.host.sent), 1)
+        hook = self.host.hooks['pre_llm_call'][0]
+        self.assertEqual(hook(session_id='main', turn_id='later', user_message=self.host.sent[0][0])['action'], 'block')
 
     def test_checkout_delivers_frozen_successor_and_preserves_tool_authority(self):
         self.assertEqual(self.host.sections, {'evolis.system-guide': plugin.SYSTEM_GUIDE})

@@ -1,0 +1,5 @@
+schema: evolis.workflow/v1
+id: read-only-continuation
+tasks:
+  - {id: A, uses: read-marker, rely: [], hint: Read the fixture marker and record its Evidence.}
+  - {id: B, uses: verify-marker, rely: [A]}

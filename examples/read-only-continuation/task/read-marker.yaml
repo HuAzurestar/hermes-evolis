@@ -1,0 +1,8 @@
+title: Read the marker
+guide: Read the supplied local fixture using the host read-only file tool. Record the exact marker and the fixture reference. Do not modify the fixture.
+tools: []
+acceptance: []
+checkout:
+  success:
+    metadata: {marker: string}
+    evidence: {fixture: url}
