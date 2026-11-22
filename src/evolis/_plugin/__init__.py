@@ -102,11 +102,15 @@ def _register_run_tools(ctx):
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
+        from ..task_tools import dispatch_task_tool
+        from ..workspace import WORKSPACE_TOOLS
     else:
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
+        from .task_tools import dispatch_task_tool
+        from .workspace import WORKSPACE_TOOLS
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
@@ -136,7 +140,7 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
-        return service.run(caller, args, CapabilityRegistry(tools, BUILTIN_ACCEPTANCE))
+        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, BUILTIN_ACCEPTANCE))
 
     def list_runs(caller, args):
         if 'task_name' in args and args['instance'] == 'workflow_run':
@@ -163,6 +167,11 @@ def _register_run_tools(ctx):
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
                   {}, set(), lambda caller, args: service.logout(caller))
+    register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in its bound Git worktree.',
+                  {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
+                   'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
+                  {'task_name', 'tool_name', 'tool_args'},
+                  lambda caller, args: dispatch_task_tool(service, caller, **args))
 
 
     def persist(event):

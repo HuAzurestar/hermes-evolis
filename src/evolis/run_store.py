@@ -13,6 +13,7 @@ import time
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
+from .workspace import create_workspace, discard_workspace
 
 
 _SCHEMA = 'evolis.run/v1'
@@ -146,8 +147,22 @@ class RunStore:
             if binding := control.get('binding'):
                 snapshot['initial_binding'] = {key: binding[key] for key in ('session_id', 'binding_id')}
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
-        with _writer_lock(path.with_name('writer.lock')):
+        workspace = None
+        try:
+            # Exclusive mkdir reserves this ID. Writers cannot commit until
+            # run.json is published, so creation does not need a writer.lock.
+            if definition.workspace == 'git':
+                workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
+            else:
+                snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
             _publish(path, snapshot)
+        except BaseException:
+            if not path.exists():
+                if workspace is not None:
+                    discard_workspace(workspace)
+                with suppress(OSError):
+                    path.parent.rmdir()  # Only this attempt's empty reservation.
+            raise
         return snapshot
 
     def read(self, run_id: str) -> dict:
@@ -180,6 +195,9 @@ class RunStore:
         # Detach input and normalize to the representation that readers will see.
         record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
+        # Do not leave a sidecar in a reservation that has not been published.
+        if not path.is_file():
+            raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(path))
         with _writer_lock(path.with_name('writer.lock')):
             snapshot = self.read(run_id)
             if snapshot['revision'] != expected_revision:

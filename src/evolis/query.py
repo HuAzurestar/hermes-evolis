@@ -48,7 +48,10 @@ class Queries:
     def workflow_show(self, workflow_id):
         # Normalize dataclass tuples exactly like the Run definition projection.
         definition = read_workflow_definition(self.root, workflow_id)
-        return _view('workflow', definition=json.loads(json.dumps(asdict(definition))),
+        data = asdict(definition)
+        if data['workspace'] is None:
+            data.pop('workspace')  # Match the frozen non-Git v1 definition shape.
+        return _view('workflow', definition=json.loads(json.dumps(data)),
                      capability_check='not_performed')
 
     def run_list(self):

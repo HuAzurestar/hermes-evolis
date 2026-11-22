@@ -11,15 +11,7 @@ git clone https://github.com/HuAzurestar/hermes-evolis.git
 cd hermes-evolis
 ```
 
-在仓库根目录创建 `.env`（可参考 `.env.example`），将 `HERMES_PYTHON` 指向**现有 Hermes 安装环境的 Python**，即能导入 `hermes_cli.main` 的解释器，而非 `hermes.exe`。例如：
-
-```dotenv
-# macOS / Linux 路径示例
-HERMES_PYTHON="/path/to/hermes/venv/bin/python"
-# Windows 请改用自己的路径，例如 C:/path/to/hermes/venv/Scripts/python.exe
-```
-
-用 Python 直接运行仓库里的脚本，无需先安装 Evolis 包或生成 `.exe`：
+确保同一终端能运行 `hermes --version`。默认使用 `PATH` 中的 Hermes，不用创建 `.env` 或查找 Hermes 的 Python。用 Python 直接运行仓库脚本：
 
 ```sh
 python evolis.py install
@@ -29,7 +21,9 @@ hermes --profile evolis model
 python evolis.py start --profile evolis
 ```
 
-若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。解释器需有 `python-dotenv` 和 `ruamel.yaml`；已有依赖可直接运行，否则在选用的虚拟环境中执行 `python -m pip install "python-dotenv>=1.0,<2" "ruamel.yaml>=0.18,<0.20"`。也可以直接用已具备这些依赖的 Hermes Python 执行脚本。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
+若系统的命令名是 `python3` 或 `py`，替换上面的 `python` 即可。`install` 创建并标记专用 Profile，`doctor` 检查安装，`start` 才打开 Hermes TUI。
+
+当前 Python 缺少 Evolis 依赖时，源码入口会优先复用可用的本地环境，否则自动在仓库创建 `.evolis-venv` 并用 pip 安装。首次补齐依赖可能需要联网；无需手动创建或激活 `.venv`，也不修改全局 Python。已有依赖时直接使用当前 Python，`--help` 和 `dashboard` 不触发自动安装。
 
 ## 安装、修复与卸载
 
@@ -44,7 +38,7 @@ python evolis.py start --profile evolis
 - 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
 - `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
 - 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
-- `HERMES_PYTHON` 推荐使用绝对路径；相对路径以当前工作目录为准，不搜索 `PATH`。路径不正确时会明确指出 `HERMES_PYTHON`；若 Python 提示找不到 `hermes_cli.main`，检查是否误用了 Evolis venv 或系统 Python。
+- `HERMES_PYTHON` 仅用于自定义安装覆盖。它应指向能在 `-I` 模式下导入 `hermes_cli.main` 的 Hermes Python，不是 Evolis 虚拟环境。相对路径以当前工作目录为准。旧配置如指向已失效的安装代次，删除这项即可恢复自动发现。
 
 ## Dummy Dashboard（无需启动 Hermes）
 
@@ -140,6 +134,21 @@ checkout:
 - `fail` 必须有 Task 明确指定的失败验收方法；仅有模型声明或一个任意可读文件不够。内置 `evolis.nonzero_exit` 核对 `failure_report` 是包含正整数 `exit_code` 的 JSON 文件。`success` 也调用已有 `acceptance` 列表。方法接收 Metadata 和已验证的 URL／本机 `Path`，返回缺项列表（空列表表示通过）；只读且不应产生副作用。方法运行错误记为 `E`，提交写入失败则不得报已确认。`B/E` 恢复不在本次范围。规则引用及字段约束来自创建 Run 时的冻结定义。
 
 回执超时或不明时，**先读裁决，不自动重送**：调用 `evolis_list(instance="workflow_run", task_name="A")` 读最新已提交回执；已知原调用 ID 时加 `call_id` 精确查找，并用回执中的 `turn_id` 和修订区分调用。也可离线用 `evolis run show` 核对 `decisions`。`R → R` 的 `attempt` 也有独立修订；状态仍是 `R` 或暂未读到回执都不是自动重送的依据。
+
+## Git Run 与受控任务工具（PR10）
+
+在需要仓库的 `workflow/<id>.yaml` 顶层加 `workspace: git`；其他 Workflow 不需要仓库配置。使用支持 `rev-parse --path-format=absolute` 的 Git（2.31+），在 Evolis Profile 的 `.env` 写入以下两项（Windows 建议使用 `/`）：
+
+```dotenv
+TEST_REPO_DIR="C:/dev/experiment-repo"
+WORKSPACE_ROOT="C:/dev/evolis-worktrees"
+```
+
+相对路径以所在 `.env` 的目录为准。若 Profile 的 `.env` 未设置这两项，且宿主由 `evolis start` 启动并继承其环境，则可放在启动目录的 `.env`；连接到已有 TUI 宿主时请用 Profile 配置。两项须在同一个文件内。`TEST_REPO_DIR` 必须是已有提交的可信本地 Git 工作树根目录，`WORKSPACE_ROOT` 必须在该目录之外。
+
+Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `WORKSPACE_ROOT/<run_id>` 创建 detached Git worktree。创建、查看或重连返回该 Run 固定的 `workspace`；修改 `.env` 或移动源仓库的 `HEAD` 只影响新 Run。Worktree 的工作文件和索引独立，但 Git 对象与仓库级配置是共享的，不是 OS 沙箱。
+
+可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
 ## 离线查询（PR15）
 
