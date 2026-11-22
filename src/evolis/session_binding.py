@@ -5,7 +5,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .run_store import RunStore
-from .workflow import _file_id
+from .workflow import list_workflow_ids
 
 
 class ControlDenied(ValueError):
@@ -91,15 +91,7 @@ class SessionBinding:
 
     def list(self, caller, instance):
         if instance == 'workflow':
-            workflows = []
-            for path in (self.profile_root / 'workflow').glob('*.yaml'):
-                if not path.is_file():
-                    continue
-                try:
-                    workflows.append(_file_id(path.stem, 'workflow', 'workflow_name'))
-                except ValueError:
-                    continue
-            return {'workflows': sorted(workflows)}
+            return {'workflows': list_workflow_ids(self.profile_root)}
         if instance == 'workflow_run':
             return {'runs': [_view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')

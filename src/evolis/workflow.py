@@ -18,6 +18,10 @@ class WorkflowLoadError(ValueError):
     """An invalid workflow or task card, with its source and field in the message."""
 
 
+class WorkflowNotFoundError(WorkflowLoadError):
+    """The requested entry file is absent (not a broken Task reference)."""
+
+
 @dataclass(frozen=True)
 class CapabilityRegistry:
     """Already-registered callables, separated by capability kind."""
@@ -97,6 +101,8 @@ def _read_yaml(root, path, source, field):
     try:
         return yaml.load((root / path).read_text(encoding='utf-8-sig'))
     except FileNotFoundError as exc:
+        if field == 'YAML':
+            raise WorkflowNotFoundError(f'{source} → {field}：文件不存在') from exc
         raise _error(source, field, '文件不存在') from exc
     except (OSError, UnicodeError, YAMLError, RecursionError) as exc:
         raise _error(source, field, f'无法读取 YAML：{exc}') from exc
@@ -198,7 +204,7 @@ def _references(raw, source, field, key, expected, other, kind):
         path = f'{field}[{i}]'
         _fields(entry, source, path, (key,))
         ref = _text(entry[key], source, f'{path}.{key}')
-        if ref in expected and callable(expected[ref]):
+        if expected is None or (ref in expected and callable(expected[ref])):
             refs.append(ref)
         else:
             reason = '类型不符' if ref in expected or ref in other else '未注册'
@@ -230,7 +236,7 @@ def _checkout_rules(raw, source, registry):
             raise _error(source, f'{field}.metadata.external_question', '必须为 string')
         evidence = _requirements(rule.get('evidence', {}), source, f'{field}.evidence', ('file', 'url'))
         methods = _references(rule.get('methods', []), source, f'{field}.methods', 'method',
-                              registry.acceptance, registry.tools, '验收器')
+                              registry.acceptance if registry else None, registry.tools if registry else None, '验收器')
         rules.append((action, CheckoutRule(metadata, evidence, methods)))
     return tuple(rules)
 
@@ -243,16 +249,44 @@ def _load_task(root, source, node, registry):
     return TaskDefinition(
         _text(raw['title'], source, 'title'),
         _text(raw['guide'], source, 'guide'),
-        _references(raw['tools'], source, 'tools', 'ref', registry.tools, registry.acceptance, '工具'),
+        _references(raw['tools'], source, 'tools', 'ref', registry.tools if registry else None, registry.acceptance if registry else None, '工具'),
         _references(raw['acceptance'], source, 'acceptance', 'method',
-                    registry.acceptance, registry.tools, '验收器'),
+                    registry.acceptance if registry else None, registry.tools if registry else None, '验收器'),
         _checkout_rules(raw.get('checkout', {}), source, registry),
     )
 
 
 def load_workflow(profile_root: str | Path, workflow_id: str,
                   registry: CapabilityRegistry) -> WorkflowDefinition:
-    """Validate both YAML layers and return an immutable, dependency-ordered template."""
+    """Validate both YAML layers and require registered runtime capabilities."""
+    if not isinstance(registry, CapabilityRegistry):
+        raise TypeError('workflow execution requires a CapabilityRegistry')
+    return _load_workflow(profile_root, workflow_id, registry)
+
+
+def read_workflow_definition(profile_root: str | Path, workflow_id: str) -> WorkflowDefinition:
+    """Validate the authored structure without resolving runtime capabilities."""
+    return _load_workflow(profile_root, workflow_id, None)
+
+
+def list_workflow_ids(profile_root: str | Path) -> list[str]:
+    directory = Path(profile_root) / 'workflow'
+    try:
+        entries = list(directory.iterdir())
+    except FileNotFoundError:
+        return []
+    ids = []
+    for path in entries:
+        if path.suffix != '.yaml' or not path.is_file():
+            continue
+        try:
+            ids.append(_file_id(path.stem, 'workflow', 'workflow_name'))
+        except WorkflowLoadError:
+            continue
+    return sorted(ids)
+
+
+def _load_workflow(profile_root, workflow_id, registry):
     workflow_id = _file_id(workflow_id, 'workflow', 'workflow_id')
     root = Path(profile_root)
     path = f'workflow/{workflow_id}.yaml'

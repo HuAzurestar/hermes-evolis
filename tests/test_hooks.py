@@ -25,7 +25,7 @@ class Context:
 class HookTests(unittest.TestCase):
     def setUp(self):
         # These tests observe the relay without loading the Hermes tool registry.
-        probe = patch.object(plugin, '_register_run_tools')
+        probe = patch.object(plugin, '_register_run_tools', return_value=lambda event: None)
         self.addCleanup(probe.stop)
         probe.start()
 
@@ -44,7 +44,7 @@ class HookTests(unittest.TestCase):
                             ('pre_tool_call', tool),
                             ('post_tool_call', dict(tool, status='error', duration_ms=0, result='private')),
                             ('post_llm_call', dict(ids, assistant_response='private'))]
-                relay = ctx.hooks['pre_llm_call'].func.__self__
+                relay = ctx.hooks['pre_llm_call'].args[2]
                 # Observe the worker after the fourth real HTTP request returns.
                 sent = threading.Event()
                 original = relay._send

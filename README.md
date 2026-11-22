@@ -150,6 +150,24 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+## 离线查询（PR15）
+
+传入专用 Profile 的**目录**（也可通过源码入口 `python evolis.py` 执行）。不需要启动 Hermes、Dashboard 或配置 `HERMES_PYTHON`。
+
+```text
+evolis workflow list --profile-root <Profile> --json
+evolis workflow show <workflow_id> --profile-root <Profile> --json
+evolis run list --profile-root <Profile> --json
+evolis run show <run_id> --profile-root <Profile> --json
+evolis task show <run_id> <task_name> --profile-root <Profile> --json
+evolis events <run_id> --task <task_name> --profile-root <Profile> --json
+```
+
+- `--json` 输出一个带 `schema`（`evolis.query.*/v1`）的 JSON 对象。CLI 和 Web 可复用 `evolis.query.Queries(profile_root)` 的同名查询方法。旧版不带 `--json` 的 `run show` 保留原始快照输出，其余命令默认缩进显示。
+- 查到已裁决失败的 Run／Task（`F`）仍返回 `0`；查询目标不存在返回 `3`，读取失败或数据损坏返回 `1`，参数解析错误返回 `2`。旧版 `run show` 不带 `--json` 时缺失仍返回 `1`。列表为空返回 `0`；未有裁决或提交时相应字段为 `null`。
+- `workflow show` 检查当前 YAML 的结构及任务依赖，但不加载或核验已注册工具/验收器；执行入口仍严格检查注册情况。Run/Task 则使用冻结定义与已提交修订；不重读模板，不打开或重新验证 Evidence 指向的文件／URL。Task 的 Metadata 和 Evidence 对应 `submission_revision`，此前提交可从 `decisions` 查到。
+- `events` 按 Run 汇总绑定、Checkout 等业务事实及确认绑定的主 Session 原生 Hook。Hook 不依赖 Dashboard，本地原子写入，和业务裁决分开；不保存提示词、工具参数或结果正文。可用 `--task` 精确筛选；无法确认所属 Task 的事件只在 Run 时间线显示。旧 Run 不会补造历史绑定或 Hook；没有历史时间戳的裁决 `observed_at` 为 `null`。在线查询时事件仅包含读取时可见、且不晚于所选修订的已发布观察；没有记录不表示宿主没有执行过。查询不会写快照、绑定、认领或唤醒。
+
 ## 自测
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
