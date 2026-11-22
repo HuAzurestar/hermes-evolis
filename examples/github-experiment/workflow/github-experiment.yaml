@@ -1,0 +1,6 @@
+schema: evolis.workflow/v1
+id: github-experiment
+workspace: git
+tasks:
+  - {id: A, uses: github-publish, rely: []}
+  - {id: B, uses: github-verify, rely: [A]}
