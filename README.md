@@ -150,6 +150,14 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+## POLA-20：从真实主会话运行 GitHub A → B 实验
+
+1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。
+2. 安装此版本并在专用测试 Profile 中配置 `TEST_REPO_DIR` 与 `WORKSPACE_ROOT`（见上节）。将 `examples/github-experiment/` 内的 `workflow/` 和 `task/` 复制进该 Profile，保留两个子目录；不要覆盖同名自定义文件。启动该 Profile 的 Hermes TUI。
+3. 第一轮请主 Agent 调用 `evolis_run(workflow_name="github-experiment")`，按 Guide 显式认领 A、调用 `evolis_experiment_publish`、提交 A 的 Checkout，并在 B 为 `P` 时停下。A 只写一个带 Run ID 的固定文本文件；推送失败、无法核对远端或 SHA 不符时，不能提交成功。工具回执不明时先查看远端和落盘裁决，不盲目重试。
+4. 同一个主会话中，下一轮显式认领 B，再调用 `evolis_experiment_read` 并提交 B 的 Checkout。B 从新的临时 Git 对象库读取远端分支、完整 SHA 和精确文件内容，不读 A 工作树或相信 A 的摘要；没有当前认领的成功工具回执，不能用手填结果通过。
+5. 记录实验分支、SHA、工作树和两次成功回执的 `run_id`/`revision`/`call_id`。用 `evolis_list(instance="workflow_run", task_name="A")` 或对应的 B 读取持久化回执；也可用 `evolis run show <run_id>` 独立回读。A 的裁决应同时显示 `A=S, B=P`，然后才有显式 B 认领 `P → R` 与 B 的成功 `R → S`。
+
 ## 离线查询（PR15）
 
 传入专用 Profile 的**目录**（也可通过源码入口 `python evolis.py` 执行）。不需要启动 Hermes、Dashboard 或配置 `HERMES_PYTHON`。

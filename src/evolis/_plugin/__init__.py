@@ -102,15 +102,13 @@ def _register_run_tools(ctx):
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
-        from ..task_tools import dispatch_task_tool
-        from ..workspace import WORKSPACE_TOOLS
+        from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
     else:
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
-        from .task_tools import dispatch_task_tool
-        from .workspace import WORKSPACE_TOOLS
+        from .task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
@@ -140,7 +138,7 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
-        return service.run(caller, args, CapabilityRegistry({**tools, **WORKSPACE_TOOLS}, BUILTIN_ACCEPTANCE))
+        return service.run(caller, args, CapabilityRegistry({**tools, **TASK_TOOL_REGISTRY}, BUILTIN_ACCEPTANCE))
 
     def list_runs(caller, args):
         if 'task_name' in args and args['instance'] == 'workflow_run':
