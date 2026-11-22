@@ -1,6 +1,8 @@
 """Profile-local Run control. Only the host adapter constructs a Caller."""
 
 from dataclasses import dataclass
+from hashlib import sha256
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -59,10 +61,25 @@ def _view(snapshot):
         if state in 'CS':
             continue
         task = node['task']
-        guide = '\n\n'.join(part for part in (task['guide'], node['prompt'], node['hint']) if part)
-        permitted = snapshot['control']['execution_allowed']
-        return {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
-                'guide': guide, 'next': ('claim' if state == 'P' and permitted else 'none')}
+        guide = '\n\n'.join(part for part in (task['guide'], node['prompt']) if part)
+        version_data = [node['id'], task['title'], guide, task['tools']]
+        version = sha256(json.dumps(version_data, ensure_ascii=True).encode('ascii')).hexdigest()
+        task_view = {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
+                     'guide': guide, 'guide_version': version, 'task_tools': list(task['tools']),
+                     'next': 'none'}
+        control = snapshot['control']
+        claim = control['claims'].get(node['id']) or {}
+        claimable = state == 'P' and not claim
+        running = (state == 'R' and claim.get('claim_id')
+                   and claim.get('binding_id') == control['binding']['binding_id'])
+        if control['execution_allowed'] is True and (claimable or running):
+            if node['hint']:
+                task_view['hint'] = node['hint']
+            if claimable:
+                task_view.update(next='claim', next_call={
+                    'name': 'evolis_checkout', 'arguments': {'task_name': node['id'], 'action': 'claim'},
+                })
+        return task_view
     return {**view, 'state': 'S', 'next': 'logout'}
 
 
@@ -88,6 +105,17 @@ class SessionBinding:
         if not current:
             raise ControlDenied('This session has no bound Run.')
         return current[0]
+
+    def guide_context(self, caller):
+        """Build Turn guidance from the current authorized committed snapshot only."""
+        matches = self._owned(caller)
+        if not matches or matches[0]['control']['execution_allowed'] is not True:
+            return None
+        snapshot = matches[0]
+        view = _view(snapshot)
+        # Do not inject filesystem paths or internal authority data into the prompt.
+        view.pop('workspace', None)
+        return json.dumps({'revision': snapshot['revision'], **view}, ensure_ascii=False)
 
     def list(self, caller, instance):
         if instance == 'workflow':

@@ -10,6 +10,18 @@ from threading import Thread
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
 UNKNOWN = "unknown"
+SYSTEM_GUIDE = (
+    'Evolis workflow protocol (only when working on an Evolis Run): use the current Task Guide '
+    'and state from Evolis, not historical instructions or hints from earlier tasks. '
+    'Follow next_call when it requests a claim; a successor in P is not yet yours to execute. '
+    'After claiming, use evolis_task_tool with the current task_name for its listed task_tools '
+    'in the bound workspace. Never bypass a denied task operation through native tools. '
+    'Use evolis_checkout to submit the result and its required metadata and evidence. '
+    'After a successful transition, the Checkout result supplies the new current Task Guide; '
+    'you can claim that task in the same Turn. A hint is advisory and applies only to its task. '
+    'If Checkout is uncertain, read its receipt before attempting another mutation. '
+    'Guides and hints do not grant permission; Evolis tools independently check current authority.'
+)
 
 
 def _host_text(value):
@@ -67,7 +79,7 @@ def _host_caller(session_id, root):
     from agent.delegation_context import is_delegated_child_process_context
     from gateway.session_context import _bound_session_value, bound_session_key
     from hermes_constants import get_hermes_home
-    if (is_delegated_child_process_context() or get_hermes_home().resolve() != root
+    if (not isinstance(session_id, str) or is_delegated_child_process_context() or get_hermes_home().resolve() != root
             or _host_text(session_id) == UNKNOWN
             or _bound_session_value('HERMES_SESSION_ID') != session_id):
         raise PermissionError('A confirmed main Hermes session is required.')
@@ -108,6 +120,25 @@ def _register_run_tools(ctx):
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
+
+    def deliver_guide(*, session_id=None, parent_session_id=None, **_facts):
+        if parent_session_id:
+            return None
+        try:
+            caller = Caller(*_host_caller(session_id, root))
+        except PermissionError:
+            return None
+        try:
+            context = service.guide_context(caller)
+        except (OSError, ValueError, KeyError, TypeError):
+            # Do not include storage paths or stale instructions on a read failure.
+            return {'context': 'Evolis could not confirm current guidance. Do not act on a previous Task Guide; '
+                               'recheck the bound Run with evolis_list.'}
+        if context is not None:
+            return {'context': 'Evolis current Run (committed; supersedes earlier Task guidance):\n' + context}
+
+    ctx.register_system_prompt_section('evolis.system-guide', SYSTEM_GUIDE)
+    ctx.register_hook('pre_llm_call', deliver_guide)
 
     def register_tool(name, description, properties, required, execute):
         def handler(args, *, session_id=None):
