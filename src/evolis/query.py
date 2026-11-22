@@ -4,7 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
-from .run_events import read_hooks
+from .run_events import read_observations
 from .run_store import RunStore
 from .workflow import list_workflow_ids, read_workflow_definition
 
@@ -66,7 +66,9 @@ class Queries:
 
     def run_show(self, run_id):
         run = self.run_snapshot(run_id)
-        return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run))
+        workspace = run.get('workspace') or {}
+        return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
+                     base_sha=workspace.get('base_sha'))
 
     @staticmethod
     def _task(run, task_name):
@@ -108,7 +110,10 @@ class Queries:
         # Only correlate by the observed binding, turn and tool call ID. In
         # particular, never attribute a late result to a newly running Task.
         starts = {}
-        for hook in read_hooks(self.store, run):
+        for hook in read_observations(self.store, run):
+            if hook['kind'] != 'hook':
+                events.append(hook)
+                continue
             key = tuple(hook.get(k) for k in ('binding_id', 'turn_id', 'tool_call_id'))
             if all(part and part != 'unknown' for part in key):
                 if hook['hook'] == 'pre_tool_call':
