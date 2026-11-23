@@ -182,6 +182,39 @@ class RunStore:
             raise ValueError(f'invalid committed Run {path}: {exc}') from exc
         return snapshot
 
+    @staticmethod
+    def operation_receipt(snapshot, operation_id):
+        """Reconcile by original operation ID from the committed journal only.
+
+        Trusted adapters can journal external_operation_started/finished with
+        operation_id and task_name; a handle on a start record is not a result.
+        Task-tool calls use their existing call_id. Receipts never change state.
+        """
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ValueError('An original operation ID is required.')
+        kinds = {'task_tool_started': ('call_id', 'task_tool_finished'),
+                 'external_operation_started': ('operation_id', 'external_operation_finished')}
+        records = snapshot['decisions']
+        for index, start in enumerate(records):
+            if start['kind'] not in kinds:
+                continue
+            key, terminal = kinds[start['kind']]
+            if start.get(key) != operation_id:
+                continue
+            identity = ('task_name', 'claim_id', 'binding_id')
+            result = next((d for d in records[index + 1:] if d['kind'] == terminal
+                           and d.get(key) == operation_id
+                           and all(d.get(field) == start.get(field) for field in identity)), None)
+            response = {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
+                        'operation_id': operation_id, 'task_name': start['task_name'],
+                        'outcome': 'recorded' if result else 'unknown'}
+            if result:
+                response['receipt'] = {field: result[field] for field in (
+                    'status', 'result', 'experiment_result', 'late_after_stop', 'late_after_takeover') if field in result}
+            return response
+        return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
+                'operation_id': operation_id, 'outcome': 'unknown'}
+
     def set_execution(self, run_id, *, allowed):
         """Apply an explicit local operator decision, without adjudicating any Task."""
         if type(allowed) is not bool:

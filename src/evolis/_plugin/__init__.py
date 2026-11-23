@@ -364,7 +364,8 @@ def _register_run_tools(ctx):
                         type(value) is not types[properties[key]['type']]
                         or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
-                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence'):
+                reconnect = name == 'evolis_run' and set(args) == {'run_id'}
+                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence') and not reconnect:
                     require_recovered(caller)
                 result = execute(caller, args)
                 if name == 'evolis_logout':
@@ -388,6 +389,10 @@ def _register_run_tools(ctx):
         return service.run(caller, args, CapabilityRegistry({**tools, **TASK_TOOL_REGISTRY}, BUILTIN_ACCEPTANCE))
 
     def list_runs(caller, args):
+        if 'operation_id' in args:
+            if args['instance'] != 'workflow_run' or set(args) != {'instance', 'operation_id'}:
+                raise ValueError('Operation lookup requires only workflow_run and operation_id.')
+            return service.operation(caller, args['operation_id'])
         if 'task_name' in args and args['instance'] == 'workflow_run':
             return checkout.receipt(caller, args['task_name'], args.get('call_id'))
         if 'task_name' in args or 'call_id' in args:
@@ -395,9 +400,10 @@ def _register_run_tools(ctx):
         return service.list(caller, args['instance'])
 
     register_tool('evolis_list', 'List workflow definitions or the bound Run. For a Checkout receipt, use '
-                  'workflow_run and task_name; include the original call_id when known.',
+                  'workflow_run and task_name; include the original call_id when known. '
+                  'To reconcile an external operation, use workflow_run and the original operation_id only.',
                   {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']},
-                   'task_name': {'type': 'string'}, 'call_id': {'type': 'string'}},
+                   'task_name': {'type': 'string'}, 'call_id': {'type': 'string'}, 'operation_id': {'type': 'string'}},
                   {'instance'}, list_runs)
     register_tool('evolis_checkout', 'Request a Task decision. Claim before submitting an attempt, success or fail. '
                   'Metadata and evidence must satisfy the Task Guide. For an attempt waiting on necessary external '

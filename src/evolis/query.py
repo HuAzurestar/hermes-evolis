@@ -103,7 +103,7 @@ class Queries:
             events.append({'source': 'evolis', 'kind': 'bind', 'revision': 0, 'task_name': None,
                            'observed_at': None, **initial})
         for decision in _decisions(run):
-            if decision.get('kind') in ('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume'):
+            if decision.get('kind') in ('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover'):
                 events.append({'source': 'evolis', 'kind': decision['kind'],
                                'revision': decision['revision'], 'task_name': decision.get('task_name'),
                                'observed_at': decision.get('observed_at'), 'decision': decision})

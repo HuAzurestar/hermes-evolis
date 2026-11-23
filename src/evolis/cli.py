@@ -96,9 +96,14 @@ def _execution_command(args, parser, source_dir, argv):
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
     try:
-        store = RunStore(args.profile_root)
-        with store.binding_lock():
-            result = store.set_execution(args.run_id, allowed=action == 'resume')
+        if action == 'takeover':
+            from .session_binding import SessionBinding
+            result = SessionBinding(args.profile_root).takeover(
+                args.run_id, args.session_id, expected_revision=args.expected_revision)
+        else:
+            store = RunStore(args.profile_root)
+            with store.binding_lock():
+                result = store.set_execution(args.run_id, allowed=action == 'resume')
     except FileNotFoundError as exc:
         print(f"evolis run {action}: {exc}", file=sys.stderr)
         return 3
@@ -125,21 +130,24 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
-    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume")), ("task", ("show",))):
+    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover")), ("task", ("show",))):
         group = commands.add_parser(name, help=f"Query {name} records offline")
         sub = group.add_subparsers(dest="query_action", required=True)
         for action in actions:
             leaf = sub.add_parser(action, parents=[query_options])
-            if action in ("show", "stop", "resume"):
+            if action in ("show", "stop", "resume", "takeover"):
                 leaf.add_argument("workflow_id" if name == "workflow" else "run_id")
                 if name == "task":
                     leaf.add_argument("task_name")
+            if action == "takeover":
+                leaf.add_argument("--session-id", required=True, help="Target main Hermes Session ID")
+                leaf.add_argument("--expected-revision", required=True, type=int, help="Revision read before takeover")
     events = commands.add_parser("events", parents=[query_options], help="Read the committed Run timeline")
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
 
-    if args.command == "run" and args.query_action in {"stop", "resume"}:
+    if args.command == "run" and args.query_action in {"stop", "resume", "takeover"}:
         return _execution_command(args, parser, source_dir, argv)
 
     if args.command in {"workflow", "run", "task", "events"}:
