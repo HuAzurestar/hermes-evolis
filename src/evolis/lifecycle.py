@@ -56,7 +56,10 @@ LEGACY_PAYLOAD = {
                     "f57885d9f8bcb1eb629d681da6f85ded571761243841b9ea029660e1ca84c4b5",
                     "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb",
                     "fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3",
-                    "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985"},
+                    # PR12 plugin entry shipped on main at 1127d7032838.
+                    "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985",
+                    "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
+                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

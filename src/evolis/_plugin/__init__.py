@@ -5,7 +5,7 @@ from http.client import HTTPConnection
 import json
 import logging
 from queue import Full, Queue
-from threading import Thread
+from threading import Lock, Thread
 
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
@@ -23,6 +23,49 @@ SYSTEM_GUIDE = (
     'If Checkout is uncertain, read its receipt before attempting another mutation. '
     'Guides and hints do not grant permission; Evolis tools independently check current authority.'
 )
+GUIDE_PREFIX = 'Evolis current Run (committed; supersedes earlier Task guidance):\n'
+GUIDE_PAUSED = ('Evolis controlled operations are paused until a model request restores the '
+                'current Guide. Use evolis_list to inspect the Run without changing it.')
+LOG = logging.getLogger(__name__)
+
+
+def _restore_request(request, api_mode, context):
+    """Copy only the wire system field, never host history or tool exchanges."""
+    def complete(text, existing=()):
+        parts = (*existing, text)
+        additions = [part for part in (SYSTEM_GUIDE, GUIDE_PREFIX + context)
+                     if not any(part in value for value in parts)]
+        return '\n\n'.join(filter(None, (text, *additions)))
+
+    def extend_blocks(blocks, make_block):
+        if not isinstance(blocks, list) or any(not isinstance(block, dict) for block in blocks):
+            raise ValueError('Unsupported system blocks.')
+        text = complete('', tuple(block['text'] for block in blocks if isinstance(block.get('text'), str)))
+        return [*blocks, make_block(text)] if text else blocks
+
+    if api_mode == 'codex_responses' and isinstance(request.get('input'), list):
+        instructions = request.get('instructions', '')
+        if isinstance(instructions, str):
+            return {**request, 'instructions': complete(instructions)}
+    elif api_mode == 'anthropic_messages' and isinstance(request.get('messages'), list):
+        system = request.get('system', [])
+        if isinstance(system, str):
+            return {**request, 'system': complete(system)}
+        return {**request, 'system': extend_blocks(system, lambda text: {'type': 'text', 'text': text})}
+    elif api_mode == 'bedrock_converse' and isinstance(request.get('messages'), list):
+        return {**request, 'system': extend_blocks(request.get('system', []), lambda text: {'text': text})}
+    elif api_mode == 'chat_completions' and isinstance(messages := request.get('messages'), list):
+        if messages and isinstance(first := messages[0], dict) and first.get('role') in ('system', 'developer'):
+            content = first.get('content')
+            if isinstance(content, list):
+                content = extend_blocks(content, lambda text: {'type': 'text', 'text': text})
+            elif isinstance(content, str):
+                content = complete(content)
+            else:
+                raise ValueError('Unsupported system message.')
+            return {**request, 'messages': [{**first, 'content': content}, *messages[1:]]}
+        return {**request, 'messages': [{'role': 'system', 'content': complete('')}, *messages]}
+    raise ValueError('Unsupported provider request.')
 
 
 def _host_text(value):
@@ -128,6 +171,79 @@ def _register_run_tools(ctx):
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
     continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
+    # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
+    # and retries. None means pending/failed, not permission to use a stale Guide.
+    recovered = {}
+    recovery_lock = Lock()
+
+    def mark_compaction(*, session_id=None, old_session_id=None, **_facts):
+        try:
+            caller = Caller(*_host_caller(session_id, root))
+        except PermissionError:
+            return
+        old_id = _host_text(old_session_id)
+        owner = Caller(old_id, caller.session_key) if old_id != UNKNOWN else caller
+        with recovery_lock:
+            try:
+                if not service._owned(owner):
+                    return  # Ordinary sessions are unaffected.
+            except (OSError, ValueError, KeyError, TypeError):
+                pass  # Cannot establish that this is an ordinary session.
+            recovered[owner.session_id] = None
+            if owner != caller:
+                # Host rotation does not transfer a committed Evolis binding.
+                recovered[caller.session_id] = None
+                LOG.warning('Evolis Guide recovery paused: compaction rotated the bound session.')
+
+    def restore_guide(*, request, api_mode, session_id=None, turn_id=None, **_facts):
+        try:
+            caller = Caller(*_host_caller(session_id, root))
+        except PermissionError:
+            return None
+        # Pinned Hermes builds side-question requests with the parent's session
+        # ID but a synthetic Turn ID; they must not consume recovery.
+        turn = _host_text(turn_id)
+        if turn == UNKNOWN or turn.endswith(':side_question'):
+            return None
+        with recovery_lock:
+            if caller.session_id not in recovered:
+                return None
+            previous = recovered[caller.session_id]
+            recovered[caller.session_id] = None
+            try:
+                context = service.guide_context(caller)
+                if context is None:
+                    return None  # No authorized committed Guide; remain paused.
+                view = json.loads(context)
+                updated = _restore_request(request, api_mode, context)
+                identity = (view['run_id'], view.get('task_name'), view.get('guide_version'))
+            except Exception:
+                # Hermes middleware fails open. Do not log the exception,
+                # request, storage path or Guide text.
+                LOG.warning('Evolis Guide recovery failed; controlled operations are paused.')
+                return None
+            recovered[caller.session_id] = identity
+            version = identity[2] or 'terminal'
+            if previous != identity:
+                LOG.info('Evolis Guide prepared after compaction: task guide version=%s', version)
+            return {'request': updated, 'source': 'evolis.guide-recovery',
+                    'reason': 'committed guide version=' + version}
+
+    def require_recovered(caller):
+        with recovery_lock:
+            if caller.session_id not in recovered:
+                return
+            identity = recovered[caller.session_id]
+            if identity is not None:
+                try:
+                    context = service.guide_context(caller)
+                    if context is not None:
+                        view = json.loads(context)
+                        if identity == (view['run_id'], view.get('task_name'), view.get('guide_version')):
+                            return
+                except (OSError, ValueError, KeyError, TypeError):
+                    pass
+            raise ControlDenied(GUIDE_PAUSED)
 
     def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, **_facts):
         if not continuation or parent_session_id or _host_text(turn_id) == UNKNOWN:
@@ -161,11 +277,13 @@ def _register_run_tools(ctx):
             return {'context': 'Evolis could not confirm current guidance. Do not act on a previous Task Guide; '
                                'recheck the bound Run with evolis_list.'}
         if context is not None:
-            return {'context': 'Evolis current Run (committed; supersedes earlier Task guidance):\n' + context}
+            return {'context': GUIDE_PREFIX + context}
 
     ctx.register_system_prompt_section('evolis.system-guide', SYSTEM_GUIDE)
     ctx.register_hook('pre_llm_call', deliver_guide)
     ctx.register_hook('post_llm_call', finish_turn)
+    ctx.register_hook('post_compaction', mark_compaction)
+    ctx.register_middleware('llm_request', restore_guide)
 
     def register_tool(name, description, properties, required, execute):
         def handler(args, *, session_id=None):
@@ -176,7 +294,13 @@ def _register_run_tools(ctx):
                         type(value) is not types[properties[key]['type']]
                         or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
-                return json.dumps(execute(caller, args), ensure_ascii=False)
+                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence'):
+                    require_recovered(caller)
+                result = execute(caller, args)
+                if name == 'evolis_logout':
+                    with recovery_lock:
+                        recovered.pop(caller.session_id, None)
+                return json.dumps(result, ensure_ascii=False)
             except (PermissionError, ValueError) as exc:
                 return json.dumps({'error': str(exc)}, ensure_ascii=False)
             except OSError:

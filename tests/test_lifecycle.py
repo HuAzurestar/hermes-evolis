@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from evolis.lifecycle import Installation, LifecycleError, OWNER, PAYLOAD, lifecycle
+from evolis.lifecycle import Installation, LEGACY_PAYLOAD, LifecycleError, OWNER, PAYLOAD, lifecycle
 
 
 class LifecycleTests(unittest.TestCase):
@@ -156,6 +156,11 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.invoke('uninstall')[0], 0)
         for name in old:
             self.assertFalse((self.target.plugin / name).exists())
+
+    def test_recognizes_shipped_pr12_entry_only_at_its_owned_path(self):
+        shipped = '7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985'
+        self.assertEqual([name for name, digests in LEGACY_PAYLOAD.items() if shipped in digests],
+                         ['__init__.py'])
 
     def test_rejects_redirected_profile(self):
         self.target.home.parent.mkdir(parents=True)
