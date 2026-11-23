@@ -80,7 +80,7 @@ class Continuation:
         self.binding = binding
         self.deliver = deliver
 
-    def finish(self, caller, turn_id):
+    def finish(self, caller, turn_id, *, user_message=None):
         snapshot = self.binding.bound_run(caller)
         candidate, _ = _candidate(snapshot, caller)
         if not candidate:
@@ -89,6 +89,11 @@ class Continuation:
         observed = read_observations(store, snapshot)
         consumed = next((e for e in observed if e['kind'] == 'delivery_consumed'
                          and e['turn_id'] == turn_id and e['binding_id'] == candidate['binding_id']), None)
+        # Hermes may finalize even a blocked pre_llm_call. Only recorded
+        # consumption in this Turn may chain a continuation-shaped input.
+        if (isinstance(user_message, str) and PREFIX in user_message
+                and (not consumed or user_message.strip() != _message(consumed['delivery_id']))):
+            return
         # A repair of A ends at its real Checkout; don't start B from the repair Turn.
         if consumed and (consumed['task_name'] != candidate['task_name'] or continuation_revoked(snapshot, consumed)):
             return

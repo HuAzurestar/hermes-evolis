@@ -245,11 +245,11 @@ def _register_run_tools(ctx):
                     pass
             raise ControlDenied(GUIDE_PAUSED)
 
-    def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, **_facts):
+    def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, user_message=None, **_facts):
         if not continuation or parent_session_id or _host_text(turn_id) == UNKNOWN:
             return
         try:
-            continuation.finish(Caller(*_host_caller(session_id, root)), turn_id)
+            continuation.finish(Caller(*_host_caller(session_id, root)), turn_id, user_message=user_message)
         except (ControlDenied, PermissionError):
             pass
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):

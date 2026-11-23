@@ -195,6 +195,24 @@ tasks:
         self.assertEqual(len(self.host.sent), 1)
         self.assertEqual(RunStore(self.root).read(run)['task_states']['A'], 'R')
 
+    def test_rejected_hint_cannot_start_fresh_continuation_after_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.record()
+        self.finish('origin')
+        stale = self.host.sent[0][0]
+        self.run_command('stop', run)
+        self.run_command('resume', run)
+        pre = self.host.hooks['pre_llm_call'][0]
+        self.assertEqual(pre(session_id='main', turn_id='replay', user_message=stale)['action'], 'block')
+        snapshot = RunStore(self.root).read(run)
+        for hook in self.host.hooks['post_llm_call']:
+            hook(session_id='main', turn_id='replay', user_message=stale)
+        self.assertEqual(RunStore(self.root).read(run), snapshot)
+        self.assertEqual(len(self.host.sent), 1)
+        self.finish('new-manual-turn')
+        self.assertEqual(len(self.host.sent), 2)
+
     def test_stop_resume_preserves_wait_error_and_dependencies(self):
         store = RunStore(self.root)
         run = self.call('evolis_run', workflow_name='demo')['run_id']
