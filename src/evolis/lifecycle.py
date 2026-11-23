@@ -19,7 +19,7 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "await_tool.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
@@ -45,7 +45,8 @@ LEGACY_PAYLOAD = {
                      "76ee8f38dc90e1a91320058af8c0d130d58f879a709266c06bd8ef308559226b",
                      "3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
                      "773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5"},
-    "session_binding.py": {"4aeee34bd4d4a580bd75864af6069ab48ab726cb15143527d24f5f938e527703",
+    "session_binding.py": {"8aa1be304dba071dff48bb5bd6d73ba28ff6b5d3878f10793567b3ae343f350c",
+                           "4aeee34bd4d4a580bd75864af6069ab48ab726cb15143527d24f5f938e527703",
                            "50480c413cc7003d99b696d24505759ec28fdbe902865000578c5c68a37b0f1e",
                            "984eb204791d7c017e595f2dbaf4d5efc8dd29212bbaab93471b9ba75c13e779",
                            "3c819d2998c793d946c9204ad9f169fb2c1aa043da98ecf026bc3797bb88ce85",
@@ -53,7 +54,8 @@ LEGACY_PAYLOAD = {
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
-    "__init__.py": {"8c4b0bb89496fee831dc05564ef88c5529b1a0fb989fe734d1ea3517fe17cd27",
+    "__init__.py": {"afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
+                    "8c4b0bb89496fee831dc05564ef88c5529b1a0fb989fe734d1ea3517fe17cd27",
                     "211e32a4af636e7ad165776e2364f39582d00ee234a5b8bb839e185fffc2ed8f",
                     "c4c06ffee30842e1d8553b145409375234b5eb0d1daac382f12d588bfc46f9ea",
                     "54d79323a4fa17dec0fd9a51321ef8f7cbbc9e67234ce7d5b7015ffed0ebe814",

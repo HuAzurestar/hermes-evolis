@@ -80,6 +80,8 @@ def _view(snapshot):
                      'next': 'none'}
         control = snapshot['control']
         claim = control['claims'].get(node['id']) or {}
+        if state == 'Q' and (operation_id := (control.get('await') or {}).get('operation_id')):
+            task_view['waiting_operation_id'] = operation_id
         claimable = state == 'P' and not claim
         running = (state == 'R' and claim.get('claim_id')
                    and claim.get('binding_id') == control['binding']['binding_id'])
@@ -166,7 +168,7 @@ class SessionBinding:
             if not current:
                 raise ControlDenied('This session has no bound Run.')
             snapshot = current[0]
-            if 'R' in snapshot['task_states'].values():
+            if any(state in ('R', 'Q') for state in snapshot['task_states'].values()):
                 raise ControlDenied('Submit the running task result before logging out.')
             self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                               decision={'kind': 'logout'},
