@@ -57,9 +57,15 @@ class Clarify:
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                           task_states=states, decision=decision)
 
-    def register(self, caller, turn_id, call_id, questions):
+    def capture(self, caller, turn_id):
+        """Read the owning Task without changing it during host preflight."""
+        if active := self._active(caller, turn_id):
+            return (active[0]['run_id'], *active[1:])
+        return None
+
+    def register(self, caller, turn_id, call_id, request_id, owner, questions):
         active = self._active(caller, turn_id)
-        if not active or not questions:
+        if not active or (active[0]['run_id'], *active[1:]) != owner or not questions:
             return
         snapshot, task, state, binding_id, claim_id, stop_revision = active
         facts = dict(task_name=task, binding_id=binding_id, claim_id=claim_id,
@@ -89,7 +95,7 @@ class Clarify:
                     return
             else:
                 return
-        self._commit(snapshot, dict(facts, kind='clarify_wait', questions=questions,
+        self._commit(snapshot, dict(facts, kind='clarify_wait', request_id=request_id, questions=questions,
                                     required_question_ids=required, **{'from': state, 'to': 'B'}), {task: 'B'})
 
     def _pending(self, caller, turn_id, call_id):
@@ -106,22 +112,19 @@ class Clarify:
             return None
         facts = {k: pending[k] for k in ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id', 'call_id')}
         related = {d['kind']: d for d in snapshot['decisions']
-                   if d['kind'] in ('clarify_request', 'clarify_resolved', 'clarify_result')
+                   if d['kind'] in ('clarify_resolved', 'clarify_result')
                    and all(d.get(k) == v for k, v in facts.items())}
         return snapshot, pending, facts, related
 
-    def observe(self, caller, turn_id, call_id, request_id, *, resolved, outcome=None):
+    def resolved(self, caller, turn_id, call_id, request_id, outcome):
         if not (current := self._pending(caller, turn_id, call_id)):
             return
-        snapshot, _, facts, observed = current
-        if resolved:
-            if 'clarify_resolved' in observed or observed.get('clarify_request', {}).get('request_id') != request_id:
-                return
-            if outcome not in ('submitted', 'cancelled', 'timed_out', 'undelivered', 'error'):
-                outcome = 'unknown'
-            self._commit(snapshot, dict(facts, kind='clarify_resolved', request_id=request_id, outcome=outcome), {})
-        elif 'clarify_request' not in observed:
-            self._commit(snapshot, dict(facts, kind='clarify_request', request_id=request_id), {})
+        snapshot, pending, facts, observed = current
+        if 'clarify_resolved' in observed or pending.get('request_id') != request_id:
+            return
+        if outcome not in ('submitted', 'cancelled', 'timed_out', 'undelivered', 'error'):
+            outcome = 'unknown'
+        self._commit(snapshot, dict(facts, kind='clarify_resolved', request_id=request_id, outcome=outcome), {})
 
     def result(self, caller, turn_id, call_id, result, actual_questions):
         if not (current := self._pending(caller, turn_id, call_id)):

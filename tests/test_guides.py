@@ -94,7 +94,7 @@ tasks:
         return json.loads(self.hook().split('\n', 1)[1])
 
     def test_native_clarify_matches_call_and_required_answers(self):
-        from contextvars import ContextVar
+        from contextvars import ContextVar, copy_context
 
         turn = ContextVar('turn', default='turn')
         call = ContextVar('call', default='first')
@@ -112,10 +112,18 @@ tasks:
             fire('pre_tool_call', tool_name='clarify', args=args, turn_id=turn.get(), tool_call_id=call.get())
 
         def human(stage, outcome=None, request=None, kind='clarify'):
+            fire(f'on_human_input_{stage}', kind=kind, request_id=request or call.get(), outcome=outcome)
+
+        def execute(form_args, interaction):
+            def dispatch():
+                before = store.read(run)
+                copy_context().run(pre, form_args)
+                self.assertEqual(store.read(run), before)  # preflight must be read-only
+                interaction()
+
             self.host.middleware['tool_execution'](
                 tool_name='clarify', session_id=self.session, turn_id=turn.get(), tool_call_id=call.get(),
-                next_call=lambda: fire(f'on_human_input_{stage}', kind=kind,
-                                       request_id=request or call.get(), outcome=outcome))
+                next_call=dispatch)
 
         def post(outcome, rows, use_args=args):
             fire('post_tool_call', tool_name='clarify', args=use_args, turn_id=turn.get(), tool_call_id=call.get(),
@@ -130,6 +138,15 @@ tasks:
             self.checkout('A', 'claim')
             store = RunStore(self.root)
             state = lambda: store.read(run)['task_states']['A']
+            before = store.read(run)
+            call.set('blocked-before-form')
+            self.host.middleware['tool_execution'](
+                tool_name='clarify', session_id=self.session, turn_id=turn.get(), tool_call_id=call.get(),
+                next_call=lambda: pre(args))
+            fire('post_tool_call', tool_name='clarify', args=args, turn_id=turn.get(), tool_call_id=call.get(),
+                 status='blocked', result=json.dumps({'error': 'Host blocked the call before dispatch'}))
+            self.assertEqual(store.read(run), before)
+
             good = [row('Required?'), row('Also required?')]
             scenarios = [
                 ('cancelled', good, 'form_not_submitted'),
@@ -141,34 +158,38 @@ tasks:
             for i, (outcome, rows, reason) in enumerate(scenarios):
                 with self.subTest(reason=reason, outcome=outcome):
                     call.set(f'form-{i}')
-                    pre(args)
-                    self.assertEqual(state(), 'B')  # persisted before presentation
-                    human('request')
-                    human('resolved', outcome)
-                    self.assertEqual(state(), 'B')  # notification is not an answer
+                    def interaction():
+                        human('request')
+                        waiting = store.read(run)
+                        self.assertEqual(waiting['task_states']['A'], 'B')
+                        self.assertEqual(waiting['decisions'][-1]['request_id'], call.get())
+                        human('resolved', outcome)
+                        self.assertEqual(state(), 'B')  # notification is not an answer
+
+                    execute(args, interaction)
                     post(outcome, rows)
                     self.assertEqual(state(), 'B')
                     self.assertEqual(store.read(run)['decisions'][-1]['reason'], reason)
 
             call.set('unrelated')
             other = {'questions': [{'question': 'Unrelated?'}]}
-            pre(other)
-            human('request')
-            human('resolved', 'submitted')
+            execute(other, lambda: (human('request'), human('resolved', 'submitted')))
             post('submitted', [row('Unrelated?')], other)
             self.assertEqual(state(), 'B')
 
             call.set('valid')
-            pre(args)
-            human('request', kind='approval')
-            human('resolved', 'submitted')
-            post('submitted', good)
-            self.assertEqual(state(), 'B')
-            human('request')
-            human('resolved', 'submitted', request='wrong-request')
-            post('submitted', good)
-            self.assertEqual(state(), 'B')
-            human('resolved', 'submitted')
+            def valid_interaction():
+                before = store.read(run)
+                human('request', kind='approval')
+                human('resolved', 'submitted')
+                self.assertEqual(store.read(run), before)
+                human('request')
+                waiting = store.read(run)
+                human('resolved', 'submitted', request='wrong-request')
+                self.assertEqual(store.read(run), waiting)
+                human('resolved', 'submitted')
+
+            execute(args, valid_interaction)
             store.set_execution(run, allowed=False)
             store.set_execution(run, allowed=True)
             post('submitted', good)
@@ -178,9 +199,7 @@ tasks:
             self.host = Host()
             plugin.register(self.host)
             call.set('fresh')
-            pre(args)
-            human('request')
-            human('resolved', 'submitted')
+            execute(args, lambda: (human('request'), human('resolved', 'submitted')))
             call.set('valid')
             post('submitted', good)
             self.assertEqual(state(), 'B')

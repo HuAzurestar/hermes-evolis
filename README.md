@@ -223,6 +223,6 @@ evolis dashboard --profile-root <Profile> --port 0
 
 ### 原生 Clarify
 
-当前 Task 已认领且需要人工输入时，主会话直接调用 Hermes 的 `clarify`。Evolis 在表单展示前登记本次调用和必答题，Task 进入 `B`。直接发起的表单中所有题均为必答；若 Task 已通过 Checkout `attempt` 声明 `metadata.external_question`，表单必须包含且仅包含一次该原文题目，只有该题必答。
+当前 Task 已认领且需要人工输入时，主会话直接调用 Hermes 的 `clarify`。Evolis 收到原生表单的发起通知后、展示前登记本次请求和必答题，Task 才进入 `B`；宿主在表单发起前拦截调用时，不改变 Task 状态。直接发起的表单中所有题均为必答；若 Task 已通过 Checkout `attempt` 声明 `metadata.external_question`，表单必须包含且仅包含一次该原文题目，只有该题必答。
 
 表单结束通知不会恢复任务。只有同一会话、同一调用的已提交结果包含匹配且非空的必答答案，Task 才回到 `R`，并保留原 claim；取消、超时、缺答和无关问题都保持 `B`。如需重试，应重新提交相同题目、顺序、选项和选择模式。普通对话消息不会解锁；Evolis Run 快照不保存原生表单的答复正文。
