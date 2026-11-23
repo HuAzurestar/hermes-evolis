@@ -11,6 +11,7 @@ from unittest.mock import patch
 from evolis import _plugin as plugin
 from evolis.run_events import read_observations
 from evolis.run_store import RunStore
+from test_await_tool import Lifecycle
 
 
 class Host:
@@ -19,6 +20,7 @@ class Host:
         self.sent = []
         self.accept_delivery = True
         self.middleware = {}
+        self.subagent_lifecycle: Lifecycle | None = None
 
     def inject_message(self, text, *, session_key):
         self.sent.append((text, session_key))
@@ -220,6 +222,28 @@ tasks:
     def record(self, ref='https://example.test/read-only', **metadata):
         return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
                          evidence={'input': {'kind': 'url', 'ref': ref}})
+
+    def test_registered_await_rejects_child_at_tool_entry(self):
+        lifecycle = self.host.subagent_lifecycle = Lifecycle()
+        lifecycle.mode = 'ready'
+        plugin.register(self.host)
+        (self.root / 'task/a.yaml').write_text(
+            'title: a\nguide: frozen-a\ntools: [{ref: evolis_await_tool}]\nacceptance: []\n', encoding='utf-8')
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        before = store.read(run)
+        self.child = True  # Even if dispatch carries the main Session ID.
+        self.assertIn('error', self.call('evolis_await_tool', task_name='A', operation_id='op', goal='Review'))
+        self.assertIn('error', self.checkout('A', 'success'))
+        self.assertEqual(store.read(run), before)
+        self.assertEqual(lifecycle.launches, 0)
+        self.child = False
+        self.assertIn('error', self.call('evolis_await_tool', task_name='A', operation_id='op', goal='Review',
+                                         allowed_toolsets={'force': 'terminal'}))
+        self.assertEqual(self.call('evolis_await_tool', task_name='A', operation_id='op', goal='Review')['status'],
+                         'finished')
+        self.assertEqual(store.read(run)['task_states'], {'A': 'R', 'B': 'C'})
 
     def test_takeover_through_registered_tool_boundary(self):
         from evolis.session_binding import SessionBinding

@@ -19,7 +19,8 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "clarify.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
+         "await_tool.py", "clarify.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
@@ -41,13 +42,17 @@ LEGACY_PAYLOAD = {
                     "2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b",
                     "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
                     "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc"},
-    "run_store.py": {"d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
+    "run_store.py": {"d170819b447b4708940958112a5d4f47e4b671c08db934806e6649eee89f8394",
+                     "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
+                     "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
                      "6408b684a6e560009a3c47f6392e4418084574a799e6851a49674900ec6ea088",
                      "a0ffd8dab99ab155912caf43bd14d164088197d8e8b1415df73d53fc7b3be8ae",
                      "76ee8f38dc90e1a91320058af8c0d130d58f879a709266c06bd8ef308559226b",
                      "3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
                      "773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5"},
-    "session_binding.py": {"8aa1be304dba071dff48bb5bd6d73ba28ff6b5d3878f10793567b3ae343f350c",
+    "session_binding.py": {"b7e40d25d1edaa696eaaf39dcc65e0fcff48efa1ea20c99438084502d134dde5",
+                           "c39c8d32a9d55526dc855ccda01ecf1b1bf42c69bd2cbb10624a99c361d2a1eb",
+                           "8aa1be304dba071dff48bb5bd6d73ba28ff6b5d3878f10793567b3ae343f350c",
                            "4aeee34bd4d4a580bd75864af6069ab48ab726cb15143527d24f5f938e527703",
                            "50480c413cc7003d99b696d24505759ec28fdbe902865000578c5c68a37b0f1e",
                            "984eb204791d7c017e595f2dbaf4d5efc8dd29212bbaab93471b9ba75c13e779",
@@ -56,7 +61,10 @@ LEGACY_PAYLOAD = {
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
-    "__init__.py": {"afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
+    "__init__.py": {"65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
+                    "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
+                    "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
+                    "deb2c15305f6d9f91f0478981fa78b0dfc331d866ba51d6829ec61c98ec736b3",
                     "8c4b0bb89496fee831dc05564ef88c5529b1a0fb989fe734d1ea3517fe17cd27",
                     "211e32a4af636e7ad165776e2364f39582d00ee234a5b8bb839e185fffc2ed8f",
                     "c4c06ffee30842e1d8553b145409375234b5eb0d1daac382f12d588bfc46f9ea",

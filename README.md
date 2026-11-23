@@ -150,6 +150,17 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+### 委派与等待（PR19）
+
+Task 卡须显式声明 `- {ref: evolis_await_tool}`。主 Session 认领后，调用
+`evolis_await_tool(task_name="a", operation_id="review-1", goal="检查给定材料并返回摘要")`。
+在同一个 Run 中为每次新委派使用不同的 `operation_id`；超时或结果未知时，用原 ID、不带 `goal` 查询，**不要更换 ID 重派**。
+操作先持久化并占用该任务的等待位 `Q`，再调 Hermes 的生命周期 API；能立即核对到结果时会在同一次工具调用中返回。
+重启后宿主无法识别已保存的 handle 时返回 `unknown` 并保留 `Q`。宿主 handle 不进入模型回执。
+只有当前操作的匹配终态才会恢复 `R`，包括子任务失败的终态；子 Agent 结束不解除后继依赖，主控仍须提交证据并完成 Checkout。
+调用方不能指定子 Agent 的工具、工作目录或模型；本工具只向宿主请求 `evolis` 工具集，
+Evolis 的工具入口不授权子 Agent 操作 Run 或 Checkout。这不替代宿主对其原生工具及委派配置的限制。
+
 ## System Guide 与 Task Guide（PR12）
 
 Evolis 插件把固定协议注册为 Hermes System Guide。`pre_llm_call` 只给已绑定且有执行许可的主会话注入指导，每个新 Turn 读取已提交 Run，不重新读取模板。指导带 Run 修订、当前任务、`guide_version` 与 `task_tools`；任务卡 Guide 和节点 `prompt` 构成稳定内容，节点 `hint` 则单独显示，只适用于当前可认领或已有效认领的任务。`guide_version` 标识任务指导内容，不随普通裁决修订变化。
@@ -191,7 +202,7 @@ evolis run resume <run_id> --profile-root <Profile> --json
   ```
 
   新主 Session 须在同一 Profile 调用 `evolis_run(run_id="…")`，由 Hermes 核验当前 Session 并提供真实投递路由。接管 CLI 只授权指定 Session，不验证在线、不停止旧 Hermes 进程、不触发续行。原绑定、旧认领及委派授权在同一修订中撤销，运行中 Task 换发认领，Task 状态和已提交的记录保留。已停止的 Run、过期修订、已绑定另一 Run 的目标均拒绝；`Q/B/E` 不会因接管解锁。接管不暴露为模型工具。本机 Profile 的文件权限和操作员终端是信任边界。
-- 已获准执行的操作可能在失联或接管后才结束。以 `evolis_list(instance="workflow_run", operation_id="…")` 按原操作 ID 对账（Task 工具使用原 `call_id`）。已落盘的回执仍可读取，不会修改 Task；只有 handle、缺少结果或找不到操作时返回 `unknown`，不能当成失败或自动重试。原生子 Agent 启动、Await 和重连 transport 不属于本次实现。
+- 已获准执行的操作可能在失联或接管后才结束。以 `evolis_list(instance="workflow_run", operation_id="…")` 按原操作 ID 对账（Task 工具使用原 `call_id`）。已落盘的回执仍可读取，不会修改 Task；只有 handle、缺少结果或找不到操作时返回 `unknown`，不能当成失败或自动重试。Await 委派的 handle 不随接管转移，任务保持 `Q`；新主控可用原 operation ID 只读对账，未知时不会重派。宿主 transport 重连不属于 Evolis 的接管功能。
 
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 

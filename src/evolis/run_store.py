@@ -195,6 +195,15 @@ class RunStore:
         kinds = {'task_tool_started': ('call_id', 'task_tool_finished'),
                  'external_operation_started': ('operation_id', 'external_operation_finished')}
         records = snapshot['decisions']
+        for entry in reversed(records):
+            if entry['kind'] != 'await_operation' or entry.get('operation_id') != operation_id:
+                continue
+            finished = entry['status'] == 'finished'
+            receipt = {key: entry[key] for key in ('child_state', 'result_hash', 'summary') if key in entry}
+            return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
+                    'operation_id': operation_id, 'task_name': entry['task_name'],
+                    'outcome': 'recorded' if finished else 'unknown',
+                    **({'receipt': receipt} if finished else {})}
         for index, start in enumerate(records):
             if start['kind'] not in kinds:
                 continue

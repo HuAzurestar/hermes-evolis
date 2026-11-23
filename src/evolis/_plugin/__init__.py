@@ -155,6 +155,7 @@ def _register_run_tools(ctx):
     # The launcher and Hermes run in separate interpreters. The installer
     # ships the same core sources beside the deployed plugin entry point.
     if __package__ == 'evolis._plugin':
+        from ..await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from ..clarify import Clarify, question_contract
         from ..continuation import PREFIX, Continuation
@@ -163,6 +164,7 @@ def _register_run_tools(ctx):
         from ..workflow import CapabilityRegistry
         from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
     else:
+        from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .clarify import Clarify, question_contract
         from .continuation import PREFIX, Continuation
@@ -174,6 +176,7 @@ def _register_run_tools(ctx):
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
+    await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None))
     clarify = Clarify(service)
     continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
     # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
@@ -365,7 +368,8 @@ def _register_run_tools(ctx):
                         or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
                 reconnect = name == 'evolis_run' and set(args) == {'run_id'}
-                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence') and not reconnect:
+                guarded = ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence', AWAIT_TOOL)
+                if name in guarded and not reconnect:
                     require_recovered(caller)
                 result = execute(caller, args)
                 if name == 'evolis_logout':
@@ -386,6 +390,7 @@ def _register_run_tools(ctx):
     def run(caller, args):
         tools = {name: entry.handler for name in registry.get_all_tool_names()
                  if (entry := registry.get_entry(name)) is not None}
+        tools[AWAIT_TOOL] = await_tool.call
         return service.run(caller, args, CapabilityRegistry({**tools, **TASK_TOOL_REGISTRY}, BUILTIN_ACCEPTANCE))
 
     def list_runs(caller, args):
@@ -424,6 +429,13 @@ def _register_run_tools(ctx):
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
                   {}, set(), lambda caller, args: service.logout(caller))
+    register_tool(AWAIT_TOOL, 'Launch a child for a claimed Task that declares this tool, then await its result. '
+                  'Choose a fresh operation_id and supply goal only for launch. Poll the same operation_id without '
+                  'goal after a timeout or uncertain outcome; never replace an unknown operation. A child result '
+                  'does not complete the Task. Submit your own evidence and Checkout separately.',
+                  {'task_name': {'type': 'string'}, 'operation_id': {'type': 'string'}, 'goal': {'type': 'string'}},
+                  {'task_name', 'operation_id'}, lambda caller, args: await_tool.call(
+                      caller, **args, turn_id=_host_call_ids().get('turn_id')))
     register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in its bound Git worktree.',
                   {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
                    'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
