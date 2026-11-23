@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 
-from .git_experiment import PUBLISH, READ, execute, is_experiment_tool
+from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
 from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
@@ -44,6 +44,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     try:
         result = execute(tool_name, snapshot, cwd, args) if experiment else WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
+    except PublishFailure as exc:
+        result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'
     except WorkspaceError as exc:
         result, status = {'error': str(exc)}, 'error'
     except Exception:
@@ -54,6 +56,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
     if status == 'ok':
         receipt['experiment_result' if experiment else 'result'] = result
+    elif experiment and 'experiment_failure' in result:
+        receipt['experiment_failure'] = result['experiment_failure']
     latest = started
     for _ in range(8):
         try:

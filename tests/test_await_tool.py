@@ -1,5 +1,8 @@
+from contextvars import ContextVar
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import monotonic, sleep
 import unittest
 
 from evolis.await_tool import AwaitTool, TOOL
@@ -25,6 +28,8 @@ class Lifecycle:
                 'subagent_id': 'child', 'capability': 'opaque handle'}
 
     def wait(self, handle, *, timeout_seconds):
+        if timeout_seconds is None:
+            return {'completed': False}
         assert timeout_seconds == 1
         return {'timed_out': True}
 
@@ -146,8 +151,15 @@ class AwaitTests(unittest.TestCase):
             self.binding.takeover(self.run_id, replacement.session_id,
                                   expected_revision=self.read()['revision'])
 
-        self.host.before_result = take_over_during_result
+        def overlapping_poll():
+            self.host.before_result = take_over_during_result
+            self.assertEqual(self.poll()['status'], 'late')
+
+        # Both polls entered with the original claim and see the same receipt.
+        self.host.before_result = overlapping_poll
         self.assertEqual(self.poll()['status'], 'late')
+        self.assertEqual(self.read()['task_states'], {'A': 'Q', 'B': 'C'})
+        self.assert_late_terminal()
         with self.assertRaises(ControlDenied):
             self.poll()
         view = self.binding.run(replacement, {'run_id': self.run_id}, CapabilityRegistry({}, {}))
@@ -160,6 +172,64 @@ class AwaitTests(unittest.TestCase):
         with self.assertRaises(ControlDenied):
             self.await_tool.call(replacement, 'A', 'op-2', 'No relaunch')
         self.assertEqual(self.read(), before)
+        self.assertEqual(self.host.launches, 1)
+
+    def assert_late_terminal(self):
+        snapshot = self.read()
+        original = next(row for row in snapshot['decisions'] if row['kind'] == 'await_operation')
+        entries = [row for row in snapshot['decisions']
+                   if (row.get('kind'), row.get('status')) == ('await_late', 'finished')]
+        self.assertEqual(len(entries), 1, entries)
+        for field in ('run_id', 'task_name', 'operation_id', 'binding_id', 'claim_id', 'correlation_id'):
+            self.assertEqual(entries[0][field], original[field])
+        self.assertEqual(entries[0]['child_state'], 'SUCCEEDED')
+        self.assertEqual(entries[0]['result_hash'], 'a' * 64)
+        self.assertEqual(entries[0]['summary'], 'child output')
+        self.assertNotIn('capability', repr(entries[0]))
+
+    def test_takeover_then_timeout_audits_terminal_after_await_returns(self):
+        replacement = Caller('replacement', 'new-route')
+        parent = ContextVar('test_active_parent', default='')
+        finished = Event()
+        self.addCleanup(finished.set)
+        normal_result = self.host.result
+
+        def result(handle):
+            self.assertEqual(parent.get(), 'main')
+            return normal_result(handle)
+
+        def wait(handle, *, timeout_seconds=None):
+            self.assertEqual(parent.get(), 'main')
+            if timeout_seconds == 1:
+                # The original tool call is in flight when takeover revokes it.
+                self.binding.takeover(self.run_id, replacement.session_id,
+                                      expected_revision=self.read()['revision'])
+                return {'timed_out': True}
+            return {'completed': finished.wait(5)}
+
+        self.host.wait = wait
+        self.host.result = result
+        token = parent.set('main')
+        try:
+            self.assertEqual(self.launch()['status'], 'late')
+        finally:
+            parent.reset(token)
+
+        before = self.read()
+        self.assertEqual(before['task_states'], {'A': 'Q', 'B': 'C'})
+        self.assertEqual(before['control']['await'], {'operation_id': 'op-1'})
+        self.assertEqual((before['decisions'][-1]['kind'], before['decisions'][-1]['status']),
+                         ('await_late', 'waiting'))
+        self.host.mode = 'ready'
+        finished.set()
+        deadline = monotonic() + 2
+        while self.read()['revision'] == before['revision'] and monotonic() < deadline:
+            sleep(0.01)
+        self.assert_late_terminal()
+        after = self.read()
+        self.assertEqual(after['revision'], before['revision'] + 1)
+        self.assertEqual(after['task_states'], before['task_states'])
+        self.assertEqual(after['control'], before['control'])
         self.assertEqual(self.host.launches, 1)
 
     def test_scope_is_checked_before_host_side_effect(self):
