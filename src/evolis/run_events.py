@@ -27,7 +27,7 @@ DELIVERY_KINDS = frozenset(("delivery_accepted", "delivery_consumed", "delivery_
 TUI_CONTROL_KINDS = frozenset(('tui_control_requested', 'tui_control_receipt'))
 TUI_CONTROL_FIELDS = ('operation_id', 'revision', 'binding_id', 'tui_session_id', 'action',
                       'route', 'host_status', 'consumption', 'execution_allowed',
-                      'host_interrupt', 'tool_outcome', 'changed')
+                      'host_interrupt', 'tool_outcome', 'changed', 'execution_generation')
 
 
 def record_tui_control(store, facts, *, kind):

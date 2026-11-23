@@ -30,12 +30,20 @@ class TuiControlTests(unittest.TestCase):
     def execute(self, action, client, sid='live-a', **args):
         return asyncio.run(control_tui(self.store, self.run_id, sid, action, client, **args))
 
+    def listing(self, sid='live-a', stored='stored-a'):
+        return {'sessions': [{'id': sid, 'session_key': stored, 'status': 'working'}]}
+
+    def handle(self):
+        return {'session_id': 'live-a', 'stored_session_id': 'stored-a', 'running': True,
+                'execution_generation': 7}
+
     def test_steer_is_routed_but_not_reported_as_consumed(self):
-        client = AsyncMock(side_effect=[{'session_id': 'live-a', 'session_key': 'stored-a', 'running': True},
-                                        {'status': 'queued', 'text': 'private correction'}])
+        client = AsyncMock(side_effect=[self.listing(), self.handle(),
+                                        {'status': 'queued', 'execution_generation': 7}])
         result = self.execute('steer', client, text='private correction')
-        self.assertEqual(client.call_args_list, [call('session.activate', session_id='live-a', omit_messages=True),
-                                                  call('session.steer', session_id='live-a', text='private correction')])
+        self.assertEqual(client.call_args_list, [call('session.active_list'),
+                         call('session.resume', session_id='live-a', omit_messages=True),
+                         call('session.steer', session_id='live-a', execution_generation=7, text='private correction')])
         self.assertEqual((result['route'], result['host_status'], result['consumption']),
                          ('matched', 'queued', 'unknown'))
         timeline = Queries(self.root).events(self.run_id)
@@ -43,21 +51,24 @@ class TuiControlTests(unittest.TestCase):
         self.assertIn(result['operation_id'], json.dumps(timeline))
 
     def test_wrong_live_session_never_receives_steer_or_interrupt(self):
-        client = AsyncMock(return_value={'session_id': 'live-b', 'session_key': 'stored-b', 'running': True})
+        client = AsyncMock(return_value=self.listing('live-b', 'stored-b'))
         self.assertEqual(self.execute('steer', client, 'live-b', text='correction')['route'], 'mismatch')
         stopped = self.execute('stop', client, 'live-b')
         self.assertEqual(stopped['host_interrupt'], 'unknown')
         self.assertFalse(stopped['execution_allowed'])
-        self.assertEqual(client.call_args_list, [call('session.activate', session_id='live-b', omit_messages=True)] * 2)
+        self.assertEqual(client.call_args_list, [call('session.active_list')] * 2)
 
     def test_stop_revokes_before_rpc_and_does_not_infer_tool_result(self):
         async def native(method, **params):
             self.assertFalse(self.store.read(self.run_id)['control']['execution_allowed'])
+            if method == 'session.active_list':
+                return self.listing()
             self.assertEqual(params['session_id'], 'live-a')
-            if method == 'session.activate':
-                return {'session_id': 'live-a', 'session_key': 'stored-a', 'running': True}
+            if method == 'session.resume':
+                return self.handle()
             self.assertEqual(method, 'session.interrupt')
-            return {'status': 'interrupted'}
+            self.assertEqual(params['execution_generation'], 7)
+            return {'ref': {'session_id': 'live-a'}, 'execution_state': 'running', 'execution_generation': 7}
 
         result = self.execute('stop', native)
         self.assertEqual(result['host_interrupt'], 'confirmed')
@@ -67,9 +78,13 @@ class TuiControlTests(unittest.TestCase):
             self.execute('steer', AsyncMock(), text='late')
 
     def test_lost_interrupt_reply_stays_unknown_without_retry(self):
-        client = AsyncMock(side_effect=[{'session_id': 'live-a', 'session_key': 'stored-a', 'running': True},
-                                        TimeoutError()])
+        client = AsyncMock(side_effect=[self.listing(), self.handle(), TimeoutError()])
         result = self.execute('stop', client)
-        self.assertEqual(client.await_count, 2)
+        self.assertEqual(client.await_count, 3)
         self.assertFalse(result['execution_allowed'])
         self.assertEqual(result['host_interrupt'], 'unknown')
+
+    def test_settled_interrupt_reply_is_not_confirmation(self):
+        client = AsyncMock(side_effect=[self.listing(), self.handle(),
+                         {'ref': {'session_id': 'live-a'}, 'execution_state': 'idle', 'execution_generation': 7}])
+        self.assertEqual(self.execute('stop', client)['host_interrupt'], 'unknown')

@@ -230,6 +230,6 @@ python -m evolis.tui_control --profile-root <profile-root> --tui-session <runtim
 python -m evolis.tui_control --profile-root <profile-root> --tui-session <runtime-session-id> stop <run-id>
 ```
 
-参数是 Hermes 的实时 RPC 会话 ID（不是 Run ID 或数据库 Session ID）。入口只连接该 Profile 的现有宿主，不启动新宿主；在发送控制前检查该实时会话对应的会话身份是否与 Run 绑定相同。`stop` 先在 Evolis 持久化撤权，再尝试发中断，重复停止不会重发中断。原有 `run stop` 仍可离线撤权。
+参数是 Hermes 的实时 RPC 会话 ID（不是 Run ID 或数据库 Session ID）。入口只连接该 Profile 的现有宿主，不启动新宿主；在发送控制前核对会话身份与 Run 绑定，并向 Hermes 传递当前执行代，避免迟到请求影响下一轮。`stop` 先在 Evolis 持久化撤权，再尝试发中断，重复停止不会重发中断。原有 `run stop` 仍可离线撤权。
 
-用 `evolis events --profile-root <profile-root> <run-id> --json` 查操作请求与宿主回执。`queued` 仅表示宿主接受，不能当成模型已消费；`interrupted` 仅表示宿主回执，不能当成在途工具已结束。当前入口保留这两项未观察到的结果为 `unknown`，不得据此判定 Windows 双 TUI 实机验收通过。
+用 `evolis events --profile-root <profile-root> <run-id> --json` 查操作请求与宿主回执。`queued` 仅表示宿主接受，不能当成模型已消费；`interrupt_acknowledged` 仅表示宿主对所选执行代的回执，不能当成在途工具已结束。当前入口保留这两项未观察到的结果为 `unknown`，不得据此判定 Windows 双 TUI 实机验收通过。

@@ -15,10 +15,10 @@ def _binding(snapshot):
 
 
 async def control_tui(store, run_id, tui_session, action, rpc, *, text=None):
-    """Attach to an existing runtime ID and verify its stored route before delivery.
+    """Verify an existing live route and fence delivery to its active generation.
 
-    `rpc` must be connected to the same profile as `store`. No resume, session
-    creation, fuzzy matching or fallback to the active console is permitted.
+    `rpc` must be connected to the same profile as `store`. No session creation,
+    fuzzy matching or fallback to the active console is permitted.
     Stop always commits revocation before contacting the host.
     """
     if action not in ('steer', 'stop'):
@@ -54,28 +54,42 @@ async def control_tui(store, run_id, tui_session, action, rpc, *, text=None):
             if stop and not stop['changed']:
                 result['route'] = 'already_stopped'
                 return result
-            live = await rpc('session.activate', session_id=tui_session, omit_messages=True)
-            # 647db4dd exposes the current durable conversation ID as
-            # session_key, not stored_session_id (the session.create field).
+            listing = await rpc('session.active_list')
+            rows = listing.get('sessions', []) if isinstance(listing, dict) else []
+            matches = [row for row in rows if isinstance(row, dict) and row.get('id') == tui_session]
             target = binding.get('session_id')
-            if (not target or not isinstance(live, dict)
-                    or live.get('session_id') != tui_session or live.get('session_key') != target):
+            if not target or len(matches) != 1 or matches[0].get('session_key') != target:
                 result['route'] = 'mismatch'
-            elif live.get('running') is not True:
+                return result
+            result['route'] = 'matched'
+            if matches[0].get('status') not in ('working', 'waiting'):
                 result['route'] = 'not_running'
+                return result
+            # The shared authority has no session.activate. Resume attaches a
+            # viewer only after the exact live route was matched, and returns
+            # the generation needed to keep a late control off the next turn.
+            live = await rpc('session.resume', session_id=tui_session, omit_messages=True)
+            generation = live.get('execution_generation') if isinstance(live, dict) else None
+            if (not isinstance(live, dict) or live.get('session_id') != tui_session
+                    or live.get('stored_session_id') != target or live.get('running') is not True
+                    or type(generation) is not int or generation < 0):
+                result['route'] = 'unconfirmed_live_turn'
+                return result
+            result['execution_generation'] = generation
+            params = {'session_id': tui_session, 'execution_generation': generation}
+            if action == 'steer':
+                reply = await rpc('session.steer', **params, text=text)
+                if (isinstance(reply, dict) and reply.get('execution_generation') == generation
+                        and reply.get('status') in ('queued', 'rejected')):
+                    result['host_status'] = reply['status']
             else:
-                result['route'] = 'matched'
-                if action == 'steer':
-                    reply = await rpc('session.steer', session_id=tui_session, text=text)
-                    statuses = ('queued', 'rejected')
-                else:
-                    reply = await rpc('session.interrupt', session_id=tui_session)
-                    statuses = ('interrupted', 'not_interrupted')
-                status = reply.get('status') if isinstance(reply, dict) else None
-                if status in statuses:
-                    result['host_status'] = status
-                    if action == 'stop':
-                        result['host_interrupt'] = 'confirmed' if status == 'interrupted' else 'not_interrupted'
+                reply = await rpc('session.interrupt', **params)
+                ref = reply.get('ref') if isinstance(reply, dict) else None
+                if (isinstance(ref, dict) and ref.get('session_id') == tui_session
+                        and reply.get('execution_generation') == generation
+                        and reply.get('execution_state') == 'running'):
+                    result['host_status'] = 'interrupt_acknowledged'
+                    result['host_interrupt'] = 'confirmed'
         except (OSError, TimeoutError):
             # A lost reply may have followed delivery. Never resend automatically.
             pass
