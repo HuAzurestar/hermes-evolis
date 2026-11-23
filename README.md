@@ -220,3 +220,16 @@ evolis dashboard --profile-root <Profile> --port 0
 ## 自测
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
+
+### 实验性 TUI 控制入口（POLA-33）
+
+在运行 TUI 的同一台主机、同一登录环境中，用 Hermes 的 Python 运行已安装的 Evolis 模块（源码树可先将 `src` 加入当前 shell 的 `PYTHONPATH`）：
+
+```text
+python -m evolis.tui_control --profile-root <profile-root> --tui-session <runtime-session-id> steer <run-id> --text "下一步先核对结果"
+python -m evolis.tui_control --profile-root <profile-root> --tui-session <runtime-session-id> stop <run-id>
+```
+
+参数是 Hermes 的实时 RPC 会话 ID（不是 Run ID 或数据库 Session ID）。入口只连接该 Profile 的现有宿主，不启动新宿主；在发送控制前检查该实时会话对应的会话身份是否与 Run 绑定相同。`stop` 先在 Evolis 持久化撤权，再尝试发中断，重复停止不会重发中断。原有 `run stop` 仍可离线撤权。
+
+用 `evolis events --profile-root <profile-root> <run-id> --json` 查操作请求与宿主回执。`queued` 仅表示宿主接受，不能当成模型已消费；`interrupted` 仅表示宿主回执，不能当成在途工具已结束。当前入口保留这两项未观察到的结果为 `unknown`，不得据此判定 Windows 双 TUI 实机验收通过。

@@ -24,6 +24,19 @@ def record_hook(binding_service, caller, facts):
 
 
 DELIVERY_KINDS = frozenset(("delivery_accepted", "delivery_consumed", "delivery_rejected", "continuation_paused"))
+TUI_CONTROL_KINDS = frozenset(('tui_control_requested', 'tui_control_receipt'))
+TUI_CONTROL_FIELDS = ('operation_id', 'revision', 'binding_id', 'tui_session_id', 'action',
+                      'route', 'host_status', 'consumption', 'execution_allowed',
+                      'host_interrupt', 'tool_outcome', 'changed')
+
+
+def record_tui_control(store, facts, *, kind):
+    event = {key: facts[key] for key in TUI_CONTROL_FIELDS if key in facts}
+    event.update(kind=kind, source='local_cli', task_name=None,
+                 observed_at=datetime.now(timezone.utc).isoformat(timespec='microseconds'))
+    directory = store._path(facts['run_id']).parent / 'events'
+    directory.mkdir(exist_ok=True)
+    _publish(directory / f'{uuid4().hex}.json', event)
 
 
 def record_delivery(store, snapshot, offer, kind, turn_id):
@@ -69,10 +82,11 @@ def read_observations(store, snapshot):
             continue
         try:
             event = json.loads(path.read_bytes().decode('utf-8'))
-            if (event['source'] != 'hermes' or type(event['revision']) is not int
+            kind = event['kind']
+            source = 'local_cli' if kind in TUI_CONTROL_KINDS else 'hermes'
+            if (event['source'] != source or type(event['revision']) is not int
                     or event['revision'] < 0 or not isinstance(event['observed_at'], str)):
                 raise ValueError('invalid Run observation')
-            kind = event['kind']
             if kind == 'hook':
                 if not isinstance(event['hook'], str):
                     raise ValueError('invalid Hook event')
@@ -92,6 +106,11 @@ def read_observations(store, snapshot):
                 if kind == 'continuation_paused':
                     fields += ('reason',)
                 event = {key: event.get(key) for key in fields}
+            elif kind in TUI_CONTROL_KINDS:
+                if not re.fullmatch(r'[0-9a-f]{32}', event['operation_id']):
+                    raise ValueError('invalid TUI operation ID')
+                event = {key: value for key, value in event.items()
+                         if key in (*TUI_CONTROL_FIELDS, 'kind', 'source', 'task_name', 'observed_at')}
             else:
                 raise ValueError('unknown Run observation kind')
         except (ValueError, KeyError, TypeError) as exc:
