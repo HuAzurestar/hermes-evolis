@@ -164,6 +164,12 @@ Checkout 成功后的 `current` 直接携带已解锁接续任务的 Guide 和 `
 
 A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的测试工作流完成 A 并在 B 的 Turn 中实际触发原生压缩。比对紧随压缩之后、同一 Turn 的第一个主模型请求：固定 System Guide 全文及 B 的 `guide` / `guide_version` 应与代码和已提交 Run 一致；旧 A 工具应被拒，而 B 可继续核验 A 的已提交结果。只保留关联标识、脱敏的固定／测试指导片段及其比对结果，不保存认证头或无关对话。中间件 trace、Hook 日志和单元测试不能单独证明提供商收到指导。
 
+## 正常收尾后的跨 Turn 续行（PR14）
+
+`post_llm_call` 只读已提交的任务状态和事实，不用模型的最终回复推断完成情况。插件可向原主会话发送待认领提示、已声明的下一步提示，或补交 Checkout 的提示。等待、终态、未绑定及撤权时不续行。相同缺项没有新的已确认进展时只提醒一次；提示被接受或消费不算业务进展。
+
+需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。已通过并保留 `R` 的 Checkout `attempt`，若提交的 Evidence 与元数据满足 `success` 的字段要求，也可用于补交，不需要另设下一步提示。文件 Evidence 在提交时记录内容摘要：原路径更新内容、且新证据已提交后，才算新进展；不会探测未提交的文件变化或访问 URL。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
+
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
 1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。

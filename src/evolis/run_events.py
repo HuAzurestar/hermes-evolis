@@ -1,11 +1,12 @@
 """Persist confirmed main-session Hook observations independently of Checkout revisions."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import re
 from uuid import uuid4
 
-from .run_store import _publish
+from .run_store import _publish, _writer_lock
 
 
 def record_hook(binding_service, caller, facts):
@@ -22,7 +23,26 @@ def record_hook(binding_service, caller, facts):
     _publish(directory / f'{uuid4().hex}.json', event)
 
 
-DELIVERY_KINDS = frozenset(("delivery_accepted", "delivery_consumed"))
+DELIVERY_KINDS = frozenset(("delivery_accepted", "delivery_consumed", "delivery_rejected", "continuation_paused"))
+
+
+def record_delivery(store, snapshot, offer, kind, turn_id):
+    candidate = offer['candidate']
+    event = {'source': 'hermes', 'kind': kind, 'revision': snapshot['revision'],
+             'observed_at': datetime.now(timezone.utc).isoformat(timespec='microseconds'),
+             'delivery_id': offer['delivery_id'], 'turn_id': turn_id,
+             'binding_id': candidate['binding_id'], 'task_name': candidate['task_name']}
+    if kind == 'continuation_paused':
+        event['reason'] = 'same_missing_action_without_confirmed_progress'
+    directory = store._path(snapshot['run_id']).parent / 'events'
+    directory.mkdir(exist_ok=True)
+    key = sha256(f'{offer["delivery_id"]}:{kind}'.encode('ascii')).hexdigest()[:32]
+    path = directory / f'{key}.json'
+    with _writer_lock(directory / 'delivery.lock'):
+        if path.exists():
+            return False
+        _publish(path, event)
+        return True
 
 
 def read_observations(store, snapshot):
@@ -58,6 +78,8 @@ def read_observations(store, snapshot):
                 # This is a read model. Do not surface routing keys, prompt text or other raw host fields.
                 fields = ('source', 'kind', 'revision', 'observed_at', 'task_name',
                           'delivery_id', 'binding_id', 'turn_id')
+                if kind == 'continuation_paused':
+                    fields += ('reason',)
                 event = {key: event.get(key) for key in fields}
             else:
                 raise ValueError('unknown Run observation kind')

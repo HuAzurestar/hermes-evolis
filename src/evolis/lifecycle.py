@@ -19,10 +19,14 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "checkout.py": {"e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800"},
+    "checkout.py": {"e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
+                    "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
+                    "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62"},
+    "continuation.py": {"ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7"},
+    "run_events.py": {"ea2d6b2bcfea81b79f70823ea5568166b1c699790d148a70e6e11f424ce85439"},
     "task_tools.py": {"6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694"},
     "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
                     "77bfbd7efe1cd59b34dc0cb54c46fa132f2d34a14d71a254d1be61cd072753b7",
@@ -53,7 +57,9 @@ LEGACY_PAYLOAD = {
                     "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb",
                     "fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3",
                     # PR12 plugin entry shipped on main at 1127d7032838.
-                    "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985"},
+                    "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985",
+                    "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
+                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

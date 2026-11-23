@@ -1,5 +1,6 @@
 """Adjudicate Checkout against the caller's frozen Run definition."""
 
+from hashlib import sha256
 from itertools import islice
 import json
 import re
@@ -62,8 +63,8 @@ def _file(root, ref):
         raise ValueError('file has not been staged or is not readable') from exc
 
 
-def _validate(rule, action, metadata, evidence, root):
-    missing, verified, values = [], {}, {}
+def _missing_metadata(rule, action, metadata):
+    missing = []
     required_metadata = dict(rule.get('metadata', ()))
     if action == 'attempt' and 'external_question' in metadata:
         required_metadata['external_question'] = 'string'
@@ -71,6 +72,35 @@ def _validate(rule, action, metadata, evidence, root):
         value = metadata.get(name)
         if type(value) is not _METADATA_TYPES[kind] or (kind == 'string' and not _text(value)):
             missing.append(f'metadata.{name}: expected {kind}')
+    return missing
+
+
+def has_success_payload(rule, metadata, verified):
+    """Check the shape of already verified references without touching live files or URLs."""
+    return (bool(verified) and not _missing_metadata(rule, 'success', metadata)
+            and all(verified.get(name, {}).get('kind') == kind for name, kind in rule.get('evidence', ())))
+
+
+def _file_digests(values, missing):
+    """Snapshot file bytes at submission; URL contents are never fetched."""
+    digests = {}
+    for name, value in values.items():
+        if not isinstance(value, Path):
+            continue
+        digest = sha256()
+        try:
+            with value.open('rb') as stream:
+                for chunk in iter(lambda: stream.read(65536), b''):
+                    digest.update(chunk)
+        except OSError:
+            missing.append(f'evidence.{name}: could not read file for its content digest')
+        else:
+            digests[name] = digest.hexdigest()
+    return digests
+
+
+def _validate(rule, action, metadata, evidence, root):
+    missing, verified, values = _missing_metadata(rule, action, metadata), {}, {}
     required_evidence = dict(rule.get('evidence', ()))
     for name in dict.fromkeys([*required_evidence, *evidence]):
         item = evidence.get(name)
@@ -129,6 +159,32 @@ class Checkout:
         self.binding = binding
         self.acceptance = acceptance
 
+    def record_evidence(self, caller, task_name, metadata, evidence):
+        """Commit a candidate success payload, without running a verifier or changing state."""
+        snapshot = self.binding.bound_run(caller)
+        control = require_controller(snapshot, caller)
+        claim_id = control['claims'].get(task_name, {}).get('claim_id')
+        if not claim_id:
+            raise ControlDenied('An effective claim is required.')
+        require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+        task = next(node['task'] for node in snapshot['definition']['tasks'] if node['id'] == task_name)
+        rule = dict(task.get('checkout', ())).get('success', {})
+        root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
+        if not evidence or not all(_text(key) for key in (*metadata, *evidence)):
+            raise ValueError('Supply at least one named Evidence reference and nonempty keys.')
+        missing, verified, values = _validate(rule, 'success', metadata, evidence, root)
+        file_digests = _file_digests(values, missing) if not missing else {}
+        if missing:
+            return {'recorded': False, 'missing': missing}
+        decision = {'kind': 'checkout_evidence', 'task_name': task_name, 'claim_id': claim_id,
+                    'metadata': metadata, 'evidence': verified}
+        if file_digests:
+            decision['evidence_file_digests'] = file_digests
+        committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                                              task_states={}, decision=decision)
+        return {'recorded': True, 'run_id': snapshot['run_id'], 'revision': committed['revision'],
+                'task_name': task_name}
+
     def receipt(self, caller, task_name, call_id=None):
         """Read-only recovery; a missing receipt does not prove an in-flight write failed."""
         snapshot = self.binding.bound_run(caller)
@@ -169,6 +225,7 @@ class Checkout:
         before = snapshot['task_states'][task_name]
         claim = control['claims'].get(task_name, {})
         missing, verified, error, question = [], {}, None, None
+        file_digests = {}
         if action == 'claim':
             require_execution(snapshot, caller, task_id=task_name)
             claim = {'claim_id': uuid4().hex, 'binding_id': binding_id}
@@ -186,6 +243,8 @@ class Checkout:
                 methods = list(dict.fromkeys([*task['acceptance'], *methods]))
             root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
             missing, verified, values = _validate(rule, action, metadata, evidence, root)
+            if action == 'attempt' and not missing and not metadata.get('external_question'):
+                file_digests = _file_digests(values, missing)
             if action == 'fail' and not methods:
                 missing.append('failure condition: Task does not define a failure verifier')
             if not missing:
@@ -224,6 +283,8 @@ class Checkout:
                     'from': before, 'to': after, 'task_states': states, 'binding_id': binding_id,
                     'claim_id': claim['claim_id'], 'call_id': call_id, 'turn_id': turn_id,
                     'metadata': metadata, 'evidence': verified, 'missing': missing}
+        if action == 'attempt' and after == 'R' and not missing and file_digests:
+            decision['evidence_file_digests'] = file_digests
         if question is not None:
             decision['external_question'] = question
         if error:

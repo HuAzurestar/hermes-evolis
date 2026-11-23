@@ -154,12 +154,14 @@ def _register_run_tools(ctx):
     # ships the same core sources beside the deployed plugin entry point.
     if __package__ == 'evolis._plugin':
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
+        from ..continuation import PREFIX, Continuation
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
         from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
     else:
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
+        from .continuation import PREFIX, Continuation
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
@@ -168,6 +170,7 @@ def _register_run_tools(ctx):
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
+    continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
     # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
     # and retries. None means pending/failed, not permission to use a stale Guide.
     recovered = {}
@@ -242,16 +245,34 @@ def _register_run_tools(ctx):
                     pass
             raise ControlDenied(GUIDE_PAUSED)
 
-    def deliver_guide(*, session_id=None, parent_session_id=None, **_facts):
+    def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, **_facts):
+        if not continuation or parent_session_id or _host_text(turn_id) == UNKNOWN:
+            return
+        try:
+            continuation.finish(Caller(*_host_caller(session_id, root)), turn_id)
+        except (ControlDenied, PermissionError):
+            pass
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            logging.getLogger(__name__).warning('Could not confirm Evolis continuation.')
+
+    def deliver_guide(*, session_id=None, parent_session_id=None, turn_id=None, user_message=None, **_facts):
+        token_input = (isinstance(user_message, str) and user_message.strip().startswith(PREFIX)
+                       and len(user_message.strip()) == len(PREFIX) + 33)
         if parent_session_id:
             return None
         try:
             caller = Caller(*_host_caller(session_id, root))
         except PermissionError:
-            return None
+            return Continuation._blocked() if token_input else None
         try:
+            reminder = continuation.consume(caller, turn_id if _host_text(turn_id) != UNKNOWN else None,
+                                            user_message) if continuation else None
+            if reminder:
+                return reminder
             context = service.guide_context(caller)
         except (OSError, ValueError, KeyError, TypeError):
+            if token_input:
+                return Continuation._blocked()
             # Do not include storage paths or stale instructions on a read failure.
             return {'context': 'Evolis could not confirm current guidance. Do not act on a previous Task Guide; '
                                'recheck the bound Run with evolis_list.'}
@@ -260,6 +281,7 @@ def _register_run_tools(ctx):
 
     ctx.register_system_prompt_section('evolis.system-guide', SYSTEM_GUIDE)
     ctx.register_hook('pre_llm_call', deliver_guide)
+    ctx.register_hook('post_llm_call', finish_turn)
     ctx.register_hook('post_compaction', mark_compaction)
     ctx.register_middleware('llm_request', restore_guide)
 
@@ -272,7 +294,7 @@ def _register_run_tools(ctx):
                         type(value) is not types[properties[key]['type']]
                         or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
-                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool'):
+                if name in ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence'):
                     require_recovered(caller)
                 result = execute(caller, args)
                 if name == 'evolis_logout':
@@ -316,6 +338,11 @@ def _register_run_tools(ctx):
                                                         'ref': {'type': 'string'}},
                         'required': ['kind', 'ref'], 'additionalProperties': False}}},
                   {'task_name', 'action'}, lambda caller, args: checkout.submit(caller, **args, **_host_call_ids()))
+    register_tool('evolis_record_evidence', 'Record a named Evidence payload for the current claimed Task without '
+                  'requesting a Checkout verdict. Use a Run-relative file reference or a permitted URL. '
+                  'Only a later successful evolis_checkout advances the workflow.',
+                  {'task_name': {'type': 'string'}, 'metadata': {'type': 'object'}, 'evidence': {'type': 'object'}},
+                  {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(caller, **args))
     register_tool('evolis_run', 'Create and bind a Run, or reconnect your current Run. Supply exactly one argument.',
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
