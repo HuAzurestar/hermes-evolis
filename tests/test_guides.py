@@ -221,6 +221,33 @@ tasks:
         return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
                          evidence={'input': {'kind': 'url', 'ref': ref}})
 
+    def test_takeover_through_registered_tool_boundary(self):
+        from evolis.session_binding import SessionBinding
+
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.assertTrue(self.checkout('A', 'claim')['accepted'])
+        tool_result = self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={})
+        self.finish('old-turn')
+        self.assertTrue(self.host.sent)
+        service = SessionBinding(self.root)
+        before = service.store.read(run)
+        self.assertNotIn('evolis_takeover', self.host.tools)
+        service.takeover(run, 'replacement', expected_revision=before['revision'])
+        self.assertIn('error', self.checkout('A', 'success'))
+        self.session = 'replacement'
+        self.child = True
+        self.assertIn('error', self.call('evolis_run', run_id=run))
+        self.child = False
+        self.assertIn('error', self.checkout('A', 'success'))
+        self.assertEqual(self.call('evolis_run', run_id=run)['guide'], 'frozen-a')
+        lookup = self.call('evolis_list', instance='workflow_run', operation_id=tool_result['call_id'])
+        self.assertEqual(lookup['receipt']['result'], {'status': ''})
+        token = self.host.sent[-1][0]
+        self.assertTrue(any(reply and reply.get('action') == 'block' for reply in (
+            hook(session_id=self.session, turn_id='later', user_message=token)
+            for hook in self.host.hooks['pre_llm_call'])))
+        self.assertTrue(self.checkout('A', 'success')['accepted'])
+
     def test_later_turn_consumes_then_real_checkout_unlocks_b_without_claiming(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')

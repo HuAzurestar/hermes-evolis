@@ -181,6 +181,18 @@ evolis run resume <run_id> --profile-root <Profile> --json
 
 `resume` 仅恢复原绑定的执行许可，不启动 Turn、不解锁 `Q/B/E`，也不接管其他 Session。CLI 无法确认主 Session 是否在线（`session_connection: unverified`）；若已离线，需回到原主 Session 重连。离线 CLI 不发送 `session.interrupt`，`host_interrupt: unknown` 与撤权成功分开记录；需要立即中断宿主活动时，在原 TUI 使用宿主中断。可用 `evolis events <run_id> --profile-root <Profile> --json` 或 Dashboard 查看停止、恢复与宿主结果。
 
+## POLA-30：主 Session 重连与显式接管
+
+- 原主 Session 在同一 Profile 调用 `evolis_run(run_id="…")` 重连，读取最后已提交的 Guide、Task 和已有认领。不重新认领，不重跑操作；已停止的 Run 不提供执行 Guide。
+- 换主 Session 时，在本地操作员终端先用 `evolis run show <run_id> --profile-root <Profile> --json` 核对当前主控与 `revision`，再显式指定新主 Session ID：
+
+  ```text
+  evolis run takeover <run_id> --profile-root <Profile> --session-id <new_main_session_id> --expected-revision <revision> --json
+  ```
+
+  新主 Session 须在同一 Profile 调用 `evolis_run(run_id="…")`，由 Hermes 核验当前 Session 并提供真实投递路由。接管 CLI 只授权指定 Session，不验证在线、不停止旧 Hermes 进程、不触发续行。原绑定、旧认领及委派授权在同一修订中撤销，运行中 Task 换发认领，Task 状态和已提交的记录保留。已停止的 Run、过期修订、已绑定另一 Run 的目标均拒绝；`Q/B/E` 不会因接管解锁。接管不暴露为模型工具。本机 Profile 的文件权限和操作员终端是信任边界。
+- 已获准执行的操作可能在失联或接管后才结束。以 `evolis_list(instance="workflow_run", operation_id="…")` 按原操作 ID 对账（Task 工具使用原 `call_id`）。已落盘的回执仍可读取，不会修改 Task；只有 handle、缺少结果或找不到操作时返回 `unknown`，不能当成失败或自动重试。原生子 Agent 启动、Await 和重连 transport 不属于本次实现。
+
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
 1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。
