@@ -19,7 +19,8 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "await_tool.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
+         "await_tool.py", "clarify.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
@@ -54,7 +55,8 @@ LEGACY_PAYLOAD = {
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
-    "__init__.py": {"afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
+    "__init__.py": {"5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
+                    "deb2c15305f6d9f91f0478981fa78b0dfc331d866ba51d6829ec61c98ec736b3",
                     "8c4b0bb89496fee831dc05564ef88c5529b1a0fb989fe734d1ea3517fe17cd27",
                     "211e32a4af636e7ad165776e2364f39582d00ee234a5b8bb839e185fffc2ed8f",
                     "c4c06ffee30842e1d8553b145409375234b5eb0d1daac382f12d588bfc46f9ea",
@@ -71,7 +73,8 @@ LEGACY_PAYLOAD = {
                     # PR12 plugin entry shipped on main at 1127d7032838.
                     "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985",
                     "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
-                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79"},
+                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79",
+                    "afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

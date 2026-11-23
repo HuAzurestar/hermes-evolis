@@ -1,5 +1,7 @@
 """Hermes Run control and passive observers for the local debug dashboard."""
 
+from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPConnection
 import json
@@ -155,6 +157,7 @@ def _register_run_tools(ctx):
     if __package__ == 'evolis._plugin':
         from ..await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
+        from ..clarify import Clarify, question_contract
         from ..continuation import PREFIX, Continuation
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
@@ -163,6 +166,7 @@ def _register_run_tools(ctx):
     else:
         from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
+        from .clarify import Clarify, question_contract
         from .continuation import PREFIX, Continuation
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
@@ -173,6 +177,7 @@ def _register_run_tools(ctx):
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
     await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None))
+    clarify = Clarify(service)
     continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
     # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
     # and retries. None means pending/failed, not permission to use a stale Guide.
@@ -287,6 +292,71 @@ def _register_run_tools(ctx):
     ctx.register_hook('post_llm_call', finish_turn)
     ctx.register_hook('post_compaction', mark_compaction)
     ctx.register_middleware('llm_request', restore_guide)
+
+    @dataclass
+    class ClarifyScope:
+        ids: tuple[str | None, str | None, str | None]
+        prepared: tuple[tuple, list[dict]] | None = None
+
+    clarify_scope: ContextVar[ClarifyScope | None] = ContextVar('evolis_clarify_scope', default=None)
+
+    def scope_clarify(*, tool_name, next_call, session_id=None, turn_id=None, tool_call_id=None):
+        if tool_name != 'clarify':
+            return next_call()
+        # On 647db4dd clarify runs inline, outside model_tools' approval ID scope.
+        # The execution middleware spans the inline call and its synchronous Hooks.
+        token = clarify_scope.set(ClarifyScope((session_id, turn_id, tool_call_id)))
+        try:
+            return next_call()
+        finally:
+            clarify_scope.reset(token)
+
+    ctx.register_middleware('tool_execution', scope_clarify)
+
+    def native_clarify(stage, *, session_id=None, tool_name=None, kind=None, turn_id=None,
+                       tool_call_id=None, request_id=None, outcome=None, args=None, result=None,
+                       status=None, **_facts):
+        human_hook = stage in ('request', 'resolved')
+        if (kind if human_hook else tool_name) != 'clarify':
+            return
+        scope = clarify_scope.get()
+        if human_hook:
+            if scope is None or scope.ids[0] != session_id or _host_text(request_id) == UNKNOWN:
+                return
+            _, turn_id, tool_call_id = scope.ids
+        if stage == 'pre' and (scope is None or scope.ids != (session_id, turn_id, tool_call_id)):
+            return
+        if any(_host_text(value) == UNKNOWN for value in (turn_id, tool_call_id)):
+            return
+        try:
+            caller = Caller(*_host_caller(session_id, root))
+            require_recovered(caller)
+            if stage == 'request':
+                # The native tool is about to present the form. Only now may a
+                # preflight candidate become a committed wait.
+                if scope is not None and scope.prepared is not None:
+                    owner, questions = scope.prepared
+                    clarify.register(caller, turn_id, tool_call_id, request_id, owner, questions)
+            elif stage == 'resolved':
+                clarify.resolved(caller, turn_id, tool_call_id, request_id, outcome)
+            elif stage == 'pre' or status == 'ok':
+                # Use the pinned host's normalization, including q<index> wire IDs.
+                from tools.clarify_tool import _normalize_questions
+                questions, error = _normalize_questions(args.get('questions') if isinstance(args, dict) else None)
+                if stage == 'pre' and scope is not None:
+                    owner = None if error else clarify.capture(caller, turn_id)
+                    scope.prepared = (owner, question_contract(questions)) if owner is not None else None
+                elif stage == 'post':
+                    clarify.result(caller, turn_id, tool_call_id, result,
+                                   None if error else question_contract(questions))
+        except (PermissionError, ControlDenied):
+            pass  # Standalone clarify, delegated child, or revoked turn.
+        except (ImportError, OSError, ValueError):
+            LOG.warning('Could not confirm an Evolis clarify update.')
+
+    for hook_name, stage in (('pre_tool_call', 'pre'), ('on_human_input_request', 'request'),
+                             ('on_human_input_resolved', 'resolved'), ('post_tool_call', 'post')):
+        ctx.register_hook(hook_name, partial(native_clarify, stage))
 
     def register_tool(name, description, properties, required, execute):
         def handler(args, *, session_id=None):
