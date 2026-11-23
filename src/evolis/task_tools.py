@@ -12,10 +12,7 @@ TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute}
 
 
 def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None):
-    owned = service._owned(caller)
-    if not owned:
-        raise ControlDenied('This session has no bound Run.')
-    snapshot, = owned
+    snapshot = service.bound_run(caller)
     control = snapshot['control']
     claim = (control.get('claims', {}).get(task_name) or {}).get('claim_id')
     if not claim:
@@ -38,7 +35,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise WorkspaceError('cwd must be an absolute worktree path.')
     cwd = bound_worktree(snapshot.get('workspace'), args.pop('cwd', None))
     store, run_id = service.store, snapshot['run_id']
-    call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim}
+    call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
+            'binding_id': control['binding']['binding_id']}
     # Compare-and-swap is the admission point: no handler runs if the claim
     # or other persisted state changed after our read. Do not replay the call.
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
@@ -54,16 +52,19 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
-    if experiment and status == 'ok':
-        receipt['experiment_result'] = result
+    if status == 'ok':
+        receipt['experiment_result' if experiment else 'result'] = result
     latest = started
     for _ in range(8):
         try:
-            late = (latest['control'].get('stop_revision') != control.get('stop_revision'))
-            store.commit(run_id, expected_revision=latest['revision'], task_states={},
-                         decision={**receipt, 'late_after_stop': True} if late else receipt)
-            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result,
-                    **({'late_after_stop': True} if late else {})}
+            current_control = latest['control']
+            flags = {}
+            if current_control.get('stop_revision') != control.get('stop_revision'):
+                flags['late_after_stop'] = True
+            if (current_control.get('binding') or {}).get('binding_id') != call['binding_id']:
+                flags['late_after_takeover'] = True
+            store.commit(run_id, expected_revision=latest['revision'], task_states={}, decision={**receipt, **flags})
+            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result, **flags}
         except RunConflictError:
             latest = store.read(run_id)
         except OSError as exc:

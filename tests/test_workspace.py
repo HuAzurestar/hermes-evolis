@@ -117,6 +117,26 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual([d['kind'] for d in facts], ['task_tool_started', 'task_tool_finished'])
         self.assertEqual(facts[0]['call_id'], facts[1]['call_id'])
 
+    def test_in_flight_tool_result_is_readable_after_takeover(self):
+        run_id = self.create()['run_id']
+        self.claim(run_id)
+        store = self.service.store
+
+        def handler(*_):
+            current = store.read(run_id)
+            self.service.takeover(run_id, self.other.session_id, expected_revision=current['revision'])
+            return {'status': 'fixture'}
+
+        with patch.dict(WORKSPACE_TOOLS, {'evolis_git_status': handler}):
+            outcome = self.dispatch()
+        self.assertTrue(outcome['late_after_takeover'])
+        service = SessionBinding(self.profile)
+        service.run(self.other, {'run_id': run_id}, self.registry)
+        result = service.operation(self.other, outcome['call_id'])
+        self.assertEqual(result['receipt'], {'status': 'ok', 'result': {'status': 'fixture'},
+                                             'late_after_takeover': True})
+        self.assertEqual(store.read(run_id)['task_states'], {'a': 'R', 'b': 'C'})
+
     def test_revision_conflict_never_executes_tool(self):
         self.claim(self.create()['run_id'])
         with patch.object(self.service.store, 'commit', side_effect=RunConflictError('stale')):
