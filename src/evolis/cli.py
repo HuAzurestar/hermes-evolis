@@ -101,7 +101,9 @@ def _execution_command(args, parser, source_dir, argv):
             result = SessionBinding(args.profile_root).takeover(
                 args.run_id, args.session_id, expected_revision=args.expected_revision)
         else:
-            result = RunStore(args.profile_root).set_execution(args.run_id, allowed=action == 'resume')
+            store = RunStore(args.profile_root)
+            with store.binding_lock():
+                result = store.set_execution(args.run_id, allowed=action == 'resume')
     except FileNotFoundError as exc:
         print(f"evolis run {action}: {exc}", file=sys.stderr)
         return 3
