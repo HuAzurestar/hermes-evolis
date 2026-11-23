@@ -220,3 +220,9 @@ evolis dashboard --profile-root <Profile> --port 0
 ## 自测
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
+
+### 原生 Clarify
+
+当前 Task 已认领且需要人工输入时，主会话直接调用 Hermes 的 `clarify`。Evolis 在表单展示前登记本次调用和必答题，Task 进入 `B`。直接发起的表单中所有题均为必答；若 Task 已通过 Checkout `attempt` 声明 `metadata.external_question`，表单必须包含且仅包含一次该原文题目，只有该题必答。
+
+表单结束通知不会恢复任务。只有同一会话、同一调用的已提交结果包含匹配且非空的必答答案，Task 才回到 `R`，并保留原 claim；取消、超时、缺答和无关问题都保持 `B`。如需重试，应重新提交相同题目、顺序、选项和选择模式。普通对话消息不会解锁；Evolis Run 快照不保存原生表单的答复正文。

@@ -1,0 +1,151 @@
+"""Adjudicate native Hermes clarify without storing answers or replacing its form."""
+
+from hashlib import sha256
+import json
+
+from .session_binding import require_controller, require_current_turn, require_execution
+
+
+def _digest(text):
+    return sha256(text.encode('utf-8')).hexdigest()
+
+
+def question_contract(normalized):
+    return [{'question_id': q['qid'], 'prompt_digest': _digest(q['question']),
+             'choices_digest': [_digest(c) for c in q['choices_offered'] or ()],
+             'multi_select': q['multi_select']} for q in normalized]
+
+
+def _matches(contract, row):
+    return (isinstance(row, dict) and isinstance(row.get('question'), str)
+            and _digest(row['question']) == contract['prompt_digest']
+            and 'choices_offered' in row
+            and ((row['choices_offered'] is None and not contract['choices_digest'])
+                 or (isinstance(row['choices_offered'], list)
+                     and all(isinstance(c, str) for c in row['choices_offered'])
+                     and [_digest(c) for c in row['choices_offered']] == contract['choices_digest'])))
+
+
+def _answered(contract, row):
+    if row.get('status') != 'answered':
+        return False
+    answer = row.get('user_response')
+    if contract['multi_select']:
+        return isinstance(answer, list) and bool(answer) and all(isinstance(a, str) and a.strip() for a in answer)
+    return isinstance(answer, str) and bool(answer.strip())
+
+
+class Clarify:
+    def __init__(self, binding):
+        self.binding = binding
+        self.store = binding.store
+
+    def _active(self, caller, turn_id):
+        snapshot = self.binding.bound_run(caller)
+        control = require_controller(snapshot, caller)
+        if control.get('execution_allowed') is not True:
+            return None
+        require_current_turn(self.store, snapshot, turn_id)
+        binding_id = control['binding']['binding_id']
+        for task, claim in control['claims'].items():
+            state = snapshot['task_states'][task]
+            if state in ('R', 'B') and claim.get('claim_id') and claim.get('binding_id') == binding_id:
+                return snapshot, task, state, binding_id, claim['claim_id'], control.get('stop_revision')
+        return None
+
+    def _commit(self, snapshot, decision, states):
+        self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                          task_states=states, decision=decision)
+
+    def register(self, caller, turn_id, call_id, questions):
+        active = self._active(caller, turn_id)
+        if not active or not questions:
+            return
+        snapshot, task, state, binding_id, claim_id, stop_revision = active
+        facts = dict(task_name=task, binding_id=binding_id, claim_id=claim_id,
+                     stop_revision=stop_revision, turn_id=turn_id, call_id=call_id)
+        if any(d.get('kind') == 'clarify_wait' and all(d.get(k) == facts[k] for k in ('binding_id', 'turn_id', 'call_id'))
+               for d in snapshot['decisions']):
+            return
+        if state == 'R':
+            require_execution(snapshot, caller, task_id=task, claim_id=claim_id)
+            required = [q['question_id'] for q in questions]
+        else:
+            # A retry cannot rewrite the task's outstanding requirement. For a
+            # legacy Checkout attempt, require its exact external_question once.
+            wait = next((d for d in reversed(snapshot['decisions'])
+                         if d.get('task_name') == task and d.get('claim_id') == claim_id
+                         and d.get('to') == 'B' and d['kind'] in ('clarify_wait', 'checkout')), None)
+            if not wait:
+                return
+            if wait['kind'] == 'clarify_wait':
+                if questions != wait['questions']:
+                    return
+                required = wait['required_question_ids']
+            elif wait['kind'] == 'checkout' and wait.get('external_question'):
+                prompt = _digest(wait['external_question'].strip())
+                required = [q['question_id'] for q in questions if q['prompt_digest'] == prompt]
+                if len(required) != 1:
+                    return
+            else:
+                return
+        self._commit(snapshot, dict(facts, kind='clarify_wait', questions=questions,
+                                    required_question_ids=required, **{'from': state, 'to': 'B'}), {task: 'B'})
+
+    def _pending(self, caller, turn_id, call_id):
+        active = self._active(caller, turn_id)
+        if not active or active[2] != 'B':
+            return None
+        snapshot, task, _, binding_id, claim_id, stop_revision = active
+        pending = next((d for d in reversed(snapshot['decisions'])
+                        if d['kind'] in ('clarify_wait', 'checkout') and d.get('to') == 'B' and d.get('task_name') == task
+                        and d.get('claim_id') == claim_id and d.get('binding_id') == binding_id), None)
+        if (not pending or pending['kind'] != 'clarify_wait'
+                or (pending['turn_id'], pending['call_id'], pending['stop_revision'])
+                != (turn_id, call_id, stop_revision)):
+            return None
+        facts = {k: pending[k] for k in ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id', 'call_id')}
+        related = {d['kind']: d for d in snapshot['decisions']
+                   if d['kind'] in ('clarify_request', 'clarify_resolved', 'clarify_result')
+                   and all(d.get(k) == v for k, v in facts.items())}
+        return snapshot, pending, facts, related
+
+    def observe(self, caller, turn_id, call_id, request_id, *, resolved, outcome=None):
+        if not (current := self._pending(caller, turn_id, call_id)):
+            return
+        snapshot, _, facts, observed = current
+        if resolved:
+            if 'clarify_resolved' in observed or observed.get('clarify_request', {}).get('request_id') != request_id:
+                return
+            if outcome not in ('submitted', 'cancelled', 'timed_out', 'undelivered', 'error'):
+                outcome = 'unknown'
+            self._commit(snapshot, dict(facts, kind='clarify_resolved', request_id=request_id, outcome=outcome), {})
+        elif 'clarify_request' not in observed:
+            self._commit(snapshot, dict(facts, kind='clarify_request', request_id=request_id), {})
+
+    def result(self, caller, turn_id, call_id, result, actual_questions):
+        if not (current := self._pending(caller, turn_id, call_id)):
+            return
+        snapshot, pending, facts, observed = current
+        resolved = observed.get('clarify_resolved')
+        if not resolved or 'clarify_result' in observed:
+            return
+        try:
+            payload = json.loads(result) if isinstance(result, str) else None
+        except (ValueError, RecursionError):
+            payload = None
+        reason = 'form_not_submitted'
+        if resolved['outcome'] == 'submitted':
+            rows = payload.get('responses') if isinstance(payload, dict) and payload.get('outcome') == 'submitted' else None
+            questions = pending['questions']
+            if (actual_questions != questions or not isinstance(rows, list) or len(rows) != len(questions)
+                    or not all(_matches(q, row) for q, row in zip(questions, rows))):
+                reason = 'result_mismatch'
+            elif not all(_answered(q, row) for q, row in zip(questions, rows)
+                         if q['question_id'] in pending['required_question_ids']):
+                reason = 'required_answer_missing'
+            else:
+                reason = 'sufficient'
+        state = 'R' if reason == 'sufficient' else 'B'
+        self._commit(snapshot, dict(facts, kind='clarify_result', request_id=resolved['request_id'],
+                                    reason=reason, **{'from': 'B', 'to': state}), {pending['task_name']: state})

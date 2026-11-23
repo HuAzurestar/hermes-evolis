@@ -19,7 +19,7 @@ OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "__init__.py")
+         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py", "clarify.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
@@ -69,7 +69,8 @@ LEGACY_PAYLOAD = {
                     # PR12 plugin entry shipped on main at 1127d7032838.
                     "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985",
                     "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
-                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79"},
+                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79",
+                    "afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
