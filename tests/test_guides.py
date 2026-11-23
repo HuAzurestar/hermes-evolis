@@ -93,6 +93,126 @@ tasks:
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
 
+    def test_native_clarify_matches_call_and_required_answers(self):
+        from contextvars import ContextVar, copy_context
+
+        turn = ContextVar('turn', default='turn')
+        call = ContextVar('call', default='first')
+        args = {'questions': [{'question': 'Required?'}, {'question': 'Also required?'}]}
+
+        def normalize(questions):
+            return ([dict(q, qid=f'q{i}', choices_offered=None, multi_select=False)
+                     for i, q in enumerate(questions)], None)
+
+        def fire(hook, **facts):
+            for callback in self.host.hooks[hook]:
+                self.assertIsNone(callback(session_id=self.session, **facts))
+
+        def pre(args):
+            fire('pre_tool_call', tool_name='clarify', args=args, turn_id=turn.get(), tool_call_id=call.get())
+
+        def human(stage, outcome=None, request=None, kind='clarify'):
+            fire(f'on_human_input_{stage}', kind=kind, request_id=request or call.get(), outcome=outcome)
+
+        def execute(form_args, interaction):
+            def dispatch():
+                before = store.read(run)
+                copy_context().run(pre, form_args)
+                self.assertEqual(store.read(run), before)  # preflight must be read-only
+                interaction()
+
+            self.host.middleware['tool_execution'](
+                tool_name='clarify', session_id=self.session, turn_id=turn.get(), tool_call_id=call.get(),
+                next_call=dispatch)
+
+        def post(outcome, rows, use_args=args):
+            fire('post_tool_call', tool_name='clarify', args=use_args, turn_id=turn.get(), tool_call_id=call.get(),
+                 status='ok', result=json.dumps({'outcome': outcome, 'responses': rows}))
+
+        def row(text, status='answered', answer: str | None = 'private answer sentinel'):
+            return {'question': text, 'choices_offered': None, 'status': status, 'user_response': answer}
+
+        modules = {'tools.clarify_tool': SimpleNamespace(_normalize_questions=normalize)}
+        with patch.dict(sys.modules, modules):
+            run = self.call('evolis_run', workflow_name='demo')['run_id']
+            self.checkout('A', 'claim')
+            store = RunStore(self.root)
+            state = lambda: store.read(run)['task_states']['A']
+            before = store.read(run)
+            call.set('blocked-before-form')
+            self.host.middleware['tool_execution'](
+                tool_name='clarify', session_id=self.session, turn_id=turn.get(), tool_call_id=call.get(),
+                next_call=lambda: pre(args))
+            fire('post_tool_call', tool_name='clarify', args=args, turn_id=turn.get(), tool_call_id=call.get(),
+                 status='blocked', result=json.dumps({'error': 'Host blocked the call before dispatch'}))
+            self.assertEqual(store.read(run), before)
+
+            good = [row('Required?'), row('Also required?')]
+            scenarios = [
+                ('cancelled', good, 'form_not_submitted'),
+                ('timed_out', good, 'form_not_submitted'),
+                ('submitted', [good[0], row('Also required?', 'skipped', None)], 'required_answer_missing'),
+                ('submitted', [good[0]], 'result_mismatch'),
+                ('submitted', list(reversed(good)), 'result_mismatch'),
+            ]
+            for i, (outcome, rows, reason) in enumerate(scenarios):
+                with self.subTest(reason=reason, outcome=outcome):
+                    call.set(f'form-{i}')
+                    def interaction():
+                        human('request')
+                        waiting = store.read(run)
+                        self.assertEqual(waiting['task_states']['A'], 'B')
+                        self.assertEqual(waiting['decisions'][-1]['request_id'], call.get())
+                        human('resolved', outcome)
+                        self.assertEqual(state(), 'B')  # notification is not an answer
+
+                    execute(args, interaction)
+                    post(outcome, rows)
+                    self.assertEqual(state(), 'B')
+                    self.assertEqual(store.read(run)['decisions'][-1]['reason'], reason)
+
+            call.set('unrelated')
+            other = {'questions': [{'question': 'Unrelated?'}]}
+            execute(other, lambda: (human('request'), human('resolved', 'submitted')))
+            post('submitted', [row('Unrelated?')], other)
+            self.assertEqual(state(), 'B')
+
+            call.set('valid')
+            def valid_interaction():
+                before = store.read(run)
+                human('request', kind='approval')
+                human('resolved', 'submitted')
+                self.assertEqual(store.read(run), before)
+                human('request')
+                waiting = store.read(run)
+                human('resolved', 'submitted', request='wrong-request')
+                self.assertEqual(store.read(run), waiting)
+                human('resolved', 'submitted')
+
+            execute(args, valid_interaction)
+            store.set_execution(run, allowed=False)
+            store.set_execution(run, allowed=True)
+            post('submitted', good)
+            self.assertEqual(state(), 'B')
+
+            # A fresh, exact retry works after reload and supersedes all stale calls.
+            self.host = Host()
+            plugin.register(self.host)
+            call.set('fresh')
+            execute(args, lambda: (human('request'), human('resolved', 'submitted')))
+            call.set('valid')
+            post('submitted', good)
+            self.assertEqual(state(), 'B')
+            call.set('fresh')
+            post('submitted', good)
+            committed = store.read(run)
+            self.assertEqual(committed['task_states'], {'A': 'R', 'B': 'C'})
+            self.assertEqual(committed['decisions'][-1]['reason'], 'sufficient')
+            self.assertEqual(committed['decisions'][-1]['claim_id'], committed['control']['claims']['A']['claim_id'])
+            post('submitted', good)
+            self.assertEqual(store.read(run), committed)
+            self.assertNotIn('private answer sentinel', json.dumps(committed))
+
     def finish(self, turn_id):
         for hook in self.host.hooks['post_llm_call']:
             self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, assistant_response='DONE!'))
