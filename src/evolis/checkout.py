@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .run_store import RunConflictError
-from .session_binding import ControlDenied, require_controller, require_execution, _view
+from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
 
 ACTIONS = ('claim', 'attempt', 'success', 'fail')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
@@ -159,7 +159,7 @@ class Checkout:
         self.binding = binding
         self.acceptance = acceptance
 
-    def record_evidence(self, caller, task_name, metadata, evidence):
+    def record_evidence(self, caller, task_name, metadata, evidence, *, turn_id=None):
         """Commit a candidate success payload, without running a verifier or changing state."""
         snapshot = self.binding.bound_run(caller)
         control = require_controller(snapshot, caller)
@@ -167,6 +167,7 @@ class Checkout:
         if not claim_id:
             raise ControlDenied('An effective claim is required.')
         require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+        require_current_turn(self.binding.store, snapshot, turn_id)
         task = next(node['task'] for node in snapshot['definition']['tasks'] if node['id'] == task_name)
         rule = dict(task.get('checkout', ())).get('success', {})
         root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
@@ -215,6 +216,7 @@ class Checkout:
             raise ValueError('Task does not exist in the bound Run.')
         if control.get('execution_allowed') is not True:
             raise ControlDenied('Run execution is not permitted.')
+        require_current_turn(self.binding.store, snapshot, turn_id)
         if call_id and turn_id:
             old = next(_decisions(snapshot, call_id=call_id, turn_id=turn_id), None)
             if old is not None:

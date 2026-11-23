@@ -170,6 +170,17 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 
 需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。已通过并保留 `R` 的 Checkout `attempt`，若提交的 Evidence 与元数据满足 `success` 的字段要求，也可用于补交，不需要另设下一步提示。文件 Evidence 在提交时记录内容摘要：原路径更新内容、且新证据已提交后，才算新进展；不会探测未提交的文件变化或访问 URL。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
 
+## Run 停止与恢复许可（PR17）
+
+```text
+evolis run stop <run_id> --profile-root <Profile> --json
+evolis run resume <run_id> --profile-root <Profile> --json
+```
+
+`stop` 先原子撤销执行许可并记录决定，不修改 Task 状态、认领或已确认的 Evidence。重启和同一主 Session 重连不恢复许可；已排队的旧续行不会因 `resume` 重新有效。停止时已通过准入的工具可能仍在结束，迟到回执按原调用留档，不能作为新的验收依据。
+
+`resume` 仅恢复原绑定的执行许可，不启动 Turn、不解锁 `Q/B/E`，也不接管其他 Session。CLI 无法确认主 Session 是否在线（`session_connection: unverified`）；若已离线，需回到原主 Session 重连。离线 CLI 不发送 `session.interrupt`，`host_interrupt: unknown` 与撤权成功分开记录；需要立即中断宿主活动时，在原 TUI 使用宿主中断。可用 `evolis events <run_id> --profile-root <Profile> --json` 或 Dashboard 查看停止、恢复与宿主结果。
+
 ## POLA-20：从真实主会话运行 GitHub A → B 实验
 
 1. 用 HTTPS 克隆已存在的 `https://github.com/HuAzurestar/test-repo.git` 到专用本地目录，检出远端 `HEAD`，配置已有 GitHub 登录及 Git 提交身份。实验只创建 `evolis/pola-20/<run_id>`，不更新任何现有分支，不写 Evolis 主干。请勿把私有工作提交作为实验起点。

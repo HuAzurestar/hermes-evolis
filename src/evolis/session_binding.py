@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+from .run_events import continuation_revoked, read_observations
 from .run_store import RunStore
 from .workflow import list_workflow_ids
 
@@ -29,6 +30,16 @@ def require_controller(snapshot, caller):
     if binding.get('session_id') != caller.session_id or not binding.get('binding_id'):
         raise ControlDenied('This session does not control the Run.')
     return control
+
+
+def require_current_turn(store, snapshot, turn_id):
+    if turn_id is None or not (snapshot.get('control') or {}).get('stop_revision'):
+        return
+    binding_id = snapshot['control']['binding']['binding_id']
+    if any(event['kind'] == 'delivery_consumed' and event['turn_id'] == turn_id
+           and event['binding_id'] == binding_id and continuation_revoked(snapshot, event)
+           for event in read_observations(store, snapshot)):
+        raise ControlDenied('This continuation Turn was revoked by a Run stop.')
 
 
 def require_execution(snapshot, caller, *, task_id, claim_id=None):
@@ -159,5 +170,5 @@ class SessionBinding:
                 raise ControlDenied('Submit the running task result before logging out.')
             self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                               decision={'kind': 'logout'},
-                              control={'binding': None, 'execution_allowed': False, 'claims': {}})
+                              control={**snapshot['control'], 'binding': None, 'execution_allowed': False, 'claims': {}})
             return {'run_id': snapshot['run_id'], 'unbound': True}

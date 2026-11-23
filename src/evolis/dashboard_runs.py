@@ -63,14 +63,17 @@ def timeline(model):
         kind = event['kind']
         decision = event.get('decision') or {}
         labels = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
-                  'delivery_consumed': 'Delivery consumed'}
+                  'delivery_consumed': 'Delivery consumed',
+                  'run_stop': 'Run execution stopped', 'run_resume': 'Run execution permitted'}
         title = labels.get(kind, event.get('hook', kind))
         entries.append('<li><article>'
                        f'<strong>{text(title)}</strong>' + facts(
                            Revision=event['revision'], Task=event.get('task_name'), Time=event.get('observed_at'),
                            **{'Call ID': event.get('tool_call_id') or decision.get('call_id'),
                               'Turn ID': event.get('turn_id') or decision.get('turn_id'),
-                              **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {})}) +
+                              **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {}),
+                              **({'Host interrupt': decision['host_interrupt']}
+                                 if 'host_interrupt' in decision else {})}) +
                        f'<details><summary>Recorded fields</summary>{dump(event)}</details></article></li>')
     return ('<ol>' + ''.join(entries) + '</ol>') if entries else '<p>No matching events recorded.</p>'
 

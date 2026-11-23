@@ -342,7 +342,8 @@ def _register_run_tools(ctx):
                   'requesting a Checkout verdict. Use a Run-relative file reference or a permitted URL. '
                   'Only a later successful evolis_checkout advances the workflow.',
                   {'task_name': {'type': 'string'}, 'metadata': {'type': 'object'}, 'evidence': {'type': 'object'}},
-                  {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(caller, **args))
+                  {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(
+                      caller, **args, turn_id=_host_call_ids().get('turn_id')))
     register_tool('evolis_run', 'Create and bind a Run, or reconnect your current Run. Supply exactly one argument.',
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
@@ -351,7 +352,8 @@ def _register_run_tools(ctx):
                   {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
                    'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
                   {'task_name', 'tool_name', 'tool_args'},
-                  lambda caller, args: dispatch_task_tool(service, caller, **args))
+                  lambda caller, args: dispatch_task_tool(
+                      service, caller, **args, turn_id=_host_call_ids().get('turn_id')))
 
 
     def persist(event):

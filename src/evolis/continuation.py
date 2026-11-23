@@ -6,7 +6,7 @@ import re
 from uuid import uuid4
 
 from .checkout import has_success_payload
-from .run_events import read_observations, record_delivery
+from .run_events import continuation_revoked, read_observations, record_delivery
 from .session_binding import ControlDenied, _view, require_controller, require_execution
 
 PREFIX = '[Evolis continuation:'
@@ -64,11 +64,15 @@ def _candidate(snapshot, caller):
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute'
             progress = sorted({_fingerprint(d['experiment_result']) for d in history
-                               if d['kind'] == 'task_tool_finished' and 'experiment_result' in d})
+                               if d['kind'] == 'task_tool_finished' and not d.get('late_after_stop')
+                               and 'experiment_result' in d})
         else:
             return None, None
-    return {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
-            'action': action, 'progress': _fingerprint(progress)}, draft
+    candidate = {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
+                 'action': action, 'progress': _fingerprint(progress)}
+    if 'stop_revision' in control:
+        candidate['stop_revision'] = control['stop_revision']
+    return candidate, draft
 
 
 class Continuation:
@@ -86,7 +90,7 @@ class Continuation:
         consumed = next((e for e in observed if e['kind'] == 'delivery_consumed'
                          and e['turn_id'] == turn_id and e['binding_id'] == candidate['binding_id']), None)
         # A repair of A ends at its real Checkout; don't start B from the repair Turn.
-        if consumed and consumed['task_name'] != candidate['task_name']:
+        if consumed and (consumed['task_name'] != candidate['task_name'] or continuation_revoked(snapshot, consumed)):
             return
         offers = [d for d in snapshot['decisions'] if d['kind'] == 'continuation_offer']
         previous = next((d for d in reversed(offers) if d['candidate'] == candidate), None)

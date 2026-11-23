@@ -130,6 +130,132 @@ tasks:
         message = self.host.sent[-1][0]
         self.assertIn('Claim the current Task "B"', self.hook(turn_id='claim-B', user_message=message))
 
+    def run_command(self, verb, run):
+        launcher = Path(__file__).resolve().parents[1] / 'evolis.py'
+        result = subprocess.run([sys.executable, str(launcher), 'run', verb, run,
+                                 '--profile-root', str(self.root), '--json'],
+                                check=True, capture_output=True, encoding='utf-8')
+        return json.loads(result.stdout)
+
+    def test_stop_persists_and_queued_hint_stays_revoked_after_resume(self):
+        from evolis.query import Queries
+
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.record()
+        self.finish('origin')
+        stale = self.host.sent[0][0]
+        before = RunStore(self.root).read(run)
+        self.assertEqual(self.run_command('stop', run)['host_interrupt'], 'unknown')
+        self.assertFalse(self.run_command('stop', run)['changed'])
+        self.host = Host()
+        plugin.register(self.host)  # No in-memory permission or queued token state survives.
+        self.assertEqual(self.call('evolis_run', run_id=run)['state'], 'R')
+        self.finish('stopped')
+        self.assertEqual(self.host.sent, [])
+        self.assertIn('not permitted', self.checkout('A', 'success')['error'])
+        tool = {'task_name': 'A', 'tool_name': 'evolis_git_status', 'tool_args': {}}
+        self.assertIn('not permitted', self.call('evolis_task_tool', **tool)['error'])
+        self.assertIn('not permitted', self.record()['error'])
+        pre = self.host.hooks['pre_llm_call'][0]
+        for turn in ('stale-stopped', 'stale-resumed'):
+            self.assertEqual(pre(session_id='main', turn_id=turn, user_message=stale)['action'], 'block')
+            if turn == 'stale-stopped':
+                self.assertEqual(self.run_command('resume', run)['session_connection'], 'unverified')
+        self.assertFalse(self.run_command('resume', run)['changed'])
+        current = RunStore(self.root).read(run)
+        self.assertEqual(current['task_states'], before['task_states'])
+        self.assertEqual(current['control']['claims'], before['control']['claims'])
+        self.assertEqual(current['decisions'][:-2], before['decisions'])
+        self.assertEqual([d['kind'] for d in current['decisions'][-2:]], ['run_stop', 'run_resume'])
+        events = [e for e in Queries(self.root).events(run)['events'] if e['kind'].startswith('run_')]
+        self.assertEqual([e['kind'] for e in events], ['run_stop', 'run_resume'])
+        self.assertEqual(events[-2]['decision']['host_interrupt'], 'unknown')
+        self.assertEqual(self.host.sent, [])  # resume does not send a Turn.
+        self.finish('fresh')
+        self.assertNotEqual(self.host.sent[0][0], stale)
+        self.assertIn('accepted continuation', self.hook(turn_id='new', user_message=self.host.sent[0][0]) or '')
+        self.assertIn('status', self.call('evolis_task_tool', **tool))
+        self.assertTrue(self.checkout('A', 'success')['accepted'])
+
+    def test_consumed_turn_cannot_act_after_stop_and_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.record()
+        self.finish('origin')
+        self.assertIn('accepted continuation', self.hook(turn_id='old-turn', user_message=self.host.sent[0][0]) or '')
+        self.run_command('stop', run)
+        self.run_command('resume', run)
+        with patch.object(plugin, '_host_call_ids', return_value={'turn_id': 'old-turn'}):
+            self.assertIn('revoked', self.checkout('A', 'success')['error'])
+            self.assertIn('revoked', self.record()['error'])
+            self.assertIn('revoked', self.call('evolis_task_tool', task_name='A',
+                                              tool_name='evolis_git_status', tool_args={})['error'])
+        self.finish('old-turn')
+        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(RunStore(self.root).read(run)['task_states']['A'], 'R')
+
+    def test_stop_resume_preserves_wait_error_and_dependencies(self):
+        store = RunStore(self.root)
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        for state in ('Q', 'B', 'E'):
+            with self.subTest(state=state):
+                before = store.read(run)
+                store.commit(run, expected_revision=before['revision'], task_states={'A': state},
+                             decision={'kind': 'fixture_wait_or_error'})
+                store.set_execution(run, allowed=False)
+                store.set_execution(run, allowed=True)
+                self.finish(state)
+                self.assertEqual(self.host.sent, [])
+                self.assertEqual(store.read(run)['task_states'], {'A': state, 'B': 'C'})
+                self.assertIn('error', self.checkout('A', 'claim'))
+
+    def test_stop_during_checkout_discards_uncommitted_transition(self):
+        from evolis.checkout import Checkout
+        from evolis.session_binding import Caller, SessionBinding
+        from evolis.workflow import CapabilityRegistry
+
+        path = self.root / 'task/a.yaml'
+        path.write_text(path.read_text().replace('acceptance: []', 'acceptance: [{method: race}]'))
+        caller = Caller('main', 'route')
+        service = SessionBinding(self.root)
+        store = service.store
+        run = service.run(caller, {'workflow_name': 'demo'}, CapabilityRegistry(
+            {'evolis_git_status': lambda: None}, {'race': lambda: []}))['run_id']
+
+        def stop_during_verification(*_):
+            store.set_execution(run, allowed=False)
+            store.set_execution(run, allowed=True)
+            return []
+
+        checkout = Checkout(service, {'race': stop_during_verification})
+        self.assertTrue(checkout.submit(caller, 'A', 'claim')['accepted'])
+        self.assertIn('not confirmed', checkout.submit(caller, 'A', 'success')['error'])
+        self.assertEqual(store.read(run)['task_states'], {'A': 'R', 'B': 'C'})
+
+    def test_stop_during_tool_keeps_a_late_receipt_without_advancing(self):
+        from evolis.task_tools import WORKSPACE_TOOLS
+
+        store = RunStore(self.root)
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+
+        def stop_after_admission(*_):
+            store.set_execution(run, allowed=False)
+            store.set_execution(run, allowed=True)
+            return {'status': 'fixture'}
+
+        with patch.dict(WORKSPACE_TOOLS, {'evolis_git_status': stop_after_admission}):
+            outcome = self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={})
+        self.assertTrue(outcome['late_after_stop'])
+        current = store.read(run)
+        self.assertEqual(current['task_states'], {'A': 'R', 'B': 'C'})
+        start, stop, resume, receipt = current['decisions'][-4:]
+        self.assertEqual([d['kind'] for d in (start, stop, resume, receipt)],
+                         ['task_tool_started', 'run_stop', 'run_resume', 'task_tool_finished'])
+        self.assertEqual(start['call_id'], receipt['call_id'])
+        self.assertTrue(receipt['late_after_stop'])
+
     def test_no_progress_ignores_own_hint_and_repeated_payload(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
