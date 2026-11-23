@@ -89,6 +89,24 @@ def _offline_query(args, parser, source_dir, argv):
     return 0
 
 
+def _execution_command(args, parser, source_dir, argv):
+    action = args.query_action
+    try:
+        from .run_store import RunStore
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+    try:
+        result = RunStore(args.profile_root).set_execution(args.run_id, allowed=action == 'resume')
+    except FileNotFoundError as exc:
+        print(f"evolis run {action}: {exc}", file=sys.stderr)
+        return 3
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"evolis run {action}: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(result, indent=None if args.json else 2))
+    return 0
+
+
 def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
@@ -105,12 +123,12 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
-    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show")), ("task", ("show",))):
+    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume")), ("task", ("show",))):
         group = commands.add_parser(name, help=f"Query {name} records offline")
         sub = group.add_subparsers(dest="query_action", required=True)
         for action in actions:
             leaf = sub.add_parser(action, parents=[query_options])
-            if action == "show":
+            if action in ("show", "stop", "resume"):
                 leaf.add_argument("workflow_id" if name == "workflow" else "run_id")
                 if name == "task":
                     leaf.add_argument("task_name")
@@ -118,6 +136,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
+
+    if args.command == "run" and args.query_action in {"stop", "resume"}:
+        return _execution_command(args, parser, source_dir, argv)
 
     if args.command in {"workflow", "run", "task", "events"}:
         return _offline_query(args, parser, source_dir, argv)

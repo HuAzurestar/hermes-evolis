@@ -245,11 +245,11 @@ def _register_run_tools(ctx):
                     pass
             raise ControlDenied(GUIDE_PAUSED)
 
-    def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, **_facts):
+    def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, user_message=None, **_facts):
         if not continuation or parent_session_id or _host_text(turn_id) == UNKNOWN:
             return
         try:
-            continuation.finish(Caller(*_host_caller(session_id, root)), turn_id)
+            continuation.finish(Caller(*_host_caller(session_id, root)), turn_id, user_message=user_message)
         except (ControlDenied, PermissionError):
             pass
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -342,7 +342,8 @@ def _register_run_tools(ctx):
                   'requesting a Checkout verdict. Use a Run-relative file reference or a permitted URL. '
                   'Only a later successful evolis_checkout advances the workflow.',
                   {'task_name': {'type': 'string'}, 'metadata': {'type': 'object'}, 'evidence': {'type': 'object'}},
-                  {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(caller, **args))
+                  {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(
+                      caller, **args, turn_id=_host_call_ids().get('turn_id')))
     register_tool('evolis_run', 'Create and bind a Run, or reconnect your current Run. Supply exactly one argument.',
                   {'workflow_name': {'type': 'string'}, 'run_id': {'type': 'string'}}, set(), run)
     register_tool('evolis_logout', 'Release control of your current Run without deleting its progress.',
@@ -351,7 +352,8 @@ def _register_run_tools(ctx):
                   {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
                    'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
                   {'task_name', 'tool_name', 'tool_args'},
-                  lambda caller, args: dispatch_task_tool(service, caller, **args))
+                  lambda caller, args: dispatch_task_tool(
+                      service, caller, **args, turn_id=_host_call_ids().get('turn_id')))
 
 
     def persist(event):

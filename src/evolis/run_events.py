@@ -45,6 +45,17 @@ def record_delivery(store, snapshot, offer, kind, turn_id):
         return True
 
 
+def continuation_revoked(snapshot, observation):
+    """Only the consumed offer's generation matters, not later Run progress."""
+    stop = (snapshot.get('control') or {}).get('stop_revision')
+    if stop is None:
+        return False
+    return not any(record.get('kind') == 'continuation_offer'
+                   and record.get('delivery_id') == observation['delivery_id']
+                   and record['candidate'].get('stop_revision') == stop
+                   for record in snapshot['decisions'])
+
+
 def read_observations(store, snapshot):
     """Ignore staging files and observations newer than the chosen snapshot."""
     directory = store._path(snapshot['run_id']).parent / 'events'

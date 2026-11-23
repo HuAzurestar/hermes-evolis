@@ -4,14 +4,14 @@ from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, execute, is_experiment_tool
 from .run_store import RunConflictError
-from .session_binding import ControlDenied, require_execution
+from .session_binding import ControlDenied, require_current_turn, require_execution
 from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute}
 
 
-def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
+def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None):
     owned = service._owned(caller)
     if not owned:
         raise ControlDenied('This session has no bound Run.')
@@ -21,6 +21,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
     if not claim:
         raise ControlDenied('The task has no current claim.')
     require_execution(snapshot, caller, task_id=task_name, claim_id=claim)
+    require_current_turn(service.store, snapshot, turn_id)
     current = next((node for node in snapshot['definition']['tasks']
                     if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
     if current is None or current['id'] != task_name:
@@ -58,9 +59,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args):
     latest = started
     for _ in range(8):
         try:
+            late = (latest['control'].get('stop_revision') != control.get('stop_revision'))
             store.commit(run_id, expected_revision=latest['revision'], task_states={},
-                         decision=receipt)
-            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result}
+                         decision={**receipt, 'late_after_stop': True} if late else receipt)
+            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result,
+                    **({'late_after_stop': True} if late else {})}
         except RunConflictError:
             latest = store.read(run_id)
         except OSError as exc:

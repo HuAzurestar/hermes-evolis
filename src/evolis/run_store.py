@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import asdict
+from datetime import datetime, timezone
 import errno
 import json
 import os
@@ -180,6 +181,45 @@ class RunStore:
         except (ValueError, TypeError, KeyError) as exc:
             raise ValueError(f'invalid committed Run {path}: {exc}') from exc
         return snapshot
+
+    def set_execution(self, run_id, *, allowed):
+        """Apply an explicit local operator decision, without adjudicating any Task."""
+        if type(allowed) is not bool:
+            raise ValueError('Execution permission must be boolean.')
+        action = 'resume' if allowed else 'stop'
+        for _ in range(8):
+            snapshot = self.read(run_id)
+            control = snapshot.get('control') or {}
+            stopped = control.get('stop_revision') is not None and control.get('execution_allowed') is False
+            if allowed and not control.get('binding'):
+                raise ValueError('No saved main Session binding to resume.')
+            if allowed and not stopped and control.get('execution_allowed') is not True:
+                raise ValueError('Run was not explicitly stopped; resume cannot grant new control.')
+            unchanged = control.get('execution_allowed') is True if allowed else stopped
+            changed = not unchanged
+            if changed:
+                control['execution_allowed'] = allowed
+                decision = {'kind': f'run_{action}', 'source': 'local_cli',
+                            'observed_at': datetime.now(timezone.utc).isoformat(),
+                            'execution_allowed': allowed,
+                            'binding_id': (control.get('binding') or {}).get('binding_id')}
+                if not allowed:
+                    control['stop_revision'] = snapshot['revision'] + 1
+                    # No live TUI transport is available to this offline CLI.
+                    decision['host_interrupt'] = 'unknown'
+                try:
+                    snapshot = self.commit(run_id, expected_revision=snapshot['revision'],
+                                           task_states={}, decision=decision, control=control)
+                except RunConflictError:
+                    continue
+            result = {'run_id': run_id, 'revision': snapshot['revision'],
+                      'execution_allowed': allowed, 'changed': changed}
+            if not allowed:
+                result['host_interrupt'] = 'unknown'
+            else:
+                result['session_connection'] = 'unverified'
+            return result
+        raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
                task_states: Mapping[str, str], decision: dict, control=None) -> dict:

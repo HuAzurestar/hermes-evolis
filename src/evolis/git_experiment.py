@@ -99,7 +99,7 @@ class ExperimentVerifier:
         # Only an outcome persisted by this task and claim can qualify. An
         # unsuccessful or uncertain push cannot be replaced by model prose.
         decision = next((entry for entry in reversed(snapshot['decisions'])
-                         if entry.get('kind') == 'task_tool_finished'
+                         if entry.get('kind') == 'task_tool_finished' and not entry.get('late_after_stop')
                          and entry.get('task_name') == task_name and entry.get('claim_id') == claim_id
                          and entry.get('tool_name') == self.tool), None)
         if decision is None or decision['status'] != 'ok':
