@@ -1,13 +1,14 @@
 """Profile-local Run control. Only the host adapter constructs a Caller."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
 from uuid import uuid4
 
 from .run_events import continuation_revoked, read_observations
-from .run_store import RunStore
+from .run_store import RunConflictError, RunStore
 from .workflow import list_workflow_ids
 
 
@@ -117,12 +118,16 @@ class SessionBinding:
         current = self._owned(caller)
         if not current:
             raise ControlDenied('This session has no bound Run.')
-        return current[0]
+        snapshot = current[0]
+        if not snapshot['control']['binding']['session_key']:
+            raise ControlDenied('Reconnect the designated Session before using the Run.')
+        return snapshot
 
     def guide_context(self, caller):
         """Build Turn guidance from the current authorized committed snapshot only."""
         matches = self._owned(caller)
-        if not matches or matches[0]['control']['execution_allowed'] is not True:
+        if (not matches or matches[0]['control']['execution_allowed'] is not True
+                or not matches[0]['control']['binding']['session_key']):
             return None
         snapshot = matches[0]
         view = _view(snapshot)
@@ -147,14 +152,18 @@ class SessionBinding:
             if 'run_id' in args:
                 # This is an explicit reconnect of the same controller, not a takeover.
                 if not current or args['run_id'] != current[0]['run_id']:
-                    raise ControlDenied('Only the current controller may reconnect. Takeover is not available.')
+                    raise ControlDenied('Only the current controller may reconnect. Use the local operator CLI for takeover.')
                 snapshot = current[0]
                 control = require_controller(snapshot, caller)
                 if control['binding']['session_key'] != caller.session_key:
                     control['binding']['session_key'] = caller.session_key
                     snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                                  task_states={}, decision={'kind': 'route_refresh'}, control=control)
-                return _view(snapshot)
+                view = _view(snapshot)
+                if control['execution_allowed'] is not True:
+                    view.pop('guide', None)
+                    view.update(execution_allowed=False, next='none')
+                return view
             if current:
                 raise ControlDenied('This session already controls a Run. Log out before creating another.')
             control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
@@ -162,12 +171,56 @@ class SessionBinding:
                        'execution_allowed': True, 'claims': {}}
             return _view(self.store.create(args['workflow_name'], registry, control=control))
 
+    def takeover(self, run_id, session_id, *, expected_revision):
+        """Local operator action, never exposed as a model tool.
+
+        The target ID reserves the binding; only Hermes can supply its route
+        during reconnect. A stale operator decision must be explicitly renewed.
+        """
+        if not isinstance(session_id, str) or not session_id.strip() or session_id == 'unknown':
+            raise ValueError('A target Hermes Session ID is required.')
+        with self.store.binding_lock():
+            snapshot = self.store.read(run_id)
+            if snapshot['revision'] != expected_revision:
+                raise RunConflictError('Run changed; inspect its latest revision before taking over.')
+            control = snapshot.get('control') or {}
+            old = control.get('binding') or {}
+            if control.get('execution_allowed') is not True or not old.get('binding_id'):
+                raise ControlDenied('Run is stopped or unbound; takeover does not grant execution permission.')
+            states = snapshot['task_states'].values()
+            if 'F' in states or all(state == 'S' for state in states):
+                raise ControlDenied('A terminal Run cannot be taken over.')
+            if old['session_id'] == session_id:
+                raise ControlDenied('Use reconnect for the current main Session.')
+            if self._owned(Caller(session_id, '')):
+                raise ControlDenied('The target Session already controls another Run.')
+            binding_id = uuid4().hex
+            new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding_id}
+                          for task, state in snapshot['task_states'].items() if state == 'R'}
+            control = {**control, 'claims': new_claims, 'delegations': {},
+                       'binding': {'session_id': session_id, 'session_key': '', 'binding_id': binding_id}}
+            # A host handle belongs to its original parent and must not transfer.
+            if waiting := control.get('await'):
+                control['await'] = {'operation_id': waiting['operation_id']}
+            updated = self.store.commit(run_id, expected_revision=expected_revision, task_states={},
+                                        control=control, decision={
+                'kind': 'run_takeover', 'source': 'local_cli',
+                'observed_at': datetime.now(timezone.utc).isoformat(),
+                'previous_binding_id': old['binding_id'], 'binding_id': binding_id,
+                'session_id': session_id,
+            })
+            return {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
+                    'session_connection': 'reconnect_required'}
+
+    def operation(self, caller, operation_id):
+        return self.store.operation_receipt(self.bound_run(caller), operation_id)
+
     def logout(self, caller):
         with self.store.binding_lock():
             current = self._owned(caller)
             if not current:
                 raise ControlDenied('This session has no bound Run.')
-            snapshot = current[0]
+            snapshot = self.bound_run(caller)
             if any(state in ('R', 'Q') for state in snapshot['task_states'].values()):
                 raise ControlDenied('Submit the running task result before logging out.')
             self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},

@@ -137,6 +137,31 @@ class AwaitTests(unittest.TestCase):
         self.host.before_result = lambda: None
         self.assertEqual(self.poll()['status'], 'finished')
 
+    def test_takeover_keeps_q_and_does_not_transfer_host_handle(self):
+        self.launch()
+        replacement = Caller('replacement', 'new-route')
+        self.host.mode = 'ready'
+
+        def take_over_during_result():
+            self.binding.takeover(self.run_id, replacement.session_id,
+                                  expected_revision=self.read()['revision'])
+
+        self.host.before_result = take_over_during_result
+        self.assertEqual(self.poll()['status'], 'late')
+        with self.assertRaises(ControlDenied):
+            self.poll()
+        view = self.binding.run(replacement, {'run_id': self.run_id}, CapabilityRegistry({}, {}))
+        self.assertEqual((view['state'], view['waiting_operation_id']), ('Q', 'op-1'))
+        self.assertEqual(self.read()['control']['await'], {'operation_id': 'op-1'})
+        before = self.read()
+        lookup = self.binding.operation(replacement, 'op-1')
+        self.assertEqual(lookup['outcome'], 'unknown')
+        self.assertNotIn('receipt', lookup)
+        with self.assertRaises(ControlDenied):
+            self.await_tool.call(replacement, 'A', 'op-2', 'No relaunch')
+        self.assertEqual(self.read(), before)
+        self.assertEqual(self.host.launches, 1)
+
     def test_scope_is_checked_before_host_side_effect(self):
         with self.assertRaises(ControlDenied):
             self.await_tool.call(Caller('child', 'route'), 'A', 'op-1', 'No')
