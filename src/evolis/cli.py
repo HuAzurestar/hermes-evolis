@@ -11,6 +11,42 @@ import sys
 
 from .dashboard import DEFAULT_PORT, serve
 
+DEFAULT_PROFILE = "evolis"
+RUN_CONTROL = {"stop", "resume", "takeover"}
+
+
+def _profile_options(parser, *, required=False, dashboard=False):
+    options = parser.add_mutually_exclusive_group(required=required)
+    options.add_argument("--profile", help=("Hermes profile name" if required else
+                                            f"Hermes profile name (default: {DEFAULT_PROFILE})"))
+    options.add_argument("--profile-root", type=Path, help="Use a specific Profile directory directly")
+    if dashboard:
+        options.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
+
+
+def _profile_root(args, parser: argparse.ArgumentParser) -> Path:
+    if args.profile_root is not None:
+        return args.profile_root.expanduser()
+    profile = DEFAULT_PROFILE if args.profile is None else args.profile
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
+        parser.error("--profile must be a valid Hermes profile name")
+    launcher = shutil.which("hermes")
+    if not launcher:
+        parser.error("Hermes command not found on PATH; use --profile-root to open a Profile directory directly")
+    try:
+        result = subprocess.run([os.path.abspath(launcher), "--profile", profile, "config", "path"],
+                                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True,
+                                encoding="utf-8-sig", timeout=20, check=False)
+        lines = result.stdout.strip().splitlines()
+        if result.returncode == 0 and len(lines) == 1:
+            config = Path(lines[0])
+            if config.is_absolute() and config.name == "config.yaml" and config.is_file():
+                return config.parent
+    except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
+        pass
+    parser.error(f"could not resolve an existing Hermes Profile {profile!r}; "
+                 "check `hermes profile list` or pass --profile-root explicitly")
+
 
 def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError,
                        source_dir: Path | None, argv: list[str]) -> int:
@@ -129,15 +165,17 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
-    dashboard.add_argument("--profile-root", type=Path, help="Read committed Runs from this Evolis Profile")
+    _profile_options(dashboard, dashboard=True)
     query_options = argparse.ArgumentParser(add_help=False)
-    query_options.add_argument("--profile-root", required=True, type=Path, help="Path to the Evolis Profile")
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover")), ("task", ("show",))):
-        group = commands.add_parser(name, help=f"Query {name} records offline")
+        group = commands.add_parser(name, help=("Query or control Runs" if name == "run" else
+                                                f"Query {name} records offline"))
         sub = group.add_subparsers(dest="query_action", required=True)
         for action in actions:
             leaf = sub.add_parser(action, parents=[query_options])
+            _profile_options(leaf, required=action in RUN_CONTROL)
+            leaf.set_defaults(profile_parser=leaf)
             if action in ("show", "stop", "resume", "takeover"):
                 leaf.add_argument("workflow_id" if name == "workflow" else "run_id")
                 if name == "task":
@@ -146,21 +184,23 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 leaf.add_argument("--session-id", required=True, help="Target main Hermes Session ID")
                 leaf.add_argument("--expected-revision", required=True, type=int, help="Revision read before takeover")
     events = commands.add_parser("events", parents=[query_options], help="Read the committed Run timeline")
+    _profile_options(events)
+    events.set_defaults(profile_parser=events)
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
 
-    if args.command == "run" and args.query_action in {"stop", "resume", "takeover"}:
-        return _execution_command(args, parser, source_dir, argv)
-
     if args.command in {"workflow", "run", "task", "events"}:
+        args.profile_root = _profile_root(args, args.profile_parser)
+        if args.command == "run" and args.query_action in RUN_CONTROL:
+            return _execution_command(args, parser, source_dir, argv)
         return _offline_query(args, parser, source_dir, argv)
 
     if args.command == "dashboard":
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
         try:
-            serve(args.port, args.profile_root)
+            serve(args.port, None if args.hooks_only else _profile_root(args, dashboard))
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
         except OSError as exc:
@@ -178,11 +218,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
-    profile = "evolis"
+    profile = DEFAULT_PROFILE
     if args.command == "start":
         profile = args.profile
         if profile is None:
-            profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or "evolis")
+            profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or DEFAULT_PROFILE)
         if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
             parser.error("--profile / EVOLIS_PROFILE must be a valid Hermes profile name")
 

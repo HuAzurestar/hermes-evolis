@@ -1,6 +1,20 @@
 # Hermes Evolis
 
-Evolis 是独立的 Python 项目，不修改 Hermes 源码。它可安装、诊断和卸载专用 Profile 的 Evolis 组件；`evolis start` 打开指定 Profile 的 Hermes TUI，`evolis dashboard` 独立运行本机调试页。不切换全局默认 Profile，也不创建 PR11 的业务验收仓库。
+Evolis 是独立的 Python 项目，不修改 Hermes 源码。它可安装、诊断和卸载专用 Profile 的 Evolis 组件；`evolis start` 打开 Hermes TUI，`evolis dashboard` 独立运行本机 Run 状态页。不切换全局默认 Profile。
+
+## 安装短命令（推荐）
+
+已有可运行的 `hermes` 时，用 `uv tool install` 安装独立 CLI，在任何目录都能运行 `evolis`。初次使用 `uv` 且其命令目录不在 PATH 时，执行一次 `uv tool update-shell`，然后重新打开终端。
+
+```text
+uv tool install git+https://github.com/HuAzurestar/hermes-evolis.git
+evolis install
+evolis doctor
+evolis start
+evolis dashboard
+```
+
+已有 Evolis Profile 时，安装 CLI 不需要重跑 `evolis install`。CLI 在自己的工具环境中，不引用源码 checkout；Workflow、Task 卡和 Run 数据仍保存在 Hermes Profile 中。Dashboard 默认地址是 `http://127.0.0.1:8765`，仅本机可访问；端口冲突时用 `evolis dashboard --port 0` 并打开打印的地址。用 Ctrl+C 关闭 Dashboard，不影响 Hermes 或 Run。
 
 ## 从源码安装 Profile（Windows / macOS / Linux）
 
@@ -57,7 +71,7 @@ macOS/Linux 上将 `curl.exe` 换成 `curl`（第二条也可用 `printf '%s' '{
 
 ## 用真实 Hermes Hook 验证
 
-1. 更新 Evolis 并重跑 `install` 和 `doctor`。在同一台机器开一个终端运行 `evolis dashboard --port 0`，记下打印的端口。
+1. 更新 Evolis 并重跑 `install` 和 `doctor`。在同一台机器开一个终端运行 `evolis dashboard --hooks-only --port 0`，记下打印的端口。
 2. 运行 `hermes --profile evolis config set plugins.entries.evolis.settings.dashboard_port <实际端口>`，再运行 `evolis start --profile evolis`。端口由执行 Hook 的 Hermes 进程从专用 Profile 读取。若 TUI 复用已加载插件的 Gateway，需在该 Gateway 上重新加载插件或重启后再验证。未设置或非有效整数端口时不发送事件。
 3. 在 TUI 请 Agent 用 `read_file` 只读一次无敏感信息的文本文件，并核对回复。刷新页面，应依次看到 `pre_llm_call`、`pre_tool_call`、`post_tool_call`、`post_llm_call`。按 `session_id` 与 `turn_id` 查找该轮；工具前后用相同的 `tool_call_id` 关联。宿主没给的字段显示 `unknown`，不使用 `task_id` 代填。
 4. 停止 Dashboard（不是仅关闭浏览器），在同一个 TUI 重做同一操作。Agent 应仍能读到文件并回复。测试结束后退出 TUI，将 `plugins.entries.evolis.settings.dashboard_port` 设为 `0` 并重新加载插件（禁用发送）。
@@ -184,8 +198,8 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 ## Run 停止与恢复许可（PR17）
 
 ```text
-evolis run stop <run_id> --profile-root <Profile> --json
-evolis run resume <run_id> --profile-root <Profile> --json
+evolis run stop <run_id> --profile evolis --json
+evolis run resume <run_id> --profile evolis --json
 ```
 
 `stop` 先原子撤销执行许可并记录决定，不修改 Task 状态、认领或已确认的 Evidence。重启和同一主 Session 重连不恢复许可；已排队的旧续行不会因 `resume` 重新有效。停止时已通过准入的工具可能仍在结束，迟到回执按原调用留档，不能作为新的验收依据。
@@ -214,15 +228,15 @@ evolis run resume <run_id> --profile-root <Profile> --json
 
 ## 离线查询（PR15）
 
-传入专用 Profile 的**目录**（也可通过源码入口 `python evolis.py` 执行）。不需要启动 Hermes、Dashboard 或配置 `HERMES_PYTHON`。
+默认由 `hermes --profile evolis config path` 定位专用 Profile，无需启动 TUI、Gateway 或 Dashboard。用 `--profile <名称>` 指定其他 Hermes Profile；查看备份或没有 Hermes 命令时，用 `--profile-root <目录>` 直接指定数据目录。后一种方式不调用 Hermes，也兼容通过源码入口 `python evolis.py` 查询。`run stop`、`run resume` 和 `run takeover` 会改 Run 状态，必须明确传入 `--profile` 或 `--profile-root`。
 
 ```text
-evolis workflow list --profile-root <Profile> --json
-evolis workflow show <workflow_id> --profile-root <Profile> --json
-evolis run list --profile-root <Profile> --json
-evolis run show <run_id> --profile-root <Profile> --json
-evolis task show <run_id> <task_name> --profile-root <Profile> --json
-evolis events <run_id> --task <task_name> --profile-root <Profile> --json
+evolis workflow list
+evolis workflow show <workflow_id>
+evolis run list
+evolis run show <run_id> --json
+evolis task show <run_id> <task_name>
+evolis events <run_id> --task <task_name>
 ```
 
 - `--json` 输出一个带 `schema`（`evolis.query.*/v1`）的 JSON 对象。CLI 和 Web 可复用 `evolis.query.Queries(profile_root)` 的同名查询方法。旧版不带 `--json` 的 `run show` 保留原始快照输出，其余命令默认缩进显示。
@@ -234,10 +248,10 @@ evolis events <run_id> --task <task_name> --profile-root <Profile> --json
 ## 查看离线 Dashboard（PR16）
 
 ```text
-evolis dashboard --profile-root <Profile> --port 0
+evolis dashboard
 ```
 
-打开打印的本机 URL。首页是 Run 列表，点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不传 `--profile-root` 时仍默认打开请求查看器。
+打开打印的本机 URL。首页是专用 `evolis` Profile 的 Run 列表，点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不打开 Profile 的诊断模式改用 `evolis dashboard --hooks-only`。
 
 Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若没有创建时间，会标记为未知、排在最后，不回写数据；可用 Workflow 名称、完整 Run ID 和状态筛选。Run／Task 时间线默认每页 25 条，保留原事件顺序，可按来源、事件类型或在 Run 页按 Task 筛选，跳到最新一页，再展开查看原始字段。带 Profile 的 `/requests` 提供返回 Runs 的链接；独立 Dummy 模式不显示该入口。
 
