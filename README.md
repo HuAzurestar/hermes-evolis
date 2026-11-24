@@ -239,6 +239,8 @@ evolis dashboard --profile-root <Profile> --port 0
 
 打开打印的本机 URL。首页是 Run 列表，点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不传 `--profile-root` 时仍默认打开请求查看器。
 
+Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若没有创建时间，会标记为未知、排在最后，不回写数据；可用 Workflow 名称、完整 Run ID 和状态筛选。Run／Task 时间线默认每页 25 条，保留原事件顺序，可按来源、事件类型或在 Run 页按 Task 筛选，跳到最新一页，再展开查看原始字段。带 Profile 的 `/requests` 提供返回 Runs 的链接；独立 Dummy 模式不显示该入口。
+
 每次 Run 或 Task 详情响应从同一已提交修订生成；更新发生时可刷新查看新修订。文件预览在 64 KiB 内显示完整的 UTF-8 字符并标注截断，不会显示跨出上限的字符。
 
 投递观察与 Hook 使用同一 Run 事件目录。宿主需独立落盘 `delivery_accepted` 或 `delivery_consumed`（`source: hermes`、`revision`、`observed_at`、`binding_id`、`delivery_id`，消费另需实际 `turn_id`；可含 `task_name`）。CLI 和 Web 只显示这些已落盘事实。收尾续行的正式记录生产方属 PR14；本 PR 不新增发送或唤醒动作。

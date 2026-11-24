@@ -1,10 +1,11 @@
 """Server-rendered views over the same local read models as the offline CLI."""
 
 from codecs import getincrementaldecoder
+from datetime import datetime, timezone
 from html import escape
 import json
 import re
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from .checkout import _file, _url
 from .query import Queries, QueryNotFound
@@ -12,6 +13,11 @@ from .query import Queries, QueryNotFound
 
 UNKNOWN = 'Unknown — not recorded'
 PREVIEW_LIMIT = 64 * 1024
+PAGE_SIZE = 25
+EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
+                'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
+                'run_resume': 'Run execution permitted',
+                'task_tool_started': 'Task tool started', 'task_tool_finished': 'Task tool finished'}
 
 
 def text(value):
@@ -34,8 +40,9 @@ def facts(**items):
     return '<dl>' + ''.join(f'<dt>{text(k.replace("_", " "))}</dt><dd>{text(v)}</dd>' for k, v in items.items()) + '</dl>'
 
 
-def section(title, content):
-    return f'<section><h2>{text(title)}</h2>{content}</section>'
+def section(title, content, *, anchor=None):
+    target = f' id="{text(anchor)}" tabindex="-1"' if anchor else ""
+    return f'<section{target}><h2>{text(title)}</h2>{content}</section>'
 
 
 def page(title, content, crumbs=''):
@@ -46,7 +53,14 @@ def page(title, content, crumbs=''):
             ':root{color-scheme:light dark}body{font:1rem system-ui;max-width:66rem;margin:2rem auto;padding:0 1rem}'
             'nav,section,article{margin:1rem 0}section,article{border-top:1px solid gray;padding:.65rem 0}'
             'dt{font-weight:650}dd{margin:0 0 .6rem}pre{white-space:pre-wrap}main{overflow-wrap:anywhere}'
-            'summary{cursor:pointer}li{margin:.55rem 0}code{overflow-wrap:anywhere}</style></head><body>'
+            'summary{cursor:pointer}li{margin:.55rem 0}code{overflow-wrap:anywhere}'
+            '.controls,.pager,.event-summary{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .8rem}'
+            '.controls{align-items:end}.controls label{display:grid;gap:.2rem;min-width:0;max-width:100%}'
+            '.controls :is(input,select,button){box-sizing:border-box;min-width:0;max-width:100%;font:inherit;padding:.35rem}'
+            '.timeline{padding:0;list-style:none}.timeline li{border-top:1px solid gray;margin:0}'
+            '.timeline summary{padding:.45rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}'
+            '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
+            '</style></head><body>'
             f'<nav aria-label="Dashboard">{link("/runs", "Runs")} · {link("/requests", "Hook requests")}{crumbs}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
@@ -59,29 +73,151 @@ def task_path(run_id, name):
     return run_path(run_id) + '/tasks/' + segment(name)
 
 
-def timeline(model):
-    entries = []
-    for event in model['events']:
-        kind = event['kind']
-        decision = event.get('decision') or {}
-        labels = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
-                  'delivery_consumed': 'Delivery consumed',
-                  'run_stop': 'Run execution stopped', 'run_resume': 'Run execution permitted',
-                  'task_tool_started': 'Task tool started', 'task_tool_finished': 'Task tool finished'}
-        title = labels.get(kind, event.get('hook', kind))
-        entries.append('<li><article>'
-                       f'<strong>{text(title)}</strong>' + facts(
-                           Source=event['source'], Revision=event['revision'], Task=event.get('task_name'),
-                           Time=event.get('observed_at'),
-                           **{'Call ID': event.get('tool_call_id') or decision.get('call_id'),
-                              'Turn ID': event.get('turn_id') or decision.get('turn_id'),
-                              **({'Tool': decision['tool_name']} if 'tool_name' in decision else {}),
-                              **({'Tool outcome': decision['status']} if 'status' in decision else {}),
-                              **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {}),
-                              **({'Host interrupt': decision['host_interrupt']}
-                                 if 'host_interrupt' in decision else {})}) +
-                       f'<details><summary>Recorded fields</summary>{dump(event)}</details></article></li>')
-    return ('<ol>' + ''.join(entries) + '</ol>') if entries else '<p>No matching events recorded.</p>'
+def select(name, label, options, selected):
+    choices = [('', 'All'), *options]
+    if selected and selected not in dict(choices):
+        choices.append((selected, selected))
+    return (f'<label>{label}<select name="{name}">' + ''.join(
+        f'<option value="{text(value)}"{" selected" if value == selected else ""}>{text(caption)}</option>'
+        for value, caption in choices) + '</select></label>')
+
+
+def timestamp(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+        return parsed.astimezone(timezone.utc) if parsed.tzinfo else None
+    except (ValueError, OverflowError):
+        return None
+
+
+def time_label(value, *, date=True):
+    if value is None:
+        return text(None)
+    label = (value.isoformat(sep=' ', timespec='milliseconds').removesuffix('+00:00') + ' UTC'
+             if date else value.strftime('%H:%M:%S UTC'))
+    iso = value.isoformat()
+    return f'<time datetime="{iso}" title="{iso}">{label}</time>'
+
+
+def event_type(event):
+    return 'hook:' + event['hook'] if event['kind'] == 'hook' else event['kind']
+
+
+def event_row(event):
+    kind = event['kind']
+    decision = event.get('decision') or {}
+    title = EVENT_LABELS.get(kind, event.get('hook', kind))
+    state = event.get('status') or event.get('host_status') or decision.get('status')
+    if kind == 'checkout':
+        state = f"{decision['action']} · {decision['from']} → {decision['to']}"
+    at = timestamp(event.get('observed_at'))
+    summary = f'<strong>{text(title)}</strong>'
+    if event.get('task_name') is not None:
+        summary += f'<span>{text(event["task_name"])}</span>'
+    if state and state != 'unknown':
+        summary += f'<span>{text(state)}</span>'
+    if at is not None:
+        summary += time_label(at, date=False)
+    summary += f'<small>{text(event["source"])} · r{event["revision"]}</small>'
+    detail = facts(Source=event['source'], Revision=event['revision'], Task=event.get('task_name'), Time=event.get('observed_at'),
+                   **{'Call ID': event.get('tool_call_id') or decision.get('call_id'),
+                      'Turn ID': event.get('turn_id') or decision.get('turn_id'),
+                      **({'Tool': decision['tool_name']} if 'tool_name' in decision else {}),
+                      **({'Tool outcome': decision['status']} if 'status' in decision else {}),
+                      **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {}),
+                      **({'Host interrupt': decision['host_interrupt']} if 'host_interrupt' in decision else {})})
+    return (f'<li><details><summary><span class="event-summary">{summary}</span></summary>'
+            f'{detail}<details><summary>Recorded fields</summary>{dump(event)}</details></details></li>')
+
+
+def timeline(model, path, params):
+    events = model['events']
+    rows = [(event, event_type(event)) for event in events]
+    sources = sorted({event['source'] for event in events})
+    types = sorted({kind for _, kind in rows})
+    tasks = sorted({event['task_name'] for event in events if event.get('task_name') is not None})
+    filters = {key: params.get(key, '') for key in ('source', 'type', 'task')}
+    if model['task_name'] is not None:
+        filters['task'] = ''  # A Task page already scopes its records.
+    matches = [event for event, kind in rows if
+               (not filters['source'] or event['source'] == filters['source']) and
+               (not filters['type'] or kind == filters['type'] or
+                (filters['type'] == 'hook' and event['kind'] == 'hook')) and
+               (not filters['task'] or event.get('task_name') == filters['task'])]
+    type_choices = [(kind, EVENT_LABELS.get(kind, kind.replace('hook:', 'Hook: '))) for kind in types]
+    if any(kind.startswith('hook:') for kind in types):
+        type_choices.insert(0, ('hook', 'Any Hook'))
+    controls = [select('source', 'Source', [(s, s) for s in sources], filters['source']),
+                select('type', 'Event type', type_choices, filters['type'])]
+    if model['task_name'] is None:
+        controls.append(select('task', 'Task', [(t, t) for t in tasks], filters['task']))
+    controls = (f'<form class="controls" method="get" action="{text(path)}#timeline">' + ''.join(controls) +
+                '<button type="submit">Filter events</button>' + link(path + '#timeline', 'Clear filters') + '</form>')
+    total = len(matches)
+    if not total:
+        return controls + '<p>No matching events recorded.</p>'
+    last_page = (total - 1) // PAGE_SIZE + 1
+    requested = params.get('page', '')
+    if requested == 'latest':
+        current = last_page
+    elif re.fullmatch(r'[0-9]{1,9}', requested):
+        current = max(1, min(last_page, int(requested)))
+    else:
+        current = 1
+    start = (current - 1) * PAGE_SIZE
+    end = min(start + PAGE_SIZE, total)
+
+    def page_link(number, label):
+        query = urlencode({**{key: value for key, value in filters.items() if value}, 'page': number})
+        return link(f'{path}?{query}#timeline', label)
+
+    navigation = []
+    if current > 1:
+        navigation.append(page_link(current - 1, 'Previous'))
+    if current < last_page:
+        navigation.append(page_link(current + 1, 'Next'))
+        navigation.append(page_link('latest', 'Jump to latest'))
+    pager = '<nav class="pager" aria-label="Timeline pages">' + ''.join(navigation) + '</nav>' if navigation else ''
+    return (controls + f'<p>Showing {start + 1}–{end} of {total} events · Page {current} of {last_page}</p>' + pager +
+            '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
+
+
+def run_listing(runs, params):
+    query = params.get('q', '').strip()
+    state = params.get('state', '')
+    states = sorted({run['state'] for run in runs})
+    known = []
+    unknown = []
+    for run in runs:
+        if state and run['state'] != state:
+            continue
+        if query and query.casefold() not in (run['run_id'], run['workflow_id'].casefold()):
+            continue
+        created = timestamp(run.get('created_at'))
+        if created is None:
+            unknown.append(run)
+        else:
+            known.append((created, run))
+    # Input is in Run ID order; stable sorting breaks exact timestamp ties only.
+    known.sort(key=lambda item: item[0], reverse=True)
+    rows = []
+    for created, run in [*known, *((None, run) for run in unknown)]:
+        run_id = run['run_id']
+        values = list(run['task_states'].values())
+        rows.append(f'<article class="run-row"><strong>{text(run["workflow_id"])}</strong> · '
+                    f'State: {text(run["state"])}<p>Created: {time_label(created)}</p>'
+                    f'<p>{link(run_path(run_id), run_id)}</p>'
+                    f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
+                    f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
+    controls = ('<form class="controls" method="get" action="/runs">'
+                f'<label>Workflow or full Run ID<input name="q" type="search" value="{text(query)}"></label>' +
+                select('state', 'State', [(s, s) for s in states], state) +
+                '<button type="submit">Find Runs</button>' + link('/runs', 'Clear search') + '</form>')
+    order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
+    empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
+    return page('Evolis Runs', controls + order + (''.join(rows) or empty))
 
 
 def milestones(model):
@@ -115,15 +251,10 @@ class RunViews:
     def __init__(self, profile_root):
         self.queries = Queries(profile_root)
 
-    def render(self, path):
+    def render(self, path, query=''):
+        params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
         if path in ('/', '/runs'):
-            rows = []
-            for run in self.queries.run_list()['runs']:
-                states = list(run['task_states'].values())
-                rows.append('<article>' + link(run_path(run['run_id']), run['run_id']) + facts(
-                    Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
-                    Current_Task=run['current_task'], Successful_Tasks=f"{states.count('S')} / {len(states)}") + '</article>')
-            return page('Evolis Runs', ''.join(rows) or '<p>No Runs recorded.</p>')
+            return run_listing(self.queries.run_list()['runs'], params)
         parts = path.split('/')
         if len(parts) not in (3, 5, 7) or parts[1] != 'runs' or not re.fullmatch(r'[0-9a-f]{32}', parts[2]):
             raise QueryNotFound('Page not found')
@@ -137,20 +268,23 @@ class RunViews:
                     raise QueryNotFound('Page not found')
                 return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'),
                                           recorded=parts[5] == 'recorded-evidence')
-            return self.task(run_id, name)
+            return self.task(run_id, name, params)
         run, events = self.queries.run_detail(run_id)
         tasks = ''.join(f'<li>{link(task_path(run_id, node["id"]), node["id"])} — '
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
-        body = facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
+        body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
+        body += facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
                      Current_Task=run['current_task'], Session=run['session_id'],
                      Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
-        body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events) + section('Run timeline', timeline(events))
+        body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events)
+        body += section('Run timeline', timeline(events, run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
         return page('Run details', body)
 
-    def task(self, run_id, name):
+    def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)
-        body = facts(Run=run_id, Task=name, State=task['state'], Revision=task['revision'],
+        body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
+        body += facts(Run=run_id, Task=name, State=task['state'], Revision=task['revision'],
                      Summary=task['summary'], Submission_Revision=task['submission_revision'])
         body += section('Metadata', dump(task['metadata'])) + section('Evidence', self.evidence(run_id, name, task['evidence']))
         if record := task['recorded_evidence']:
@@ -158,7 +292,8 @@ class RunViews:
                             self.evidence(run_id, name, record['evidence'], recorded=True))
         checkouts = [item for item in task['decisions'] if item.get('kind') == 'checkout']
         body += section('Checkout decisions', dump(checkouts or None))
-        body += milestones(events) + section('Task timeline', timeline(events))
+        body += milestones(events)
+        body += section('Task timeline', timeline(events, task_path(run_id, name), params), anchor='timeline')
         return page('Task details', body, ' · ' + link(run_path(run_id), 'Run details'))
 
     def evidence(self, run_id, task, evidence, *, recorded=False):

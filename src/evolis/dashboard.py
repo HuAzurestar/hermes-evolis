@@ -28,7 +28,7 @@ def _text(value: str) -> str:
     return escape(value).replace("\r", "&#13;")
 
 
-def _render(events: deque[Event]) -> bytes:
+def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
     rows = []
     for event in events:
         rows.append(
@@ -44,8 +44,10 @@ def _render(events: deque[Event]) -> bytes:
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
         '<title>Evolis Dummy Dashboard</title>'
         '<style>body{font:1rem system-ui;margin:2rem auto;padding:0 1rem;max-width:60rem}'
+        'nav a{display:inline-block;padding:.55rem 0}'
         'dt{font-weight:bold}dd{margin:0 0 .75rem;font-family:monospace;'
         'white-space:pre-wrap;overflow-wrap:anywhere}li{border-top:1px solid #aaa;padding-top:1rem}</style>'
+        + ('<nav aria-label="Dashboard"><a href="/runs">Runs</a></nav>' if show_runs else '') +
         '<h1>Evolis Dummy Dashboard</h1>'
         '<p>Local debug viewer for Hook metadata and synthetic data. '
         'Event receipt does not indicate tool or task success. Never send secrets or sensitive tool results.</p>'
@@ -96,13 +98,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self._local_request():
             return
-        path = self.path.partition("?")[0]
+        path, _, query = self.path.partition("?")
         if path == '/favicon.ico':
             self._reply(HTTPStatus.NO_CONTENT)
             return
         views = self.dashboard.run_views
         if path == '/requests' or (path == '/' and views is None):
-            self._reply(HTTPStatus.OK, _render(self.dashboard.events), html=True)
+            self._reply(HTTPStatus.OK, _render(self.dashboard.events, show_runs=views is not None), html=True)
             return
         if views is None:
             self._reply(HTTPStatus.NOT_FOUND)
@@ -110,7 +112,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from .dashboard_runs import page
         from .query import QueryNotFound
         try:
-            body = views.render(path)
+            body = views.render(path, query)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND, page('Not found', '<p>No matching committed record.</p>'), html=True)
         except (OSError, ValueError, KeyError, TypeError):
