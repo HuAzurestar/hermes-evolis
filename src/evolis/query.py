@@ -25,7 +25,8 @@ def _summary(run):
     binding = control.get('binding') or {}
     return dict(run_id=run['run_id'], workflow_id=run['definition']['id'],
                 revision=run['revision'], state=states[active] if active is not None else 'S',
-                current_task=active, task_states=states, session_id=binding.get('session_id'),
+                created_at=run.get('created_at'), current_task=active, task_states=states,
+                session_id=binding.get('session_id'),
                 execution_allowed=control.get('execution_allowed'))
 
 

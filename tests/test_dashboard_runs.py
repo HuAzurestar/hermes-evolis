@@ -1,0 +1,116 @@
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+from urllib.request import urlopen
+from uuid import UUID
+
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.dashboard import DashboardServer
+from evolis.query import Queries
+from evolis.run_events import record_hook
+from evolis.run_store import _publish
+from evolis.session_binding import Caller, SessionBinding
+from evolis.workflow import CapabilityRegistry
+
+
+@contextmanager
+def serving(root):
+    with DashboardServer(0, root) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01})
+        thread.start()
+        try:
+            yield server.url
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+class DashboardRunTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / 'workflow').mkdir()
+        (self.root / 'task').mkdir()
+        (self.root / 'workflow/demo.yaml').write_text(
+            'schema: evolis.workflow/v1\nid: demo\ntasks: '
+            '[{id: A, uses: card, rely: []}, {id: B, uses: card, rely: [A]}]\n', encoding='utf-8')
+        (self.root / 'task/card.yaml').write_text(
+            'title: Check\nguide: Read only\ntools: []\nacceptance: []\n', encoding='utf-8')
+        self.binding = SessionBinding(self.root)
+        self.registry = CapabilityRegistry({}, BUILTIN_ACCEPTANCE)
+        self.checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)
+
+    @staticmethod
+    def get(url, path):
+        with urlopen(url + path, timeout=5) as response:
+            return response.read().decode('utf-8')
+
+    def create(self, serial):
+        actor = Caller(f'session-{serial}', f'route-{serial}')
+        run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
+        return actor, run
+
+    def test_timeline_pages_filter_and_preserve_records(self):
+        actor, run = self.create(0)
+        self.checkout.submit(actor, 'A', 'claim')
+        for serial in range(29):
+            record_hook(self.binding, actor, {'hook': 'pre_tool_call', 'tool_call_id': f'call-{serial:02}'})
+        self.checkout.submit(actor, 'A', 'success')
+        self.checkout.submit(actor, 'B', 'claim')
+        before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
+        path = f'/runs/{run}'
+        with serving(self.root) as url:
+            first = self.get(url, path)
+            self.assertIn('Showing 1–25 of 33 events', first)
+            self.assertEqual(first.count('class="event-summary"'), 25)
+            self.assertIn('Jump to latest', first)
+            last = self.get(url, path + '?page=latest')
+            self.assertIn('Showing 26–33 of 33 events', last)
+            hooks = re.findall(r'<dt>Call ID</dt><dd>(call-\d+)</dd>', first + last)
+            self.assertEqual(hooks, [f'call-{i:02}' for i in range(29)])
+            checkout = self.get(url, path + '?source=evolis&type=checkout&task=B')
+            self.assertIn('Showing 1–1 of 1 events', checkout)
+            self.assertIn('claim · P → R', checkout)
+            self.assertIn('1 recorded · latest revision 2', checkout)  # Milestones ignore filters.
+            self.assertNotIn('call-28', checkout)
+            self.assertIn('No matching events recorded.', self.get(url, path + '?source=hermes&task=B'))
+            task = self.get(url, path + '/tasks/A?source=hermes&type=hook%3Apre_tool_call&page=latest')
+            self.assertIn('Showing 26–29 of 29 events', task)
+            self.assertIn('call-28', task)
+            self.assertIn('Jump to timeline', task)
+        self.assertEqual({p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}, before)
+
+    def test_runs_order_uses_creation_time_and_exact_search(self):
+        # Fix UUID ordering opposite to creation ordering, including the undated Run.
+        with patch('evolis.run_store.uuid4', side_effect=[UUID(int=i) for i in (3, 2, 1)]):
+            _, older = self.create(1)
+            _, newest = self.create(2)
+            _, legacy = self.create(3)
+        store = self.binding.store
+        old_snapshot = store.read(legacy)
+        old_snapshot.pop('created_at', None)
+        _publish(store._path(legacy), old_snapshot)
+        with serving(self.root) as url:
+            page = self.get(url, '/runs?q=demo&state=P')
+            ids = re.findall(r'href="/runs/([0-9a-f]{32})"', page)
+            self.assertEqual(ids, [newest, older, legacy])
+            self.assertEqual(page.count('<time datetime='), 2)
+            self.assertIn('Created: Unknown — not recorded', page)
+            self.assertEqual(re.findall(r'href="/runs/([0-9a-f]{32})"', self.get(url, f'/runs?q={older}')), [older])
+            self.assertIn('No matching Runs.', self.get(url, f'/runs?q={older[:-1]}'))
+        self.assertGreater(store.read(newest)['created_at'], store.read(older)['created_at'])
+        self.assertIsNone(Queries(self.root).run_show(legacy)['created_at'])
+
+    def test_hook_navigation_only_for_profile_server(self):
+        for profile in (self.root, None):
+            with serving(profile) as url:
+                page = self.get(url, '/requests')
+                self.assertIn('Events (0)', page)
+                self.assertEqual('href="/runs"' in page, profile is not None)
+                if profile is not None:
+                    self.assertIn('Evolis Runs', self.get(url, '/runs'))

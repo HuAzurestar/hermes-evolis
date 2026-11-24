@@ -156,6 +156,7 @@ class RunStore:
                 workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
             else:
                 snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
+            snapshot['created_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds')
             _publish(path, snapshot)
         except BaseException:
             if not path.exists():
