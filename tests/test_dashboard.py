@@ -70,7 +70,7 @@ class DashboardCLITests(unittest.TestCase):
             env = dict(os.environ, HERMES_PYTHON="missing-hermes-python")
             env.pop("PYTHONPATH", None)
             launcher = Path(__file__).resolve().parents[1] / "evolis.py"
-            with subprocess.Popen([sys.executable, str(launcher), "dashboard", "--port", "0"],
+            with subprocess.Popen([sys.executable, str(launcher), "dashboard", "--hooks-only", "--port", "0"],
                                   cwd=directory, env=env, stdout=subprocess.PIPE, text=True) as process:
                 try:
                     line = []
