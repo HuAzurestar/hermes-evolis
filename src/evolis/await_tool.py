@@ -1,8 +1,10 @@
 """Durable delegation admission and receipt reconciliation for a claimed Task."""
 
+from contextvars import copy_context
 from hashlib import sha256
-import json
+import logging
 import re
+from threading import Thread
 from uuid import uuid4
 
 from .run_store import RunConflictError
@@ -10,6 +12,7 @@ from .session_binding import ControlDenied, require_controller, require_current_
 
 TOOL = 'evolis_await_tool'
 TERMINAL = frozenset({'SUCCEEDED', 'FAILED', 'INTERRUPTED', 'CANCELLED'})
+logger = logging.getLogger(__name__)
 
 
 def _handle(value):
@@ -18,6 +21,17 @@ def _handle(value):
 
 def _record(value, name, default=None):
     return value.get(name, default) if isinstance(value, dict) else getattr(value, name, default)
+
+
+def _terminal_receipt(result, handle):
+    state = _record(result, 'terminal_state')
+    digest = _record(result, 'result_hash')
+    if (state not in TERMINAL or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)
+            or _handle(_record(result, 'handle')) != handle):
+        return None
+    summary = _record(result, 'summary')
+    return {'child_state': str(getattr(state, 'value', state)), 'result_hash': digest,
+            **({'summary': summary[:32768]} if isinstance(summary, str) else {})}
 
 
 def _operation(snapshot, operation_id):
@@ -74,6 +88,7 @@ class AwaitTool:
         if self.lifecycle is None:
             raise ControlDenied('This Hermes host does not expose the subagent lifecycle API.')
         stop_revision = control.get('stop_revision')
+        launching = operation is None
         if operation is None:
             operation = dict(kind='await_operation', operation_id=operation_id, run_id=run_id,
                              task_name=task_name, binding_id=binding_id, claim_id=claim,
@@ -102,35 +117,59 @@ class AwaitTool:
                 return self._update(operation, 'unknown', stop_revision)
             receipt = self._update(operation, 'waiting', stop_revision, handle=handle)
             if receipt['status'] != 'waiting':
+                if receipt['status'] == 'late':
+                    self._watch_terminal(operation, handle, stop_revision)
                 return receipt
         else:
             handle = (control.get('await') or {}).get('handle')
             if handle is None:
                 # 'launching' alone cannot prove a process still owns the launch.
                 return _receipt(snapshot, {**operation, 'status': 'unknown'})
+        receipt = self._poll(operation, handle, stop_revision)
+        if receipt is None:  # The bounded host read did not reach a terminal result.
+            receipt = self._update(operation, 'waiting', stop_revision)
+            if launching and receipt['status'] in ('waiting', 'late'):
+                self._watch_terminal(operation, handle, stop_revision)
+        return receipt
+
+    def _poll(self, operation, handle, stop_revision):
         try:
             result = self.lifecycle.result(handle)
             if _record(result, 'terminal_state') != 'UNKNOWN' and _record(result, 'ready') is not True:
                 waited = self.lifecycle.wait(handle, timeout_seconds=1)
                 if _record(waited, 'timed_out') is True:
-                    return self._update(operation, 'waiting', stop_revision)
+                    return None
                 result = self.lifecycle.result(handle)
             state = _record(result, 'terminal_state')
             if state == 'UNKNOWN':
                 return self._update(operation, 'unknown', stop_revision)
             if _record(result, 'ready') is not True:
-                return self._update(operation, 'waiting', stop_revision)
-            digest = _record(result, 'result_hash')
-            if (_handle(_record(result, 'handle')) != handle or state not in TERMINAL
-                    or not isinstance(digest, str) or not re.fullmatch(r'[a-f0-9]{64}', digest)):
+                return None
+            receipt = _terminal_receipt(result, handle)
+            if receipt is None:
                 return self._update(operation, 'mismatched', stop_revision)
-            summary = _record(result, 'summary')
         except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
             return self._update(operation, 'unknown', stop_revision)
-        return self._update(operation, 'finished', stop_revision, receipt={
-            'child_state': str(getattr(state, 'value', state)), 'result_hash': digest,
-            **({'summary': summary[:32768]} if isinstance(summary, str) else {}),
-        })
+        return self._update(operation, 'finished', stop_revision, receipt=receipt)
+
+    def _watch_terminal(self, operation, handle, stop_revision):
+        # Only the launch path starts a watcher. The native wait blocks on the
+        # child, not on a polling loop. Keep the original parent context because
+        # Hermes scopes lifecycle reads to that parent; never transfer the handle.
+        def observe():
+            try:
+                waited = self.lifecycle.wait(handle, timeout_seconds=None)
+                if _record(waited, 'completed') is not True:
+                    return
+                result = self.lifecycle.result(handle)
+                if _record(result, 'ready') is True and (receipt := _terminal_receipt(result, handle)):
+                    self._update(operation, 'finished', stop_revision, receipt=receipt, audit_only=True)
+            except Exception as exc:
+                # Avoid logging the capability, result text or host exception payload.
+                logger.warning('Await terminal observation failed (%s)', type(exc).__name__)
+
+        context = copy_context()
+        Thread(target=context.run, args=(observe,), daemon=True, name='evolis-await-terminal').start()
 
     @staticmethod
     def _matches(snapshot, operation):
@@ -149,7 +188,7 @@ class AwaitTool:
         return (cls._matches(snapshot, operation) and control.get('execution_allowed') is True
                 and control.get('stop_revision') == stop_revision)
 
-    def _update(self, operation, status, stop_revision, *, handle=None, receipt=None):
+    def _update(self, operation, status, stop_revision, *, handle=None, receipt=None, audit_only=False):
         for _ in range(8):
             snapshot = self.store.read(operation['run_id'])
             existing = _operation(snapshot, operation['operation_id'])
@@ -162,10 +201,13 @@ class AwaitTool:
             # can reconcile it. Results of revoked polls cannot clear Q.
             if existing['status'] == 'finished':
                 return _receipt(snapshot, existing)
+            if audit_only and authorized:
+                return _receipt(snapshot, existing)  # Only an explicit poll may release Q.
             if not current or (status == 'finished' and not authorized):
-                event = {**operation, 'kind': 'await_late', 'status': status,
-                         **({'result_hash': receipt['result_hash']} if receipt is not None else {})}
-                if event in snapshot['decisions']:
+                event = {**existing, 'kind': 'await_late', 'status': status, **(receipt or {})}
+                if any(all(row.get(key) == event.get(key) for key in (
+                        'kind', 'operation_id', 'correlation_id', 'status', 'result_hash', 'child_state'))
+                       for row in snapshot['decisions']):
                     return {**_receipt(snapshot, existing), 'status': 'late'}
                 update = existing
             else:

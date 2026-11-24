@@ -1,7 +1,7 @@
 """A fixed-scope experiment against the designated public GitHub fixture."""
 
 from dataclasses import dataclass
-from hashlib import sha1
+from hashlib import new as new_hash
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -24,21 +24,30 @@ def _ref(branch):
     return f'refs/heads/{branch}'
 
 
-def _expected_file(sha, path, content, cwd):
+def _object_format(oid):
+    if isinstance(oid, str) and re.fullmatch('[0-9a-f]{40}', oid):
+        return 'sha1'
+    if isinstance(oid, str) and re.fullmatch('[0-9a-f]{64}', oid):
+        return 'sha256'
+    raise WorkspaceError('Expected a full Git object ID for the experiment.')
+
+
+def _expected_file(sha, path, content, cwd, object_format):
     # Compare raw blob hashes so text-mode output cannot hide CRLF or
     # whitespace differences. Reject executable files and symlinks too.
     blob = (content + '\n').encode('ascii')
-    expect = sha1(f'blob {len(blob)}\0'.encode('ascii') + blob).hexdigest()
+    expect = new_hash(object_format, f'blob {len(blob)}\0'.encode('ascii') + blob).hexdigest()
     return _git(cwd, 'ls-tree', sha, '--', path) == f'100644 blob {expect}\t{path}'
 
 
 def _read(run_id, base):
     branch, path, content = _spec(run_id)
     ref = _ref(branch)
+    object_format = _object_format(base)
     # Fresh object database: never read the A worktree, index, cached refs, or
     # shared objects. Fetching here does not write to GitHub or the Run repo.
     with TemporaryDirectory(prefix='evolis-remote-') as directory:
-        _git(directory, 'init', '--bare', '--quiet')
+        _git(directory, 'init', '--bare', '--quiet', f'--object-format={object_format}')
         _git(directory, 'fetch', '--no-tags', '--depth=2', REPO, ref)
         sha = _git(directory, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
         if _git(directory, 'ls-remote', '--exit-code', '--refs', REPO, ref) != f'{sha}\t{ref}':
@@ -46,7 +55,7 @@ def _read(run_id, base):
         if (_git(directory, 'rev-list', '--parents', '-n', '1', sha) != f'{sha} {base}'
                 or _git(directory, 'diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', sha)
                 != f'A\t{path}'
-                or not _expected_file(sha, path, content, directory)):
+                or not _expected_file(sha, path, content, directory, object_format)):
             raise WorkspaceError('Remote commit does not match the pinned base and exact experiment file.')
     url = f'{WEB_REPO}/blob/{sha}/{path}'
     return {'branch': branch, 'head_sha': sha, 'path': path, 'content': content + '\n', 'url': url}
@@ -54,6 +63,15 @@ def _read(run_id, base):
 
 def is_experiment_tool(name):
     return name in (PUBLISH, READ)
+
+
+class PublishFailure(WorkspaceError):
+    """An unsuccessful publish with safe facts for independent reconciliation."""
+
+    def __init__(self, message, *, phase, branch, path, base_sha, local_sha=None):
+        super().__init__(message)
+        self.facts = {'phase': phase, 'branch': branch, 'path': path, 'base_sha': base_sha, 'local_sha': local_sha,
+                      'remote_write': {'push': 'unknown', 'verify': 'confirmed'}.get(phase, 'not_attempted')}
 
 
 def execute(name, snapshot, cwd, args):
@@ -64,30 +82,63 @@ def execute(name, snapshot, cwd, args):
     branch, path, content = _spec(run_id)
     if name == READ:
         return _read(run_id, base)
-    if (_git(cwd, 'remote', 'get-url', 'origin') != REPO
-            or _git(cwd, 'remote', 'get-url', '--push', 'origin') != REPO):
-        raise WorkspaceError('Publish requires the designated HTTPS test-repo origin.')
-    if _git(cwd, 'ls-remote', '--exit-code', REPO, 'HEAD') != f'{base}\tHEAD':
-        raise WorkspaceError('Pinned base must match the published test-repo HEAD; no local history will be pushed.')
-    if _git(cwd, 'rev-parse', 'HEAD') != base or git_status(cwd, {})['status']:
-        raise WorkspaceError('Publish requires the clean, pinned Run worktree.')
-    with (Path(cwd) / path).open('xb') as stream:
-        stream.write((content + '\n').encode('ascii'))
-    _git(cwd, '-c', 'core.autocrlf=false', 'add', '--', path)
-    _git(cwd, 'commit', '--only', '-m', f'POLA-20 experiment {run_id}', '--', path)
-    sha = _git(cwd, 'rev-parse', 'HEAD')
     ref = _ref(branch)
-    # The empty lease requires a nonexistent destination. No update to an
-    # existing branch, even if Git would normally allow a fast-forward.
-    if (not _expected_file(sha, path, content, cwd)
-            or _git(cwd, 'rev-list', '--parents', '-n', '1', sha) != f'{sha} {base}'
-            or _git(cwd, 'diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', sha) != f'A\t{path}'):
-        raise WorkspaceError('Local commit is not a single new experiment file on the pinned base.')
-    _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no',
-         f'--force-with-lease={ref}:', REPO, f'{sha}:{ref}')
-    observed = _read(run_id, base)
-    if observed['head_sha'] != sha:
-        raise WorkspaceError('Remote branch does not point to the commit that was pushed.')
+    phase, pinned, sha = 'preflight', None, None
+
+    def failure(message):
+        return PublishFailure(message, phase=phase, branch=branch, path=path, base_sha=pinned, local_sha=sha)
+
+    try:
+        object_format = _object_format(base)
+        pinned = base
+        if (_git(cwd, 'remote', 'get-url', 'origin') != REPO
+                or _git(cwd, 'remote', 'get-url', '--push', 'origin') != REPO):
+            raise failure('Publish requires the designated HTTPS test-repo origin.')
+        if _git(cwd, 'ls-remote', '--exit-code', REPO, 'HEAD') != f'{base}\tHEAD':
+            raise failure('Pinned base must match the published test-repo HEAD; no local history will be pushed.')
+        if _git(cwd, 'rev-parse', 'HEAD') != base or git_status(cwd, {})['status']:
+            raise failure('Publish requires the clean, pinned Run worktree.')
+
+        phase = 'prepare'
+        with (Path(cwd) / path).open('xb') as stream:
+            stream.write((content + '\n').encode('ascii'))
+        _git(cwd, '-c', 'core.autocrlf=false', 'add', '--', path)
+        _git(cwd, 'commit', '--only', '-m', f'POLA-20 experiment {run_id}', '--', path)
+        candidate = _git(cwd, 'rev-parse', '--verify', 'HEAD^{commit}')
+        if _object_format(candidate) != object_format:
+            raise failure('Local commit object format differs from the pinned base.')
+        sha = candidate
+        if (not _expected_file(sha, path, content, cwd, object_format)
+                or _git(cwd, 'rev-list', '--parents', '-n', '1', sha) != f'{sha} {base}'
+                or _git(cwd, 'diff-tree', '--no-commit-id', '--no-renames', '--name-status', '-r', sha) != f'A\t{path}'):
+            raise failure('Local commit is not a single new experiment file on the pinned base.')
+
+        phase = 'push'
+        # The empty lease requires a nonexistent destination. Never update an
+        # existing branch or retry a push whose response might have been lost.
+        refspec = f'{sha}:{ref}'
+        pushed = _git(cwd, 'push', '--porcelain', '--no-follow-tags', '--recurse-submodules=no',
+                      f'--force-with-lease={ref}:', REPO, refspec)
+        # Git can exit successfully without writing if the destination already
+        # points at the same SHA. Only a new-ref status confirms this write.
+        if not any(line.startswith(f'*\t{refspec}\t') for line in pushed.splitlines()):
+            raise failure('Git push did not confirm creation of the experiment branch.')
+
+        phase = 'verify'
+        observed = _read(run_id, base)
+        if observed['head_sha'] != sha:
+            raise failure('Remote branch does not point to the commit that was pushed.')
+    except PublishFailure:
+        raise
+    except Exception as exc:
+        # Git/OS exceptions can contain paths or credentials. Only record our
+        # own stable messages and validated experiment identifiers.
+        raise failure({
+            'preflight': 'Publish preflight failed; no push was attempted.',
+            'prepare': 'Local experiment commit preparation failed; no push was attempted.',
+            'push': 'Git push failed; the remote write outcome is unknown.',
+            'verify': 'Push succeeded, but independent remote verification failed.',
+        }[phase]) from exc
     return {**observed, 'worktree': str(cwd)}
 
 
