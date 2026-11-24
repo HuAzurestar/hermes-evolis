@@ -113,6 +113,26 @@ checkout:
         self.cli('workflow', 'show', 'demo', code=3)
         self.assertEqual({p: p.read_bytes() if p.is_file() else None for p in self.root.rglob('*')}, before)
 
+    def test_workflow_show_reports_yaml_date_location_without_reading_run_records(self):
+        original = self.definition.read_text(encoding='utf-8')
+        self.definition.write_text(original.replace('rely: []', 'rely: [], prompt: 2026-02-30'), encoding='utf-8')
+        with self.assertRaisesRegex(WorkflowLoadError, r'demo.*workflow/demo\.yaml.*day.*\n.*line 3, column \d+'):
+            self.queries.workflow_show('demo')
+        err = self.cli('workflow', 'show', 'demo', code=1)
+        self.assertIn('workflow/demo.yaml', err)
+        self.assertIn('line 3, column', err)
+        self.assertNotIn('could not read records', err)
+
+        self.definition.write_text(original, encoding='utf-8')
+        self.card.write_text(self.card.read_text(encoding='utf-8').replace('Read only', '2026-02-30'), encoding='utf-8')
+        with self.assertRaisesRegex(WorkflowLoadError, r'demo.*节点 A.*task/card\.yaml.*day.*\n.*line 2, column 8'):
+            load_workflow(self.root, 'demo', self.registry)
+        self.card.write_text(self.card.read_text(encoding='utf-8').replace('2026-02-30', '"2026-02-30"'), encoding='utf-8')
+        shown = self.cli('workflow', 'show', 'demo')
+        self.assertEqual(shown['capability_check'], 'not_performed')
+        self.assertEqual(shown['definition']['tasks'][0]['task']['guide'], '2026-02-30')
+        self.assertFalse((self.root / 'evolis').exists())
+
     def test_empty_profile_and_corruption_are_distinct(self):
         self.root = self.root.parent / 'never-created'
         self.assertEqual(self.cli('run', 'list')['runs'], [])

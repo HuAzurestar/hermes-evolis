@@ -67,7 +67,7 @@ def launch_tui(command, profile, settings, env_file):
 def _offline_query(args, parser, source_dir, argv):
     try:
         from .query import Queries, QueryNotFound
-        from .workflow import WorkflowNotFoundError
+        from .workflow import WorkflowLoadError, WorkflowNotFoundError
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
 
@@ -82,6 +82,9 @@ def _offline_query(args, parser, source_dir, argv):
     except (QueryNotFound, WorkflowNotFoundError) as exc:
         print(f"evolis {name}: {exc}", file=sys.stderr)
         return 1 if legacy else 3
+    except WorkflowLoadError as exc:
+        print(f"evolis {name}: invalid workflow definition: {exc}", file=sys.stderr)
+        return 1
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"evolis {name}: could not read records: {exc}", file=sys.stderr)
         return 1

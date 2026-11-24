@@ -223,6 +223,69 @@ tasks:
         return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
                          evidence={'input': {'kind': 'url', 'ref': ref}})
 
+    def test_run_preflight_rejects_native_tool_even_if_hermes_registers_it(self):
+        registry = sys.modules['tools.registry'].registry
+        native = SimpleNamespace(handler=lambda *_: self.fail('native tool must not be called'))
+        registry.get_all_tool_names = lambda: ['read_file']
+        registry.get_entry = lambda name: native if name == 'read_file' else None
+        self.assert_rejected_tool_ref('read_file', '未注册')
+
+    def test_run_preflight_requires_git_workspace_for_git_tool(self):
+        workflow = self.root / 'workflow/demo.yaml'
+        original = workflow.read_text(encoding='utf-8')
+        workflow.write_text(original.replace('workspace: git\n', ''), encoding='utf-8')
+        self.assert_rejected_tool_ref('evolis_git_status', 'workspace: git')
+
+        workflow.write_text(original, encoding='utf-8')
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.assertTrue(self.checkout('A', 'claim')['accepted'])
+        result = self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={})
+        self.assertEqual(result['status'], '')
+        self.assertTrue(self.checkout('A', 'success')['accepted'])
+        self.assertEqual(RunStore(self.root).read(run)['task_states'], {'A': 'S', 'B': 'P'})
+
+    def test_run_preflight_rejects_experiment_tool_outside_its_workflow(self):
+        self.assert_rejected_tool_ref('evolis_experiment_publish', 'github-experiment')
+
+    def test_run_preflight_validates_await_without_requiring_git(self):
+        workflow = self.root / 'workflow/demo.yaml'
+        workflow.write_text(workflow.read_text(encoding='utf-8').replace('workspace: git\n', ''), encoding='utf-8')
+        self.assert_rejected_tool_ref('evolis_await_tool', 'subagent lifecycle API')
+        lifecycle = self.host.subagent_lifecycle = Lifecycle()
+        lifecycle.mode = 'ready'
+        plugin.register(self.host)
+        created = self.call('evolis_run', workflow_name='demo')
+        self.assertEqual(created['task_tools'], ['evolis_await_tool'])
+        self.assertNotIn('workspace', created)
+        self.assertTrue(self.checkout('A', 'claim')['accepted'])
+        self.assertEqual(self.call('evolis_await_tool', task_name='A', operation_id='op', goal='Review')['status'],
+                         'finished')
+        self.assertEqual(lifecycle.launches, 1)
+
+    def assert_rejected_tool_ref(self, ref, reason):
+        card = self.root / 'task/a.yaml'
+        card.write_text(card.read_text(encoding='utf-8').replace('evolis_git_status', ref), encoding='utf-8')
+        result = self.call('evolis_run', workflow_name='demo')
+        self.assertNotIn('run_id', result)
+        self.assertRegex(result['error'], f'demo.*节点 A.*task/a.yaml.*tools\\[0\\].ref.*{ref}.*{reason}')
+        self.assertEqual(list(RunStore(self.root).list_runs()), [])
+        self.assertEqual(list((self.root / 'evolis/runs').glob('*/')), [])
+        self.assertFalse((self.root.parent / 'work').exists())
+
+    def test_run_preflight_reports_yaml_date_location_and_accepts_quoted_text(self):
+        workflow = self.root / 'workflow/demo.yaml'
+        invalid = workflow.read_text(encoding='utf-8').replace('hint: advisory-A}', 'hint: advisory-A, prompt: 2026-02-30}')
+        workflow.write_text(invalid, encoding='utf-8')
+        result = self.call('evolis_run', workflow_name='demo')
+        self.assertNotIn('run_id', result)
+        self.assertRegex(result['error'], r'demo.*workflow/demo\.yaml → YAML：.*day.*\n.*line 5, column \d+')
+        self.assertEqual(list(RunStore(self.root).list_runs()), [])
+        self.assertFalse((self.root.parent / 'work').exists())
+
+        workflow.write_text(invalid.replace('2026-02-30', '"2026-02-30"'), encoding='utf-8')
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.assertEqual(RunStore(self.root).read(run)['definition']['tasks'][0]['prompt'], '2026-02-30')
+
     def test_registered_await_rejects_child_at_tool_entry(self):
         lifecycle = self.host.subagent_lifecycle = Lifecycle()
         lifecycle.mode = 'ready'
