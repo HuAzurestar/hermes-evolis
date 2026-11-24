@@ -1,5 +1,6 @@
 """Server-rendered views over the same local read models as the offline CLI."""
 
+from codecs import getincrementaldecoder
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -11,10 +12,12 @@ from .query import Queries, QueryNotFound
 
 
 UNKNOWN = 'Unknown — not recorded'
+PREVIEW_LIMIT = 64 * 1024
 PAGE_SIZE = 25
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
-                'run_resume': 'Run execution permitted'}
+                'run_resume': 'Run execution permitted',
+                'task_tool_started': 'Task tool started', 'task_tool_finished': 'Task tool finished'}
 
 
 def text(value):
@@ -118,9 +121,11 @@ def event_row(event):
     if at is not None:
         summary += time_label(at, date=False)
     summary += f'<small>{text(event["source"])} · r{event["revision"]}</small>'
-    detail = facts(Revision=event['revision'], Task=event.get('task_name'), Time=event.get('observed_at'),
+    detail = facts(Source=event['source'], Revision=event['revision'], Task=event.get('task_name'), Time=event.get('observed_at'),
                    **{'Call ID': event.get('tool_call_id') or decision.get('call_id'),
                       'Turn ID': event.get('turn_id') or decision.get('turn_id'),
+                      **({'Tool': decision['tool_name']} if 'tool_name' in decision else {}),
+                      **({'Tool outcome': decision['status']} if 'status' in decision else {}),
                       **({'Delivery ID': event['delivery_id']} if 'delivery_id' in event else {}),
                       **({'Host interrupt': decision['host_interrupt']} if 'host_interrupt' in decision else {})})
     return (f'<li><details><summary><span class="event-summary">{summary}</span></summary>'
@@ -230,6 +235,18 @@ def milestones(model):
     return section('Independent records', facts(**content) + '<p>Receipt, consumption and Checkout do not imply one another.</p>')
 
 
+def _decode_preview(data):
+    """Decode whole characters inside the limit; validate any split character."""
+    decoder = getincrementaldecoder('utf-8')()
+    prefix = decoder.decode(data[:PREVIEW_LIMIT], final=len(data) <= PREVIEW_LIMIT)
+    pending, _ = decoder.getstate()
+    if pending:
+        first = pending[0]
+        width = 2 if first < 0xE0 else 3 if first < 0xF0 else 4
+        decoder.decode(data[PREVIEW_LIMIT:PREVIEW_LIMIT + width - len(pending)], final=True)
+    return prefix
+
+
 class RunViews:
     def __init__(self, profile_root):
         self.queries = Queries(profile_root)
@@ -247,12 +264,12 @@ class RunViews:
                 raise QueryNotFound('Page not found')
             name = unquote(parts[4], errors='strict')
             if len(parts) == 7:
-                if parts[5] != 'evidence' or not parts[6]:
+                if parts[5] not in ('evidence', 'recorded-evidence') or not parts[6]:
                     raise QueryNotFound('Page not found')
-                return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'))
+                return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'),
+                                          recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params)
-        run = self.queries.run_show(run_id)
-        events = self.queries.events(run_id)
+        run, events = self.queries.run_detail(run_id)
         tasks = ''.join(f'<li>{link(task_path(run_id, node["id"]), node["id"])} — '
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
         body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
@@ -265,18 +282,21 @@ class RunViews:
         return page('Run details', body)
 
     def task(self, run_id, name, params):
-        task = self.queries.task_show(run_id, name)
-        events = self.queries.events(run_id, name)
+        task, events = self.queries.task_detail(run_id, name)
         body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
         body += facts(Run=run_id, Task=name, State=task['state'], Revision=task['revision'],
                      Summary=task['summary'], Submission_Revision=task['submission_revision'])
         body += section('Metadata', dump(task['metadata'])) + section('Evidence', self.evidence(run_id, name, task['evidence']))
-        body += section('Checkout decisions', dump(task['decisions'] or None))
+        if record := task['recorded_evidence']:
+            body += section('Recorded Evidence', facts(Revision=record['revision']) +
+                            self.evidence(run_id, name, record['evidence'], recorded=True))
+        checkouts = [item for item in task['decisions'] if item.get('kind') == 'checkout']
+        body += section('Checkout decisions', dump(checkouts or None))
         body += milestones(events)
         body += section('Task timeline', timeline(events, task_path(run_id, name), params), anchor='timeline')
         return page('Task details', body, ' · ' + link(run_path(run_id), 'Run details'))
 
-    def evidence(self, run_id, task, evidence):
+    def evidence(self, run_id, task, evidence, *, recorded=False):
         if not evidence:
             return '<p>No Evidence recorded.</p>'
         rows = []
@@ -289,27 +309,29 @@ class RunViews:
                 else:
                     root = self.queries.root / 'evolis' / 'evidence' / run_id
                     _file(root, ref)
-                    value = link(task_path(run_id, task) + '/evidence/' + segment(name), ref)
+                    kind = 'recorded-evidence' if recorded else 'evidence'
+                    value = link(task_path(run_id, task) + f'/{kind}/' + segment(name), ref)
             except ValueError:
                 value = f'<code>{text(ref)}</code> — reference unavailable'
             rows.append(f'<li>{text(name)}: {value}</li>')
         return '<ul>' + ''.join(rows) + '</ul>'
 
-    def open_evidence(self, run_id, task, name):
+    def open_evidence(self, run_id, task, name, *, recorded=False):
         model = self.queries.task_show(run_id, task)
-        item = (model['evidence'] or {}).get(name)
+        refs = (model['recorded_evidence'] or {}).get('evidence') if recorded else model['evidence']
+        item = (refs or {}).get(name)
         if not item or item['kind'] != 'file':
             raise QueryNotFound('Evidence not found')
         root = self.queries.root / 'evolis' / 'evidence' / run_id
         try:
             path = _file(root, item['ref'])
             with path.open('rb') as stream:
-                data = stream.read(65537)
+                data = stream.read(PREVIEW_LIMIT + 3)  # At most three bytes complete a split code point.
         except (OSError, ValueError) as exc:
             raise QueryNotFound('Evidence not available') from exc
         try:
-            content = '<pre>' + text(data[:65536].decode('utf-8')) + '</pre>'
-            if len(data) > 65536:
+            content = '<pre>' + text(_decode_preview(data)) + '</pre>'
+            if len(data) > PREVIEW_LIMIT:
                 content += '<p>Preview limited to the first 64 KiB.</p>'
         except UnicodeDecodeError:
             content = '<p>No UTF-8 text preview. Open the reference locally.</p>'

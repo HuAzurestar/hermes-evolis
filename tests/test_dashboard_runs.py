@@ -15,6 +15,7 @@ from evolis.run_events import record_hook
 from evolis.run_store import _publish
 from evolis.session_binding import Caller, SessionBinding
 from evolis.workflow import CapabilityRegistry
+import test_workspace
 
 
 @contextmanager
@@ -114,3 +115,25 @@ class DashboardRunTests(unittest.TestCase):
                 self.assertEqual('href="/runs"' in page, profile is not None)
                 if profile is not None:
                     self.assertIn('Evolis Runs', self.get(url, '/runs'))
+
+    def test_filters_include_committed_tool_events_without_exposing_raw_result(self):
+        fixture = test_workspace.WorkspaceTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        run = fixture.create()
+        checkout = Checkout(fixture.service, {})
+        self.assertTrue(checkout.submit(fixture.main, 'a', 'claim')['accepted'])
+        marker = 'private-result-only.txt'
+        (Path(run['workspace']['worktree']) / marker).write_text('private', encoding='utf-8')
+        call = fixture.dispatch()
+        self.assertIn(marker, call['status'])
+        record_hook(fixture.service, fixture.main, {'hook': 'post_llm_call', 'turn_id': 'separate-host-hook'})
+        path = f"/runs/{run['run_id']}"
+        with serving(fixture.profile) as url:
+            html = self.get(url, path + '?source=evolis&type=task_tool_finished&task=a')
+            self.assertIn('Showing 1–1 of 1 events', html)
+            self.assertIn('Task tool finished', html)
+            self.assertIn(f"<dt>Call ID</dt><dd>{call['call_id']}</dd>", html)
+            self.assertIn('<dt>Tool outcome</dt><dd>ok</dd>', html)
+            self.assertNotIn(marker, html)
+            self.assertNotIn('separate-host-hook', html)

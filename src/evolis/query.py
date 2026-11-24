@@ -36,6 +36,11 @@ def _decisions(run, task_name=None):
             if task_name is None or record.get('task_name') == task_name]
 
 
+_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover'))
+_TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
+_TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
+
+
 class Queries:
     """Read a Profile without host configuration, locks or any writer calls."""
 
@@ -66,7 +71,10 @@ class Queries:
             raise QueryNotFound(f'Run {run_id} not found') from exc
 
     def run_show(self, run_id):
-        run = self.run_snapshot(run_id)
+        return self._run_view(self.run_snapshot(run_id))
+
+    @staticmethod
+    def _run_view(run):
         workspace = run.get('workspace') or {}
         return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
                      base_sha=workspace.get('base_sha'))
@@ -79,35 +87,62 @@ class Queries:
         raise QueryNotFound(f'Task {task_name!r} not found in Run {run["run_id"]}')
 
     def task_show(self, run_id, task_name):
-        run = self.run_snapshot(run_id)
+        return self._task_view(self.run_snapshot(run_id), task_name)
+
+    def _task_view(self, run, task_name):
         task = self._task(run, task_name)
         decisions = _decisions(run, task_name)
         latest = decisions[-1] if decisions else None
-        submission = next((decision for decision in reversed(decisions)
-                           if decision.get('kind') == 'checkout' and decision.get('action') != 'claim'), None)
+        checkouts = [item for item in reversed(decisions) if item.get('kind') == 'checkout']
+        last_checkout = next((item for item in checkouts if not (item.get('missing') or item.get('error'))), None)
+        submission = next((item for item in checkouts if item.get('action') != 'claim'), None)
+        evidence_record = next((item for item in reversed(decisions) if item.get('kind') == 'checkout_evidence'), None)
         state = run['task_states'][task_name]
-        summary = (f'{state} · {latest["action"]} ({latest["from"]} → {latest["to"]})'
-                   if latest and latest.get('kind') == 'checkout' else f'{state} · no Checkout recorded')
-        return _view('task', run_id=run_id, revision=run['revision'], task_name=task_name,
+        summary = (f'{state} · {last_checkout["action"]} ({last_checkout["from"]} → {last_checkout["to"]})'
+                   if last_checkout else f'{state} · no Checkout recorded')
+        return _view('task', run_id=run['run_id'], revision=run['revision'], task_name=task_name,
                      state=state, definition=task, summary=summary, latest_decision=latest,
                      submission_revision=submission['revision'] if submission else None,
                      metadata=submission.get('metadata') if submission else None,
                      evidence=submission.get('evidence') if submission else None,
+                     recorded_evidence=({key: evidence_record[key] for key in ('revision', 'evidence')}
+                                        if evidence_record else None),
                      decisions=decisions)
+
+    def run_detail(self, run_id):
+        """Pair a Run with its timeline from one committed Run snapshot."""
+        run = self.run_snapshot(run_id)
+        return self._run_view(run), self._events_view(run)
+
+    def task_detail(self, run_id, task_name):
+        """Pair a Task with its timeline from one committed Run snapshot."""
+        run = self.run_snapshot(run_id)
+        return self._task_view(run, task_name), self._events_view(run, task_name)
 
     def events(self, run_id, task_name=None):
         run = self.run_snapshot(run_id)
         if task_name is not None:
             self._task(run, task_name)
+        return self._events_view(run, task_name)
+
+    def _events_view(self, run, task_name=None):
         events = []
         if initial := run.get('initial_binding'):
             events.append({'source': 'evolis', 'kind': 'bind', 'revision': 0, 'task_name': None,
                            'observed_at': None, **initial})
         for decision in _decisions(run):
-            if decision.get('kind') in ('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover'):
-                events.append({'source': 'evolis', 'kind': decision['kind'],
-                               'revision': decision['revision'], 'task_name': decision.get('task_name'),
-                               'observed_at': decision.get('observed_at'), 'decision': decision})
+            kind = decision.get('kind')
+            if kind in _RUN_EVENT_KINDS:
+                details = decision
+            elif kind in _TOOL_EVENT_KINDS:
+                # A committed tool fact is not a host Hook or a Checkout verdict.
+                # Raw results, paths, error bodies and authority IDs are not timeline fields.
+                details = {key: decision[key] for key in _TOOL_EVENT_FIELDS if key in decision}
+            else:
+                continue
+            events.append({'source': 'evolis', 'kind': kind,
+                           'revision': decision['revision'], 'task_name': decision.get('task_name'),
+                           'observed_at': decision.get('observed_at'), 'decision': details})
         # Only correlate by the observed binding, turn and tool call ID. In
         # particular, never attribute a late result to a newly running Task.
         starts = {}
@@ -127,4 +162,4 @@ class Queries:
         events.sort(key=lambda event: event['revision'])  # Stable: decision before observations of that revision.
         if task_name is not None:
             events = [event for event in events if event['task_name'] == task_name]
-        return _view('events', run_id=run_id, revision=run['revision'], task_name=task_name, events=events)
+        return _view('events', run_id=run['run_id'], revision=run['revision'], task_name=task_name, events=events)
