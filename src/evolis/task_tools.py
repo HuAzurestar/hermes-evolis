@@ -11,6 +11,23 @@ from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute}
 
 
+def _experiment_scope_error(workflow_id, task_name, tool_name):
+    if is_experiment_tool(tool_name):
+        required_task = 'A' if tool_name == PUBLISH else 'B'
+        if workflow_id != 'github-experiment' or task_name != required_task:
+            return f'仅可用于 github-experiment 的节点 {required_task}'
+    return None
+
+
+def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
+    """Check the static requirements of the task-tool route, not caller authority."""
+    if tool_name in TASK_TOOL_REGISTRY:
+        if workspace != 'git':
+            return 'Workflow 缺少 workspace: git'
+        return _experiment_scope_error(workflow_id, task_name, tool_name)
+    return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
+
+
 def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None):
     snapshot = service.bound_run(caller)
     control = snapshot['control']
@@ -25,10 +42,9 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise ControlDenied('Only the current task can use task tools.')
     if tool_name not in current['task']['tools'] or tool_name not in TASK_TOOL_REGISTRY:
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
-    experiment = is_experiment_tool(tool_name)
-    if experiment and (snapshot['definition']['id'] != 'github-experiment'
-                       or task_name != ('A' if tool_name == PUBLISH else 'B')):
+    if _experiment_scope_error(snapshot['definition']['id'], task_name, tool_name):
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
+    experiment = is_experiment_tool(tool_name)
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):

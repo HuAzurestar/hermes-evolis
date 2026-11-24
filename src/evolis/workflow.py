@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 
 from ruamel.yaml import YAML
-from ruamel.yaml.constructor import SafeConstructor
+from ruamel.yaml.constructor import ConstructorError, SafeConstructor
 from ruamel.yaml.error import YAMLError
 
 
@@ -28,6 +28,8 @@ class CapabilityRegistry:
 
     tools: Mapping[str, Callable]
     acceptance: Mapping[str, Callable]
+    # Optional runtime policy: Workflow ID, node ID, tool ref, workspace kind.
+    tool_preflight: Callable[[str, str, str, str | None], str | None] | None = None
 
 
 @dataclass(frozen=True)
@@ -89,6 +91,15 @@ class _StrictConstructor(SafeConstructor):
             if key.tag == 'tag:yaml.org,2002:merge':
                 key.tag = 'tag:yaml.org,2002:str'
         super().flatten_mapping(node)
+
+    def construct_timestamp(self, node):
+        try:
+            return super().construct_yaml_timestamp(node)
+        except (ValueError, OverflowError) as exc:
+            raise ConstructorError(None, None, str(exc), node.start_mark) from exc
+
+
+_StrictConstructor.add_constructor('tag:yaml.org,2002:timestamp', _StrictConstructor.construct_timestamp)
 
 
 def _error(source, field, reason):
@@ -241,9 +252,13 @@ def _checkout_rules(raw, source, registry):
     return tuple(rules)
 
 
-def _load_task(root, source, node, registry):
+def _task_source(workflow_id, node):
+    return f'{workflow_id} → 节点 {node.id} → task/{node.uses}.yaml'
+
+
+def _load_task(root, workflow_id, node, registry):
     path = f'task/{node.uses}.yaml'
-    source = f'{source} → 节点 {node.id} → {path}'
+    source = _task_source(workflow_id, node)
     raw = _read_yaml(root, path, source, 'uses')
     _fields(raw, source, '', ('title', 'guide', 'tools', 'acceptance'), ('checkout',))
     return TaskDefinition(
@@ -304,11 +319,18 @@ def _load_workflow(profile_root, workflow_id, registry):
 
     nodes = _parse_nodes(raw['tasks'], source)
     ordered = _serial_order(nodes, source)
+    workspace = raw.get('workspace')
     cards = {}
     tasks = []
     for node_id in ordered:
         node = nodes[node_id]
         if node.uses not in cards:
             cards[node.uses] = _load_task(root, workflow_id, node, registry)
-        tasks.append(WorkflowNode(node.id, node.uses, node.rely, cards[node.uses], node.prompt, node.hint))
-    return WorkflowDefinition(SCHEMA_V1, workflow_id, tuple(tasks), raw.get('workspace'))
+        card = cards[node.uses]
+        # A shared card can be valid in one node but not another.
+        if registry is not None and registry.tool_preflight is not None:
+            for i, ref in enumerate(card.tools):
+                if reason := registry.tool_preflight(workflow_id, node.id, ref, workspace):
+                    raise _error(_task_source(workflow_id, node), f'tools[{i}].ref', f'{ref}：{reason}')
+        tasks.append(WorkflowNode(node.id, node.uses, node.rely, card, node.prompt, node.hint))
+    return WorkflowDefinition(SCHEMA_V1, workflow_id, tuple(tasks), workspace)

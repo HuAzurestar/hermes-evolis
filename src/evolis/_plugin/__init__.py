@@ -151,7 +151,6 @@ def _host_call_ids():
 
 def _register_run_tools(ctx):
     from hermes_constants import get_hermes_home
-    from tools.registry import registry
     # The launcher and Hermes run in separate interpreters. The installer
     # ships the same core sources beside the deployed plugin entry point.
     if __package__ == 'evolis._plugin':
@@ -162,7 +161,7 @@ def _register_run_tools(ctx):
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
-        from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
+        from ..task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool, preflight_task_tool
     else:
         from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
@@ -171,7 +170,7 @@ def _register_run_tools(ctx):
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
-        from .task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool
+        from .task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool, preflight_task_tool
 
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
@@ -387,11 +386,17 @@ def _register_run_tools(ctx):
                            'required': sorted(required), 'additionalProperties': False},
         }, handler=handler)
 
+    def validate_tool(workflow_id, task_name, tool_name, workspace):
+        if tool_name == AWAIT_TOOL and await_tool.lifecycle is None:
+            return '当前 Hermes 宿主未提供 subagent lifecycle API'
+        return preflight_task_tool(workflow_id, task_name, tool_name, workspace)
+
+    # Task cards select Evolis routes, not entries in the Hermes tool catalog.
+    capabilities = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: await_tool.call},
+                                      BUILTIN_ACCEPTANCE, tool_preflight=validate_tool)
+
     def run(caller, args):
-        tools = {name: entry.handler for name in registry.get_all_tool_names()
-                 if (entry := registry.get_entry(name)) is not None}
-        tools[AWAIT_TOOL] = await_tool.call
-        return service.run(caller, args, CapabilityRegistry({**tools, **TASK_TOOL_REGISTRY}, BUILTIN_ACCEPTANCE))
+        return service.run(caller, args, capabilities)
 
     def list_runs(caller, args):
         if 'operation_id' in args:
