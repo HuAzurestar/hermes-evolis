@@ -1,9 +1,12 @@
 title: "在原 Multica 工单请求并回读独立评审"
 guide: |
-  仅在获准提测时，空参调用 evolis_multica_review_request。确认真实 review_run_id；只有评论 ID 不代表已派发。用 evolis_multica_review_read（空参）收取原线程；ready=false 时保留认领并报告实际状态，不 Checkout、不提交 Clarify、不重复派发。只用匹配 PASS 的 read 回执 Checkout；评审不授权合并。
+  仅在获准提测时，经 evolis_task_tool 空参调用 evolis_multica_review_request。只有评论 ID 不代表已派发；未确认评审 Run 时保留原认领，不重发评论或提交 Clarify。
+  已确认 review_run_id 后，直接调用顶层 evolis_multica_review_await(task_name=review, request_call_id=<真实 request 工具回执的 call_id>)。若得到 Q，结束本轮，不轮询，不 Checkout。
+  被外部结果唤醒后，经 evolis_task_tool 空参调用 evolis_multica_review_read 收取原线程，只用匹配 PASS 的真实 read 回执 Checkout。未通过就报告结果，保留原认领；评审不授权合并。
 tools:
   - ref: evolis_multica_review_request
   - ref: evolis_multica_review_read
+  - ref: evolis_multica_review_await
 acceptance:
   - method: evolis.github_review_receipt
 checkout:

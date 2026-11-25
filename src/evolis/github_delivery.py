@@ -19,6 +19,9 @@ PUSH = 'evolis_github_push'
 DRAFT = 'evolis_github_draft'
 REQUEST = 'evolis_multica_review_request'
 REVIEW = 'evolis_multica_review_read'
+REVIEW_AWAIT = 'evolis_multica_review_await'
+REVIEW_ACTIVE = frozenset(('queued', 'dispatched', 'running', 'waiting_local_directory'))
+REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out'))
 LANDED = 'evolis_github_verify_merge'
 CLEANUP = 'evolis_github_cleanup'
 STAGES = {'prepare': PREPARE, 'develop': CANDIDATE, 'publish': DRAFT, 'review': REVIEW, 'merge': LANDED, 'cleanup': CLEANUP}
@@ -177,6 +180,54 @@ def _comments(command, cwd, issue, *filters):
     return [r for r in rows if r.get('issue_id') == issue['issue_id'] and _uuid(r.get('id'))]
 
 
+def _review_runs(command, cwd, issue, trigger, reviewer):
+    rows = _cli([*command[:-1], 'runs', issue['issue_id'], '--output', 'json'], 'Multica reviewer Run read', cwd)
+    _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica runs response.')
+    return [r for r in rows if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
+            and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
+
+
+def review_wait_target(root, snapshot, task, claim, call_id):
+    from .session_binding import ControlDenied
+    owner = snapshot['control']['binding']['binding_id']
+    receipt = next((d for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
+                    and d.get('tool_name') == REQUEST and d.get('call_id') == call_id
+                    and d.get('task_name') == task and d.get('claim_id') == claim and d.get('binding_id') == owner
+                    and d.get('status') == 'ok' and not (d.get('late_after_stop') or d.get('late_after_takeover'))), None)
+    facts = (receipt or {}).get('result', {})
+    if facts.get('ready') is not True or not all(_uuid(facts.get(k)) for k in ('review_run_id', 'trigger_comment_id')):
+        raise ControlDenied('Await requires a verified review-request call from this claim.')
+    policy = _policy(root)
+    prepared = _receipt(snapshot, PREPARE, accepted=True)
+    _, command = multica_settings(root)
+    connection = sha256(json.dumps(command, ensure_ascii=True).encode('ascii')).hexdigest()
+    published = _receipt(snapshot, DRAFT, accepted=True)
+    _require(prepared['policy'] == policy and prepared['multica_connection'] == connection
+             and facts.get('head_sha') == published['head_sha'], 'Delivery identity changed before Await.')
+    issue = binding(snapshot)
+    return {**{k: facts[k] for k in ('review_run_id', 'trigger_comment_id', 'head_sha')}, 'reviewer_id': policy['reviewer_id'],
+            'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'], 'request_call_id': call_id}
+
+
+def observe_review(root, snapshot, target):
+    from .workspace import bound_worktree
+    current = review_wait_target(root, snapshot, 'review', snapshot['control']['claims']['review']['claim_id'],
+                                 target['request_call_id'])
+    if current != target:
+        return None
+    issue = binding(snapshot)
+    cwd = bound_worktree(snapshot['workspace'], None)
+    command = _multica(root, cwd, issue)
+    rows = _review_runs(command, cwd, issue, target['trigger_comment_id'], target['reviewer_id'])
+    if len(rows) != 1 or rows[0].get('id') != target['review_run_id']:
+        return None
+    status = rows[0].get('status')
+    if isinstance(status, str) and status in REVIEW_TERMINAL:
+        # Provider completion wakes the reviewer read. It is deliberately not an acceptance receipt.
+        return {**target, 'review_status': status}
+    return None
+
+
 def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
     published = _receipt(snapshot, DRAFT, accepted=True)
     number, head = published['pr_number'], published['head_sha']
@@ -207,21 +258,17 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
     rows = _comments(command, cwd, issue, '--thread', trigger, '--full')
     _require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
              'The original review request could not be read back.')
-    runs = _cli([*command[:-1], 'runs', issue['issue_id'], '--output', 'json'], 'Multica reviewer Run read', cwd)
-    _require(isinstance(runs, list) and all(isinstance(r, dict) for r in runs), 'Unexpected Multica runs response.')
-    matches = [r for r in runs if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
-               and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
+    matches = _review_runs(command, cwd, issue, trigger, reviewer)
     facts = {'trigger_comment_id': trigger, 'head_sha': head}
     if len(matches) != 1 or not _uuid(matches[0].get('id')):
         return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
     review_id, status = matches[0]['id'], matches[0].get('status')
     facts.update(review_run_id=review_id, review_status=status)
-    active = ('queued', 'dispatched', 'running', 'waiting_local_directory')
-    if status not in (*active, 'completed'):
+    if not isinstance(status, str) or (status not in REVIEW_ACTIVE and status != 'completed'):
         return {'ready': False, 'state': 'review_run_not_successful', **facts}
     if tool == REQUEST:
         return {'ready': True, **facts}
-    if status in active:
+    if status in REVIEW_ACTIVE:
         return {'ready': False, 'state': 'review_in_progress', **facts}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
                and r.get('author_id') == reviewer and _uuid(r.get('source_task_id'))]

@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import evolis.github_delivery as g
@@ -268,6 +269,77 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue((self.profile / 'evolis/evidence' / self.rid / 'self-test.json').is_file())
         self.accept('cleanup', cleanup)
         self.assertEqual(set(self.store.read(self.rid)['task_states'].values()), {'S'})
+
+    def queue_await(self):
+        self.publish()
+        # Simulate only the native host capability; use real registration and claim.
+        self.host.host._manager = SimpleNamespace(has_gateway_message_injector=True)
+        self.host.host._gateway_injection_allowed = lambda: True
+        request = self.tool('review', g.REQUEST)
+        self.assertTrue(request['ready'])
+        with patch.object(test_guides.plugin, '_host_call_ids', return_value={'turn_id': 'turn-initial'}):
+            refused = self.host.call('evolis_multica_review_await', task_name='review', request_call_id='wrong')
+            self.assertIn('error', refused, refused)
+            return self.host.call('evolis_multica_review_await', task_name='review', request_call_id=request['call_id'])
+
+    def test_external_await_is_durable_and_wakes_original_session_once(self):
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        waiting = self.store.read(self.rid)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        def supervisor():
+            return ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        worker = supervisor()
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['revision'], waiting['revision'])
+        # A different provider run may answer, but cannot wake this claim.
+        self.runs[0].update(id=self.reply, status='completed')
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        self.assertEqual(self.host.host.sent, [])
+        worker.close()
+        self.runs[0].update(id=self.review_id, status='completed')
+        supervisor().sweep()  # New supervisor, persisted Q, no fresh user turn or request.
+        resumed = self.store.read(self.rid)
+        self.assertEqual(resumed['task_states']['review'], 'R')
+        self.assertEqual(resumed['task_states']['merge'], 'C')
+        self.assertEqual(resumed['control']['claims'], waiting['control']['claims'])
+        self.assertEqual(resumed['control']['binding'], waiting['control']['binding'])
+        self.assertEqual(self.posts, ['draft', 'review'])
+        readback = self.host.call('evolis_list', instance='workflow_run', operation_id=q['operation_id'])
+        self.assertEqual(readback['receipt']['result']['review_run_id'], self.review_id)
+        msg, route = self.host.host.sent[0]
+        self.assertEqual(route, 'route')
+        self.assertIn('evolis_multica_review_read', self.host.hook(turn_id='turn-wake', user_message=msg))
+        for handler in self.host.host.hooks['pre_llm_call']:
+            verdict = handler(session_id='main', turn_id='turn-duplicate', user_message=msg)
+            if verdict and verdict.get('action') == 'block':
+                break
+        else:
+            self.fail('Duplicate wake token was not blocked')
+        supervisor().sweep()
+        self.assertEqual(len(self.host.host.sent), 1)
+        rejected = self.tool('review', g.REVIEW)
+        self.assertFalse(rejected['ready'])
+        self.accept('review', rejected, success=False)
+        self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
+
+    def test_external_await_fences_stop_during_provider_read(self):
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        def stop_before_response(root, snapshot, target):
+            self.store.set_execution(self.rid, allowed=False)
+            return {**target, 'review_status': 'completed'}
+        ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True,
+                      observe=stop_before_response).sweep()
+        stopped = self.store.read(self.rid)
+        self.assertEqual(stopped['task_states']['review'], 'Q')
+        self.assertFalse(stopped['control']['execution_allowed'])
+        self.assertFalse(self.host.host.sent)
+        self.assertEqual(self.posts, ['draft', 'review'])
 
     def test_url_never_falls_back_to_another_workspace(self):
         self.configure([{**self.scope, 'workspace_slug': 'polaris'}])

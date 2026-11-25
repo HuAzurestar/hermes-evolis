@@ -20,10 +20,11 @@ PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "clarify.py", "multica_intake.py", "github_delivery.py", "__init__.py")
+         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "github_delivery.py": {"cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
+    "github_delivery.py": {"fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
+                         "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"98b16074a8897e32e4c222b5d26c3384199e1e3c4d5e33f9dede48ff0a7007ca",
                           "5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06",
                           "8782dd339f2d691d779c26f9b6395941fb392af6be12387dc815d0250a247fe0",
@@ -35,7 +36,8 @@ LEGACY_PAYLOAD = {
                     "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
                     "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62",
                     "2e3025592a5374380e24def119bd6f9cd04727dfa957639d17b078555768a9a0"},
-    "continuation.py": {"6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
+    "continuation.py": {"59ce11b5c6d789ee70815a0bec962a749cd0da1abcf7c0f0e26ef3ac671e3d72",
+                         "6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
                         "d06c6229b1bce5bc85f3619f44bdbb8205db751814b50ed3e966a6e57e48f0fe",
                         "ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7"},
     "run_events.py": {"578c7813bb154c9479e1946d42406d690206e626852be576fea54d89d4434d13",
@@ -75,7 +77,8 @@ LEGACY_PAYLOAD = {
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
                            "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b"},
-    "__init__.py": {"65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
+    "__init__.py": {"b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
+                         "65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
                     "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
                     "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
                     "deb2c15305f6d9f91f0478981fa78b0dfc331d866ba51d6829ec61c98ec736b3",

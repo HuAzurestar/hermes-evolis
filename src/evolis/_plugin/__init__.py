@@ -158,6 +158,8 @@ def _register_run_tools(ctx):
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from ..clarify import Clarify, question_contract
         from ..continuation import PREFIX, Continuation
+        from ..external_await import ExternalAwait
+        from ..github_delivery import REVIEW_AWAIT
         from ..run_events import record_hook
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
@@ -167,6 +169,8 @@ def _register_run_tools(ctx):
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .clarify import Clarify, question_contract
         from .continuation import PREFIX, Continuation
+        from .external_await import ExternalAwait
+        from .github_delivery import REVIEW_AWAIT
         from .run_events import record_hook
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
@@ -178,6 +182,18 @@ def _register_run_tools(ctx):
     await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None))
     clarify = Clarify(service)
     continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
+
+    def external_available():
+        manager = getattr(ctx, '_manager', None)
+        consent = getattr(ctx, '_gateway_injection_allowed', None)
+        return (bool(getattr(manager, 'has_gateway_message_injector', False)
+                     or getattr(manager, 'has_tui_message_injector', False))
+                and callable(consent) and consent() is True)
+
+    external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available)
+    if callable(getattr(ctx, 'on_unload', None)):
+        ctx.on_unload(external.close)
+        external.supervise()
     # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
     # and retries. None means pending/failed, not permission to use a stale Guide.
     recovered = {}
@@ -392,7 +408,7 @@ def _register_run_tools(ctx):
         return preflight_task_tool(workflow_id, task_name, tool_name, workspace)
 
     # Task cards select Evolis routes, not entries in the Hermes tool catalog.
-    capabilities = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: await_tool.call},
+    capabilities = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: await_tool.call, REVIEW_AWAIT: external.start},
                                       BUILTIN_ACCEPTANCE, tool_preflight=validate_tool)
 
     def run(caller, args):
@@ -440,6 +456,11 @@ def _register_run_tools(ctx):
                   'does not complete the Task. Submit your own evidence and Checkout separately.',
                   {'task_name': {'type': 'string'}, 'operation_id': {'type': 'string'}, 'goal': {'type': 'string'}},
                   {'task_name', 'operation_id'}, lambda caller, args: await_tool.call(
+                      caller, **args, turn_id=_host_call_ids().get('turn_id')))
+    register_tool(REVIEW_AWAIT, 'Put this claimed review Task in Q using its verified review request call_id. '
+                  'Returns immediately. Wait for Evolis to wake this same Session; do not dispatch again.',
+                  {'task_name': {'type': 'string'}, 'request_call_id': {'type': 'string'}},
+                  {'task_name', 'request_call_id'}, lambda caller, args: external.start(
                       caller, **args, turn_id=_host_call_ids().get('turn_id')))
     register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in the bound Run.',
                   {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
