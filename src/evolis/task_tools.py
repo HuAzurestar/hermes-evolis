@@ -3,12 +3,13 @@
 from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
+from .multica_intake import FLOW, NODE, TOOL as INTAKE, read_issue
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
 from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
-TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute}
+TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute, INTAKE: read_issue}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -24,6 +25,8 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     if tool_name in TASK_TOOL_REGISTRY:
         if workspace != 'git':
             return 'Workflow 缺少 workspace: git'
+        if tool_name == INTAKE and (workflow_id, task_name) != (FLOW, NODE):
+            return f'仅可用于 {FLOW} 的节点 {NODE}'
         return _experiment_scope_error(workflow_id, task_name, tool_name)
     return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
 
@@ -42,7 +45,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise ControlDenied('Only the current task can use task tools.')
     if tool_name not in current['task']['tools'] or tool_name not in TASK_TOOL_REGISTRY:
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
-    if _experiment_scope_error(snapshot['definition']['id'], task_name, tool_name):
+    if preflight_task_tool(snapshot['definition']['id'], task_name, tool_name,
+                           'git' if snapshot.get('workspace') else None):
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
 
@@ -58,7 +62,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
     try:
-        result = execute(tool_name, snapshot, cwd, args) if experiment else WORKSPACE_TOOLS[tool_name](cwd, args)
+        if experiment:
+            result = execute(tool_name, snapshot, cwd, args)
+        elif tool_name == INTAKE:
+            result = read_issue(service.profile_root, cwd, args)
+        else:
+            result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
     except PublishFailure as exc:
         result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'

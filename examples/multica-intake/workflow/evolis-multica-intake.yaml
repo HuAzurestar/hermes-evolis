@@ -1,0 +1,7 @@
+schema: evolis.workflow/v1
+id: evolis-multica-intake
+workspace: git
+tasks:
+  - id: intake
+    uses: multica-intake
+    rely: []

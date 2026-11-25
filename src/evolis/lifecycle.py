@@ -20,14 +20,15 @@ PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "clarify.py", "__init__.py")
+         "await_tool.py", "clarify.py", "multica_intake.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
     "checkout.py": {"94e76ff3a5371d29adc6cc541006778fd3d2f80f53e7022f642c16ed78f58e31",
                     "e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
                     "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
-                    "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62"},
+                    "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62",
+                    "2e3025592a5374380e24def119bd6f9cd04727dfa957639d17b078555768a9a0"},
     "continuation.py": {"6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
                         "d06c6229b1bce5bc85f3619f44bdbb8205db751814b50ed3e966a6e57e48f0fe",
                         "ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7"},
@@ -36,7 +37,8 @@ LEGACY_PAYLOAD = {
     "task_tools.py": {"baa51a70db2a99108e105d75f85be9f3eeeedfa85cc8569e1e809b3a2ec6b84c",
                       "3ff22b6fff234d9e7d83526f1b5dc9ad75388add394ba8efb5c0d365b829872b",
                       "6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694",
-                      "c0d887a2e472f06652cb21d95271412f6a1bbc28a62787ee3ba56f91b5a98b6b"},
+                      "c0d887a2e472f06652cb21d95271412f6a1bbc28a62787ee3ba56f91b5a98b6b",
+                      "68b3c2a8c210c4f8cffbe48fcb2393d6648b21f2ba2d0de7e1785d89a13f74fd"},
     "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
                     "77bfbd7efe1cd59b34dc0cb54c46fa132f2d34a14d71a254d1be61cd072753b7",
                     "194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
