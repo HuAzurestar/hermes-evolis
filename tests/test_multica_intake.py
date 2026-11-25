@@ -5,15 +5,19 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from evolis.multica_intake import FLOW, NODE, TOOL
+from evolis.query import Queries
 from evolis.run_store import RunStore
 import test_guides
+
+FLOW, NODE = 'evolis-multica-intake', 'intake'
+BIND, READ = 'evolis_multica_issue_bind', 'evolis_multica_issue_read'
 
 
 class MulticaIntakeTests(unittest.TestCase):
     workspace = 'a1111111-1111-1111-1111-111111111111'
     project = 'b2222222-2222-2222-2222-222222222222'
     issue = 'c3333333-3333-3333-3333-333333333333'
+    other = 'd4444444-4444-4444-4444-444444444444'
 
     def setUp(self):
         self.host = test_guides.GuideTests()
@@ -27,106 +31,197 @@ class MulticaIntakeTests(unittest.TestCase):
         self.source = root.parent / 'source'
         subprocess.run(['git', '-C', self.source, 'remote', 'add', 'origin',
                         'https://github.com/TestOwner/TestRepo.git'], check=True)
-        self.policy = root / 'evolis' / 'multica-intake.json'
+        self.policy = root / 'evolis' / 'multica.json'
         self.policy.parent.mkdir(exist_ok=True)
-        self.policy.write_text(json.dumps({'workspace_id': self.workspace, 'project_id': self.project,
-                                           'issue_id': self.issue, 'repository': 'TestOwner/TestRepo'}),
-                               encoding='utf-8')
+        self.scope = {'workspace_id': self.workspace, 'project_id': self.project,
+                      'repository': 'TestOwner/TestRepo'}
+        self.configure()
         self.store = RunStore(root)
         self.calls = []
-        self.remote = {'id': self.issue, 'workspace_id': self.workspace, 'project_id': self.project,
+        self.remote: dict[str, str | None] = {'workspace_id': self.workspace, 'project_id': self.project,
                        'identifier': 'TEST-1', 'status': 'backlog', 'description': 'PRIVATE-BODY'}
+        self.before_response = None
         original = subprocess.run
 
         def route(command, *args, **kwargs):
-            if command[0] != 'multica':
+            if 'issue' not in command or 'get' not in command:
                 return original(command, *args, **kwargs)
             self.calls.append(command)
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(self.remote))
+            response = {'id': command[-3], **self.remote}
+            if callback := self.before_response:
+                self.before_response = None
+                callback()
+            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
 
         transport = patch('evolis.multica_intake.subprocess.run', side_effect=route)
         transport.start()
         self.addCleanup(transport.stop)
         self.call = self.host.call
 
-    def create(self):
-        return self.call('evolis_run', workflow_name=FLOW)['run_id']
+    def configure(self, *, scopes=None, **settings):
+        self.policy.write_text(json.dumps({'scopes': scopes if scopes is not None else [self.scope], **settings}),
+                               encoding='utf-8')
 
-    def invoke(self, **args):
-        return self.call('evolis_task_tool', task_name=NODE, tool_name=TOOL, tool_args=args)
+    def create(self, flow=FLOW):
+        result = self.call('evolis_run', workflow_name=flow)
+        self.assertIn('run_id', result, result)
+        return result['run_id']
 
-    def accept(self, call_id, issue_id):
-        return self.call('evolis_checkout', task_name=NODE, action='success',
+    def bind(self, issue=None, *, node=NODE, **extra):
+        args = {'workspace_id': self.workspace, 'issue_id': issue or self.issue, **extra}
+        return self.call('evolis_task_tool', task_name=node, tool_name=BIND, tool_args=args)
+
+    def read(self, *, node=NODE, **args):
+        return self.call('evolis_task_tool', task_name=node, tool_name=READ, tool_args=args)
+
+    def accept(self, call_id, issue_id, *, node=NODE):
+        return self.call('evolis_checkout', task_name=node, action='success',
                          metadata={'call_id': call_id, 'issue_id': issue_id})
 
-    def test_registered_dispatch_and_same_claim_checkout(self):
+    def bound(self, rid):
+        return Queries(self.host.root).run_show(rid).get('multica_issue')
+
+    def binding_value(self, rid, key):
+        value = self.bound(rid)
+        if value is None:
+            self.fail(f'Expected a committed binding for {rid}')
+        return value[key]
+
+    def test_start_without_multica_and_bind_only_after_claim(self):
+        self.policy.unlink()
         rid = self.create()
-        self.assertIn('error', self.invoke(issue_id=self.issue))
-        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))
+        self.assertNotIn('workspace', self.store.read(rid))
+        self.assertIn('error', self.bind())
         self.host.checkout(NODE, 'claim')
-        self.accept('not-a-call', self.issue)
-        self.assertEqual(self.store.read(rid)['task_states'], {NODE: 'R'})
-        reply = self.invoke(issue_id=self.issue)
-        self.assertEqual(reply['identifier'], 'TEST-1')
-        self.assertEqual(self.calls, [['multica', '--workspace-id', self.workspace, 'issue', 'get',
-                                       self.issue, '--output', 'json']])
-        self.accept(reply['call_id'], self.project)
-        self.assertEqual(self.store.read(rid)['task_states'], {NODE: 'R'})
-        self.accept(reply['call_id'], self.issue)
+        self.assertIn('No Multica issue', self.read()['error'])
+        self.assertIn('multica.json', self.bind()['error'])
+        self.assertEqual(self.calls, [])
+        self.configure()
+        reply = self.bind()
+        self.assertEqual(reply['issue_id'], self.issue)
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.issue)
+        self.assertEqual(self.store.read(rid)['task_states'][NODE], 'R')
+        self.assertFalse(self.accept(reply['call_id'], self.other)['accepted'])
+        self.assertTrue(self.accept(reply['call_id'], self.issue)['accepted'])
         snapshot = self.store.read(rid)
         self.assertEqual(snapshot['task_states'], {NODE: 'S'})
         self.assertNotIn('PRIVATE-BODY', json.dumps(snapshot))
-        self.assertEqual(len(self.calls), 1)
 
-    def test_reject_wrong_issue_and_origin_before_multica(self):
+    def test_multiple_active_runs_and_workflows_do_not_share_binding_or_receipt(self):
+        a = self.create()
+        self.host.checkout(NODE, 'claim')
+        ar = self.bind()
+        flow = self.host.root / 'workflow' / 'demo.yaml'
+        flow.write_text(flow.read_text().replace('uses: a', 'uses: multica-intake'), encoding='utf-8')
+        self.host.session = 'research'
+        b = self.create('demo')
+        self.host.checkout('A', 'claim')
+        br = self.bind(self.other, node='A')
+        self.assertEqual(br['issue_id'], self.other)
+        self.assertFalse(self.accept(ar['call_id'], self.other, node='A')['accepted'])
+        self.assertTrue(self.accept(br['call_id'], self.other, node='A')['accepted'])
+        self.host.session = 'second-dev'
+        c = self.create()
+        self.host.checkout(NODE, 'claim')
+        third = 'e5555555-5555-5555-5555-555555555555'
+        self.assertEqual(self.bind(third)['issue_id'], third)
+        self.host.session = 'main'
+        self.assertEqual(self.call('evolis_run', run_id=a)['multica_issue']['issue_id'], self.issue)
+        self.assertEqual(self.read()['issue_id'], self.issue)
+        self.assertEqual([self.binding_value(rid, 'issue_id') for rid in (a, b, c)], [self.issue, self.other, third])
+
+    def test_same_bind_is_idempotent_and_retargeting_is_rejected(self):
         rid = self.create()
         self.host.checkout(NODE, 'claim')
-        self.assertIn('error', self.invoke(issue_id=self.project))
-        self.assertIn('error', self.invoke(issue_id=self.issue, workspace_id=self.workspace))
-        subprocess.run(['git', '-C', self.source, 'remote', 'set-url', 'origin',
-                        'https://github.com/TestOwner/Other'], check=True)
-        reply = self.invoke(issue_id=self.issue)
-        self.assertIn('error', reply)
-        self.assertEqual(self.calls, [])
-        self.accept(reply['call_id'], self.issue)
-        self.assertEqual(self.store.read(rid)['task_states'], {NODE: 'R'})
+        first = self.bind()
+        self.assertTrue(self.bind()['already_bound'])
+        self.assertIn('different Multica issue', self.bind(self.other)['error'])
+        self.assertIn('overrides', self.read(issue_id=self.other)['error'])
+        self.assertEqual(len(self.calls), 1)
+        self.configure(scopes=[{**self.scope, 'project_id': None}])
+        self.assertIn('bound project is outside', self.read()['error'])
+        self.assertEqual(len(self.calls), 1)
+        snapshot = self.store.read(rid)
+        self.assertEqual([d['call_id'] for d in snapshot['decisions'] if 'multica_binding' in d], [first['call_id']])
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.issue)
 
-    def test_reject_origin_rewrite_before_multica(self):
+    def test_scope_and_transport_are_operator_owned(self):
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        self.assertIn('outside', self.bind(workspace_id=self.other)['error'])
+        self.assertIn('error', self.bind(cli_path='tool.exe'))
+        self.assertEqual(self.calls, [])
+        for key in ('workspace_id', 'project_id', 'id'):
+            prior = self.remote.get(key)
+            self.remote[key] = self.other
+            with self.subTest(key=key):
+                response = self.bind()
+                self.assertIn('error', response)
+                self.assertFalse(self.accept(response['call_id'], self.issue)['accepted'])
+                self.assertIsNone(self.bound(rid))
+            if prior is None:
+                self.remote.pop(key)
+            else:
+                self.remote[key] = prior
+        self.remote['project_id'] = None
+        self.assertIn('outside', self.bind()['error'])
+        cli = str(self.host.root / 'installed Multica' / 'multica.exe')
+        self.configure(scopes=[{**self.scope, 'project_id': None}], cli_path=cli, cli_profile='desktop-host.example.net')
+        self.assertIsNone(self.bind()['project_id'])
+        self.assertEqual(self.calls[-1], [cli, '--profile', 'desktop-host.example.net', '--workspace-id',
+                                          self.workspace, 'issue', 'get', self.issue, '--output', 'json'])
+
+    def test_git_workflow_rejects_origin_redirect_before_multica(self):
+        flow = self.host.root / 'workflow' / FLOW
+        flow = flow.with_suffix('.yaml')
+        flow.write_text(flow.read_text().replace('tasks:', 'workspace: git\ntasks:'), encoding='utf-8')
         rid = self.create()
         self.host.checkout(NODE, 'claim')
         git = ['git', '-C', self.source]
-        authorized = 'https://github.com/TestOwner/TestRepo.git'
-        unrelated = 'https://git.example.invalid/OtherOwner/TestRepo.git'
-        subprocess.run([*git, 'config', '--local', f'url.{unrelated}.insteadOf', authorized], check=True)
-        for args, expected in [(('config', '--get-all', 'remote.origin.url'), authorized),
-                               (('remote', 'get-url', '--all', 'origin'), unrelated)]:
-            self.assertEqual(subprocess.check_output([*git, *args], encoding='utf-8').splitlines(), [expected])
-        reply = self.invoke(issue_id=self.issue)
-        self.assertIn('error', reply)
+        original = 'https://github.com/TestOwner/TestRepo.git'
+        redirected = 'https://git.example.invalid/OtherOwner/TestRepo.git'
+        setting = f'url.{redirected}.insteadOf'
+        subprocess.run([*git, 'config', '--local', setting, original], check=True)
+        self.assertEqual(subprocess.check_output([*git, 'remote', 'get-url', 'origin'], text=True).strip(), redirected)
+        reply = self.bind()
+        self.assertIn('Bound Git origin', reply['error'])
         self.assertEqual(self.calls, [])
-        self.accept(reply['call_id'], self.issue)
-        snapshot = self.store.read(rid)
-        self.assertEqual(snapshot['task_states'], {NODE: 'R'})
-        result = next(d for d in snapshot['decisions'] if d.get('kind') == 'task_tool_finished')
-        self.assertEqual((result['call_id'], result['status']), (reply['call_id'], 'error'))
+        self.assertIsNone(self.bound(rid))
+        subprocess.run([*git, 'config', '--local', '--unset-all', setting], check=True)
+        self.assertEqual(self.bind()['repository'], 'TestOwner/TestRepo')
+        self.assertEqual(self.binding_value(rid, 'repository'), 'TestOwner/TestRepo')
 
-    def test_wrong_workspace_or_project_from_platform_cannot_checkout(self):
+    def test_inflight_first_bind_cannot_overwrite_winning_bind(self):
         rid = self.create()
         self.host.checkout(NODE, 'claim')
-        for field, expected in [('workspace_id', self.workspace), ('project_id', self.project)]:
-            with self.subTest(field=field):
-                self.remote[field] = self.issue
-                reply = self.invoke(issue_id=self.issue)
-                self.assertIn('error', reply)
-                self.accept(reply['call_id'], self.issue)
-                self.assertEqual(self.store.read(rid)['task_states'], {NODE: 'R'})
-                self.remote[field] = expected
-        self.assertEqual(len(self.calls), 2)
+        winner = []
+        self.before_response = lambda: winner.append(self.bind(self.other))
+        losing = self.bind()
+        self.assertIn('different Multica issue', losing['error'])
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.other)
+        self.assertFalse(self.accept(losing['call_id'], self.other)['accepted'])
+        self.assertTrue(self.accept(winner[0]['call_id'], self.other)['accepted'])
 
-    def test_intake_tool_cannot_be_added_to_unrelated_workflow(self):
-        flow = self.host.root / 'workflow' / 'demo.yaml'
-        flow.write_text(flow.read_text().replace('uses: a', 'uses: multica-intake'), encoding='utf-8')
-        result = self.call('evolis_run', workflow_name='demo')
-        self.assertIn(TOOL, result['error'])
-        self.assertEqual(self.call('evolis_list', instance='workflow_run')['runs'], [])
+    def test_stopped_inflight_bind_leaves_no_binding(self):
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        self.before_response = lambda: self.store.set_execution(rid, allowed=False)
+        reply = self.bind()
+        self.assertIn('error', reply)
+        self.assertTrue(reply['late_after_stop'])
+        self.assertIsNone(self.bound(rid))
+        fact = self.store.operation_receipt(self.store.read(rid), reply['call_id'])['receipt']
+        self.assertEqual(fact['status'], 'error')
+        self.store.set_execution(rid, allowed=True)
+        self.assertEqual(self.bind(self.other)['issue_id'], self.other)
+
+    def test_task_without_declared_capability_is_unaffected(self):
+        self.policy.unlink()
+        rid = self.create('demo')
+        self.host.checkout('A', 'claim')
+        self.assertIn('not authorized', self.bind(node='A')['error'])
+        actual = self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={})
+        self.assertEqual(actual['status'], '')
         self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))

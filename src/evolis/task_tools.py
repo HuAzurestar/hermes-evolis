@@ -3,13 +3,14 @@
 from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
-from .multica_intake import FLOW, NODE, TOOL as INTAKE, read_issue
+from .multica_intake import BIND, TOOLS as MULTICA_TOOLS, binding as multica_binding, execute as execute_multica
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
 from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
-TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute, INTAKE: read_issue}
+TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
+                      **dict.fromkeys(MULTICA_TOOLS, execute_multica)}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -22,11 +23,11 @@ def _experiment_scope_error(workflow_id, task_name, tool_name):
 
 def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     """Check the static requirements of the task-tool route, not caller authority."""
+    if tool_name in MULTICA_TOOLS:
+        return None  # Frozen Task capabilities and Run binding scope the adapter.
     if tool_name in TASK_TOOL_REGISTRY:
         if workspace != 'git':
             return 'Workflow 缺少 workspace: git'
-        if tool_name == INTAKE and (workflow_id, task_name) != (FLOW, NODE):
-            return f'仅可用于 {FLOW} 的节点 {NODE}'
         return _experiment_scope_error(workflow_id, task_name, tool_name)
     return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
 
@@ -49,11 +50,13 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                            'git' if snapshot.get('workspace') else None):
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
+    multica = tool_name in MULTICA_TOOLS
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
         raise WorkspaceError('cwd must be an absolute worktree path.')
-    cwd = bound_worktree(snapshot.get('workspace'), args.pop('cwd', None))
+    workspace, requested = snapshot.get('workspace'), args.pop('cwd', None)
+    cwd = None if multica and not workspace and requested is None else bound_worktree(workspace, requested)
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
@@ -64,8 +67,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     try:
         if experiment:
             result = execute(tool_name, snapshot, cwd, args)
-        elif tool_name == INTAKE:
-            result = read_issue(service.profile_root, cwd, args)
+        elif multica:
+            result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
@@ -92,8 +95,27 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 flags['late_after_stop'] = True
             if (current_control.get('binding') or {}).get('binding_id') != call['binding_id']:
                 flags['late_after_takeover'] = True
-            store.commit(run_id, expected_revision=latest['revision'], task_states={}, decision={**receipt, **flags})
-            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **result, **flags}
+            finished, reply = {**receipt, **flags}, result
+            if multica and status == 'ok':
+                try:
+                    require_execution(latest, caller, task_id=task_name, claim_id=claim)
+                    require_current_turn(store, latest, turn_id)
+                    if flags:
+                        raise ControlDenied('The original Multica call was revoked.')
+                    if tool_name == BIND:
+                        bound = multica_binding(latest)
+                        if bound is None:
+                            finished['multica_binding'] = {key: result[key] for key in (
+                                'workspace_id', 'project_id', 'issue_id', 'identifier', 'repository') if key in result}
+                        elif any(bound.get(key) != result.get(key) for key in (
+                                'workspace_id', 'project_id', 'issue_id', 'repository')):
+                            raise ControlDenied('This Run was bound to a different Multica issue.')
+                except ControlDenied as exc:
+                    finished.pop('result', None)
+                    finished['status'] = 'error'
+                    reply = {'error': str(exc)}
+            store.commit(run_id, expected_revision=latest['revision'], task_states={}, decision=finished)
+            return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **reply, **flags}
         except RunConflictError:
             latest = store.read(run_id)
         except OSError as exc:

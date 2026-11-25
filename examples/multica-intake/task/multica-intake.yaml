@@ -1,10 +1,12 @@
-title: 核验 Multica 原单（只读试点）
+title: 绑定并核验本次 Run 的 Multica 工单（只读）
 guide: |
-  认领 intake 后，只能用 evolis_multica_issue_read 回读运维为本 Profile 预先绑定的原单。
-  参数 issue_id 使用本次用户提供的完整工单 UUID，无 UUID 先询问，不猜测。
-  以该工具实际成功返回的 call_id 及 issue_id 提交 Checkout。工具失败时不报成功。
-  本试点只验工单、项目和仓库身份，不接单、不更新工单、不操作远端分支或 PR。
+  先启动 Run 并认领本步骤，再调用 evolis_multica_issue_bind，传入已知的 workspace_id 和 issue_id UUID。
+  标识不确定时先询问，不猜测。工具回读 Multica 后将工单身份保存到本次 Run，不修改远端工单。
+  续跑时可调用 evolis_multica_issue_read，tool_args 传空对象，由 Run 决定查哪张单。
+  用当前步骤实际成功返回的 call_id 及 issue_id 提交 Checkout。工具失败不报成功。
+  本示例不接单、不更新工单、不操作远端分支或 PR。
 tools:
+  - ref: evolis_multica_issue_bind
   - ref: evolis_multica_issue_read
 acceptance:
   - method: evolis.multica_intake_receipt

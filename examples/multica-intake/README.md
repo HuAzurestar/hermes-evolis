@@ -1,10 +1,24 @@
-# Evolis × Multica：只读入单试点
+# Evolis × Multica：按 Run 绑定工单（只读）
 
-这是通过 `evolis_task_tool` 执行的第一段试点，不是完整的交付流程。它不接单、不发评论、不创建 PR、不改变远端状态。不要在正式 Profile 自动启用本模板。
+Profile 承载 Evolis 与 Multica 的连接；Workflow / Task 是静态模板。先启动 `workflow_run`，只有用到 Multica 的步骤才验证并绑定原单。这个示例只读，不接单、不发评论、不创建 PR，也不修改远端状态。
 
-1. 在隔离测试 Profile 安装候选插件，按仓库 README 配置 Git 工作区：`TEST_REPO_DIR` 指向隔离仓库，`WORKSPACE_ROOT` 指向其外部目录。仓库必须只有一个 `origin` URL，配置原值和 Git 解析后的 fetch 地址都必须匹配获准的 GitHub `owner/repository`。
-2. 由运维核对测试工单和仓库的绑定后，在该 Profile 下创建 `evolis/multica-intake.json`（JSON 对象，仅这四个字段）：`workspace_id`、`project_id`、`issue_id`（均为完整 UUID）及 `repository`（GitHub `owner/repository`）。这是本次试点的管理端配置，不是工作流参数；每个测试 Profile 只绑定一张工单，不支持切换或动态路由。使用已认证的 `multica` CLI，不复制凭据。不要让模型写此配置或将其放入目标仓库。Task 权限只约束 Evolis 路由，不替代宿主对终端、配置文件和凭据的隔离。
-3. 将本目录的 `task/`、`workflow/` 文件装到测试 Profile 的对应目录，不覆盖已有同名文件。用 `evolis workflow show evolis-multica-intake --profile <test-profile>` 核对结构，然后在测试 Hermes 会话创建 Run、认领 `intake`，并调用 `evolis_task_tool(task_name="intake", tool_name="evolis_multica_issue_read", tool_args={"issue_id":"<配置中的原单 UUID>"})`。
-4. 仅用该读操作返回的 `call_id` 和 `issue_id` 提交成功 Checkout。验收器从同 Run、同绑定、同一有效认领的已落盘回执核对标识；拒绝只提交模型文字或引用失败的调用。回执只保存仓库、工作区、项目、工单标识和状态，不保存描述、CLI 错误原文或认证信息。`evolis run show <Run ID> --profile <test-profile>` 可查看裁决；`evolis events` 单列已落盘的工具事实，不将工具 `ok` 视为 Checkout。
+1. 使用已登录的 `multica` CLI。由操作者在 Profile 内创建 `evolis/multica.json`，只配置连接和访问范围，不配置任何 `issue_id`：
 
-接单写入、Draft PR、评审断线对账、人工批准、合并与 RE-SDE 迁移均不属于此切片。
+   ```json
+   {
+     "scopes": [
+       {
+         "workspace_id": "a1111111-1111-1111-1111-111111111111",
+         "project_id": "b2222222-2222-2222-2222-222222222222",
+         "repository": "owner/repository"
+       }
+     ]
+   }
+   ```
+
+   把示例值换成已核验的范围；可有多条 scope。`project_id: null` 只允许明确核准的无项目工单，不是通配符。`repository` 对非 Git Run 可省略；Git Run 必须匹配该 scope 的仓库，且 Git 配置原值与实际 fetch origin 都应唯一、匹配。可另外由操作者设置 `cli_path`（已安装 CLI 的绝对可执行文件路径）和 `cli_profile`（原生 CLI 配置名）；例如 Windows 可用桌面安装目录里的 `multica.exe` 加已有的 `--profile`，不用修改系统 PATH 或复制凭据。不要让工单正文或模型提供这些设置。配置只限制本工具，不替代宿主本身的隔离和平台权限。
+2. 将 `task/` 和 `workflow/` 模板放到隔离测试 Profile 的对应目录。模板可复用；只读示例本身不需要 Git 工作区。核对 `evolis workflow show evolis-multica-intake --profile <test-profile>`。
+3. `evolis_run(workflow_name="evolis-multica-intake")` 先启动，不传 Multica 参数；认领 `intake` 后调用 `evolis_task_tool(task_name="intake", tool_name="evolis_multica_issue_bind", tool_args={"workspace_id":"<完整 UUID>","issue_id":"<完整 UUID>"})`。校验成功后，绑定和真实工具回执由同一个 Run 修订提交。相同绑定可重试，不会重复查询或覆盖绑定；不同工单必须开另一个 Run。
+4. 断线后恢复原 Run。`evolis_multica_issue_read` 用空 `tool_args` 回读已绑定工单和最新状态，拒绝目标覆盖。Checkout 按同 Run、同有效认领的实际成功 `call_id` 和 `issue_id` 核对，不把绑定成功本身当成步骤成功。`evolis run show <Run ID> --profile <test-profile> --json` 可查看持久绑定 `multica_issue`；不保存工单正文、CLI stderr 或凭据。
+
+旧 `evolis/multica-intake.json` 不再读取。旧 Run 的冻结定义和历史不改写；未完成的旧试点建议保留原记录，再用新版模板另开测试 Run。此改动只解决 Run 级 Multica 绑定，完整开发、研究、远程写入和异步评审不在此示例范围内。

@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
+from .multica_intake import binding as multica_binding
 from .run_events import read_observations
 from .run_store import RunStore
 from .workflow import list_workflow_ids, read_workflow_definition
@@ -76,8 +77,9 @@ class Queries:
     @staticmethod
     def _run_view(run):
         workspace = run.get('workspace') or {}
+        issue = multica_binding(run)
         return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
-                     base_sha=workspace.get('base_sha'))
+                     base_sha=workspace.get('base_sha'), **({'multica_issue': issue} if issue else {}))
 
     @staticmethod
     def _task(run, task_name):

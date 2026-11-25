@@ -23,6 +23,7 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "clarify.py", "multica_intake.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
+    "multica_intake.py": {"5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06"},
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
     "checkout.py": {"94e76ff3a5371d29adc6cc541006778fd3d2f80f53e7022f642c16ed78f58e31",
                     "e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
@@ -38,7 +39,8 @@ LEGACY_PAYLOAD = {
                       "3ff22b6fff234d9e7d83526f1b5dc9ad75388add394ba8efb5c0d365b829872b",
                       "6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694",
                       "c0d887a2e472f06652cb21d95271412f6a1bbc28a62787ee3ba56f91b5a98b6b",
-                      "68b3c2a8c210c4f8cffbe48fcb2393d6648b21f2ba2d0de7e1785d89a13f74fd"},
+                      "68b3c2a8c210c4f8cffbe48fcb2393d6648b21f2ba2d0de7e1785d89a13f74fd",
+                      "2af37689cdf3e05929e29b993c0288476919f029938529fcd31b1474b958fc7e"},
     "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
                     "77bfbd7efe1cd59b34dc0cb54c46fa132f2d34a14d71a254d1be61cd072753b7",
                     "194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
@@ -64,7 +66,8 @@ LEGACY_PAYLOAD = {
                            "10287253ed1c7c78f789f89bc8ac426d18cc096c5ec07df73cf70e34c864d9bb",
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
-                           "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09"},
+                           "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
+                           "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b"},
     "__init__.py": {"65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
                     "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
                     "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
@@ -87,7 +90,8 @@ LEGACY_PAYLOAD = {
                     "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
                     "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79",
                     "afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
-                    "8962ba28da3b4d4cb5c80b162d0343906270039d6f0aa1a55a722613077cb023"},
+                    "8962ba28da3b4d4cb5c80b162d0343906270039d6f0aa1a55a722613077cb023",
+                    "56737a902cd78036091d65441fedd3ddfa7030b68908d3c5827ec6baa5aa5438"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

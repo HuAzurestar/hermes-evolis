@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from uuid import uuid4
 
+from .multica_intake import binding as multica_binding
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore
 from .workflow import list_workflow_ids
@@ -66,6 +67,8 @@ def require_execution(snapshot, caller, *, task_id, claim_id=None):
 
 def _view(snapshot):
     view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+    if issue := multica_binding(snapshot):
+        view['multica_issue'] = issue
     if workspace := snapshot.get('workspace'):
         view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:

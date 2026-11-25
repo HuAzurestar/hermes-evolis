@@ -441,7 +441,7 @@ def _register_run_tools(ctx):
                   {'task_name': {'type': 'string'}, 'operation_id': {'type': 'string'}, 'goal': {'type': 'string'}},
                   {'task_name', 'operation_id'}, lambda caller, args: await_tool.call(
                       caller, **args, turn_id=_host_call_ids().get('turn_id')))
-    register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in its bound Git worktree.',
+    register_tool('evolis_task_tool', 'Call an allowed tool for your current claimed task in the bound Run.',
                   {'task_name': {'type': 'string'}, 'tool_name': {'type': 'string'},
                    'tool_args': {'type': 'object', 'description': 'Tool parameters; optional cwd must match the Run worktree.'}},
                   {'task_name', 'tool_name', 'tool_args'},
