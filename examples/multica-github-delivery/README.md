@@ -29,8 +29,8 @@
 ## 操作步骤和验收边界
 
 - 在测试 Profile 显式启动 `multica-github-delivery`，把完整工单链接交给 `intake`，并给定本次允许的动作（只读、实现、发布或提测）。正文可由 Task 工具读取，不存入 Evolis Run 回执；正常 Hermes 会话仍会保留模型工具结果。正文是输入，不可用于修改账号、仓库、凭据或审批。
-- `prepare` 返回本 Run 的 worktree、固定 base SHA；`develop` 只在该 worktree 改动、提交，提交后自测并保存匹配 SHA 的测试材料。成功 Checkout 只证明证据与候选绑定，不代替可信 CI 或独立验收。
-- 仅在获准外部发布后，`publish` 推送 `evolis/runs/<run_id>`，按内容和 head 回读唯一 Draft PR。远端写入前先保存意图；结果丢失时用同一 Run 回读现有分支、PR 或评论，不盲重发。`review` 在原 Multica 工单发一次提测，回读原请求、指定 Agent 的直接回复、完成的对应 Run 和完整 `PASS <head_sha>`。外部评审还未接入自动 Await；回执 `ready=false` 时保留认领，不 Checkout，后续在同一 Run 调用 read。
+- `prepare` 返回本 Run 的 worktree、固定 base SHA。`configuration_required` 或其他工具错误时留在当前认领、不提交带 `external_question` 的 Checkout；修复配置后重试同一工具。`develop` 只在该 worktree 改动、提交，提交后自测并保存匹配 SHA 的测试材料。成功 Checkout 只证明证据与候选绑定，不代替可信 CI 或独立验收。
+- 仅在获准外部发布后，`publish` 推送 `evolis/runs/<run_id>`，按内容和 head 回读唯一 Draft PR。远端写入前先保存意图；结果丢失时用同一 Run 回读现有分支、PR 或评论，不盲重发。`review` 在原 Multica 工单发一次提测，回读原请求、指定 Agent 的直接回复、完成的对应 Run 和完整 `PASS <head_sha>`。只有与触发评论、评审 Agent 和工单匹配的 Multica Run 才能确认派发；只有评论不算已派发。外部评审还未接入自动 Await；回执 `ready=false` 时保留认领，不 Checkout，后续在同一 Run 调用 read。
 - 负责人明确批准、检查通过后，**由人**在 GitHub 转 Ready 并合并；不要让运行该 Workflow 的 Agent 用 shell 代替。先核对实际目标 ref 与 `prepare.base_sha` 一致、head 与评审完全相同，再用普通双父 merge commit；如果要在终端操作，可由负责人使用 `gh pr merge <PR> --repo <owner/repo> --merge --match-head-commit <approved_sha>`，不加 `--auto`、`--admin` 或 `--delete-branch`。本工作流不调用合并写 API，不支持 squash、rebase 或已漂移 base 的集成。`merge` 用 GitHub PR 记录和新的 Git 对象库独立核实落地提交、双父与树。查看到 `MERGED` 或收到通知都不能直接放行。
 - `cleanup` 再次回读同一落地提交，且仅在 Run 仍有完全相同的干净 worktree 时用 Git 移除该目录；有未跟踪、忽略文件、其它本地提交、身份/权限异常时保留目录。不删除源 checkout、远端分支、报告或证据，不关工单。
 

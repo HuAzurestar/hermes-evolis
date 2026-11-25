@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +12,17 @@ import evolis.github_delivery as g
 from evolis.run_store import RunStore
 from evolis.workspace import _git
 import test_guides
+
+
+class DeliveryTransportTests(unittest.TestCase):
+    def test_provider_receives_bom_free_stdin_and_can_return_bom_json(self):
+        code = ('import sys, json; payload = sys.stdin.buffer.read(); '
+                'sys.stdout.buffer.write(bytes((239,187,191)) + '
+                'json.dumps({"hex": payload.hex()}).encode())')
+        for body in ('{"draft": true}', 'review request\n评审'):
+            with self.subTest(body=body):
+                result = g._cli([sys.executable, '-c', code], 'fixture', Path.cwd(), data=body)
+                self.assertEqual(result['hex'], body.encode('utf-8').hex())
 
 
 class DeliveryTests(unittest.TestCase):
@@ -57,6 +69,7 @@ class DeliveryTests(unittest.TestCase):
         self.drop_request_response = False
         self.drop_pr_response = False
         self.missing_request = False
+        self.start_review_run = True
         self.patch('evolis.github_delivery._git', self.network_git)
         self.patch('evolis.github_delivery._gh', self.gh)
         self.patch('evolis.github_delivery._cli', self.mc)
@@ -113,6 +126,9 @@ class DeliveryTests(unittest.TestCase):
         if label == 'Multica review request':
             self.posts.append('review')
             self.text = data if not self.missing_request else None
+            if self.start_review_run and self.text:
+                self.runs = [dict(id=self.review_id, issue_id=self.issue, workspace_id=self.ws,
+                                  agent_id=self.reviewer, trigger_comment_id=self.comment, status='queued')]
             if self.drop_request_response:
                 raise g.WorkspaceError('fixture lost the review response')
             return {'id': self.comment}
@@ -273,6 +289,81 @@ class DeliveryTests(unittest.TestCase):
         self.assertIn('error', self.tool('review', g.REQUEST))
         self.assertIn('No repost', self.tool('review', g.REQUEST)['error'])
         self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_prepare_config_missing_is_retryable_on_the_same_claim(self):
+        self.intake()
+        self.claim('prepare')
+        (self.profile / 'evolis/github-delivery.json').unlink()
+        pending = self.tool('prepare', g.PREPARE)
+        self.assertEqual((pending.get('ready'), pending.get('state')), (False, 'configuration_required'), pending)
+        self.accept('prepare', pending, success=False)
+        self.assertEqual(self.store.read(self.rid)['task_states']['prepare'], 'R')
+        self.configure()
+        prepared = self.tool('prepare', g.PREPARE)
+        self.assertTrue(prepared.get('ready'), prepared)
+        self.accept('prepare', prepared)
+
+    def test_prepare_can_repeat_after_switch_without_changing_the_base(self):
+        self.intake()
+        self.claim('prepare')
+        initial = self.git(self.wsdir, 'rev-parse', 'HEAD')
+        mover = self.profile.parent / 'mover'
+        self.git(self.profile.parent, 'clone', '--branch', self.base, str(self.origin), str(mover))
+        self.git(mover, 'commit', '--allow-empty', '-m', 'new remote base')
+        newer = self.git(mover, 'rev-parse', 'HEAD')
+        self.assertNotEqual(initial, newer)
+        self.git(mover, 'push', 'origin', f'HEAD:refs/heads/{self.base}')
+        first = self.tool('prepare', g.PREPARE)
+        self.assertEqual(first.get('base_sha'), newer, first)
+        second = self.tool('prepare', g.PREPARE)
+        self.assertEqual(second.get('base_sha'), newer, second)
+        self.accept('prepare', second)
+
+    def test_prepare_does_not_change_fetch_head(self):
+        self.intake()
+        self.claim('prepare')
+        fetch_head = Path(self.git(self.wsdir, 'rev-parse', '--path-format=absolute', '--git-path', 'FETCH_HEAD'))
+        fetch_head.write_text('other Run may overwrite FETCH_HEAD\n', encoding='utf-8')
+        p = self.tool('prepare', g.PREPARE)
+        self.assertTrue(p.get('ready'), p)
+        self.assertEqual(fetch_head.read_text(encoding='utf-8'), 'other Run may overwrite FETCH_HEAD\n')
+
+    def test_comment_without_matching_reviewer_run_is_not_delivery(self):
+        self.publish()
+        self.start_review_run = False
+        request = self.tool('review', g.REQUEST)
+        self.assertEqual((request.get('ready'), request.get('state')), (False, 'review_run_unconfirmed'), request)
+        self.assertEqual(request.get('trigger_comment_id'), self.comment)
+        self.assertEqual(self.posts, ['draft', 'review'])
+        unknown = self.tool('review', g.REVIEW)
+        self.assertEqual(unknown.get('state'), 'review_run_unconfirmed', unknown)
+        self.runs = [dict(id=self.review_id, issue_id=self.issue, workspace_id=self.ws,
+                          agent_id=self.reviewer, trigger_comment_id=self.comment, status='queued')]
+        queued = self.tool('review', g.REQUEST)
+        self.assertEqual((queued.get('ready'), queued.get('review_run_id')), (True, self.review_id), queued)
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_cleanup_recovers_after_remove_succeeded_but_receipt_failed(self):
+        self.publish()
+        self.review_ok()
+        self.merge_fixture()
+        self.accept('merge', self.tool('merge', g.LANDED))
+        self.claim('cleanup')
+        real_git = self.network_git
+
+        def lose_remove_reply(cwd, *args):
+            out = real_git(cwd, *args)
+            if args[:2] == ('worktree', 'remove'):
+                raise g.WorkspaceError('fixture lost the removal response')
+            return out
+
+        with patch('evolis.github_delivery._git', side_effect=lose_remove_reply):
+            self.assertIn('lost', self.tool('cleanup', g.CLEANUP)['error'])
+        self.assertFalse(self.wsdir.exists())
+        recovered = self.tool('cleanup', g.CLEANUP)
+        self.assertTrue(recovered.get('ready'), recovered)
+        self.accept('cleanup', recovered)
+        self.assertEqual(set(self.store.read(self.rid)['task_states'].values()), {'S'})
 
     def test_target_and_candidate_drift_refuse_push(self):
         self.developed()

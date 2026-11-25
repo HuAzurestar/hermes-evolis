@@ -3,7 +3,7 @@
 from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
-from .github_delivery import TOOLS as DELIVERY_TOOLS, execute as execute_delivery
+from .github_delivery import CLEANUP, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source, execute as execute_delivery
 from .multica_intake import BIND, TOOLS as MULTICA_TOOLS, binding as multica_binding, execute as execute_multica
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
@@ -59,7 +59,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
         raise WorkspaceError('cwd must be an absolute worktree path.')
     workspace, requested = snapshot.get('workspace'), args.pop('cwd', None)
-    cwd = None if multica and not workspace and requested is None else bound_worktree(workspace, requested)
+    recovery = cleanup_recovery_source(snapshot) if tool_name == CLEANUP and workspace and requested is None else None
+    cwd = recovery or (None if multica and not workspace and requested is None else bound_worktree(workspace, requested))
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
@@ -77,7 +78,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         if reserve:
             if any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool_name
                    for d in live['decisions']):
-                raise ControlDenied('An earlier remote write may have occurred; read it back. No repost.')
+                raise ControlDenied('An earlier delivery write may have occurred; read it back. No repeat.')
             try:
                 store.commit(run_id, expected_revision=live['revision'], task_states={},
                              decision={**call, 'kind': 'delivery_write_intent'})

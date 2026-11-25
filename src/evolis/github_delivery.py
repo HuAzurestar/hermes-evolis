@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 from .multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
-from .workspace import WorkspaceError, _git
+from .workspace import WorkspaceError, _git, _identity
 
 PREPARE = 'evolis_github_prepare'
 CANDIDATE = 'evolis_github_candidate'
@@ -44,13 +44,14 @@ def _policy(root):
     return config
 
 
-def _receipt(snapshot, tool, *, accepted=False):
+def _receipt(snapshot, tool, *, accepted=False, allow_pending=False):
     selected = {d['metadata'].get('call_id') for d in snapshot['decisions']
                 if d['kind'] == 'checkout' and d.get('to') == 'S'} if accepted else None
     for d in reversed(snapshot['decisions']):
         if (d['kind'] == 'task_tool_finished' and d.get('tool_name') == tool and d.get('status') == 'ok'
                 and not (d.get('late_after_stop') or d.get('late_after_takeover'))
-                and d['result'].get('ready') is True and (selected is None or d['call_id'] in selected)):
+                and (d['result'].get('ready') is True or allow_pending)
+                and (selected is None or d['call_id'] in selected)):
             return d['result']
     raise WorkspaceError('The required earlier delivery receipt is missing.')
 
@@ -59,12 +60,42 @@ def _prior_write(snapshot, tool):
     return any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool for d in snapshot['decisions'])
 
 
+def _absent(path):
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def cleanup_recovery_source(snapshot):
+    """Use the bound source for readback only, after a recorded removal attempt."""
+    workspace = snapshot['workspace']
+    path = Path(workspace['worktree'])
+    if not _prior_write(snapshot, CLEANUP) or not _absent(path):
+        return None
+    repo = Path(workspace['repo_dir'])
+    common = Path(workspace['git_common_dir'])
+    try:
+        valid = repo.resolve(strict=True) == repo and _identity(repo)[0] == common
+    except (OSError, RuntimeError):
+        valid = False
+    _require(valid, 'Original source repository identity no longer matches.')
+    git_dir = Path(workspace['git_dir'])
+    _require(git_dir.parent == common / 'worktrees' and _absent(git_dir),
+             'Original worktree is missing but still has Git metadata; manual inspection required.')
+    entries = _git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0')
+    _require(f'worktree {path}' not in entries, 'Original worktree still registered; manual inspection required.')
+    return repo
+
+
 def _cli(cmd, label, cwd, data=None):
     env = {**os.environ, 'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1'}
     try:
-        result = subprocess.run(cmd, cwd=cwd, env=env, input=data, capture_output=True,
-                                check=True, timeout=30, encoding='utf-8-sig')
-        return json.loads(result.stdout)
+        payload = None if data is None else data.encode('utf-8')
+        result = subprocess.run(cmd, cwd=cwd, env=env, input=payload, capture_output=True,
+                                check=True, timeout=30)
+        return json.loads(result.stdout.decode('utf-8-sig'))
     except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as exc:
         raise WorkspaceError(f'{label} failed or did not return JSON. Do not repeat an unknown remote write.') from exc
 
@@ -150,8 +181,8 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
     published = _receipt(snapshot, DRAFT, accepted=True)
     number, head = published['pr_number'], published['head_sha']
     live = _gh(cwd, f'repos/{policy["repository"]}/pulls/{number}')
-    _require(_pr(live, policy, branch, head) == number and live.get('state') == 'open',
-             'Only the exact open PR can be reviewed.')
+    _require(_pr(live, policy, branch, head) == number and live.get('state') == 'open' and live.get('draft') is True,
+             'Only the exact open Draft PR can be reviewed.')
     reviewer = policy['reviewer_id']
     marker = f'Evolis-Run: {snapshot["run_id"]}'
     request = (f'[@Reviewer](mention://agent/{reviewer})\n{marker}\n'
@@ -172,30 +203,38 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
             matches = [reply['id']]
         trigger = matches[0]
     else:
-        trigger = _receipt(snapshot, REQUEST)['trigger_comment_id']
+        trigger = _receipt(snapshot, REQUEST, allow_pending=True)['trigger_comment_id']
     rows = _comments(command, cwd, issue, '--thread', trigger, '--full')
     _require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
              'The original review request could not be read back.')
-    if tool == REQUEST:
-        return {'ready': True, 'trigger_comment_id': trigger, 'head_sha': head}
-    replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
-               and r.get('author_id') == reviewer and _uuid(r.get('source_task_id'))]
-    verdict = f'PASS {head}'
-    if len(replies) != 1 or not isinstance(content := replies[0].get('content'), str):
-        return {'ready': False, 'state': 'waiting_or_ambiguous', 'trigger_comment_id': trigger}
-    lines = [line.strip() for line in content.splitlines() if line.strip()]
-    if (lines.count(verdict) != 1 or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines)
-            or any(line.startswith(('FAIL', 'BLOCKED')) for line in lines)):
-        return {'ready': False, 'state': 'not_approved', 'trigger_comment_id': trigger}
-    candidate = replies[0]['source_task_id']
     runs = _cli([*command[:-1], 'runs', issue['issue_id'], '--output', 'json'], 'Multica reviewer Run read', cwd)
     _require(isinstance(runs, list) and all(isinstance(r, dict) for r in runs), 'Unexpected Multica runs response.')
     matches = [r for r in runs if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
                and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
-    if len(matches) != 1 or (matches[0].get('id'), matches[0].get('status')) != (candidate, 'completed'):
-        return {'ready': False, 'state': 'review_run_unconfirmed', 'trigger_comment_id': trigger}
-    return {'ready': True, 'trigger_comment_id': trigger, 'reply_comment_id': replies[0]['id'],
-            'review_run_id': candidate, 'head_sha': head, 'reviewer_id': reviewer}
+    facts = {'trigger_comment_id': trigger, 'head_sha': head}
+    if len(matches) != 1 or not _uuid(matches[0].get('id')):
+        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
+    review_id, status = matches[0]['id'], matches[0].get('status')
+    facts.update(review_run_id=review_id, review_status=status)
+    active = ('queued', 'dispatched', 'running', 'waiting_local_directory')
+    if status not in (*active, 'completed'):
+        return {'ready': False, 'state': 'review_run_not_successful', **facts}
+    if tool == REQUEST:
+        return {'ready': True, **facts}
+    if status in active:
+        return {'ready': False, 'state': 'review_in_progress', **facts}
+    replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
+               and r.get('author_id') == reviewer and _uuid(r.get('source_task_id'))]
+    verdict = f'PASS {head}'
+    if len(replies) != 1 or not isinstance(content := replies[0].get('content'), str):
+        return {'ready': False, 'state': 'waiting_or_ambiguous', **facts}
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    if (lines.count(verdict) != 1 or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines)
+            or any(line.startswith(('FAIL', 'BLOCKED')) for line in lines)):
+        return {'ready': False, 'state': 'not_approved', **facts}
+    if replies[0]['source_task_id'] != review_id:
+        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
+    return {'ready': True, 'reply_comment_id': replies[0]['id'], 'reviewer_id': reviewer, **facts}
 
 
 def _landing(cwd, policy, branch, published, prepared, url):
@@ -228,7 +267,12 @@ def _landing(cwd, policy, branch, published, prepared, url):
 def execute(root, snapshot, cwd, tool, args, require_live):
     _require(tool in TOOLS and args.keys() == ({'head_sha'} if tool in (CANDIDATE, PUSH) else set()),
              'Unexpected GitHub delivery arguments.')
-    policy = _policy(root)
+    try:
+        policy = _policy(root)
+    except WorkspaceError as exc:
+        if tool == PREPARE:
+            return {'ready': False, 'state': 'configuration_required', 'reason': str(exc)}
+        raise
     issue = binding(snapshot)
     if not issue or issue.get('repository') != policy['repository']:
         raise WorkspaceError('Run must bind a Multica issue authorized for this repository.')
@@ -245,14 +289,28 @@ def execute(root, snapshot, cwd, tool, args, require_live):
     branch = 'evolis/runs/' + snapshot['run_id']
     ref = _ref(cwd, branch)
     if tool == PREPARE:
-        _require(not _git(cwd, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored')
-                 and _git(cwd, 'rev-parse', 'HEAD') == snapshot['workspace']['base_sha'],
-                 'Prepare requires the clean, untouched Run worktree.')
-        _git(cwd, 'fetch', '--no-tags', 'origin', base_ref)
-        base = _git(cwd, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
-        _require(_OID.fullmatch(base) and _remote(cwd, base_ref) == base, 'Remote base changed during preparation.')
+        def clean_head():
+            _require(not _git(cwd, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored', '--ignore-submodules=none')
+                     and _git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD') == 'HEAD',
+                     'Prepare requires a clean detached Run worktree.')
+            return _git(cwd, 'rev-parse', 'HEAD')
+
+        current = clean_head()
+        base = _remote(cwd, base_ref)
+        _require(base is not None, 'Configured GitHub target branch does not exist.')
+        _require(current in (snapshot['workspace']['base_sha'], base),
+                 'Run HEAD no longer matches its seed or the approved remote base; preserved.')
+        previous = [d['result']['base_sha'] for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
+                    and d.get('tool_name') == PREPARE and d.get('result', {}).get('ready') is True]
+        _require(not previous or all(sha == base for sha in previous),
+                 'GitHub target branch moved after preparation; stop and revalidate.')
+        _git(cwd, 'fetch', '--no-tags', '--no-write-fetch-head', '--refmap=', 'origin', base)
+        _require(_git(cwd, 'rev-parse', '--verify', base + '^{commit}') == base and _remote(cwd, base_ref) == base,
+                 'Remote base changed during preparation.')
         require_live()
-        _git(cwd, 'switch', '--detach', base)
+        _require(clean_head() == current, 'Run worktree changed during preparation; preserved.')
+        if current != base:
+            _git(cwd, 'switch', '--detach', base)
         return {'ready': True, 'base_sha': base, 'worktree': str(cwd), 'policy': policy, 'multica_connection': connection}
     prepared = _receipt(snapshot, PREPARE, accepted=True)
     _require(prepared['policy'] == policy and prepared['multica_connection'] == connection,
@@ -295,10 +353,14 @@ def execute(root, snapshot, cwd, tool, args, require_live):
         return landed
     _require(landed['ready'] and _receipt(snapshot, LANDED, accepted=True)['merge_sha'] == landed['merge_sha'],
              'A verified merge Checkout is required before cleanup.')
+    worktree = Path(snapshot['workspace']['worktree'])
+    if cwd != worktree:
+        _require(cleanup_recovery_source(snapshot) == cwd, 'Original cleanup outcome is not verified.')
+        return {'ready': True, 'removed_worktree': str(worktree), 'merge_sha': landed['merge_sha'], 'reconciled': True}
     _require(_git(cwd, 'rev-parse', 'HEAD') == published['head_sha']
              and not _git(cwd, 'status', '--porcelain=v1', '--untracked-files=all', '--ignored', '--ignore-submodules=none'),
              'The Run worktree contains other commits or local files; it was preserved.')
-    require_live()
+    require_live(reserve=True)
     _git(Path(snapshot['workspace']['repo_dir']), 'worktree', 'remove', '--', str(cwd))
     _require(not cwd.exists() and not cwd.is_symlink(), 'Worktree removal could not be verified.')
     return {'ready': True, 'removed_worktree': str(cwd), 'merge_sha': landed['merge_sha']}
