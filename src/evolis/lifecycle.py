@@ -23,7 +23,7 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "github_delivery.py": {"fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
+    "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"98b16074a8897e32e4c222b5d26c3384199e1e3c4d5e33f9dede48ff0a7007ca",
                           "5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06",
@@ -36,7 +36,8 @@ LEGACY_PAYLOAD = {
                     "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
                     "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62",
                     "2e3025592a5374380e24def119bd6f9cd04727dfa957639d17b078555768a9a0"},
-    "continuation.py": {"59ce11b5c6d789ee70815a0bec962a749cd0da1abcf7c0f0e26ef3ac671e3d72",
+    "external_await.py": {"4b3d31b81df0d9949f0bf3d0a56d1f535b9e44328b560bf2f5ca3771d7cebb14"},
+    "continuation.py": {"8016dfba39e02d2c0d342935939090e3257042df2fa7e090bb4f5cd80b2df6d5", "59ce11b5c6d789ee70815a0bec962a749cd0da1abcf7c0f0e26ef3ac671e3d72",
                          "6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
                         "d06c6229b1bce5bc85f3619f44bdbb8205db751814b50ed3e966a6e57e48f0fe",
                         "ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7"},

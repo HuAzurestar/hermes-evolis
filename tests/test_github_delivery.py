@@ -172,8 +172,10 @@ class DeliveryTests(unittest.TestCase):
         self.commit = p['base_sha']
         self.accept('prepare', p)
         self.claim('develop')
-        (self.wsdir / 'deliverable').write_bytes(b'tested\n')
-        self.git(self.wsdir, 'add', 'deliverable')
+        filename = getattr(self, 'candidate_file', 'deliverable')
+        data = getattr(self, 'candidate_content', b'tested\n')
+        (self.wsdir / filename).write_bytes(data)
+        self.git(self.wsdir, 'add', filename)
         self.git(self.wsdir, 'commit', '-m', 'candidate')
         self.head = self.git(self.wsdir, 'rev-parse', 'HEAD')
         result = self.tool('develop', g.CANDIDATE, head_sha=self.head)
@@ -185,7 +187,7 @@ class DeliveryTests(unittest.TestCase):
         for code, expected in ((1, False), (0, True)):
             report.write_text(json.dumps({'command': 'exact fixture byte comparison', 'exit_code': code,
                                            'head_sha': self.head}), encoding='utf-8')
-            self.assertEqual((self.wsdir / 'deliverable').read_bytes(), b'tested\n')
+            self.assertEqual((self.wsdir / filename).read_bytes(), data)
             self.accept('develop', result, success=expected, evidence=evidence)
         self.claim('publish')
 
@@ -269,6 +271,89 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue((self.profile / 'evolis/evidence' / self.rid / 'self-test.json').is_file())
         self.accept('cleanup', cleanup)
         self.assertEqual(set(self.store.read(self.rid)['task_states'].values()), {'S'})
+
+    def enable_fixture_merge(self):
+        self.base = 'test/evolis-smoke-20261126-010701'
+        seed = self.git(self.source, 'rev-parse', 'HEAD')
+        self.git(self.source, 'push', str(self.origin), f'{seed}:refs/heads/{self.base}')
+        self.candidate_file = 'evolis-smoke-fixture.txt'
+        self.candidate_content = b''
+        self.policy.update(base_branch=self.base, smoke_merge=dict(workspace_id=self.ws, issue_id=self.issue,
+                                                                  base_sha=seed, empty_file=self.candidate_file))
+        self.configure()
+
+    def test_auto_merge_is_opt_in_exact_head_and_verified(self):
+        self.enable_fixture_merge()
+        self.publish()
+        self.review_ok()
+        self.pr.update(mergeable=True, node_id='PR_fixture')
+        def ready(_cwd, node_id):
+            self.assertEqual(node_id, 'PR_fixture')
+            self.posts.append('ready')
+            self.pr['draft'] = False
+        def merge(_cwd, path, head):
+            self.assertEqual(path, f'repos/{self.repo}/pulls/4')
+            self.assertEqual(head, self.head)
+            self.assertTrue(any(d['kind'] == 'delivery_write_intent' and d['tool_name'] == g.LANDED
+                                for d in self.store.read(self.rid)['decisions']))
+            self.posts.append('merge')
+            return {'merged': True, 'sha': self.merge_fixture()}
+        self.patch('evolis.github_delivery._ready_for_review', ready)
+        self.patch('evolis.github_delivery._merge_exact', merge)
+        landed = self.tool('merge', g.LANDED)
+        self.assertTrue(landed.get('ready'), landed)
+        again = self.tool('merge', g.LANDED)
+        self.assertTrue(again.get('ready'), again)
+        self.assertEqual(again['merge_sha'], landed['merge_sha'])
+        self.assertEqual(self.posts, ['draft', 'review', 'ready', 'merge'])
+        self.accept('merge', again)
+        self.claim('cleanup')
+        self.accept('cleanup', self.tool('cleanup', g.CLEANUP))
+        self.assertEqual(set(self.store.read(self.rid)['task_states'].values()), {'S'})
+
+    def test_smoke_scope_and_nonempty_candidate_are_rejected(self):
+        self.enable_fixture_merge()
+        self.intake()
+        self.claim('prepare')
+        self.policy['smoke_merge']['issue_id'] = self.reply
+        self.configure()
+        self.assertIn('one specific Multica issue', self.tool('prepare', g.PREPARE)['error'])
+        self.policy['smoke_merge']['issue_id'] = self.issue
+        self.configure()
+        prepare = self.tool('prepare', g.PREPARE)
+        self.accept('prepare', prepare)
+        self.claim('develop')
+        (self.wsdir / self.candidate_file).write_bytes(b'not allowed')
+        self.git(self.wsdir, 'add', self.candidate_file)
+        self.git(self.wsdir, 'commit', '-m', 'invalid')
+        current = self.git(self.wsdir, 'rev-parse', 'HEAD')
+        self.assertIn('policy-pinned empty regular file', self.tool('develop', g.CANDIDATE, head_sha=current)['error'])
+        self.assertEqual(self.posts, [])
+
+    def test_await_before_reviewer_run_is_discoverable(self):
+        self.start_review_run = False
+        self.publish()
+        self.host.host._manager = SimpleNamespace(has_gateway_message_injector=True)
+        self.host.host._gateway_injection_allowed = lambda: True
+        req = self.tool('review', g.REQUEST)
+        self.assertEqual(req['state'], 'review_run_unconfirmed')
+        with patch.object(test_guides.plugin, '_host_call_ids', return_value={'turn_id': 'turn-initial'}):
+            q = self.host.call('evolis_multica_review_await', task_name='review', request_call_id=req['call_id'])
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        self.assertIsNone(q['review_run_id'])
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        supervisor = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        supervisor.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        self.runs = [dict(id=self.review_id, issue_id=self.issue, workspace_id=self.ws,
+                          agent_id=self.reviewer, trigger_comment_id=self.comment, status='completed')]
+        supervisor.sweep()
+        run = self.store.read(self.rid)
+        finished = [d for d in run['decisions'] if d['kind'] == 'external_operation_finished']
+        self.assertEqual([d['result']['review_run_id'] for d in finished], [self.review_id])
+        self.assertEqual(run['task_states']['review'], 'R')
+        self.assertEqual(self.posts, ['draft', 'review'])
 
     def queue_await(self):
         self.publish()

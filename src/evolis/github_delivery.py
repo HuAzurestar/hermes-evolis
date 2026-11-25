@@ -40,10 +40,19 @@ def _policy(root):
         config = json.loads((root / 'evolis/github-delivery.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise WorkspaceError('Missing or invalid Profile evolis/github-delivery.json.') from exc
-    _require(isinstance(config, dict) and config.keys() == {'repository', 'base_branch', 'reviewer_id'}
+    required = {'repository', 'base_branch', 'reviewer_id'}
+    _require(isinstance(config, dict) and config.keys() in (required, required | {'smoke_merge'})
              and _repo(config['repository']) and _uuid(config['reviewer_id'])
              and isinstance(config['base_branch'], str) and _BRANCH.fullmatch(config['base_branch'])
              and not config['base_branch'].startswith('evolis/runs/'), 'Invalid GitHub delivery policy.')
+    if 'smoke_merge' in config:
+        smoke = config['smoke_merge']
+        _require(re.fullmatch(r'test/evolis-smoke-[0-9]{8}-[0-9]{6}(?:-[0-9]+)?', config['base_branch'])
+                 and isinstance(smoke, dict) and smoke.keys() == {'workspace_id', 'issue_id', 'base_sha', 'empty_file'}
+                 and _uuid(smoke['workspace_id']) and _uuid(smoke['issue_id'])
+                 and isinstance(smoke['base_sha'], str) and _OID.fullmatch(smoke['base_sha'])
+                 and isinstance(smoke['empty_file'], str) and re.fullmatch(r'evolis-smoke-[a-z0-9-]{1,60}\.txt', smoke['empty_file']),
+                 'Automatic merge is limited to a pinned, isolated empty-file smoke fixture.')
     return config
 
 
@@ -107,6 +116,21 @@ def _gh(cwd, path, *, body=None):
     return _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'GET' if body is None else 'POST', path,
                  *([] if body is None else ['--input', '-'])], 'GitHub API', cwd,
                 data=None if body is None else json.dumps(body, ensure_ascii=True))
+
+
+def _ready_for_review(cwd, node_id):
+    result = _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'POST', 'graphql', '--input', '-'],
+                  'GitHub Ready transition', cwd, data=json.dumps({
+                      'query': 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}',
+                      'variables': {'id': node_id}}))
+    pull = result.get('data', {}).get('markPullRequestReadyForReview', {}).get('pullRequest', {}) if isinstance(result, dict) else {}
+    _require(pull == {'id': node_id, 'isDraft': False} and not result.get('errors'),
+             'The exact smoke PR could not be marked ready. No merge was requested.')
+
+
+def _merge_exact(cwd, path, head):
+    return _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'PUT', path + '/merge', '--input', '-'],
+                'GitHub exact-head merge', cwd, data=json.dumps({'sha': head, 'merge_method': 'merge'}))
 
 
 def _origin(cwd, url):
@@ -195,8 +219,10 @@ def review_wait_target(root, snapshot, task, claim, call_id):
                     and d.get('task_name') == task and d.get('claim_id') == claim and d.get('binding_id') == owner
                     and d.get('status') == 'ok' and not (d.get('late_after_stop') or d.get('late_after_takeover'))), None)
     facts = (receipt or {}).get('result', {})
-    if facts.get('ready') is not True or not all(_uuid(facts.get(k)) for k in ('review_run_id', 'trigger_comment_id')):
-        raise ControlDenied('Await requires a verified review-request call from this claim.')
+    identified = _uuid(facts.get('review_run_id'))
+    pending = facts.get('state') == 'review_run_unconfirmed' and not facts.get('review_run_id')
+    if not _uuid(facts.get('trigger_comment_id')) or not (identified or pending):
+        raise ControlDenied('Await requires a verified review-request thread from this claim.')
     policy = _policy(root)
     prepared = _receipt(snapshot, PREPARE, accepted=True)
     _, command = multica_settings(root)
@@ -205,7 +231,7 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     _require(prepared['policy'] == policy and prepared['multica_connection'] == connection
              and facts.get('head_sha') == published['head_sha'], 'Delivery identity changed before Await.')
     issue = binding(snapshot)
-    return {**{k: facts[k] for k in ('review_run_id', 'trigger_comment_id', 'head_sha')}, 'reviewer_id': policy['reviewer_id'],
+    return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha')}, 'reviewer_id': policy['reviewer_id'],
             'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'], 'request_call_id': call_id}
 
 
@@ -219,12 +245,13 @@ def observe_review(root, snapshot, target):
     cwd = bound_worktree(snapshot['workspace'], None)
     command = _multica(root, cwd, issue)
     rows = _review_runs(command, cwd, issue, target['trigger_comment_id'], target['reviewer_id'])
-    if len(rows) != 1 or rows[0].get('id') != target['review_run_id']:
+    if (len(rows) != 1 or not _uuid(rows[0].get('id'))
+            or target['review_run_id'] not in (None, rows[0]['id'])):
         return None
     status = rows[0].get('status')
     if isinstance(status, str) and status in REVIEW_TERMINAL:
         # Provider completion wakes the reviewer read. It is deliberately not an acceptance receipt.
-        return {**target, 'review_status': status}
+        return {**target, 'review_run_id': rows[0]['id'], 'review_status': status}
     return None
 
 
@@ -263,6 +290,11 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
     if len(matches) != 1 or not _uuid(matches[0].get('id')):
         return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
     review_id, status = matches[0]['id'], matches[0].get('status')
+    if tool == REVIEW:
+        finishes = [d['result']['review_run_id'] for d in snapshot['decisions']
+                    if d['kind'] == 'external_operation_finished' and d.get('task_name') == 'review']
+        if finishes and finishes[-1] != review_id:
+            return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
     facts.update(review_run_id=review_id, review_status=status)
     if not isinstance(status, str) or (status not in REVIEW_ACTIVE and status != 'completed'):
         return {'ready': False, 'state': 'review_run_not_successful', **facts}
@@ -311,6 +343,61 @@ def _landing(cwd, policy, branch, published, prepared, url):
     return {'ready': True, 'merge_sha': merged, 'target_sha': tip, 'pr_url': published['pr_url'], 'head_sha': head}
 
 
+def _smoke_candidate(cwd, smoke, head):
+    base, path = smoke['base_sha'], smoke['empty_file']
+    _require(_git(cwd, 'rev-list', '--parents', '-n', '1', head).split() == [head, base]
+             and _git(cwd, 'diff', '--no-renames', '--name-status', base, head) == 'A\t' + path
+             and _git(cwd, 'ls-tree', head, '--', path).startswith('100644 blob ')
+             and _git(cwd, 'cat-file', '-s', head + ':' + path) == '0',
+             'The smoke candidate must add only the policy-pinned empty regular file in one commit.')
+
+
+def smoke_merge_enabled(root, snapshot):
+    try:
+        policy = _policy(root)
+        issue = binding(snapshot)
+        smoke = policy.get('smoke_merge')
+        return bool(smoke and issue and all(smoke[k] == issue[k] for k in ('issue_id', 'workspace_id'))
+                    and _receipt(snapshot, PREPARE, accepted=True)['policy'] == policy)
+    except (WorkspaceError, KeyError):
+        return False
+
+
+def _submit_smoke_merge(cwd, snapshot, policy, branch, published, prepared, url, require_live):
+    smoke = policy['smoke_merge']
+    head, number = published['head_sha'], published['pr_number']
+    repo = policy['repository']
+    path = f'repos/{repo}/pulls/{number}'
+    base_ref, head_ref = _ref(cwd, policy['base_branch']), _ref(cwd, branch)
+    marker = f'Evolis Run: {snapshot["run_id"]}\nMultica: {smoke["issue_id"]}\n\n{head}'
+    _smoke_candidate(cwd, smoke, head)
+
+    def current(draft):
+        live = _gh(cwd, path)
+        _require(_pr(live, policy, branch, head) == number and live.get('state') == 'open'
+                 and live.get('draft') is draft and live.get('body', '').strip() == marker
+                 and live.get('base', {}).get('sha') == smoke['base_sha']
+                 and _remote(cwd, base_ref) == prepared['base_sha'] == smoke['base_sha']
+                 and _remote(cwd, head_ref) == head, 'Smoke PR, exact target or head changed; no merge.')
+        return live
+
+    if _prior_write(snapshot, LANDED):
+        return {'ready': False, 'state': 'smoke_merge_unconfirmed', 'pr_url': published['pr_url'], 'head_sha': head}
+    draft = current(True)
+    if draft.get('mergeable') is not True:
+        return {'ready': False, 'state': 'smoke_merge_not_ready', 'pr_url': published['pr_url'], 'head_sha': head}
+    node_id = draft.get('node_id')
+    _require(isinstance(node_id, str) and re.fullmatch('[A-Za-z0-9_+/=-]{1,255}', node_id), 'GitHub did not identify the smoke PR node.')
+    require_live(reserve=True)
+    _ready_for_review(cwd, node_id)
+    current(False)
+    require_live()
+    response = _merge_exact(cwd, path, head)
+    _require(isinstance(response, dict) and response.get('merged') is True,
+             'GitHub did not confirm the exact-head smoke merge. Read back before further action.')
+    return _landing(cwd, policy, branch, published, prepared, url)
+
+
 def execute(root, snapshot, cwd, tool, args, require_live):
     _require(tool in TOOLS and args.keys() == ({'head_sha'} if tool in (CANDIDATE, PUSH) else set()),
              'Unexpected GitHub delivery arguments.')
@@ -323,6 +410,10 @@ def execute(root, snapshot, cwd, tool, args, require_live):
     issue = binding(snapshot)
     if not issue or issue.get('repository') != policy['repository']:
         raise WorkspaceError('Run must bind a Multica issue authorized for this repository.')
+    smoke = policy.get('smoke_merge')
+    if smoke:
+        _require(all(issue[k] == smoke[k] for k in ('issue_id', 'workspace_id')),
+                 'The smoke policy is reserved for one specific Multica issue and cannot run another issue.')
     scopes, command = multica_settings(root)
     _require('--server-url' in command and '--profile' in command,
              'Delivery requires both server_url and cli_profile for Multica.')
@@ -345,6 +436,7 @@ def execute(root, snapshot, cwd, tool, args, require_live):
         current = clean_head()
         base = _remote(cwd, base_ref)
         _require(base is not None, 'Configured GitHub target branch does not exist.')
+        _require(not smoke or base == smoke['base_sha'], 'Smoke target is no longer at its pinned seed.')
         _require(current in (snapshot['workspace']['base_sha'], base),
                  'Run HEAD no longer matches its seed or the approved remote base; preserved.')
         previous = [d['result']['base_sha'] for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
@@ -370,6 +462,8 @@ def execute(root, snapshot, cwd, tool, args, require_live):
         _require(_remote(cwd, base_ref) == prepared['base_sha'], 'GitHub target branch moved; stop and revalidate.')
         _git(cwd, 'merge-base', '--is-ancestor', prepared['base_sha'], head)
         _require(_git(cwd, 'diff', '--name-only', prepared['base_sha'], head), 'The candidate has no changes.')
+        if smoke:
+            _smoke_candidate(cwd, smoke, head)
         if tool == CANDIDATE:
             return {'ready': True, 'head_sha': head}
         _require(_receipt(snapshot, CANDIDATE, accepted=True)['head_sha'] == head,
@@ -395,6 +489,8 @@ def execute(root, snapshot, cwd, tool, args, require_live):
     _require(review['head_sha'] == published['head_sha'], 'Review does not cover the published candidate.')
     landed = _landing(cwd, policy, branch, published, prepared, url)
     if tool == LANDED:
+        if not landed['ready'] and smoke:
+            return _submit_smoke_merge(cwd, snapshot, policy, branch, published, prepared, url, require_live)
         if not landed['ready']:
             _require(_remote(cwd, base_ref) == prepared['base_sha'], 'Target branch moved after review; do not merge this candidate.')
         return landed

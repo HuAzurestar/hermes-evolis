@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from .checkout import has_success_payload
 from .external_await import external_candidate
+from .github_delivery import smoke_merge_enabled
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .session_binding import ControlDenied, _view, require_controller, require_execution
 
@@ -98,8 +99,13 @@ class Continuation:
                 and (not consumed or user_message.strip() != _message(consumed['delivery_id']))):
             return
         # A repair of A ends at its real Checkout; don't start B from the repair Turn.
-        if consumed and (consumed['task_name'] != candidate['task_name'] or continuation_revoked(snapshot, consumed)):
-            return
+        if consumed:
+            if continuation_revoked(snapshot, consumed):
+                return
+            pair = (consumed['task_name'], candidate['task_name'])
+            if pair[0] != pair[1] and not (pair in (('review', 'merge'), ('review', 'cleanup'), ('merge', 'cleanup'))
+                                           and smoke_merge_enabled(self.binding.profile_root, snapshot)):
+                return
         offers = [d for d in snapshot['decisions'] if d['kind'] == 'continuation_offer']
         previous = next((d for d in reversed(offers) if d['candidate'] == candidate), None)
         if previous:
@@ -154,7 +160,12 @@ class Continuation:
             text = ('The original Multica review reached a terminal provider state: ' + status +
                     '. Call evolis_task_tool with task_name=' + task +
                     ', tool_name=evolis_multica_review_read, tool_args={}. Do not re-dispatch. '
-                    'Only a ready PASS read receipt can satisfy Checkout. Never merge or publish from this wake turn.')
+                    'Only a ready PASS read receipt can satisfy Checkout.')
+            if smoke_merge_enabled(self.binding.profile_root, snapshot):
+                text += (' After a successful review Checkout, continue merge and cleanup through the native Task tools only. '
+                         'The Profile has authorized this specific disposable smoke fixture; never merge via shell.')
+            else:
+                text += ' Never merge or publish from this wake turn.'
         elif action == 'checkout' and draft is not None:
             args = {'task_name': candidate['task_name'], 'action': 'success', **draft}
             text = ('Complete the current Task by calling evolis_checkout with the recorded candidate below. '

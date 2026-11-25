@@ -70,7 +70,7 @@ class ExternalAwait:
                   stop_revision=control.get('stop_revision'), origin_turn_id=turn_id,
                   status='waiting', provider='multica-review', target=target)
         if any(row['kind'] == 'external_operation_finished' and row.get('task_name') == task_name
-               and row.get('target', {}).get('review_run_id') == target['review_run_id'] for row in run['decisions']):
+               and row.get('target', {}).get('trigger_comment_id') == target['trigger_comment_id'] for row in run['decisions']):
             raise ControlDenied('The result was already returned. Read the same review, do not open another wait.')
         control['await'] = {'operation_id': op['operation_id']}
         self.store.commit(run['run_id'], expected_revision=run['revision'], task_states={task_name: 'Q'},

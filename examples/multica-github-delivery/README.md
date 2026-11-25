@@ -35,3 +35,6 @@
 - `cleanup` 再次回读同一落地提交，且仅在 Run 仍有完全相同的干净 worktree 时用 Git 移除该目录；有未跟踪、忽略文件、其它本地提交、身份/权限异常时保留目录。不删除源 checkout、远端分支、报告或证据，不关工单。
 
 项目测试 `tests/test_github_delivery.py` 走已注册的 Hermes 工具处理器和实际 Git fetch/push/merge/worktree，网络端由隔离测试替身提供；真实 GitHub/Multica 写入与宿主端到端需单独验收。这里检查的是 Evolis 的工具入口，不是对 Hermes 原生 shell 或 OS 用户的沙箱。
+### 独立的一条提示词冒烟
+
+普通交付仍由人工批准与合并。仅在指定测试 Profile 的 GitHub 策略中写入 `smoke_merge`（`workspace_id`, `issue_id`, `base_sha`, `empty_file`），才允许单一新工单在专用 `test/evolis-smoke-YYYYMMDD-HHMMSS` 基分支自动转 Ready 和普通 merge commit。候选只能在固定 seed 上新增一个指定的根目录零字节文件；匹配原评审 PASS 后才会调用 GitHub 的精确 head 合并接口，并独立取回实际落地和清理。不得借此开启普通交付自动合并。
