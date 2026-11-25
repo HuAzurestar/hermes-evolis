@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
+from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
@@ -139,7 +140,7 @@ def _nonzero_exit(_metadata, values):
 
 
 BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, **EXPERIMENT_ACCEPTANCE,
-                      MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
+                      **DELIVERY_ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
 
 def _receipt(snapshot, decision, revision):
@@ -256,7 +257,7 @@ class Checkout:
                     try:
                         method = self.acceptance[name]
                         args = (json.loads(json.dumps(metadata)), dict(values))
-                        if isinstance(method, ExperimentVerifier) or method is verify_intake_receipt:
+                        if isinstance(method, (ExperimentVerifier, DeliveryVerifier)) or method is verify_intake_receipt:
                             issues = method(snapshot, task_name, claim_id, *args)
                         else:
                             issues = method(*args)

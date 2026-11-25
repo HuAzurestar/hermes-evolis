@@ -1,0 +1,10 @@
+title: "清理已合入 Run 的临时工作树"
+guide: |
+  调用 evolis_github_cleanup（空参数）再次核实 GitHub 合并和工作树身份；只移除本 Run 自建且干净的 worktree。遇到本地文件或异常就保留，不 force 清理。用实际 call_id Checkout；保留仓库、证据和报告，不能关单。
+tools:
+  - ref: evolis_github_cleanup
+acceptance:
+  - method: evolis.github_cleanup_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

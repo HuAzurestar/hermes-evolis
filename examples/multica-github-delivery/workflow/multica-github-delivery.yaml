@@ -1,0 +1,11 @@
+schema: evolis.workflow/v1
+id: multica-github-delivery
+workspace: git
+tasks:
+  - {id: intake, uses: delivery-intake, rely: []}
+  - {id: prepare, uses: delivery-prepare, rely: ["intake"]}
+  - {id: develop, uses: delivery-develop, rely: ["prepare"]}
+  - {id: publish, uses: delivery-publish, rely: ["develop"]}
+  - {id: review, uses: delivery-review, rely: ["publish"]}
+  - {id: merge, uses: delivery-merge, rely: ["review"]}
+  - {id: cleanup, uses: delivery-cleanup, rely: ["merge"]}

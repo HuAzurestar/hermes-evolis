@@ -164,6 +164,10 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+### Multica × GitHub 交付示例
+
+见 [multica-github-delivery](examples/multica-github-delivery/README.md)：按同一个 Run 从 Multica 工单和指定 GitHub 基线工作，经 Draft PR 与同 SHA 的独立评审，到人工合并后的远端核验和安全清理。另有 [只读入单示例](examples/multica-intake/README.md)，不执行开发或外部写入。
+
 ### 委派与等待（PR19）
 
 Task 卡须显式声明 `- {ref: evolis_await_tool}`。主 Session 认领后，调用

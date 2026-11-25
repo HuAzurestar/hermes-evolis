@@ -1,0 +1,10 @@
+title: "等待人工合并并核验落地"
+guide: |
+  空参调用 evolis_github_verify_merge。若 awaiting_human_merge，把确切 PR、head SHA、base SHA 给负责人。负责人明确批准且检查通过后由人以普通 merge commit 合并已核 head，本工具不执行合并、不转 Ready。未真合入不得 Checkout；只使用独立回读通过的 tool call_id。
+tools:
+  - ref: evolis_github_verify_merge
+acceptance:
+  - method: evolis.github_merge_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

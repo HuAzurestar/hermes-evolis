@@ -1,0 +1,10 @@
+title: "取 GitHub 代码到 Run 的隔离工作树"
+guide: |
+  调用 evolis_github_prepare（空参数）从配置的仓库和目标分支 fetch；核对返回 worktree 和 base_sha，使用其真实 call_id Checkout。不要自主换仓库、目标分支或工作树。
+tools:
+  - ref: evolis_github_prepare
+acceptance:
+  - method: evolis.github_prepare_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

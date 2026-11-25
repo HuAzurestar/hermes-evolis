@@ -1,0 +1,295 @@
+"""Registered Workflow with real local Git and explicitly simulated provider JSON."""
+
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import evolis.github_delivery as g
+from evolis.run_store import RunStore
+from evolis.workspace import _git
+import test_guides
+
+
+class DeliveryTests(unittest.TestCase):
+    workflow = 'multica-github-delivery'
+    repo = 'Fixture/TestRepo'
+    base = 'approved-main'
+    ws = 'a1111111-1111-1111-1111-111111111111'
+    issue = 'b2222222-2222-2222-2222-222222222222'
+    reviewer = 'c3333333-3333-3333-3333-333333333333'
+    comment = 'd4444444-4444-4444-4444-444444444444'
+    reply = 'e5555555-5555-5555-5555-555555555555'
+    review_id = 'f6666666-6666-6666-6666-666666666666'
+    server = 'https://multica.example.invalid/multica'
+
+    def git(self, cwd, *args):
+        return _git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args)
+
+    def setUp(self):
+        self.host = test_guides.GuideTests()
+        self.addCleanup(self.host.doCleanups)
+        self.host.setUp()
+        self.profile = self.host.root
+        fixture = Path(__file__).resolve().parents[1] / 'examples' / self.workflow
+        for directory in ('workflow', 'task'):
+            for f in (fixture / directory).glob('*.yaml'):
+                shutil.copyfile(f, self.profile / directory / f.name)
+        self.store = RunStore(self.profile)
+        self.source = self.profile.parent / 'source'
+        self.origin = self.profile.parent / 'remote.git'
+        self.git(self.profile.parent, 'init', '--bare', '--object-format=sha1', str(self.origin))
+        self.git(self.source, 'push', str(self.origin), f'HEAD:refs/heads/{self.base}')
+        self.git(self.source, 'remote', 'add', 'origin', f'https://github.com/{self.repo}.git')
+        self.policy = {'repository': self.repo, 'base_branch': self.base, 'reviewer_id': self.reviewer}
+        self.scope = {'workspace_id': self.ws, 'workspace_slug': 'test', 'repository': self.repo, 'project_id': None}
+        self.configure()
+        self.head = self.rid = ''
+        self.pr = {}
+        self.text = None
+        self.posts = []
+        self.runs = []
+        self.replies = []
+        self.read_scopes = []
+        self.push_count = 0
+        self.drop_request_response = False
+        self.drop_pr_response = False
+        self.missing_request = False
+        self.patch('evolis.github_delivery._git', self.network_git)
+        self.patch('evolis.github_delivery._gh', self.gh)
+        self.patch('evolis.github_delivery._cli', self.mc)
+        original = subprocess.run
+
+        def route(argv, *args, **kwargs):
+            if tuple(argv[-5:-3]) == ('issue', 'get'):
+                ix = argv.index('--workspace-id')
+                self.read_scopes.append(argv[ix + 1])
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(dict(
+                    id=argv[-3], workspace_id=argv[ix + 1], project_id=None, identifier='TEST-2',
+                    status='todo', description='body must not be written to Run state')))
+            return original(argv, *args, **kwargs)
+
+        self.patch('evolis.multica_intake.subprocess.run', route)
+
+    def patch(self, target, f):
+        p = patch(target, side_effect=f)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def configure(self, scopes=None):
+        d = self.profile / 'evolis'
+        d.mkdir(exist_ok=True)
+        (d / 'github-delivery.json').write_text(json.dumps(self.policy), encoding='utf-8')
+        (d / 'multica.json').write_text(json.dumps({'scopes': [self.scope] if scopes is None else scopes,
+                                                    'server_url': self.server, 'cli_profile': 'fixture'}), encoding='utf-8')
+
+    def network_git(self, cwd, *args):
+        if args[0] in ('fetch', 'ls-remote', 'push') and 'origin' in args:
+            if args[0] == 'push':
+                self.push_count += 1
+            args = tuple(str(self.origin) if arg == 'origin' else arg for arg in args)
+        return self.git(cwd, *args)
+
+    def gh(self, _cwd, path, *, body=None):
+        if body is not None:
+            self.assertTrue(body['draft'])
+            self.assertEqual((body['head'], body['base']), (f'evolis/runs/{self.rid}', self.base))
+            self.posts.append('draft')
+            self.pr = {'number': 4, 'body': body['body'], 'draft': True, 'state': 'open', 'merged': False,
+                       'head': {'sha': self.head, 'ref': body['head'], 'repo': {'full_name': self.repo}},
+                       'base': {'sha': self.commit, 'ref': self.base, 'repo': {'full_name': self.repo}}}
+            if self.drop_pr_response:
+                raise g.WorkspaceError('fixture lost the Draft response')
+        if '?' in path:
+            return [self.pr] if self.pr else []
+        return self.pr
+
+    def mc(self, cmd, label, _cwd, data=None):
+        self.assertIn(['--workspace-id', self.ws], [cmd[j:j + 2] for j in range(len(cmd))])
+        if label == 'Multica reviewer Run read':
+            return self.runs
+        if label == 'Multica review request':
+            self.posts.append('review')
+            self.text = data if not self.missing_request else None
+            if self.drop_request_response:
+                raise g.WorkspaceError('fixture lost the review response')
+            return {'id': self.comment}
+        root = {'id': self.comment, 'issue_id': self.issue, 'content': self.text} if self.text else None
+        return ([] if root is None else [root]) + ([] if '--roots-only' in cmd else self.replies)
+
+    def start(self):
+        result = self.host.call('evolis_run', workflow_name=self.workflow)
+        self.assertIn('run_id', result, result)
+        self.rid = result['run_id']
+        self.wsdir = Path(self.store.read(self.rid)['workspace']['worktree'])
+        self.claim('intake')
+
+    def claim(self, task):
+        r = self.host.checkout(task, 'claim')
+        self.assertTrue(r['accepted'], r)
+
+    def tool(self, task, tool, **args):
+        return self.host.call('evolis_task_tool', task_name=task, tool_name=tool, tool_args=args)
+
+    def accept(self, task, response, *, success=True, meta=None, evidence=None):
+        r = self.host.call('evolis_checkout', task_name=task, action='success',
+                           metadata={'call_id': response['call_id'], **(meta or {})}, evidence=evidence or {})
+        self.assertEqual(r['accepted'], success, r)
+
+    def intake(self):
+        self.start()
+        b = self.tool('intake', 'evolis_multica_issue_bind', issue_url=f'{self.server}/test/issues/{self.issue}')
+        self.assertEqual(b.get('workspace_id'), self.ws, b)
+        details = self.tool('intake', 'evolis_multica_issue_details')
+        self.assertEqual(details['issue_content']['description'], 'body must not be written to Run state')
+        self.assertNotIn('body must not be written', json.dumps(self.store.read(self.rid)))
+        self.accept('intake', details, meta={'issue_id': self.issue})
+
+    def developed(self):
+        self.intake()
+        self.claim('prepare')
+        p = self.tool('prepare', g.PREPARE)
+        self.assertTrue(p.get('ready'), p)
+        self.commit = p['base_sha']
+        self.accept('prepare', p)
+        self.claim('develop')
+        (self.wsdir / 'deliverable').write_bytes(b'tested\n')
+        self.git(self.wsdir, 'add', 'deliverable')
+        self.git(self.wsdir, 'commit', '-m', 'candidate')
+        self.head = self.git(self.wsdir, 'rev-parse', 'HEAD')
+        result = self.tool('develop', g.CANDIDATE, head_sha=self.head)
+        self.assertTrue(result.get('ready'), result)
+        e = self.profile / 'evolis/evidence' / self.rid
+        e.mkdir(parents=True)
+        report = e / 'self-test.json'
+        evidence = {'self_test': {'kind': 'file', 'ref': report.name}}
+        for code, expected in ((1, False), (0, True)):
+            report.write_text(json.dumps({'command': 'exact fixture byte comparison', 'exit_code': code,
+                                           'head_sha': self.head}), encoding='utf-8')
+            self.assertEqual((self.wsdir / 'deliverable').read_bytes(), b'tested\n')
+            self.accept('develop', result, success=expected, evidence=evidence)
+        self.claim('publish')
+
+    def publish(self, *, lose_draft=False):
+        self.developed()
+        self.drop_pr_response = lose_draft
+        for _ in range(2):
+            p = self.tool('publish', g.PUSH, head_sha=self.head)
+            self.assertTrue(p.get('ready'), p)
+        self.assertEqual(self.push_count, 1)
+        d = self.tool('publish', g.DRAFT)
+        if lose_draft:
+            self.assertIn('error', d)
+            d = self.tool('publish', g.DRAFT)
+        self.assertTrue(d.get('ready'), d)
+        self.assertEqual(self.posts, ['draft'])
+        self.accept('publish', d)
+        self.claim('review')
+
+    def review_ok(self):
+        self.drop_request_response = True
+        self.assertIn('error', self.tool('review', g.REQUEST))
+        req = self.tool('review', g.REQUEST)
+        self.assertTrue(req.get('ready'), req)
+        self.assertEqual(self.posts, ['draft', 'review'])
+        r = self.tool('review', g.REVIEW)
+        self.assertFalse(r['ready'])
+        self.accept('review', r, success=False)
+        wrong = 'a' * 40
+        response = dict(id=self.reply, issue_id=self.issue, parent_id=self.comment, author_type='agent',
+                        author_id=self.reviewer, source_task_id=self.review_id, content=f'PASS {wrong}\nEvidence: verified file.')
+        self.replies = [response]
+        self.assertFalse(self.tool('review', g.REVIEW)['ready'])
+        response['content'] = f'PASS {self.head}\nEvidence: verified file.'
+        self.runs = [{'id': self.review_id, 'issue_id': self.issue, 'workspace_id': self.ws,
+                      'agent_id': self.reviewer, 'trigger_comment_id': self.comment, 'status': 'running'}]
+        self.assertFalse(self.tool('review', g.REVIEW)['ready'])
+        self.runs[0]['status'] = 'completed'
+        review = self.tool('review', g.REVIEW)
+        self.assertTrue(review.get('ready'), review)
+        self.accept('review', review)
+        self.claim('merge')
+
+    def merge_fixture(self):
+        other = self.profile.parent / 'operator'
+        self.git(self.profile.parent, 'clone', '--branch', self.base, str(self.origin), str(other))
+        self.git(other, 'fetch', 'origin', self.pr['head']['ref'])
+        self.git(other, 'merge', '--no-ff', '-m', 'operator fixture merge', 'FETCH_HEAD')
+        merged = self.git(other, 'rev-parse', 'HEAD')
+        self.git(other, 'push', 'origin', f'HEAD:refs/heads/{self.base}')
+        self.pr.update(merged=True, merge_commit_sha=merged, state='closed', draft=False)
+        return merged
+
+    def test_same_run_fetch_publish_review_verify_cleanup(self):
+        self.publish(lose_draft=True)
+        self.review_ok()
+        pending = self.tool('merge', g.LANDED)
+        self.assertEqual(pending['state'], 'awaiting_human_merge')
+        self.accept('merge', pending, success=False)
+        self.assertTrue(self.wsdir.is_dir())
+        merged = self.merge_fixture()
+        landed = self.tool('merge', g.LANDED)
+        self.assertEqual(landed.get('merge_sha'), merged, landed)
+        self.accept('merge', landed)
+        self.claim('cleanup')
+        untracked = self.wsdir / 'owner-notes'
+        untracked.touch()
+        self.assertIn('preserved', self.tool('cleanup', g.CLEANUP)['error'])
+        self.assertTrue(untracked.is_file())
+        untracked.unlink()
+        (self.source / '.git' / 'info' / 'exclude').write_text('scratch.log\n')
+        ignored = self.wsdir / 'scratch.log'
+        ignored.touch()
+        self.assertIn('preserved', self.tool('cleanup', g.CLEANUP)['error'])
+        self.assertTrue(ignored.is_file())
+        ignored.unlink()
+        cleanup = self.tool('cleanup', g.CLEANUP)
+        self.assertTrue(cleanup.get('ready'), cleanup)
+        self.assertFalse(self.wsdir.exists())
+        self.assertTrue(self.source.is_dir())
+        self.assertTrue((self.profile / 'evolis/evidence' / self.rid / 'self-test.json').is_file())
+        self.accept('cleanup', cleanup)
+        self.assertEqual(set(self.store.read(self.rid)['task_states'].values()), {'S'})
+
+    def test_url_never_falls_back_to_another_workspace(self):
+        self.configure([{**self.scope, 'workspace_slug': 'polaris'}])
+        self.start()
+        deny = self.tool('intake', 'evolis_multica_issue_bind', issue_url=f'{self.server}/test/issues/{self.issue}')
+        self.assertIn('slug test is not uniquely authorized', deny['error'])
+        self.assertEqual(self.read_scopes, [])
+        foreign = self.tool('intake', 'evolis_multica_issue_bind', issue_url=f'https://wrong.example.invalid/multica/test/issues/{self.issue}')
+        self.assertIn('outside the configured server', foreign['error'])
+        self.assertEqual(self.read_scopes, [])
+        self.configure([self.scope, {**self.scope, 'workspace_id': self.reviewer}])
+        self.assertIn('not uniquely authorized', self.tool('intake', 'evolis_multica_issue_bind',
+                      issue_url=f'{self.server}/test/issues/{self.issue}')['error'])
+        self.assertEqual(self.read_scopes, [])
+
+    def test_unknown_review_write_is_not_posted_again(self):
+        self.publish()
+        self.drop_request_response = self.missing_request = True
+        self.assertIn('error', self.tool('review', g.REQUEST))
+        self.assertIn('No repost', self.tool('review', g.REQUEST)['error'])
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_target_and_candidate_drift_refuse_push(self):
+        self.developed()
+        self.git(self.wsdir, 'commit', '--allow-empty', '-m', 'untested later head')
+        other = self.git(self.wsdir, 'rev-parse', 'HEAD')
+        self.assertIn('Checkout', self.tool('publish', g.PUSH, head_sha=other)['error'])
+        self.assertEqual(self.push_count, 0)
+        self.git(self.wsdir, 'switch', '--detach', self.head)
+        self.git(self.wsdir, 'push', str(self.origin), f'{self.head}:refs/heads/{self.base}')
+        self.assertIn('branch moved', self.tool('publish', g.PUSH, head_sha=self.head)['error'])
+        self.assertEqual(self.push_count, 0)
+
+    def test_declared_merge_without_landed_git_commit_keeps_worktree(self):
+        self.publish()
+        self.review_ok()
+        self.pr.update(merged=True, state='closed', merge_commit_sha=self.head)
+        reply = self.tool('merge', g.LANDED)
+        self.assertIn('error', reply)
+        self.accept('merge', reply, success=False)
+        self.assertTrue(self.wsdir.is_dir())

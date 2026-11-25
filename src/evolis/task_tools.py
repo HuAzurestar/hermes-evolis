@@ -3,6 +3,7 @@
 from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
+from .github_delivery import TOOLS as DELIVERY_TOOLS, execute as execute_delivery
 from .multica_intake import BIND, TOOLS as MULTICA_TOOLS, binding as multica_binding, execute as execute_multica
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
@@ -10,7 +11,8 @@ from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
-                      **dict.fromkeys(MULTICA_TOOLS, execute_multica)}
+                      **dict.fromkeys(MULTICA_TOOLS, execute_multica),
+                      **dict.fromkeys(DELIVERY_TOOLS, execute_delivery)}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -51,6 +53,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
     multica = tool_name in MULTICA_TOOLS
+    delivery = tool_name in DELIVERY_TOOLS
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
@@ -64,17 +67,36 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # or other persisted state changed after our read. Do not replay the call.
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
+
+    def require_live(*, reserve=False):
+        live = store.read(run_id)
+        require_execution(live, caller, task_id=task_name, claim_id=claim)
+        require_current_turn(store, live, turn_id)
+        if live['control'].get('stop_revision') != control.get('stop_revision'):
+            raise ControlDenied('The original delivery call was stopped.')
+        if reserve:
+            if any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool_name
+                   for d in live['decisions']):
+                raise ControlDenied('An earlier remote write may have occurred; read it back. No repost.')
+            try:
+                store.commit(run_id, expected_revision=live['revision'], task_states={},
+                             decision={**call, 'kind': 'delivery_write_intent'})
+            except RunConflictError as exc:
+                raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
+
     try:
         if experiment:
             result = execute(tool_name, snapshot, cwd, args)
         elif multica:
             result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
+        elif delivery:
+            result = execute_delivery(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
     except PublishFailure as exc:
         result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'
-    except WorkspaceError as exc:
+    except (WorkspaceError, ControlDenied) as exc:
         result, status = {'error': str(exc)}, 'error'
     except Exception:
         result, status = {'error': 'Workspace tool execution failed.'}, 'error'
@@ -83,7 +105,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
     if status == 'ok':
-        receipt['experiment_result' if experiment else 'result'] = result
+        receipt['experiment_result' if experiment else 'result'] = (
+            {k: v for k, v in result.items() if k != 'issue_content'} if multica else result)
     elif experiment and 'experiment_failure' in result:
         receipt['experiment_failure'] = result['experiment_failure']
     latest = started
@@ -96,12 +119,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             if (current_control.get('binding') or {}).get('binding_id') != call['binding_id']:
                 flags['late_after_takeover'] = True
             finished, reply = {**receipt, **flags}, result
-            if multica and status == 'ok':
+            if (multica or delivery) and status == 'ok':
                 try:
                     require_execution(latest, caller, task_id=task_name, claim_id=claim)
                     require_current_turn(store, latest, turn_id)
                     if flags:
-                        raise ControlDenied('The original Multica call was revoked.')
+                        raise ControlDenied('The original Task call was revoked.')
                     if tool_name == BIND:
                         bound = multica_binding(latest)
                         if bound is None:

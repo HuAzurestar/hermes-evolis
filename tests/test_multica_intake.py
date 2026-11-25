@@ -74,6 +74,20 @@ class MulticaIntakeTests(unittest.TestCase):
     def bind_by_issue_id(self, issue_id):
         return self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args={'issue_id': issue_id})
 
+    def test_full_link_does_not_drop_the_workspace_slug(self):
+        server = 'https://multica.example.invalid/multica'
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'polaris'}], server_url=server)
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        url = {'issue_url': f'{server}/test/issues/{self.issue}'}
+        rejected = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=url)
+        self.assertIn('slug test is not uniquely authorized', rejected['error'])
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
+        accepted = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=url)
+        self.assertEqual(accepted.get('workspace_id'), self.workspace, accepted)
+
     def read(self, *, node=NODE, **args):
         return self.call('evolis_task_tool', task_name=node, tool_name=READ, tool_args=args)
 

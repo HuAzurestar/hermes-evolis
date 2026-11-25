@@ -23,4 +23,6 @@ Profile 承载 Evolis 与 Multica 的连接；Workflow / Task 是静态模板。
 
 如果多个工作区可能使用同一个工单 UUID，工具在尚未绑定且没有显式 `workspace_id` 时列出已配置的工作区 ID，并要求先确认目标工作区或提供完整工单链接。该列表不是查单结果：提示时未请求 Multica、未绑定。确认后在原 Run 中重试；绑定以 `workspace_id` 和 `issue_id` 共同标识，不能静默换工作区。
 
+收到完整链接时，不要提取 UUID 后丢掉工作区 slug。操作员配置 `server_url`（例如 `https://multica.example.invalid/multica`）和各授权 scope 的 `workspace_slug` 后，可调用 `evolis_multica_issue_bind`，`tool_args` 只传 `issue_url`。链接的服务器、路径和唯一授权 slug 必须匹配；不匹配时不调用 CLI。未配置 URL 策略时，用经确认的 `workspace_id` 和 `issue_id`，不能以默认工作区代替链接指向的工作区。
+
 旧 `evolis/multica-intake.json` 不再读取。旧 Run 的冻结定义和历史不改写；未完成的旧试点建议保留原记录，再用新版模板另开测试 Run。此改动只解决 Run 级 Multica 绑定，完整开发、研究、远程写入和异步评审不在此示例范围内。
