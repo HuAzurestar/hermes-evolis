@@ -91,6 +91,25 @@ class MulticaIntakeTests(unittest.TestCase):
         self.accept(reply['call_id'], self.issue)
         self.assertEqual(self.store.read(rid)['task_states'], {NODE: 'R'})
 
+    def test_reject_origin_rewrite_before_multica(self):
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        git = ['git', '-C', self.source]
+        authorized = 'https://github.com/TestOwner/TestRepo.git'
+        unrelated = 'https://git.example.invalid/OtherOwner/TestRepo.git'
+        subprocess.run([*git, 'config', '--local', f'url.{unrelated}.insteadOf', authorized], check=True)
+        for args, expected in [(('config', '--get-all', 'remote.origin.url'), authorized),
+                               (('remote', 'get-url', '--all', 'origin'), unrelated)]:
+            self.assertEqual(subprocess.check_output([*git, *args], encoding='utf-8').splitlines(), [expected])
+        reply = self.invoke(issue_id=self.issue)
+        self.assertIn('error', reply)
+        self.assertEqual(self.calls, [])
+        self.accept(reply['call_id'], self.issue)
+        snapshot = self.store.read(rid)
+        self.assertEqual(snapshot['task_states'], {NODE: 'R'})
+        result = next(d for d in snapshot['decisions'] if d.get('kind') == 'task_tool_finished')
+        self.assertEqual((result['call_id'], result['status']), (reply['call_id'], 'error'))
+
     def test_wrong_workspace_or_project_from_platform_cannot_checkout(self):
         rid = self.create()
         self.host.checkout(NODE, 'claim')

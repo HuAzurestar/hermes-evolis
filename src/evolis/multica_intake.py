@@ -34,10 +34,12 @@ def read_issue(profile_root, cwd, args):
     expected = {f'{prefix}{repo}{suffix}'.casefold()
                 for prefix in ('https://github.com/', 'git@github.com:', 'ssh://git@github.com/')
                 for suffix in ('', '.git')}
-    # Use the literal configured URLs, not model input or Git URL rewrites.
-    origins = _git(cwd, 'config', '--get-all', 'remote.origin.url').splitlines()
-    if len(origins) != 1 or origins[0].casefold() not in expected:
-        raise WorkspaceError('Bound Git origin does not match the authorized repository.')
+    # Both the configured origin and Git's effective fetch destination must
+    # identify the authorized repository. Neither command contacts a remote.
+    for command in (('config', '--get-all', 'remote.origin.url'), ('remote', 'get-url', '--all', 'origin')):
+        origins = _git(cwd, *command).splitlines()
+        if len(origins) != 1 or origins[0].casefold() not in expected:
+            raise WorkspaceError('Bound Git origin does not match the authorized repository.')
     try:
         response = subprocess.run(
             ['multica', '--workspace-id', policy['workspace_id'], 'issue', 'get', policy['issue_id'],
