@@ -23,7 +23,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "clarify.py", "multica_intake.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "multica_intake.py": {"5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06"},
+    "multica_intake.py": {"5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06",
+                          "8782dd339f2d691d779c26f9b6395941fb392af6be12387dc815d0250a247fe0"},
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
     "checkout.py": {"94e76ff3a5371d29adc6cc541006778fd3d2f80f53e7022f642c16ed78f58e31",
                     "e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",

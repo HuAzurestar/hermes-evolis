@@ -89,6 +89,13 @@ def binding(snapshot):
 
 def _fetch(root, cwd, identity, bound=None):
     scopes, command = _settings(root)
+    if 'workspace_id' not in identity:
+        # Project scopes may repeat a workspace. Never fall back to the CLI's
+        # default workspace or probe a list of possible destinations.
+        workspaces = {s['workspace_id'] for s in scopes}
+        if len(workspaces) != 1:
+            raise WorkspaceError('Multiple Multica workspaces are configured. Supply workspace_id explicitly.')
+        identity = {**identity, 'workspace_id': next(iter(workspaces))}
     scopes = [s for s in scopes if s['workspace_id'] == identity['workspace_id']]
     if bound is not None:
         scopes = [s for s in scopes if s['project_id'] == bound['project_id'] and (
@@ -122,8 +129,9 @@ def _fetch(root, cwd, identity, bound=None):
 def execute(root, snapshot, cwd, tool, args):
     bound = binding(snapshot)
     if tool == BIND:
-        if args.keys() != {'workspace_id', 'issue_id'} or not all(_uuid(v) for v in args.values()):
-            raise WorkspaceError('Supply exact Multica workspace_id and issue_id UUIDs.')
+        if (args.keys() not in ({'issue_id'}, {'workspace_id', 'issue_id'})
+                or not all(_uuid(v) for v in args.values())):
+            raise WorkspaceError('Supply a Multica issue_id UUID and, optionally, a workspace_id UUID.')
         if bound is None:
             return _fetch(root, cwd, args)
         if any(bound[k] != value for k, value in args.items()):

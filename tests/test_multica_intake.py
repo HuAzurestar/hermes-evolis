@@ -71,6 +71,9 @@ class MulticaIntakeTests(unittest.TestCase):
         args = {'workspace_id': self.workspace, 'issue_id': issue or self.issue, **extra}
         return self.call('evolis_task_tool', task_name=node, tool_name=BIND, tool_args=args)
 
+    def bind_by_issue_id(self, issue_id):
+        return self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args={'issue_id': issue_id})
+
     def read(self, *, node=NODE, **args):
         return self.call('evolis_task_tool', task_name=node, tool_name=READ, tool_args=args)
 
@@ -107,6 +110,46 @@ class MulticaIntakeTests(unittest.TestCase):
         snapshot = self.store.read(rid)
         self.assertEqual(snapshot['task_states'], {NODE: 'S'})
         self.assertNotIn('PRIVATE-BODY', json.dumps(snapshot))
+
+    def test_issue_id_only_resolves_one_workspace_even_with_multiple_project_scopes(self):
+        self.configure(scopes=[self.scope, {**self.scope, 'project_id': None}])
+        self.remote['project_id'] = None
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        result = self.bind_by_issue_id(self.issue)
+        self.assertEqual(result.get('workspace_id'), self.workspace, result)
+        self.assertEqual(result['issue_id'], self.issue)
+        self.assertEqual(self.calls, [['multica', '--workspace-id', self.workspace,
+                                       'issue', 'get', self.issue, '--output', 'json']])
+        self.assertEqual(self.binding_value(rid, 'workspace_id'), self.workspace)
+        self.assertIsNone(self.binding_value(rid, 'project_id'))
+        self.assertTrue(self.accept(result['call_id'], self.issue)['accepted'])
+
+    def test_issue_id_only_rejects_ambiguous_workspaces_before_cli(self):
+        self.configure(scopes=[{**self.scope, 'workspace_id': self.other}, self.scope])
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        reply = self.bind_by_issue_id(self.issue)
+        self.assertIn('Multiple Multica workspaces', reply['error'])
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))
+        self.assertFalse(self.accept(reply['call_id'], self.issue)['accepted'])
+        explicit = self.bind()
+        self.assertTrue(self.accept(explicit['call_id'], self.issue)['accepted'])
+
+    def test_issue_id_only_reuses_existing_binding_without_looking_up_new_scope(self):
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        initial = self.bind()
+        self.configure(scopes=[self.scope, {**self.scope, 'workspace_id': self.other}])
+        retry = self.bind_by_issue_id(self.issue)
+        self.assertTrue(retry.get('already_bound'), retry)
+        self.assertEqual(retry['workspace_id'], self.workspace)
+        self.assertIn('different Multica issue', self.bind_by_issue_id(self.other)['error'])
+        self.assertIn('different Multica issue', self.bind(workspace_id=self.other)['error'])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual([d['call_id'] for d in self.store.read(rid)['decisions']
+                          if 'multica_binding' in d], [initial['call_id']])
 
     def test_multiple_active_runs_and_workflows_do_not_share_binding_or_receipt(self):
         a = self.create()

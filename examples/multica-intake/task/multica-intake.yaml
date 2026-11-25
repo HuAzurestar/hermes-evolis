@@ -1,7 +1,8 @@
 title: 绑定并核验本次 Run 的 Multica 工单（只读）
 guide: |
-  先启动 Run 并认领本步骤，再调用 evolis_multica_issue_bind，传入已知的 workspace_id 和 issue_id UUID。
-  标识不确定时先询问，不猜测。工具回读 Multica 后将工单身份保存到本次 Run，不修改远端工单。
+  先启动 Run 并认领本步骤，再调用 evolis_multica_issue_bind；默认只传工单的完整 issue_id UUID。
+  Profile 只配置一个工作区时工具会自动选定；有多个工作区时才传已核验的 workspace_id，不猜测。
+  工具回读 Multica 后将工单身份保存到本次 Run，不修改远端工单。
   续跑时可调用 evolis_multica_issue_read，tool_args 传空对象，由 Run 决定查哪张单。
   用当前步骤实际成功返回的 call_id 及 issue_id 提交 Checkout。工具失败不报成功。
   本示例不接单、不更新工单、不操作远端分支或 PR。
