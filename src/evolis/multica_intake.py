@@ -94,7 +94,11 @@ def _fetch(root, cwd, identity, bound=None):
         # default workspace or probe a list of possible destinations.
         workspaces = {s['workspace_id'] for s in scopes}
         if len(workspaces) != 1:
-            raise WorkspaceError('Multiple Multica workspaces are configured. Supply workspace_id explicitly.')
+            raise WorkspaceError(
+                'Multiple Multica workspaces are configured; issue_id alone cannot identify the target. '
+                'Ask the user to choose the target workspace or provide the full issue link. '
+                'Then retry with the confirmed workspace_id. No workspace was queried or bound. '
+                f'Configured workspace IDs: {", ".join(sorted(workspaces))}.')
         identity = {**identity, 'workspace_id': next(iter(workspaces))}
     scopes = [s for s in scopes if s['workspace_id'] == identity['workspace_id']]
     if bound is not None:

@@ -125,17 +125,35 @@ class MulticaIntakeTests(unittest.TestCase):
         self.assertIsNone(self.binding_value(rid, 'project_id'))
         self.assertTrue(self.accept(result['call_id'], self.issue)['accepted'])
 
-    def test_issue_id_only_rejects_ambiguous_workspaces_before_cli(self):
+    def test_duplicate_issue_id_requires_workspace_confirmation_before_cli(self):
         self.configure(scopes=[{**self.scope, 'workspace_id': self.other}, self.scope])
         rid = self.create()
         self.host.checkout(NODE, 'claim')
         reply = self.bind_by_issue_id(self.issue)
         self.assertIn('Multiple Multica workspaces', reply['error'])
+        self.assertIn('Ask the user to choose the target workspace', reply['error'])
+        self.assertIn('full issue link', reply['error'])
+        self.assertIn(f'Configured workspace IDs: {self.workspace}, {self.other}', reply['error'])
         self.assertEqual(self.calls, [])
         self.assertIsNone(self.bound(rid))
+        self.assertEqual(self.store.read(rid)['task_states'][NODE], 'R')
         self.assertFalse(self.accept(reply['call_id'], self.issue)['accepted'])
+
+        # The same issue UUID is readable in either workspace when the caller
+        # explicitly selects it. The saved pair distinguishes the two Runs.
         explicit = self.bind()
         self.assertTrue(self.accept(explicit['call_id'], self.issue)['accepted'])
+        self.host.session = 'other-workspace'
+        second_run = self.create()
+        self.host.checkout(NODE, 'claim')
+        self.remote['workspace_id'] = self.other
+        second = self.bind(workspace_id=self.other)
+        self.assertEqual(second['issue_id'], self.issue)
+        self.assertEqual(self.binding_value(rid, 'workspace_id'), self.workspace)
+        self.assertEqual(self.binding_value(second_run, 'workspace_id'), self.other)
+        self.assertEqual([cmd[2] for cmd in self.calls], [self.workspace, self.other])
+        self.assertFalse(self.accept(explicit['call_id'], self.issue)['accepted'])
+        self.assertTrue(self.accept(second['call_id'], self.issue)['accepted'])
 
     def test_issue_id_only_reuses_existing_binding_without_looking_up_new_scope(self):
         rid = self.create()

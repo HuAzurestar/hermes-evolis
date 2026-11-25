@@ -21,4 +21,6 @@ Profile 承载 Evolis 与 Multica 的连接；Workflow / Task 是静态模板。
 3. `evolis_run(workflow_name="evolis-multica-intake")` 先启动，不传 Multica 参数；认领 `intake` 后调用 `evolis_task_tool(task_name="intake", tool_name="evolis_multica_issue_bind", tool_args={"issue_id":"<完整 UUID>"})`。Profile 只配置一个工作区时自动选定，同一工作区下有多个项目也可以省略 `workspace_id`；配置多个工作区且 Run 尚未绑定时须显式传 `workspace_id`，不会用 CLI 默认工作区，也不会逐个试。工作区、项目和 Git 仓库校验仍生效。校验成功后，绑定和真实工具回执由同一个 Run 修订提交。相同绑定可仅用 `issue_id` 重试，不会重复查询或覆盖绑定；不同工单必须开另一个 Run。
 4. 断线后恢复原 Run。`evolis_multica_issue_read` 用空 `tool_args` 回读已绑定工单和最新状态，拒绝目标覆盖。Checkout 按同 Run、同有效认领的实际成功 `call_id` 和 `issue_id` 核对，不把绑定成功本身当成步骤成功。`evolis run show <Run ID> --profile <test-profile> --json` 可查看持久绑定 `multica_issue`；不保存工单正文、CLI stderr 或凭据。
 
+如果多个工作区可能使用同一个工单 UUID，工具在尚未绑定且没有显式 `workspace_id` 时列出已配置的工作区 ID，并要求先确认目标工作区或提供完整工单链接。该列表不是查单结果：提示时未请求 Multica、未绑定。确认后在原 Run 中重试；绑定以 `workspace_id` 和 `issue_id` 共同标识，不能静默换工作区。
+
 旧 `evolis/multica-intake.json` 不再读取。旧 Run 的冻结定义和历史不改写；未完成的旧试点建议保留原记录，再用新版模板另开测试 Run。此改动只解决 Run 级 Multica 绑定，完整开发、研究、远程写入和异步评审不在此示例范围内。
