@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import call, patch
 
 from evolis.cli import main
+from evolis.profile import OWNER, OWNER_FILE
 
 
 class LauncherTests(unittest.TestCase):
@@ -27,15 +28,26 @@ class LauncherTests(unittest.TestCase):
     def config(self, contents):
         Path('.env').write_text(contents, encoding='utf-8-sig')
 
+    def profile_config(self, profile):
+        home = Path.cwd().resolve() / 'profiles' / profile
+        home.mkdir(parents=True, exist_ok=True)
+        (home / OWNER_FILE).write_bytes(OWNER)
+        config = home / 'config.yaml'
+        config.touch()
+        return str(config)
+
     def assert_launch(self, args, executable, profile, status=0, extra_env=None):
         with patch('evolis.cli.subprocess.run') as run:
-            run.side_effect = [subprocess.CompletedProcess([], 0, stdout='{"default":"ready"}'),
+            run.side_effect = [subprocess.CompletedProcess([], 0, stdout=self.profile_config(profile)),
+                               subprocess.CompletedProcess([], 0, stdout='{"default":"ready"}'),
                                subprocess.CompletedProcess([], status)]
             self.assertEqual(main(args), status)
             prefix = [str(executable), '-I', '-m', 'hermes_cli.main', '--profile', profile]
             env = {**os.environ, **(extra_env or {}),
                    'EVOLIS_LAUNCHER_ENV_FILE': str(Path('.env').resolve())}
             self.assertEqual(run.call_args_list, [
+                call([*prefix, 'config', 'path'], env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                     capture_output=True, encoding='utf-8-sig', timeout=20, check=False),
                 call([*prefix, 'config', 'get', 'model', '--json'], env=env,
                      stdout=subprocess.PIPE, encoding='utf-8', check=False),
                 call([*prefix, '--tui'], env=env, check=False),
@@ -56,18 +68,30 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('start', stdout.getvalue())
 
     def test_dotenv_path_with_spaces_and_explicit_profile(self):
-        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\nEVOLIS_PROFILE=dotenv-test\n')
-        self.assert_launch(['start'], self.executable, 'dotenv-test')
+        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\n')
+        self.assert_launch(['start'], self.executable, 'evolis')
         self.assert_launch(['start', '--profile', 'cli-test'], self.executable, 'cli-test', status=7)
 
     def test_process_environment_overrides_dotenv(self):
-        self.config('HERMES_PYTHON=missing.exe\nEVOLIS_PROFILE=dotenv-test\n')
-        os.environ.update(HERMES_PYTHON=sys.executable, EVOLIS_PROFILE='env-test')
-        self.assert_launch(['start'], Path(sys.executable), 'env-test')
+        self.config('HERMES_PYTHON=missing.exe\n')
+        os.environ['HERMES_PYTHON'] = sys.executable
+        self.assert_launch(['start'], Path(sys.executable), 'evolis')
 
     def test_default_profile_is_passed_explicitly(self):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.assert_launch(['start'], Path(sys.executable), 'evolis')
+
+    def test_removed_profile_override_is_ignored_from_dotenv_and_environment(self):
+        os.environ['HERMES_PYTHON'] = sys.executable
+        self.config('EVOLIS_PROFILE=dotenv-test\n')
+        with self.subTest(source='dotenv'):
+            self.assert_launch(['start'], Path(sys.executable), 'evolis')
+        os.environ['EVOLIS_PROFILE'] = 'env-test'
+        with self.subTest(source='environment'):
+            self.assert_launch(['start'], Path(sys.executable), 'evolis')
+        with self.subTest(source='explicit flag'):
+            args = ['start', '--profile', 'evolis-test001']
+            self.assert_launch(args, Path(sys.executable), 'evolis-test001')
 
     def test_source_without_dependencies_requests_automatic_setup(self):
         source = Path.cwd().resolve() / 'src'
@@ -104,7 +128,8 @@ class LauncherTests(unittest.TestCase):
         launcher = Path.cwd() / 'hermes launcher'
         with patch('evolis.cli.shutil.which', return_value=str(launcher)) as which, \
                 patch('evolis.cli.subprocess.run') as run:
-            run.side_effect = [subprocess.CompletedProcess([], 0, stdout='"ready"'),
+            run.side_effect = [subprocess.CompletedProcess([], 0, stdout=self.profile_config('evolis')),
+                               subprocess.CompletedProcess([], 0, stdout='"ready"'),
                                subprocess.CompletedProcess([], 0)]
             self.assertEqual(main(['start']), 0)
             which.assert_called_once_with('hermes')
@@ -143,10 +168,12 @@ class LauncherTests(unittest.TestCase):
     def test_empty_model_stops_before_tui(self):
         os.environ['HERMES_PYTHON'] = str(self.executable)
         for empty in ('""', '{"provider":"auto"}'):
-            with patch('evolis.cli.subprocess.run', return_value=subprocess.CompletedProcess([], 0, stdout=empty)) as run:
+            responses = [subprocess.CompletedProcess([], 0, stdout=self.profile_config('evolis')),
+                         subprocess.CompletedProcess([], 0, stdout=empty)]
+            with patch('evolis.cli.subprocess.run', side_effect=responses) as run:
                 stderr = io.StringIO()
                 with contextlib.redirect_stderr(stderr):
                     self.assertEqual(main(['start']), 1)
                 self.assertIn('hermes --profile evolis model', stderr.getvalue())
                 self.assertNotIn('--tui', run.call_args.args[0])
-                self.assertEqual(run.call_count, 1)
+                self.assertEqual(run.call_count, 2)

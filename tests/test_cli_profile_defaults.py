@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from evolis.cli import main
+from evolis.profile import OWNER, OWNER_FILE
 
 
 class ProfileDefaultsTests(unittest.TestCase):
@@ -36,7 +37,7 @@ class ProfileDefaultsTests(unittest.TestCase):
         self.assertIn(expected, stderr.getvalue())
 
     def test_default_workflow_list_asks_hermes_explicitly_for_evolis(self):
-        with patch.dict(os.environ, {'EVOLIS_PROFILE': 'unrelated', 'HERMES_HOME': 'custom-home'}), \
+        with patch.dict(os.environ, {'HERMES_HOME': 'custom-home'}), \
                 patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                 patch('evolis.cli.subprocess.run', return_value=self.reply) as run:
             code, result = self.invoke(['workflow', 'list', '--json'])
@@ -47,14 +48,23 @@ class ProfileDefaultsTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs['env']['PYTHONIOENCODING'], 'utf-8')
 
     def test_dashboard_defaults_to_the_run_view_and_named_profile_can_override(self):
+        homes = self.root / 'profiles'
+        for name in ('evolis', 'alternate'):
+            home = homes / name
+            home.mkdir(parents=True)
+            (home / 'config.yaml').touch()
+            (home / OWNER_FILE).write_bytes(OWNER)
+        def resolve(command, **kwargs):
+            return subprocess.CompletedProcess(command, 0, stdout=str(homes / command[2] / 'config.yaml'))
+
         with patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
-                patch('evolis.cli.subprocess.run', return_value=self.reply) as run, \
+                patch('evolis.cli.subprocess.run', side_effect=resolve) as run, \
                 patch('evolis.cli.serve') as serve:
             self.assertEqual(main(['dashboard']), 0)
-            serve.assert_called_once_with(8765, self.root)
+            serve.assert_called_once_with(8765, homes / 'evolis')
             self.assertEqual(run.call_args.args[0][2], 'evolis')
             self.assertEqual(main(['dashboard', '--profile', 'alternate', '--port', '0']), 0)
-            serve.assert_called_with(0, self.root)
+            serve.assert_called_with(0, homes / 'alternate')
             self.assertEqual(run.call_args.args[0][2], 'alternate')
 
     def test_hooks_dashboard_and_direct_path_do_not_call_hermes(self):
