@@ -276,6 +276,8 @@ Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若
 
 `evolis dashboard --platform-preview --port 0` 可选启用只读栏目预览。从默认 Runs 页进入「平台设计预览」，或在服务打印的地址后加 `/platform-preview`。主栏目是「运行」和「工作流」；「工作流 → 任务卡」也显示未被流程引用的卡片。步骤的 Prompt / Hint 单独展开，卡片详情显示 Guide、声明的工具与验收规则，但不验证宿主能力。未传预览开关时原有 Dashboard 不变；不新增网页启动、编辑、发布或远端访问。
 
+「Profiles」可以切换当前浏览的数据范围，不修改 Hermes 默认 Profile、配置或会话。以命名方式启动时，预览列出同一个 `profiles/` 下的其他 Evolis 管理 Profile；用 `--profile-root` 启动时只打开指定目录，可重复添加 `--preview-profile-root <目录>` 来显式提供其他选项。各目录名称必须唯一；切换后的 URL 保留 Profile，方便刷新或打开详情。Hook 请求查看器仍是服务级诊断，不跟随切换。
+
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
 
 ### 原生 Clarify

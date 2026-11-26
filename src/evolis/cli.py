@@ -9,7 +9,7 @@ import subprocess
 import sys
 
 from .dashboard import DEFAULT_PORT, serve
-from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
+from .profile import DEFAULT_PROFILE, is_managed, managed_profile_roots, valid_name, validate_managed_name
 
 RUN_CONTROL = {"stop", "resume", "takeover"}
 
@@ -198,6 +198,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     _profile_options(dashboard, dashboard=True)
     dashboard.add_argument("--platform-preview", action="store_true",
                            help="Enable the read-only workflow platform design preview")
+    dashboard.add_argument("--preview-profile-root", action="append", type=Path, default=[],
+                           help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover")), ("task", ("show",))):
@@ -231,16 +233,20 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     if args.command == "dashboard":
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
+        if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
+            dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
         try:
             if args.platform_preview:
                 if args.hooks_only:
                     dashboard.error("--platform-preview requires a Profile")
-                serve(args.port, _profile_root(args, dashboard, managed=True), platform_preview=True)
+                root = _profile_root(args, dashboard, managed=True)
+                roots = args.preview_profile_root if args.profile_root is not None else managed_profile_roots(root)
+                serve(args.port, root, platform_preview=True, preview_roots=roots)
             else:
                 serve(args.port, None if args.hooks_only else _profile_root(args, dashboard, managed=True))
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             dashboard.error(f"cannot run dashboard: {exc}")
         except KeyboardInterrupt:
             return 0

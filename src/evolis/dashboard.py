@@ -56,11 +56,11 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
 
 
 class DashboardServer(HTTPServer):
-    def __init__(self, port: int, profile_root=None, *, platform_preview=False):
+    def __init__(self, port: int, profile_root=None, *, platform_preview=False, preview_roots=()):
         self.run_views = None
         if profile_root is not None:
             from .dashboard_runs import RunViews
-            self.run_views = RunViews(profile_root, platform_preview=platform_preview)
+            self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         # Serial handling keeps accepted events in receive order without shared locks.
         super().__init__((HOST, port), DashboardHandler)
@@ -166,7 +166,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
 
-def serve(port: int, profile_root=None, *, platform_preview=False) -> None:
-    with DashboardServer(port, profile_root, platform_preview=platform_preview) as server:
+def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=()) -> None:
+    with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots) as server:
         print(f"{server.url}/", flush=True)
         server.serve_forever()

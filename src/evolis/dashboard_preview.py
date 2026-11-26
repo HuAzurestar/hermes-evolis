@@ -9,6 +9,7 @@ from .workflow import WorkflowLoadError, WorkflowNotFoundError
 HOME = '/platform-preview'
 WORKFLOWS = HOME + '/workflows'
 CARDS = WORKFLOWS + '/tasks'
+PROFILES = HOME + '/profiles'
 
 STATE = {'P': ('待认领', 'idle'), 'C': ('等待前序', 'idle'), 'R': ('执行中', 'active'),
          'Q': ('等待委派', 'wait'), 'B': ('等待输入', 'wait'), 'E': ('执行异常', 'fail'),
@@ -29,16 +30,16 @@ def _nav(path, label, selected):
     return f'<a href="{path}"{current}>{label}</a>'
 
 
-def _tabs(cards):
-    return ('<nav class="subnav" aria-label="工作流目录">' + _nav(WORKFLOWS, '流程列表', not cards)
-            + _nav(CARDS, '任务卡', cards) + '</nav>')
+def _tabs(cards, scope):
+    return ('<nav class="subnav" aria-label="工作流目录">' + _nav(scope + WORKFLOWS, '流程列表', not cards)
+            + _nav(scope + CARDS, '任务卡', cards) + '</nav>')
 
 
 def _instruction(label, value):
     return f'<dt>{label}</dt><dd><pre>{text(value)}</pre></dd>' if value else ''
 
 
-def _workflows(queries):
+def _workflows(queries, scope):
     rows = []
     for workflow_id in queries.workflow_list()['workflows']:
         try:
@@ -50,16 +51,16 @@ def _workflows(queries):
         for node in definition['tasks']:
             instructions = _instruction('Prompt', node['prompt']) + _instruction('Hint', node['hint'])
             detail = f'<details><summary>步骤指令</summary><dl>{instructions}</dl></details>' if instructions else ''
-            target = CARDS + '/' + segment(node['uses'])
+            target = scope + CARDS + '/' + segment(node['uses'])
             items.append(f'<li><strong>{text(node["task"]["title"])}</strong> · <code>{text(node["id"])}</code>'
                          f' · {link(target, "任务卡：" + node["uses"])}{detail}</li>')
         workspace = 'Git 工作区' if definition.get('workspace') == 'git' else '无需 Git 工作区'
         rows.append(f'<details class="workflow"><summary><strong>{text(workflow_id)}</strong>'
                     f'<small>{len(items)} 个步骤 · {workspace}</small></summary><ol>{"".join(items)}</ol></details>')
-    return _tabs(False) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有工作流定义。</p>') + '</div>'
+    return _tabs(False, scope) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有工作流定义。</p>') + '</div>'
 
 
-def _runs(queries):
+def _runs(queries, scope):
     def creation_key(run):
         created = timestamp(run['created_at'])
         return created is not None, created
@@ -70,15 +71,15 @@ def _runs(queries):
         name = run['current_task']
         run_id = run['run_id']
         label, tone = STATE.get(run['state'], ('未知状态', 'idle'))
-        task = ('当前步骤：' + link(task_path(run_id, name), name)) if name is not None else '全部步骤通过'
+        task = ('当前步骤：' + link(scope + task_path(run_id, name), name)) if name is not None else '全部步骤通过'
         permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
-        rows.append(f'<article class="run-row"><div class="run-head"><h3>{link(run_path(run_id), run["workflow_id"])}</h3>'
+        rows.append(f'<article class="run-row"><div class="run-head"><h3>{link(scope + run_path(run_id), run["workflow_id"])}</h3>'
                     f'<span class="status {tone}">{label}</span></div>'
                     f'<p class="muted">{task}{permission}</p><p class="mono muted">'
                     f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</p></article>')
     if not rows:
         return ('<div class="box"><h2>还没有运行记录</h2><p class="muted">目前从 Hermes 会话发起运行。</p>'
-                f'<p>{link(WORKFLOWS, "查看工作流")}</p></div>')
+                f'<p>{link(scope + WORKFLOWS, "查看工作流")}</p></div>')
     return '<div class="stack">' + ''.join(rows) + '</div>'
 
 
@@ -98,7 +99,7 @@ def _card_detail(card_id, card):
             '<p class="muted">仅展示声明，未验证工具和验收器在 Hermes 中可用。</p></article>')
 
 
-def _card_index(queries):
+def _card_index(queries, scope):
     rows = []
     for card_id in queries.task_card_list()['task_cards']:
         try:
@@ -106,30 +107,45 @@ def _card_index(queries):
         except WorkflowLoadError:
             rows.append(f'<p class="box"><strong>{text(card_id)}</strong> · 无法读取任务卡，请检查本机 YAML。</p>')
             continue
-        target = CARDS + '/' + segment(card_id)
+        target = scope + CARDS + '/' + segment(card_id)
         rows.append(f'<article class="box"><h2>{link(target, card["title"])}</h2><small>{text(card_id)}</small></article>')
-    return _tabs(True) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有任务卡。</p>') + '</div>'
+    return _tabs(True, scope) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有任务卡。</p>') + '</div>'
 
 
-def _page(queries, title, body, *, workflows=False):
+def _profiles(queries, profiles):
+    rows = []
+    current = queries.root.name
+    for name in sorted(set(profiles) | {current}):
+        if name == current:
+            action = '<span class="status good">当前查看</span>'
+        else:
+            action = link('/p/' + segment(name) + HOME, '查看 ' + name)
+        rows.append(f'<article class="box"><div class="row run-head"><h2>{text(name)}</h2>{action}</div></article>')
+    return ('<p class="muted">切换仅改变本页查看的运行、工作流和任务卡，不会修改 Hermes 配置或当前会话。</p>'
+            '<div class="stack">' + ''.join(rows) + '</div>')
+
+
+def _page(queries, title, body, *, scope, active='runs'):
     demo = ' · 演示数据' if queries.root.name.startswith('demo-profile') else ''
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Evolis</title><style>{CSS}</style></head>
 <body><div class="frame"><aside class="rail"><div class="brand"><span class="mark" aria-hidden="true">E</span>Evolis</div>
-<nav aria-label="主导航">{_nav(HOME, '运行', not workflows)}{_nav(WORKFLOWS, '工作流', workflows)}</nav>
-<nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断</a></nav></aside>
-<main class="main"><div class="top"><span class="mono muted">Profile: {text(queries.root.name)}</span>
+<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}{_nav(scope + PROFILES, 'Profiles', active == 'profiles')}</nav>
+<nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断（服务级）</a></nav></aside>
+<main class="main"><div class="top"><span class="mono muted">当前 Profile：<code>{text(queries.root.name)}</code></span>
 <span class="tag">只读预览{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
 
 
-def render_preview(queries, path):
+def render_preview(queries, path, *, scope='', profiles=()):
     if path == HOME:
-        return _page(queries, '运行', _runs(queries))
+        return _page(queries, '运行', _runs(queries, scope), scope=scope)
     if path == WORKFLOWS:
-        return _page(queries, '工作流', _workflows(queries), workflows=True)
+        return _page(queries, '工作流', _workflows(queries, scope), scope=scope, active='workflows')
     if path == CARDS:
-        return _page(queries, '任务卡', _card_index(queries), workflows=True)
+        return _page(queries, '任务卡', _card_index(queries, scope), scope=scope, active='workflows')
+    if path == PROFILES:
+        return _page(queries, 'Profiles', _profiles(queries, profiles), scope=scope, active='profiles')
     if path.startswith(CARDS + '/'):
         card_id = unquote(path.removeprefix(CARDS + '/'))
         if card_id not in queries.task_card_list()['task_cards']:
@@ -139,7 +155,7 @@ def render_preview(queries, path):
         except WorkflowNotFoundError as exc:
             raise QueryNotFound('Task card not found') from exc
         except WorkflowLoadError:
-            return _page(queries, '任务卡', _tabs(True) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
-                         workflows=True)
-        return _page(queries, '任务卡', _tabs(True) + _card_detail(card_id, card), workflows=True)
+            return _page(queries, '任务卡', _tabs(True, scope) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
+                         scope=scope, active='workflows')
+        return _page(queries, '任务卡', _tabs(True, scope) + _card_detail(card_id, card), scope=scope, active='workflows')
     raise QueryNotFound('Page not found')

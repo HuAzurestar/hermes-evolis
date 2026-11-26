@@ -26,3 +26,22 @@ def validate_managed_name(name: str) -> None:
 def is_managed(home: Path) -> bool:
     marker = home / OWNER_FILE
     return home.is_dir() and not marker.is_symlink() and marker.is_file() and marker.read_bytes() == OWNER
+
+
+def managed_profile_roots(home: Path) -> tuple[Path, ...]:
+    """Discover canonical managed siblings of a launcher-resolved Profile."""
+    home = home.resolve()
+    if home.parent.name != 'profiles':
+        return ()
+    roots = []
+    for candidate in sorted(home.parent.iterdir()):
+        if candidate == home:
+            continue
+        try:
+            validate_managed_name(candidate.name)
+            config = candidate / 'config.yaml'
+            if candidate.resolve() == candidate and config.is_file() and config.resolve() == config and is_managed(candidate):
+                roots.append(candidate)
+        except (OSError, ValueError, RuntimeError):
+            continue
+    return tuple(roots)
