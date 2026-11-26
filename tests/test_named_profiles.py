@@ -28,7 +28,7 @@ class NamedProfileTests(unittest.TestCase):
         self.home = self.homes / self.name
         self.launcher = self.root / 'hermes'
         self.calls = []
-        self.env = {'EVOLIS_PROFILE': 'evolis', 'HERMES_PYTHON': ''}
+        self.env = {'HERMES_PYTHON': ''}
 
     def host(self, command, **kwargs):
         self.calls.append(command)

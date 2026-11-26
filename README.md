@@ -41,7 +41,7 @@ python evolis.py start --profile evolis
 
 ## 安装、修复与卸载
 
-- `install`、`doctor`、`uninstall`、`start` 和 `dashboard` 都接受 `--profile <名称>`。显式指定后只使用该目标，不因目标缺失或不受管理而回退到 `evolis`。不带参数时默认为 `evolis`；只有 `start` 可用 `EVOLIS_PROFILE` 覆盖裸命令的默认值。
+- `install`、`doctor`、`uninstall`、`start` 和 `dashboard` 都接受 `--profile <名称>`。显式指定后只使用该目标，不因目标缺失或不受管理而回退到 `evolis`。不带参数时统一使用 `evolis`，不从环境变量或 `.env` 选择 Profile。
 - `install --profile <名称>` 在 Hermes 自身解析的数据根下创建 `profiles/<名称>`，或修复同名的受管 Profile。普通 Hermes Profile 不会被接管；按名称的 `start`、`dashboard` 也检查 Evolis 的归属标记。Hermes 的 `default` 不能用作 Evolis Profile。插件 ID 始终是 `evolis`，与 Profile 名称无关。
 - 新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为选定 Profile 配置模型和认证。
 - Evolis 管理 `plugins/evolis` 下的插件入口及其 Run 控制模块、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。普通 Profile 不安装此插件。
@@ -61,10 +61,10 @@ evolis uninstall --profile evolis-test
 
 ## 配置与排错
 
-- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`EVOLIS_PROFILE`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
 - 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
 - `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
-- 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
+- 运行时路径的环境变量优先于 `.env`。`start` 不带 `--profile` 时仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定的 Profile 不存在时，启动失败并提示如何创建。
 - `HERMES_PYTHON` 仅用于自定义安装覆盖。它应指向能在 `-I` 模式下导入 `hermes_cli.main` 的 Hermes Python，不是 Evolis 虚拟环境。相对路径以当前工作目录为准。旧配置如指向已失效的安装代次，删除这项即可恢复自动发现。
 
 ## Dummy Dashboard（无需启动 Hermes）

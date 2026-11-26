@@ -37,7 +37,7 @@ class ProfileDefaultsTests(unittest.TestCase):
         self.assertIn(expected, stderr.getvalue())
 
     def test_default_workflow_list_asks_hermes_explicitly_for_evolis(self):
-        with patch.dict(os.environ, {'EVOLIS_PROFILE': 'unrelated', 'HERMES_HOME': 'custom-home'}), \
+        with patch.dict(os.environ, {'HERMES_HOME': 'custom-home'}), \
                 patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                 patch('evolis.cli.subprocess.run', return_value=self.reply) as run:
             code, result = self.invoke(['workflow', 'list', '--json'])
@@ -57,8 +57,7 @@ class ProfileDefaultsTests(unittest.TestCase):
         def resolve(command, **kwargs):
             return subprocess.CompletedProcess(command, 0, stdout=str(homes / command[2] / 'config.yaml'))
 
-        with patch.dict(os.environ, {'EVOLIS_PROFILE': 'alternate'}), \
-                patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
+        with patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                 patch('evolis.cli.subprocess.run', side_effect=resolve) as run, \
                 patch('evolis.cli.serve') as serve:
             self.assertEqual(main(['dashboard']), 0)

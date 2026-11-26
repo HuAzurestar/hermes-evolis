@@ -68,18 +68,30 @@ class LauncherTests(unittest.TestCase):
         self.assertIn('start', stdout.getvalue())
 
     def test_dotenv_path_with_spaces_and_explicit_profile(self):
-        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\nEVOLIS_PROFILE=dotenv-test\n')
-        self.assert_launch(['start'], self.executable, 'dotenv-test')
+        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\n')
+        self.assert_launch(['start'], self.executable, 'evolis')
         self.assert_launch(['start', '--profile', 'cli-test'], self.executable, 'cli-test', status=7)
 
     def test_process_environment_overrides_dotenv(self):
-        self.config('HERMES_PYTHON=missing.exe\nEVOLIS_PROFILE=dotenv-test\n')
-        os.environ.update(HERMES_PYTHON=sys.executable, EVOLIS_PROFILE='env-test')
-        self.assert_launch(['start'], Path(sys.executable), 'env-test')
+        self.config('HERMES_PYTHON=missing.exe\n')
+        os.environ['HERMES_PYTHON'] = sys.executable
+        self.assert_launch(['start'], Path(sys.executable), 'evolis')
 
     def test_default_profile_is_passed_explicitly(self):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.assert_launch(['start'], Path(sys.executable), 'evolis')
+
+    def test_removed_profile_override_is_ignored_from_dotenv_and_environment(self):
+        os.environ['HERMES_PYTHON'] = sys.executable
+        self.config('EVOLIS_PROFILE=dotenv-test\n')
+        with self.subTest(source='dotenv'):
+            self.assert_launch(['start'], Path(sys.executable), 'evolis')
+        os.environ['EVOLIS_PROFILE'] = 'env-test'
+        with self.subTest(source='environment'):
+            self.assert_launch(['start'], Path(sys.executable), 'evolis')
+        with self.subTest(source='explicit flag'):
+            args = ['start', '--profile', 'evolis-test001']
+            self.assert_launch(args, Path(sys.executable), 'evolis-test001')
 
     def test_source_without_dependencies_requests_automatic_setup(self):
         source = Path.cwd().resolve() / 'src'

@@ -182,7 +182,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
-    start.add_argument("--profile", help="Managed Evolis profile (default: EVOLIS_PROFILE or evolis)")
+    start.add_argument("--profile", default=DEFAULT_PROFILE,
+                       help=f"Managed Evolis profile (default: {DEFAULT_PROFILE})")
     management = {
         'install': commands.add_parser("install", help="Install or repair an Evolis profile"),
         'doctor': commands.add_parser("doctor", help="Inspect the Evolis installation without changing it"),
@@ -248,12 +249,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         parser.error(f"cannot read .env: {exc}")
 
     profile = args.profile
-    if args.command == "start":
-        if profile is None:
-            profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or DEFAULT_PROFILE)
-        _managed_name(profile, start)
-    else:
-        _managed_name(profile, management[args.command])
+    _managed_name(profile, start if args.command == "start" else management[args.command])
 
     configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
     try:
