@@ -41,6 +41,7 @@ LEGACY_PAYLOAD = {
                     "2e3025592a5374380e24def119bd6f9cd04727dfa957639d17b078555768a9a0",
                     "b40dfa09042b515212855b1842cac426db8f931d3ed191db627d97e856675331"},
     "external_await.py": {"4b3d31b81df0d9949f0bf3d0a56d1f535b9e44328b560bf2f5ca3771d7cebb14"},
+    "clarify.py": {"737a043b7f7a7713e4b4be37e9210829348ef79aba37cbc2021eb8042fbf0972"},
     "continuation.py": {"8016dfba39e02d2c0d342935939090e3257042df2fa7e090bb4f5cd80b2df6d5", "59ce11b5c6d789ee70815a0bec962a749cd0da1abcf7c0f0e26ef3ac671e3d72",
                          "6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
                         "d06c6229b1bce5bc85f3619f44bdbb8205db751814b50ed3e966a6e57e48f0fe",
@@ -85,7 +86,8 @@ LEGACY_PAYLOAD = {
                            "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
                            "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
-                           "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b"},
+                           "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b",
+                           "fe210ad11d4be833249efaaeb2a8417985d223caeaae00ecb0a0d3bd93a0ea8f"},
     "__init__.py": {"b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
                          "65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
                     "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
@@ -111,7 +113,8 @@ LEGACY_PAYLOAD = {
                     "afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
                     "8962ba28da3b4d4cb5c80b162d0343906270039d6f0aa1a55a722613077cb023",
                     "56737a902cd78036091d65441fedd3ddfa7030b68908d3c5827ec6baa5aa5438",
-                    "a8b1252f3462b0020c2fd55441ee0e0216f2a74b9c73d0f9d826b0c29800ee0f"},
+                    "a8b1252f3462b0020c2fd55441ee0e0216f2a74b9c73d0f9d826b0c29800ee0f",
+                    "b96970bd9991ca7435edbc0cc18584b778ba60f918f7c92084d04e7b52eb8b72"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")

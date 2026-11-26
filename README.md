@@ -220,7 +220,7 @@ evolis run resume <run_id> --profile evolis --json
 evolis run unblock <run_id> <task_name> --profile evolis --expected-revision <revision> --json
 ```
 
-排除原因后，本地操作者可用 `unblock` 解除指定修订上的 reason-only Blocked Checkout。它保留原认领，不回答 Clarify、不解除 Await，也不启动新一轮；处理完阻塞后回原会话继续。
+`unblock` 保留为本地故障维护入口，只解除指定修订上的 reason-only Blocked Checkout，不回答 Clarify、不解除 Await，也不启动新一轮。日常恢复在原会话完成，不需要用户运行这条命令。
 
 `stop` 先原子撤销执行许可并记录决定，不修改 Task 状态、认领或已确认的 Evidence。重启和同一主 Session 重连不恢复许可；已排队的旧续行不会因 `resume` 重新有效。停止时已通过准入的工具可能仍在结束，迟到回执按原调用留档，不能作为新的验收依据。
 
@@ -288,6 +288,16 @@ Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若
 当前 Task 已认领且需要人工输入时，主会话直接调用 Hermes 的 `clarify`。Evolis 收到原生表单的发起通知后、展示前登记本次请求和必答题，Task 才进入 `B`；宿主在表单发起前拦截调用时，不改变 Task 状态。直接发起的表单中所有题均为必答；若 Task 已通过 Checkout `attempt` 声明 `metadata.external_question`，表单必须包含且仅包含一次该原文题目，只有该题必答。
 
 表单结束通知不会恢复任务。只有同一会话、同一调用的已提交结果包含匹配且非空的必答答案，Task 才回到 `R`，并保留原 claim；取消、超时、缺答和无关问题都保持 `B`。如需重试，应重新提交相同题目、顺序、选项和选择模式。普通对话消息不会解锁；Evolis Run 快照不保存原生表单的答复正文。
+
+同一个原会话重新请求继续时，Task Guide 以 `next: clarify_blocker` 提供原生表单入口。恢复方法与产生 `B` 的来源配对：
+
+| `B` 来源 | 原会话恢复 |
+| --- | --- |
+| 原生 `clarify` 被取消、超时或缺答 | 复用同一题目、选项、顺序和模式。新 Run 记录原表单题目和选项供原会话重开，Dashboard 不展示这些内容；旧记录只有摘要时，从原会话历史取原表单。 |
+| Checkout `attempt` 的 `external_question` | 按记录的原文调用 `clarify` 并取得匹配的必答项。 |
+| Checkout `blocked` 的 `reason` | 使用由当前 Run、Task、认领和阻塞记录生成的原生确认表单；只有明确选择恢复且提交成功，才记 `B → R`。拒绝、超时、普通聊天和无关表单不解除。送审 Task 的确认绑定原工单、PR 和完整 head，不授予合并或关单。 |
+
+`B → R` 不重领 Task，不自动审批外部写操作，不消除工具的配置/权限门禁；继续执行前核对已写入的原回执。`Q` 始终只由匹配的原 Await 结果释放。
 
 ### 实验性 TUI 控制入口（POLA-33）
 

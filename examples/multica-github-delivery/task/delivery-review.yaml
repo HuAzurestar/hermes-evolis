@@ -1,6 +1,6 @@
 title: "在原 Multica 工单请求并回读独立评审"
 guide: |
-  仅在获准提测时，经 evolis_task_tool 空参调用 evolis_multica_review_request。只有已回读的触发评论 ID 才能交给 Await；不重发评论或提交 Clarify。
+  仅在获准提测时，经 evolis_task_tool 空参调用 evolis_multica_review_request。推送与建 Draft 的许可不包括送审。若缺少送审决定，以 Blocked Checkout 记录原因；用户要求重试时，按当前 blocker 指引用原生 Clarify 确认同一工单、现有 PR 和精确 head 的送审范围。收到 B → R 后沿用原 Task，已有评论先回读、不得重发。只有已回读的触发评论 ID 才能交给 Await；进入 Q 后不再打开 Clarify。
   拿到触发评论回执后（即使评审 Run ID 尚未出现），直接调用顶层 evolis_multica_review_await(task_name=review, request_call_id=<真实 request 工具回执的 call_id>)。若得到 Q，结束本轮，不轮询，不 Checkout。
   被外部结果唤醒后，经 evolis_task_tool 空参调用 evolis_multica_review_read 收取原线程，只用匹配 PASS 的真实 read 回执 Checkout。未通过就报告结果，保留原认领；评审本身不授予合并权限。若 Profile 明确给当前独立冒烟工单预授权，按后续 Task Guide 使用原生工具自动合并和清理。
 tools:

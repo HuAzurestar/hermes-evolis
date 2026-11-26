@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from evolis import _plugin as plugin
+from evolis.query import Queries
 from evolis.run_events import read_observations
 from evolis.run_store import RunStore
 from test_await_tool import Lifecycle
@@ -205,6 +206,9 @@ tasks:
             call.set('valid')
             post('submitted', good)
             self.assertEqual(state(), 'B')
+            guidance = self.current_context()
+            self.assertEqual(guidance['next'], 'clarify_blocker')
+            self.assertEqual(guidance['blocker']['arguments'], args)
             call.set('fresh')
             post('submitted', good)
             committed = store.read(run)
@@ -593,6 +597,111 @@ tasks:
         paused = [e for e in read_observations(RunStore(self.root), state) if e['kind'] == 'continuation_paused']
         self.assertEqual([e['turn_id'] for e in paused], ['continuation'])
         self.assertEqual(len(self.host.sent), 1)
+
+    def test_reason_only_blocked_has_a_matched_native_recovery(self):
+        def normalize(questions):
+            return ([dict(q, qid=f'q{i}', choices_offered=q.get('choices'), multi_select=False)
+                     for i, q in enumerate(questions)], None)
+
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        claimed = store.read(run)['control']['claims']['A']
+        self.assertTrue(self.call('evolis_checkout', task_name='A', action='blocked',
+                                 metadata={'reason': 'Explicit permission to retry the pending operation is missing.'})['accepted'])
+        blocked = store.read(run)
+        self.finish('generic-retry')
+        self.assertEqual(store.read(run), blocked)
+        self.assertEqual(self.host.sent, [])
+        context = self.current_context()
+        self.assertEqual(context['next'], 'clarify_blocker')
+        blocker = context['blocker']
+        self.assertEqual(blocker['kind'], 'blocked_checkout')
+        args = blocker['arguments']
+        self.assertIn(blocker['reason'], args['questions'][0]['question'])
+
+        def exchange(call, outcome, submitted_args, answer):
+            def fire(hook, **facts):
+                for callback in self.host.hooks[hook]:
+                    callback(session_id=self.session, **facts)
+            q = submitted_args['questions'][0]
+            result = {'outcome': outcome, 'responses': [{'question': q['question'],
+                      'choices_offered': q.get('choices'), 'status': 'answered', 'user_response': answer}]}
+            tool = dict(tool_name='clarify', turn_id=call, tool_call_id=call, args=submitted_args)
+            def dispatch():
+                fire('pre_tool_call', **tool)
+                fire('on_human_input_request', kind='clarify', request_id=call)
+                fire('on_human_input_resolved', kind='clarify', request_id=call, outcome=outcome)
+                fire('post_tool_call', **tool, status='ok', result=json.dumps(result))
+            self.host.middleware['tool_execution'](tool_name='clarify', session_id=self.session,
+                                                   turn_id=call, tool_call_id=call, next_call=dispatch)
+
+        with patch.dict(sys.modules, {'tools.clarify_tool': SimpleNamespace(_normalize_questions=normalize)}):
+            exchange('wrong', 'submitted', {'questions': [{'question': 'Continue something else?'}]}, 'yes')
+            self.assertEqual(store.read(run), blocked)
+            keep, resume = args['questions'][0]['choices']
+            for index, (outcome, answer) in enumerate([('submitted', keep), ('timed_out', resume), ('submitted', 'yes')]):
+                exchange(f'retry-{index}', outcome, args, answer)
+                self.assertEqual(store.read(run)['task_states']['A'], 'B')
+                self.assertEqual(self.current_context()['blocker']['arguments'], args)
+            exchange('valid-recovery', 'submitted', args, resume)
+        final = store.read(run)
+        self.assertEqual(final['task_states'], {'A': 'R', 'B': 'C'})
+        self.assertEqual(final['control']['claims']['A'], claimed)
+        self.assertEqual(final['decisions'][-1]['kind'], 'clarify_result')
+        self.assertEqual((final['decisions'][-1]['from'], final['decisions'][-1]['to']), ('B', 'R'))
+        self.assertNotIn('retry_form', str(Queries(self.root).task_show(run, 'A')))
+        entries = Queries(self.root).events(run, 'A')['events']
+        clear = [e['decision'] for e in entries if e['kind'] == 'clarify_result']
+        self.assertEqual([e['to'] for e in clear], ['B', 'B', 'B', 'R'])
+        self.assertNotIn('retry_form', json.dumps(entries))
+
+    def test_external_question_blocker_prompts_exact_declared_question(self):
+        from evolis.clarify import Clarify, question_contract, retry_form
+        from evolis.session_binding import Caller, SessionBinding
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        question = 'Which fixture input should be used?'
+        self.assertTrue(self.call('evolis_checkout', task_name='A', action='attempt',
+                                 metadata={'external_question': question})['accepted'])
+        context = self.current_context()
+        self.assertEqual(context['next'], 'clarify_blocker')
+        self.assertEqual(context['blocker']['kind'], 'external_question')
+        self.assertEqual(context['blocker']['arguments'], {'questions': [{'question': question}]})
+        service = SessionBinding(self.root)
+        flow, caller = Clarify(service), Caller('main', 'route')
+        store = service.store
+        claim = store.read(run)['control']['claims']['A']
+        normalized = [dict(qid='q0', question=question, choices_offered=None, multi_select=False)]
+        check = question_contract(normalized)
+        owner = flow.capture(caller, 'turn')
+        flow.register(caller, 'turn', 'call', 'request', owner, check, retry_form(normalized))
+        flow.resolved(caller, 'turn', 'call', 'request', 'submitted')
+        flow.result(caller, 'turn', 'call', json.dumps({'outcome': 'submitted', 'responses': [
+            dict(question=question, choices_offered=None, status='answered', user_response='fixture input')]}), check)
+        self.assertEqual(store.read(run)['task_states']['A'], 'R')
+        self.assertEqual(store.read(run)['control']['claims']['A'], claim)
+
+    def test_review_prompt_pins_only_accepted_draft_head(self):
+        from evolis.session_binding import blocked_confirmation
+        from evolis.github_delivery import DRAFT, REQUEST
+        from evolis.multica_intake import BIND
+        head, pr = 'a' * 40, 'https://github.com/example/demo/pull/10'
+        issue = 'cf209aee-c957-4dbb-b29a-ae3cbcebe39b'
+        snapshot = {'run_id': 'f' * 32, 'definition': {'id': 'multica-github-delivery',
+                    'tasks': [{'id': 'review', 'task': {'tools': [REQUEST]}}]}, 'decisions': [
+            {'kind': 'task_tool_finished', 'tool_name': BIND, 'status': 'ok', 'multica_binding': {'issue_id': issue}},
+            {'kind': 'task_tool_finished', 'tool_name': DRAFT, 'status': 'ok', 'call_id': 'original',
+             'result': {'ready': True, 'pr_url': pr, 'head_sha': head}},
+            {'kind': 'checkout', 'to': 'S', 'metadata': {'call_id': 'original'}},
+            {'kind': 'task_tool_finished', 'tool_name': DRAFT, 'status': 'ok', 'call_id': 'unconfirmed',
+             'result': {'ready': True, 'pr_url': 'https://github.com/example/demo/pull/11', 'head_sha': 'b' * 40}},
+        ]}
+        form = blocked_confirmation(snapshot, {'task_name': 'review', 'metadata': {'reason': 'Missing permission'}})
+        question = form['question']
+        for item in (head, pr, issue, 'post one review request', 'does not override policy'):
+            self.assertIn(item, question)
+        self.assertNotIn('/pull/11', question)
 
     def test_attempt_evidence_prompts_checkout_without_a_next_step_hint(self):
         workflow = self.root / 'workflow/demo.yaml'
