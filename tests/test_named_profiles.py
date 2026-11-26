@@ -42,9 +42,9 @@ class NamedProfileTests(unittest.TestCase):
             home.mkdir(parents=True)
             (home / 'config.yaml').write_bytes(b'model: test\n')
             return subprocess.CompletedProcess(command, 0)
-        profile = command[command.index('--profile') + 1]
+        profile = command[command.index('--profile') + 1] if '--profile' in command else 'default'
         if command[-2:] == ['config', 'path']:
-            home = self.homes / profile
+            home = self.root if profile == 'default' else self.homes / profile
             return subprocess.CompletedProcess(command, 0 if home.is_dir() else 1,
                                                stdout=str(home / 'config.yaml'))
         if command[-4:] == ['config', 'get', 'model', '--json']:
@@ -84,7 +84,8 @@ class NamedProfileTests(unittest.TestCase):
         self.assertEqual(self.calls[-1], [str(self.launcher), '--profile', self.name, '--tui'])
         code, output, served = self.invoke('dashboard', self.name, '--port', '0')
         self.assertEqual(code, 0, output)
-        self.assertEqual(served.args, (0, self.home))
+        self.assertEqual(served.args, (0,))
+        self.assertEqual(served.kwargs, {'data_root': self.root, 'initial_profile': 'default'})
         retained = self.home / 'evolis' / 'runs' / 'retained.json'
         retained.write_bytes(b'{"evidence":true}\n')
         code, output, _ = self.invoke('uninstall', self.name)
@@ -92,7 +93,7 @@ class NamedProfileTests(unittest.TestCase):
         self.assertFalse((self.home / 'plugins' / 'evolis' / 'plugin.yaml').exists())
         self.assertEqual(retained.read_bytes(), b'{"evidence":true}\n')
         self.assertEqual(self.invoke('doctor', self.name)[0], 1)
-        self.assertEqual(self.invoke('dashboard', self.name)[2].args, (8765, self.home))
+        self.assertEqual(self.invoke('dashboard', self.name)[2].kwargs['data_root'], self.root)
         self.assertEqual(self.snapshot(self.production), production)
         self.assertEqual(self.invoke('install', self.name)[0], 0)
         self.assertEqual(retained.read_bytes(), b'{"evidence":true}\n')
@@ -100,7 +101,7 @@ class NamedProfileTests(unittest.TestCase):
     def test_existing_unmarked_profile_is_not_adopted_or_launched(self):
         self.home.mkdir()
         original = self.snapshot(self.homes)
-        for command in ('install', 'doctor', 'uninstall', 'start', 'dashboard'):
+        for command in ('install', 'doctor', 'uninstall', 'start'):
             with self.subTest(command=command):
                 code, output, served = self.invoke(command, self.name)
                 self.assertNotEqual(code, 0, output)
@@ -113,21 +114,19 @@ class NamedProfileTests(unittest.TestCase):
 
     def test_default_and_unsafe_names_are_rejected_before_host_lookup(self):
         for name in ('default', '../evolis', 'Evolis-Test', '..', ''):
-            for command in ('install', 'doctor', 'uninstall', 'start', 'dashboard'):
+            for command in ('install', 'doctor', 'uninstall', 'start'):
                 with self.subTest(command=command, name=name):
                     self.assertNotEqual(self.invoke(command, name)[0], 0)
         self.assertEqual(self.calls, [])
 
-    def test_start_and_dashboard_reject_a_misdirected_host_lookup(self):
+    def test_start_rejects_a_misdirected_host_lookup(self):
         self.home.mkdir()
         (self.home / 'config.yaml').touch()
         (self.home / '.evolis-install.json').write_bytes(OWNER)
         with patch.object(self, 'host', return_value=subprocess.CompletedProcess(
                 [], 0, stdout=str(self.production / 'config.yaml'))) as lookup:
-            for command in ('start', 'dashboard'):
-                with self.subTest(command=command):
-                    code, output, served = self.invoke(command, self.name)
-                    self.assertEqual(code, 2, output)
-                    self.assertIn('expected path', output)
-                    self.assertIsNone(served)
-            self.assertEqual(lookup.call_count, 2)
+            code, output, served = self.invoke('start', self.name)
+            self.assertEqual(code, 2, output)
+            self.assertIn('expected path', output)
+            self.assertIsNone(served)
+            self.assertEqual(lookup.call_count, 1)

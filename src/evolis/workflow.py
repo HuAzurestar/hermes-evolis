@@ -259,7 +259,10 @@ def _task_source(workflow_id, node):
 def _load_task(root, workflow_id, node, registry):
     path = f'task/{node.uses}.yaml'
     source = _task_source(workflow_id, node)
-    raw = _read_yaml(root, path, source, 'uses')
+    return _parse_task(_read_yaml(root, path, source, 'uses'), source, registry)
+
+
+def _parse_task(raw, source, registry):
     _fields(raw, source, '', ('title', 'guide', 'tools', 'acceptance'), ('checkout',))
     return TaskDefinition(
         _text(raw['title'], source, 'title'),
@@ -284,8 +287,23 @@ def read_workflow_definition(profile_root: str | Path, workflow_id: str) -> Work
     return _load_workflow(profile_root, workflow_id, None)
 
 
+def read_task_definition(profile_root: str | Path, task_id: str) -> TaskDefinition:
+    """Read a reusable card even when no Workflow references it."""
+    task_id = _file_id(task_id, 'task', 'task_id')
+    path = f'task/{task_id}.yaml'
+    return _parse_task(_read_yaml(Path(profile_root), path, path, 'YAML'), path, None)
+
+
 def list_workflow_ids(profile_root: str | Path) -> list[str]:
-    directory = Path(profile_root) / 'workflow'
+    return _list_definition_ids(profile_root, 'workflow', 'workflow_name')
+
+
+def list_task_ids(profile_root: str | Path) -> list[str]:
+    return _list_definition_ids(profile_root, 'task', 'task_id')
+
+
+def _list_definition_ids(profile_root, kind, field):
+    directory = Path(profile_root) / kind
     try:
         entries = list(directory.iterdir())
     except FileNotFoundError:
@@ -295,7 +313,7 @@ def list_workflow_ids(profile_root: str | Path) -> list[str]:
         if path.suffix != '.yaml' or not path.is_file():
             continue
         try:
-            ids.append(_file_id(path.stem, 'workflow', 'workflow_name'))
+            ids.append(_file_id(path.stem, kind, field))
         except WorkflowLoadError:
             continue
     return sorted(ids)

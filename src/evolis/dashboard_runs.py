@@ -4,10 +4,12 @@ from codecs import getincrementaldecoder
 from datetime import datetime, timezone
 from html import escape
 import json
+from pathlib import Path
 import re
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from .checkout import _file, _url
+from .profile import valid_name
 from .query import Queries, QueryNotFound
 
 
@@ -45,7 +47,9 @@ def section(title, content, *, anchor=None):
     return f'<section{target}><h2>{text(title)}</h2>{content}</section>'
 
 
-def page(title, content, crumbs=''):
+def page(title, content, crumbs='', *, scope='', profile=None, profile_picker='', picker_css=''):
+    runs = scope + '/platform-preview' if scope else '/runs'
+    label = f'运行 · {profile}' if scope else 'Runs'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1">'
 
@@ -60,8 +64,8 @@ def page(title, content, crumbs=''):
             '.timeline{padding:0;list-style:none}.timeline li{border-top:1px solid gray;margin:0}'
             '.timeline summary{padding:.45rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}'
             '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
-            '</style></head><body>'
-            f'<nav aria-label="Dashboard">{link("/runs", "Runs")} · {link("/requests", "Hook requests")}{crumbs}</nav>'
+            f'{picker_css}</style></head><body>{profile_picker}'
+            f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")}{crumbs}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
 
@@ -184,7 +188,8 @@ def timeline(model, path, params):
             '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
 
 
-def run_listing(runs, params):
+def run_listing(runs, params, *, platform_preview=False, scope='', render_page=page):
+    listing = scope + '/runs'
     query = params.get('q', '').strip()
     state = params.get('state', '')
     states = sorted({run['state'] for run in runs})
@@ -208,16 +213,17 @@ def run_listing(runs, params):
         values = list(run['task_states'].values())
         rows.append(f'<article class="run-row"><strong>{text(run["workflow_id"])}</strong> · '
                     f'State: {text(run["state"])}<p>Created: {time_label(created)}</p>'
-                    f'<p>{link(run_path(run_id), run_id)}</p>'
+                    f'<p>{link(scope + run_path(run_id), run_id)}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
-    controls = ('<form class="controls" method="get" action="/runs">'
+    controls = (f'<form class="controls" method="get" action="{text(listing)}">'
                 f'<label>Workflow or full Run ID<input name="q" type="search" value="{text(query)}"></label>' +
                 select('state', 'State', [(s, s) for s in states], state) +
-                '<button type="submit">Find Runs</button>' + link('/runs', 'Clear search') + '</form>')
+                '<button type="submit">Find Runs</button>' + link(listing, 'Clear search') + '</form>')
     order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
     empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
-    return page('Evolis Runs', controls + order + (''.join(rows) or empty))
+    preview = (' · ' + link('/platform-preview', '平台设计预览')) if platform_preview else ''
+    return render_page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
 
 
 def milestones(model):
@@ -247,14 +253,76 @@ def _decode_preview(data):
     return prefix
 
 
-class RunViews:
-    def __init__(self, profile_root):
-        self.queries = Queries(profile_root)
+class ProfileViews:
+    """Resolve each page in one Profile, without a mutable server-wide selection."""
+
+    def __init__(self, data_root, initial_profile):
+        self.data_root = Path(data_root).resolve()
+        self.initial_profile = initial_profile
 
     def render(self, path, query=''):
+        from .dashboard_preview import HOME
+        from .profile import dashboard_profiles
+
+        profiles = dashboard_profiles(self.data_root)
+        if path.startswith('/p/'):
+            name, sep, tail = path[3:].partition('/')
+            if not sep or not tail or name not in profiles:
+                raise QueryNotFound('Profile or page not found')
+            path = '/' + tail
+        else:
+            name = self.initial_profile if self.initial_profile in profiles else 'default'
+        scoped = RunViews(profiles[name], platform_preview=True, scope='/p/' + name, profile=name)
+        scoped.preview_profiles = profiles
+        return scoped.render(HOME if path == '/' else path, query)
+
+
+class RunViews:
+    def __init__(self, profile_root, *, platform_preview=False, preview_roots=(), scope='', profile=None):
+        self.queries = Queries(profile_root)
+        self.platform_preview = platform_preview
+        self.scope = scope
+        self.profile = profile
+        self.preview_profiles = {}
+        if platform_preview and not scope:
+            home = self.queries.root
+            if valid_name(home.name):
+                self.preview_profiles[home.name] = home
+            for entry in preview_roots:
+                root = Path(entry).expanduser().resolve()
+                if not root.is_dir() or not valid_name(root.name) or root.name in self.preview_profiles:
+                    raise ValueError('Preview Profiles must be existing directories with unique valid names')
+                self.preview_profiles[root.name] = root
+
+    def _page(self, title, body, crumbs='', *, switch_to=None):
+        current = self.profile or self.queries.root.name
+        if self.platform_preview:
+            from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
+            return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
+                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME))
+        return page(title, body, crumbs)
+
+    def render(self, path, query=''):
+        if self.platform_preview and not self.scope and path.startswith('/p/'):
+            name, _, tail = path[3:].partition('/')
+            root = self.preview_profiles.get(name)
+            if root is None or not root.is_dir() or root.resolve() != root or not tail:
+                raise QueryNotFound('Preview Profile not found')
+            scoped = RunViews(root, platform_preview=True, scope='/p/' + name)
+            scoped.preview_profiles = self.preview_profiles
+            return scoped.render('/' + tail, query)
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        if self.platform_preview and path.startswith('/platform-preview'):
+            from .dashboard_preview import render_preview
+            return render_preview(self.queries, path, scope=self.scope, profiles=self.preview_profiles,
+                                  profile=self.profile)
         if path in ('/', '/runs'):
-            return run_listing(self.queries.run_list()['runs'], params)
+            if self.profile is not None:
+                return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,
+                                   render_page=lambda *args: self._page(*args, switch_to='/runs'))
+            if self.scope:
+                raise QueryNotFound('Use the scoped preview homepage')
+            return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview)
         parts = path.split('/')
         if len(parts) not in (3, 5, 7) or parts[1] != 'runs' or not re.fullmatch(r'[0-9a-f]{32}', parts[2]):
             raise QueryNotFound('Page not found')
@@ -270,16 +338,16 @@ class RunViews:
                                           recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params)
         run, events = self.queries.run_detail(run_id)
-        tasks = ''.join(f'<li>{link(task_path(run_id, node["id"]), node["id"])} — '
+        tasks = ''.join(f'<li>{link(self.scope + task_path(run_id, node["id"]), node["id"])} — '
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
         body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
         body += facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
                      Current_Task=run['current_task'], Session=run['session_id'],
                      Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
         body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events)
-        body += section('Run timeline', timeline(events, run_path(run_id), params), anchor='timeline')
+        body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
-        return page('Run details', body)
+        return self._page('Run details', body)
 
     def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)
@@ -293,8 +361,8 @@ class RunViews:
         checkouts = [item for item in task['decisions'] if item.get('kind') == 'checkout']
         body += section('Checkout decisions', dump(checkouts or None))
         body += milestones(events)
-        body += section('Task timeline', timeline(events, task_path(run_id, name), params), anchor='timeline')
-        return page('Task details', body, ' · ' + link(run_path(run_id), 'Run details'))
+        body += section('Task timeline', timeline(events, self.scope + task_path(run_id, name), params), anchor='timeline')
+        return self._page('Task details', body, ' · ' + link(self.scope + run_path(run_id), 'Run details'))
 
     def evidence(self, run_id, task, evidence, *, recorded=False):
         if not evidence:
@@ -310,7 +378,7 @@ class RunViews:
                     root = self.queries.root / 'evolis' / 'evidence' / run_id
                     _file(root, ref)
                     kind = 'recorded-evidence' if recorded else 'evidence'
-                    value = link(task_path(run_id, task) + f'/{kind}/' + segment(name), ref)
+                    value = link(self.scope + task_path(run_id, task) + f'/{kind}/' + segment(name), ref)
             except ValueError:
                 value = f'<code>{text(ref)}</code> — reference unavailable'
             rows.append(f'<li>{text(name)}: {value}</li>')
@@ -335,5 +403,5 @@ class RunViews:
                 content += '<p>Preview limited to the first 64 KiB.</p>'
         except UnicodeDecodeError:
             content = '<p>No UTF-8 text preview. Open the reference locally.</p>'
-        return page('Evidence: ' + name, f'<p>{text(item["ref"])}</p>' + content,
-                    ' · ' + link(task_path(run_id, task), 'Task details'))
+        return self._page('Evidence: ' + name, f'<p>{text(item["ref"])}</p>' + content,
+                          ' · ' + link(self.scope + task_path(run_id, task), 'Task details'))

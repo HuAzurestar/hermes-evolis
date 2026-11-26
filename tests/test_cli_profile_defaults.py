@@ -9,9 +9,6 @@ import unittest
 from unittest.mock import patch
 
 from evolis.cli import main
-from evolis.profile import OWNER, OWNER_FILE
-
-
 class ProfileDefaultsTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -47,25 +44,24 @@ class ProfileDefaultsTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs['env']['HERMES_HOME'], 'custom-home')
         self.assertEqual(run.call_args.kwargs['env']['PYTHONIOENCODING'], 'utf-8')
 
-    def test_dashboard_defaults_to_the_run_view_and_named_profile_can_override(self):
-        homes = self.root / 'profiles'
-        for name in ('evolis', 'alternate'):
-            home = homes / name
-            home.mkdir(parents=True)
-            (home / 'config.yaml').touch()
-            (home / OWNER_FILE).write_bytes(OWNER)
+    def test_dashboard_launches_one_data_root_and_ignores_legacy_profile(self):
+        active = self.root / 'profiles' / 'active'
+        active.mkdir(parents=True)
+
         def resolve(command, **kwargs):
-            return subprocess.CompletedProcess(command, 0, stdout=str(homes / command[2] / 'config.yaml'))
+            self.assertIn(command[1:-2], ([], ['--profile', 'default']))
+            return subprocess.CompletedProcess(command, 0, stdout=str(
+                (self.root if len(command) == 5 else active) / 'config.yaml'))
 
         with patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                 patch('evolis.cli.subprocess.run', side_effect=resolve) as run, \
-                patch('evolis.cli.serve') as serve:
+                patch('evolis.cli.serve') as serve, contextlib.redirect_stderr(io.StringIO()) as warnings:
             self.assertEqual(main(['dashboard']), 0)
-            serve.assert_called_once_with(8765, homes / 'evolis')
-            self.assertEqual(run.call_args.args[0][2], 'evolis')
+            serve.assert_called_once_with(8765, data_root=self.root, initial_profile='active')
             self.assertEqual(main(['dashboard', '--profile', 'alternate', '--port', '0']), 0)
-            serve.assert_called_with(0, homes / 'alternate')
-            self.assertEqual(run.call_args.args[0][2], 'alternate')
+            serve.assert_called_with(0, data_root=self.root, initial_profile='active')
+            self.assertIn('--profile is ignored', warnings.getvalue())
+            self.assertEqual(run.call_count, 4)
 
     def test_hooks_dashboard_and_direct_path_do_not_call_hermes(self):
         with patch('evolis.cli.shutil.which', return_value=None) as which, patch('evolis.cli.serve') as serve:
@@ -88,7 +84,7 @@ class ProfileDefaultsTests(unittest.TestCase):
             with self.subTest(reply=reply), patch('evolis.cli.serve') as serve, \
                     patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                     patch('evolis.cli.subprocess.run', return_value=reply):
-                self.assert_usage_error(['dashboard', '--profile', 'absent'], 'could not resolve an existing Hermes Profile')
+                self.assert_usage_error(['dashboard', '--profile', 'absent'], 'could not resolve the Hermes data root')
                 serve.assert_not_called()
 
     def test_controls_require_an_explicit_profile_and_conflicting_flags_are_rejected(self):
