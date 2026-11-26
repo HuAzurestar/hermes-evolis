@@ -4,48 +4,72 @@ import argparse
 import json
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import sys
 
 from .dashboard import DEFAULT_PORT, serve
+from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 
-DEFAULT_PROFILE = "evolis"
 RUN_CONTROL = {"stop", "resume", "takeover"}
 
 
 def _profile_options(parser, *, required=False, dashboard=False):
     options = parser.add_mutually_exclusive_group(required=required)
-    options.add_argument("--profile", help=("Hermes profile name" if required else
-                                            f"Hermes profile name (default: {DEFAULT_PROFILE})"))
+    label = "Managed Evolis profile name" if dashboard else "Hermes profile name"
+    options.add_argument("--profile", help=(label if required else f"{label} (default: {DEFAULT_PROFILE})"))
     options.add_argument("--profile-root", type=Path, help="Use a specific Profile directory directly")
     if dashboard:
         options.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
 
 
-def _profile_root(args, parser: argparse.ArgumentParser) -> Path:
-    if args.profile_root is not None:
-        return args.profile_root.expanduser()
-    profile = DEFAULT_PROFILE if args.profile is None else args.profile
-    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
-        parser.error("--profile must be a valid Hermes profile name")
-    launcher = shutil.which("hermes")
-    if not launcher:
-        parser.error("Hermes command not found on PATH; use --profile-root to open a Profile directory directly")
+def _named_profile_root(profile: str, command: list[str], parser: argparse.ArgumentParser,
+                        *, managed: bool = False) -> Path:
     try:
-        result = subprocess.run([os.path.abspath(launcher), "--profile", profile, "config", "path"],
+        result = subprocess.run([*command, "--profile", profile, "config", "path"],
                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True,
                                 encoding="utf-8-sig", timeout=20, check=False)
         lines = result.stdout.strip().splitlines()
         if result.returncode == 0 and len(lines) == 1:
             config = Path(lines[0])
-            if config.is_absolute() and config.name == "config.yaml" and config.is_file():
-                return config.parent
-    except (OSError, UnicodeError, ValueError, subprocess.TimeoutExpired):
+            if config.is_absolute() and config.name == "config.yaml":
+                home = config.parent
+                if managed and home.exists() and (home.name != profile or home.parent.name != 'profiles' or
+                                config.resolve() != config or not is_managed(home)):
+                    parser.error(f"Hermes Profile {profile!r} is not managed by Evolis at the expected path; "
+                                 "existing unmanaged Profiles are not adopted")
+                if config.is_file():
+                    return home
+    except (UnicodeError, ValueError, subprocess.TimeoutExpired):
         pass
-    parser.error(f"could not resolve an existing Hermes Profile {profile!r}; "
-                 "check `hermes profile list` or pass --profile-root explicitly")
+    hint = (f"run `evolis install --profile {profile}` to create a new managed Profile" if managed else
+            "check `hermes profile list` or pass --profile-root explicitly")
+    parser.error(f"could not resolve an existing Hermes Profile {profile!r}; {hint}")
+
+
+def _managed_name(profile, parser):
+    try:
+        validate_managed_name(profile)
+    except ValueError as exc:
+        parser.error(f"--profile: {exc}")
+    return profile
+
+
+def _profile_root(args, parser: argparse.ArgumentParser, *, managed=False) -> Path:
+    if args.profile_root is not None:
+        return args.profile_root.expanduser()
+    profile = DEFAULT_PROFILE if args.profile is None else args.profile
+    if managed:
+        _managed_name(profile, parser)
+    elif not valid_name(profile):
+        parser.error("--profile must be a valid Hermes profile name")
+    launcher = shutil.which("hermes")
+    if not launcher:
+        parser.error("Hermes command not found on PATH; use --profile-root to open a Profile directory directly")
+    try:
+        return _named_profile_root(profile, [os.path.abspath(launcher)], parser, managed=managed)
+    except OSError as exc:
+        parser.error(f"could not resolve an existing Hermes Profile {profile!r}: {exc}")
 
 
 def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError,
@@ -158,10 +182,16 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
     commands = parser.add_subparsers(dest="command", required=True)
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
-    start.add_argument("--profile", help="Existing Hermes profile (default: EVOLIS_PROFILE or evolis)")
-    commands.add_parser("install", help="Install or repair the dedicated evolis profile")
-    commands.add_parser("doctor", help="Inspect the Evolis installation without changing it")
-    commands.add_parser("uninstall", help="Unregister Evolis and retain profile data")
+    start.add_argument("--profile", default=DEFAULT_PROFILE,
+                       help=f"Managed Evolis profile (default: {DEFAULT_PROFILE})")
+    management = {
+        'install': commands.add_parser("install", help="Install or repair an Evolis profile"),
+        'doctor': commands.add_parser("doctor", help="Inspect the Evolis installation without changing it"),
+        'uninstall': commands.add_parser("uninstall", help="Unregister Evolis and retain profile data"),
+    }
+    for command_parser in management.values():
+        command_parser.add_argument("--profile", default=DEFAULT_PROFILE,
+                                    help=f"Target Evolis profile (default: {DEFAULT_PROFILE})")
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
@@ -200,7 +230,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
         try:
-            serve(args.port, None if args.hooks_only else _profile_root(args, dashboard))
+            serve(args.port, None if args.hooks_only else _profile_root(args, dashboard, managed=True))
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
         except OSError as exc:
@@ -218,13 +248,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
-    profile = DEFAULT_PROFILE
-    if args.command == "start":
-        profile = args.profile
-        if profile is None:
-            profile = os.environ.get("EVOLIS_PROFILE", settings.get("EVOLIS_PROFILE") or DEFAULT_PROFILE)
-        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,63}", profile):
-            parser.error("--profile / EVOLIS_PROFILE must be a valid Hermes profile name")
+    profile = args.profile
+    _managed_name(profile, start if args.command == "start" else management[args.command])
 
     configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
     try:
@@ -253,10 +278,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 else:
                     from .hermes_runtime import discover_runtime
                     root, python = discover_runtime(Path(command[0]))
-                return lifecycle(args.command, Installation(root, python))
+                return lifecycle(args.command, Installation(root, python, profile))
             except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
+        _named_profile_root(profile, command, start, managed=True)
         code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(f"cannot launch {'HERMES_PYTHON' if configured else 'Hermes'}: {exc}")

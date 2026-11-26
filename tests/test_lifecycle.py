@@ -181,10 +181,10 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.target.config.read_bytes(), manual)
         self.assertFalse(self.target.plugin.exists())
 
-    def test_cli_management_does_not_use_launch_profile(self):
+    def test_cli_doctor_and_uninstall_do_not_create_missing_profile(self):
         from evolis.cli import main
 
-        env = {'HERMES_PYTHON': sys.executable, 'EVOLIS_PROFILE': 'ordinary'}
+        env = {'HERMES_PYTHON': sys.executable}
         with patch.dict('os.environ', env), patch('evolis.lifecycle.resolve_root', return_value=self.root):
             with contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(main(['doctor']), 1)

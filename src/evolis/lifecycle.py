@@ -14,8 +14,8 @@ from typing import Callable
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-PROFILE = "evolis"
-OWNER = b'{"owner":"hermes-evolis","schema":1}\n'
+from .profile import DEFAULT_PROFILE, OWNER, OWNER_FILE, PLUGIN_ID, is_managed, validate_managed_name
+
 PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
@@ -164,18 +164,20 @@ def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
 
 
 class Installation:
-    def __init__(self, root: Path, python: Path):
+    def __init__(self, root: Path, python: Path, profile: str = DEFAULT_PROFILE):
+        validate_managed_name(profile)
         self.python = python
         self.root = root.resolve()
-        self.home = child(child(self.root, "profiles"), PROFILE)
-        self.marker = child(self.home, ".evolis-install.json")
+        self.name = profile
+        self.home = child(child(self.root, "profiles"), profile)
+        self.marker = child(self.home, OWNER_FILE)
         self.config = child(self.home, "config.yaml")
-        self.plugin = child(child(self.home, "plugins"), PROFILE)
+        self.plugin = child(child(self.home, "plugins"), PLUGIN_ID)
 
     def profile(self) -> tuple[str, str]:
         if not self.home.exists():
             return "MISSING", str(self.home)
-        if not self.home.is_dir() or not self.marker.is_file() or self.marker.read_bytes() != OWNER:
+        if not is_managed(self.home):
             return "CONFLICT", "existing profile is not managed by Evolis; left untouched"
         if not self.config.exists():
             return "MISSING", "managed profile config.yaml is missing"
@@ -193,7 +195,7 @@ class Installation:
             options = subprocess.run([*command, "--help"], env=env, check=True,
                                      stdout=subprocess.PIPE).stdout
             if b"--no-credentials" in options:
-                subprocess.run([*command, PROFILE, "--no-alias", "--no-credentials", "--no-skills"],
+                subprocess.run([*command, self.name, "--no-alias", "--no-credentials", "--no-skills"],
                                env=env, check=True)
                 self.mark_profile()
             else:
@@ -219,8 +221,8 @@ class Installation:
             isolated = {**env, "HERMES_HOME": str(staging)}
             if resolve_root(self.python, isolated) != staging:
                 raise LifecycleError("Hermes did not honor isolated profile creation")
-            subprocess.run([*command, PROFILE, "--no-alias", "--no-skills"], env=isolated, check=True)
-            created = Installation(staging, self.python)
+            subprocess.run([*command, self.name, "--no-alias", "--no-skills"], env=isolated, check=True)
+            created = Installation(staging, self.python, self.name)
             created.mark_profile()
             if self.home.exists() or self.home.is_symlink():
                 raise LifecycleError("dedicated profile appeared during creation; left untouched")
@@ -275,7 +277,7 @@ class Installation:
             if not isinstance(plugins.get(key, []), list):
                 raise LifecycleError(f"plugins.{key} must be a list")
         entries = plugins.get("entries", {})
-        if not isinstance(entries, dict) or not isinstance(entries.get(PROFILE, {}), dict):
+        if not isinstance(entries, dict) or not isinstance(entries.get(PLUGIN_ID, {}), dict):
             raise LifecycleError("plugins.entries.evolis must be a mapping")
         return yaml, cfg, plugins
 
@@ -283,20 +285,20 @@ class Installation:
         yaml, cfg, plugins = self.read_config()
         if key == "plugin_enabled":
             enabled = plugins.get("enabled", [])
-            if (PROFILE in enabled) == install:
+            if (PLUGIN_ID in enabled) == install:
                 return
             if install:
-                cfg.setdefault("plugins", {}).setdefault("enabled", []).append(PROFILE)
+                cfg.setdefault("plugins", {}).setdefault("enabled", []).append(PLUGIN_ID)
             else:
-                plugins["enabled"][:] = [name for name in enabled if name != PROFILE]
+                plugins["enabled"][:] = [name for name in enabled if name != PLUGIN_ID]
         else:
-            entry = plugins.get("entries", {}).get(PROFILE, {})
+            entry = plugins.get("entries", {}).get(PLUGIN_ID, {})
             if install and entry.get(PERMISSION) is not True:
-                cfg.setdefault("plugins", {}).setdefault("entries", {}).setdefault(PROFILE, {})[PERMISSION] = True
+                cfg.setdefault("plugins", {}).setdefault("entries", {}).setdefault(PLUGIN_ID, {})[PERMISSION] = True
             elif not install and entry.get(PERMISSION) is True:
                 del entry[PERMISSION]
                 if not entry:
-                    del plugins["entries"][PROFILE]
+                    del plugins["entries"][PLUGIN_ID]
             else:
                 return
         text = StringIO()
@@ -305,14 +307,14 @@ class Installation:
 
     def enabled(self) -> tuple[str, str]:
         _, _, plugins = self.read_config()
-        if PROFILE in plugins.get("disabled", []):
+        if PLUGIN_ID in plugins.get("disabled", []):
             return "CONFLICT", "evolis is explicitly disabled in plugins.disabled"
-        return ("OK" if PROFILE in plugins.get("enabled", []) else "MISSING", "plugins.enabled[evolis]")
+        return ("OK" if PLUGIN_ID in plugins.get("enabled", []) else "MISSING", "plugins.enabled[evolis]")
 
     def injection(self) -> tuple[str, str]:
         _, _, plugins = self.read_config()
-        entry = plugins.get("entries", {}).get(PROFILE, {})
-        key = f"plugins.entries.{PROFILE}.{PERMISSION}"
+        entry = plugins.get("entries", {}).get(PLUGIN_ID, {})
+        key = f"plugins.entries.{PLUGIN_ID}.{PERMISSION}"
         if PERMISSION not in entry:
             return "MISSING", key
         return ("OK", key) if entry[PERMISSION] is True else ("CONFLICT", f"{key} is explicitly not true")
