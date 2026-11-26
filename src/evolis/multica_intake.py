@@ -14,6 +14,7 @@ DETAILS = 'evolis_multica_issue_details'
 TOOLS = frozenset((BIND, READ, DETAILS))
 METHOD = 'evolis.multica_intake_receipt'
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+_ISSUE_IDENTIFIER = re.compile(r'[A-Z0-9]{1,64}-[0-9]{1,20}')
 _REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 _PROFILE = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
 _SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
@@ -21,6 +22,10 @@ _SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
 
 def _uuid(value):
     return isinstance(value, str) and _UUID.fullmatch(value) is not None
+
+
+def _issue_ref(value):
+    return _uuid(value) or (isinstance(value, str) and _ISSUE_IDENTIFIER.fullmatch(value) is not None)
 
 
 def _repo(value):
@@ -91,8 +96,10 @@ def _identity_from_link(root, link):
     if (target.hostname, target.port or 443) != (configured.hostname, configured.port or 443):
         raise WorkspaceError('The Multica link is outside the configured server.')
     route = re.fullmatch(re.escape(prefix) + r'/([^/]+)/issues/([^/]+)', target.path)
-    if not route or not _SLUG.fullmatch(route[1]) or not _uuid(route[2]):
-        raise WorkspaceError('Expected a full Multica issue link for the configured server.')
+    if not route or not _SLUG.fullmatch(route[1]):
+        raise WorkspaceError('Expected a full Multica issue link with a workspace for the configured server.')
+    if not _issue_ref(route[2]):
+        raise WorkspaceError('Expected a Multica issue UUID or issue identifier such as TEST-4 in the link.')
     matches = {s['workspace_id'] for s in cfg['scopes'] if s.get('workspace_slug') == route[1]}
     if len(matches) != 1:
         raise WorkspaceError(f'Multica workspace slug {route[1]} is not uniquely authorized by this Profile; no issue was queried.')
@@ -150,23 +157,28 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
     if not scopes:
         raise WorkspaceError('The Multica workspace or bound project is outside the configured scope.')
     scopes = _git_scopes(cwd, scopes)
+    issue_ref = identity['issue_id']
     try:
         response = subprocess.run([*command, '--workspace-id', identity['workspace_id'], 'issue', 'get',
-                                   identity['issue_id'], '--output', 'json'], capture_output=True,
+                                   issue_ref, '--output', 'json'], capture_output=True,
                                   check=True, timeout=20, encoding='utf-8-sig')
         row = json.loads(response.stdout)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise WorkspaceError('Could not read the issue via the configured Multica CLI.') from exc
     if isinstance(row, dict) and 'issue' in row:
         row = row['issue']
-    if (not isinstance(row, dict) or row.get('id') != identity['issue_id']
+    if (not isinstance(row, dict) or not _uuid(row.get('id'))
             or row.get('workspace_id') != identity['workspace_id'] or 'project_id' not in row
-            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ('identifier', 'status'))):
+            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ('identifier', 'status'))
+            or row['id' if _uuid(issue_ref) else 'identifier'] != issue_ref):
         raise WorkspaceError('Multica did not return the requested issue identity and status.')
+    if bound is not None and row['id'] != bound['issue_id']:
+        raise WorkspaceError('This Run is already bound to a different Multica issue.')
     scope = next((s for s in scopes if s['project_id'] == row['project_id']), None)
     if scope is None:
         raise WorkspaceError('The Multica issue project is outside the configured scope.')
-    result = {**identity, 'project_id': row['project_id'], 'identifier': row['identifier'],
+    result = {'workspace_id': identity['workspace_id'], 'issue_id': row['id'],
+              'project_id': row['project_id'], 'identifier': row['identifier'],
               'issue_status': row['status']}
     if cwd is not None:
         result['repository'] = scope['repository']
@@ -183,12 +195,19 @@ def execute(root, snapshot, cwd, tool, args):
     if tool == BIND:
         if args.keys() == {'issue_url'}:
             args = _identity_from_link(root, args['issue_url'])
-        if (args.keys() not in ({'issue_id'}, {'workspace_id', 'issue_id'})
-                or not all(_uuid(v) for v in args.values())):
-            raise WorkspaceError('Supply the full issue_url, or issue_id UUID with an optional workspace_id UUID.')
+        if (args.keys() not in ({'issue_id'}, {'workspace_id', 'issue_id'}) or not _issue_ref(args['issue_id'])
+                or ('workspace_id' in args and not _uuid(args['workspace_id']))):
+            raise WorkspaceError('Supply issue_url, or issue_id (UUID or issue identifier such as TEST-4) '
+                                 'with an optional workspace_id UUID.')
         if bound is None:
             return _fetch(root, cwd, args)
-        if any(bound[k] != value for k, value in args.items()):
+        if args.get('workspace_id', bound['workspace_id']) != bound['workspace_id']:
+            raise WorkspaceError('This Run is already bound to a different Multica issue.')
+        if not _uuid(args['issue_id']):
+            # Recheck the alias in the bound workspace: it may have been reassigned.
+            result = _fetch(root, cwd, {**args, 'workspace_id': bound['workspace_id']}, bound)
+            return {**result, 'already_bound': True}
+        if args['issue_id'] != bound['issue_id']:
             raise WorkspaceError('This Run is already bound to a different Multica issue.')
         return {**bound, 'already_bound': True}
     if args:

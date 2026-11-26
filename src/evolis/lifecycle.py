@@ -25,7 +25,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
 LEGACY_PAYLOAD = {
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
-    "multica_intake.py": {"98b16074a8897e32e4c222b5d26c3384199e1e3c4d5e33f9dede48ff0a7007ca",
+    "multica_intake.py": {"845069bca96806dc4e798730a2e88db1bd19fc3c21dea8f507a595351b718784",
+                         "98b16074a8897e32e4c222b5d26c3384199e1e3c4d5e33f9dede48ff0a7007ca",
                           "5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06",
                           "8782dd339f2d691d779c26f9b6395941fb392af6be12387dc815d0250a247fe0",
                           "8229496b001ee3795d791f2f5f68cccec93e7c2eaef4b3258c3c92a625dc6edc"},

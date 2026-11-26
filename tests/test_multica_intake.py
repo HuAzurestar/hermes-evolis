@@ -47,7 +47,8 @@ class MulticaIntakeTests(unittest.TestCase):
             if 'issue' not in command or 'get' not in command:
                 return original(command, *args, **kwargs)
             self.calls.append(command)
-            response = {'id': command[-3], **self.remote}
+            selector = command[-3]
+            response = {'id': self.issue if selector == self.remote['identifier'] else selector, **self.remote}
             if callback := self.before_response:
                 self.before_response = None
                 callback()
@@ -87,6 +88,90 @@ class MulticaIntakeTests(unittest.TestCase):
         self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
         accepted = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=url)
         self.assertEqual(accepted.get('workspace_id'), self.workspace, accepted)
+
+    def identifier_inputs(self):
+        identifier = self.remote['identifier']
+        assert isinstance(identifier, str)
+        return 'https://multica.example.invalid/multica', identifier
+
+    def bind_url(self, server, slug, selector):
+        return self.call('evolis_task_tool', task_name=NODE, tool_name=BIND,
+                         tool_args={'issue_url': f'{server}/{slug}/issues/{selector}'})
+
+    def test_identifier_and_uuid_bind_the_same_issue_on_the_same_claim(self):
+        server, number = self.identifier_inputs()
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
+        rid = self.create()
+        self.assertTrue(self.host.checkout(NODE, 'claim')['accepted'])
+        for args in ({'issue_url': f'{server}/test/issues/{number}'},
+                     {'issue_id': number}, {'workspace_id': self.workspace, 'issue_id': number}):
+            result = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=args)
+            self.assertEqual(result.get('issue_id'), self.issue, result)
+        calls_after_number = len(self.calls)
+        self.assertGreater(calls_after_number, 0)
+        self.assertTrue(all(cmd[-7:] == ['--workspace-id', self.workspace, 'issue', 'get', number,
+                                         '--output', 'json'] for cmd in self.calls))
+        again = self.bind_url(server, 'test', self.issue)
+        self.assertTrue(again.get('already_bound'), again)
+        self.assertEqual(len(self.calls), calls_after_number)
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.issue)
+        read = self.read()
+        self.assertEqual(self.calls[-1][-3], self.issue)
+        self.assertTrue(self.accept(read['call_id'], self.issue)['accepted'])
+        self.assertEqual(self.store.read(rid)['task_states'][NODE], 'S')
+
+    def test_number_requires_an_explicit_workspace_when_ambiguous(self):
+        server, number = self.identifier_inputs()
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'},
+                               {**self.scope, 'workspace_slug': 'other', 'workspace_id': self.other}],
+                       server_url=server)
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        self.assertIn('Multiple Multica workspaces', self.bind_by_issue_id(number)['error'])
+        self.assertIn('slug unknown is not uniquely authorized', self.bind_url(server, 'unknown', number)['error'])
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))
+        self.assertIn('identity', self.bind_url(server, 'other', number)['error'])  # Provider returned test instead.
+        self.assertEqual([cmd[-6] for cmd in self.calls], [self.other])
+        self.assertIsNone(self.bound(rid))
+        resolved = self.bind_url(server, 'test', number)
+        self.assertEqual(resolved.get('issue_id'), self.issue, resolved)
+        self.assertEqual([cmd[-6] for cmd in self.calls], [self.other, self.workspace])
+
+    def test_number_rejects_mismatched_provider_identity_and_never_rebinds(self):
+        server, number = self.identifier_inputs()
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        self.remote['id'] = self.issue
+        self.assertIn('identity', self.bind_url(server, 'test', 'TEST-2')['error'])
+        self.remote['id'] = 'not-a-uuid'
+        self.assertIn('identity', self.bind_url(server, 'test', number)['error'])
+        self.remote.update(id=self.issue, project_id=self.other)
+        self.assertIn('project is outside', self.bind_url(server, 'test', number)['error'])
+        self.assertIsNone(self.bound(rid))
+        self.remote['project_id'] = self.project
+        first = self.bind_url(server, 'test', number)
+        self.assertEqual(first.get('issue_id'), self.issue, first)
+        self.remote['id'] = self.other
+        self.assertIn('already bound to a different', self.bind_url(server, 'test', number)['error'])
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.issue)
+
+    def test_number_rejects_untrusted_urls_and_malformed_inputs_before_cli(self):
+        server, number = self.identifier_inputs()
+        self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
+        rid = self.create()
+        self.host.checkout(NODE, 'claim')
+        for args in ({'issue_url': f'https://other.example.invalid/multica/test/issues/{number}'},
+                     {'issue_url': f'{server}/test/issues/{number}?q=1'},
+                     {'issue_url': f'{server}/test/issues/%54EST-1'},
+                     {'issue_id': '--help'}, {'issue_id': number.lower()},
+                     {'issue_id': number, 'workspace_id': 'test'}):
+            with self.subTest(args=args):
+                result = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=args)
+                self.assertIn('error', result)
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.bound(rid))
 
     def read(self, *, node=NODE, **args):
         return self.call('evolis_task_tool', task_name=node, tool_name=READ, tool_args=args)
