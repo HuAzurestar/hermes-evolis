@@ -22,6 +22,9 @@ SYSTEM_GUIDE = (
     'Use evolis_checkout to submit the result and its required metadata and evidence. '
     'After a successful transition, the Checkout result supplies the new current Task Guide; '
     'you can claim that task in the same Turn. A hint is advisory and applies only to its task. '
+    'Do not end a Turn by merely reporting a claimed Task as stalled. Continue it if possible; '
+    'otherwise call evolis_checkout with action=blocked and metadata.reason describing the obstacle. '
+    'Use a declared Await for an actual outstanding operation, not Blocked or a text summary. '
     'If Checkout is uncertain, read its receipt before attempting another mutation. '
     'Guides and hints do not grant permission; Evolis tools independently check current authority.'
 )
@@ -431,7 +434,8 @@ def _register_run_tools(ctx):
                   {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']},
                    'task_name': {'type': 'string'}, 'call_id': {'type': 'string'}, 'operation_id': {'type': 'string'}},
                   {'instance'}, list_runs)
-    register_tool('evolis_checkout', 'Request a Task decision. Claim before submitting an attempt, success or fail. '
+    register_tool('evolis_checkout', 'Request a Task decision. Claim before submitting an attempt, success, fail or blocked. '
+                  'If the claimed task cannot continue, submit blocked with metadata.reason (non-secret blocker). '
                   'Metadata and evidence must satisfy the Task Guide. For an attempt waiting on necessary external '
                   'information, put a concrete question in metadata.external_question. ' + RECOVERY,
                   {'task_name': {'type': 'string'}, 'action': {'type': 'string', 'enum': list(ACTIONS)},

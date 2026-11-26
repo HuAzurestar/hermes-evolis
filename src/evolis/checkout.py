@@ -16,7 +16,7 @@ from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as 
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
 
-ACTIONS = ('claim', 'attempt', 'success', 'fail')
+ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
             'Do not resend Checkout automatically, even if the task is still R.')
 _METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
@@ -202,7 +202,7 @@ class Checkout:
 
     def submit(self, caller, task_name, action, metadata=None, evidence=None, *, call_id=None, turn_id=None):
         if not _text(task_name) or action not in ACTIONS:
-            raise ValueError('Expected task_name and one of claim, attempt, success, fail.')
+            raise ValueError('Expected task_name and one of ' + ', '.join(ACTIONS) + '.')
         metadata, evidence = {} if metadata is None else metadata, {} if evidence is None else evidence
         if any(not isinstance(arg, dict) or not all(_text(key) for key in arg) for arg in (metadata, evidence)):
             raise ValueError('metadata and evidence must be JSON objects with nonempty keys.')
@@ -210,6 +210,9 @@ class Checkout:
         metadata, evidence = json.loads(json.dumps([metadata, evidence], allow_nan=False))
         if action == 'claim' and (metadata or evidence):
             raise ValueError('claim does not accept metadata or evidence.')
+        if action == 'blocked' and (set(metadata) != {'reason'} or not _text(metadata['reason'])
+                                    or len(metadata['reason']) > 1024 or evidence):
+            raise ValueError('blocked requires only metadata.reason (a nonempty reason up to 1024 characters).')
 
         snapshot = self.binding.bound_run(caller)
         control = require_controller(snapshot, caller)
@@ -272,7 +275,9 @@ class Checkout:
             if error:
                 after = 'E'
             elif not missing:
-                if action == 'attempt' and (question := metadata.get('external_question')):
+                if action == 'blocked':
+                    after = 'B'  # Retain the claim; a blockage is not a verdict on the work.
+                elif action == 'attempt' and (question := metadata.get('external_question')):
                     after = 'B'
                 elif action in ('success', 'fail'):
                     after = 'S' if action == 'success' else 'F'

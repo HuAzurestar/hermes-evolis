@@ -37,7 +37,7 @@ def _decisions(run, task_name=None):
             if task_name is None or record.get('task_name') == task_name]
 
 
-_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover'))
+_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover', 'run_unblock'))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
 

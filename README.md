@@ -208,7 +208,7 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 
 ## 正常收尾后的跨 Turn 续行（PR14）
 
-`post_llm_call` 只读已提交的任务状态和事实，不用模型的最终回复推断完成情况。插件可向原主会话发送待认领提示、已声明的下一步提示，或补交 Checkout 的提示。等待、终态、未绑定及撤权时不续行。相同缺项没有新的已确认进展时只提醒一次；提示被接受或消费不算业务进展。
+`post_llm_call` 根据已提交的任务状态和事实发起续行，不用模型的最终回复推断完成情况。正常结束一轮时，当前 Task 仍为 `R`，即使没有 Hint 或可补交的验收材料，也会在原 Session、原认领下提示继续。不能继续时调用 `evolis_checkout(task_name, action="blocked", metadata={"reason": "具体阻塞原因"})`。只有 Checkout 提交成功才是 `R → B`；投递、消费或暂停都不能代替 Checkout。相同缺项没有已确认的新进展时只自动提醒一次。真实 Await 的 `Q` 只在原操作的匹配结果到达后回到 `R`，再由原操作唤醒，不走普通提醒。终态、未绑定及撤权时不续行。
 
 需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。已通过并保留 `R` 的 Checkout `attempt`，若提交的 Evidence 与元数据满足 `success` 的字段要求，也可用于补交，不需要另设下一步提示。文件 Evidence 在提交时记录内容摘要：原路径更新内容、且新证据已提交后，才算新进展；不会探测未提交的文件变化或访问 URL。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
 
@@ -217,7 +217,10 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 ```text
 evolis run stop <run_id> --profile evolis --json
 evolis run resume <run_id> --profile evolis --json
+evolis run unblock <run_id> <task_name> --profile evolis --expected-revision <revision> --json
 ```
+
+排除原因后，本地操作者可用 `unblock` 解除指定修订上的 reason-only Blocked Checkout。它保留原认领，不回答 Clarify、不解除 Await，也不启动新一轮；处理完阻塞后回原会话继续。
 
 `stop` 先原子撤销执行许可并记录决定，不修改 Task 状态、认领或已确认的 Evidence。重启和同一主 Session 重连不恢复许可；已排队的旧续行不会因 `resume` 重新有效。停止时已通过准入的工具可能仍在结束，迟到回执按原调用留档，不能作为新的验收依据。
 

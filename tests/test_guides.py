@@ -512,7 +512,7 @@ tasks:
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         self.finish('execute')
-        self.assertIn('next-step hint', self.hook(turn_id='retry', user_message=self.host.sent[0][0]))
+        self.assertIn('next-step hint', self.hook(turn_id='retry', user_message=self.host.sent[0][0]) or '')
         self.finish('retry')
         self.assertEqual(len(self.host.sent), 1)
         self.record()
@@ -545,6 +545,55 @@ tasks:
         self.finish('terminal')
         self.assertEqual(self.host.sent, [])
 
+    def test_plain_running_task_continues_without_hint_and_can_checkout_blocked(self):
+        workflow = self.root / 'workflow/demo.yaml'
+        workflow.write_text(workflow.read_text().replace(', hint: advisory-A', ''), encoding='utf-8')
+        card = self.root / 'task/a.yaml'
+        card.write_text(card.read_text().replace('evolis_git_status', 'evolis_multica_issue_details'), encoding='utf-8')
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.call('evolis_task_tool', task_name='A', tool_name='evolis_multica_issue_details', tool_args={})
+        store = RunStore(self.root)
+        before = store.read(run)
+        self.assertEqual(before['decisions'][-1]['kind'], 'task_tool_finished')
+        self.assertEqual(before['decisions'][-1]['status'], 'error')
+        self.finish('manual')
+        self.assertEqual(len(self.host.sent), 1)
+        token, route = self.host.sent[0]
+        self.assertEqual(route, 'route')
+        context = self.hook(turn_id='continuation', user_message=token)
+        self.assertIn('action=blocked', context or '')
+        self.assertIn('Continue this same Task', context or '')
+        result = self.call('evolis_checkout', task_name='A', action='blocked',
+                           metadata={'reason': 'The fixture has no authorized input.'})
+        self.assertTrue(result['accepted'])
+        self.assertEqual((result['receipt']['from'], result['receipt']['to']), ('R', 'B'))
+        self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
+        self.assertEqual(store.read(run)['task_states'], {'A': 'B', 'B': 'C'})
+        self.finish('continuation')
+        self.assertEqual(len(self.host.sent), 1)
+        blocked = store.read(run)
+        from evolis.run_store import RunConflictError
+        with self.assertRaises(RunConflictError):
+            store.unblock(run, 'A', expected_revision=blocked['revision'] - 1)
+        self.assertEqual(store.unblock(run, 'A', expected_revision=blocked['revision'])['state'], 'R')
+        self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
+
+    def test_no_progress_after_consumption_is_not_a_checkout(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.finish('origin')
+        token = self.host.sent[0][0]
+        self.assertIn('action=blocked', self.hook(turn_id='continuation', user_message=token) or '')
+        self.finish('continuation')
+        self.finish('later')
+        state = RunStore(self.root).read(run)
+        self.assertEqual(state['task_states'], {'A': 'R', 'B': 'C'})
+        self.assertEqual(state['decisions'][-1]['kind'], 'continuation_offer')
+        paused = [e for e in read_observations(RunStore(self.root), state) if e['kind'] == 'continuation_paused']
+        self.assertEqual([e['turn_id'] for e in paused], ['continuation'])
+        self.assertEqual(len(self.host.sent), 1)
+
     def test_attempt_evidence_prompts_checkout_without_a_next_step_hint(self):
         workflow = self.root / 'workflow/demo.yaml'
         workflow.write_text(workflow.read_text().replace(', hint: advisory-A', ''), encoding='utf-8')
@@ -557,20 +606,21 @@ tasks:
         attempt = self.call('evolis_checkout', task_name='A', action='attempt', metadata={}, evidence=evidence)
         self.assertTrue(attempt['accepted'])
         self.finish('incomplete')
-        self.assertEqual(self.host.sent, [])
+        self.assertEqual(len(self.host.sent), 1)
+        self.assertIn('Continue this same Task', self.hook(turn_id='fill', user_message=self.host.sent[0][0]) or '')
         metadata = {'marker': 'read marker'}
         attempt = self.call('evolis_checkout', task_name='A', action='attempt', metadata=metadata, evidence=evidence)
         self.assertTrue(attempt['accepted'])
         self.assertEqual(attempt['current']['state'], 'R')
-        self.finish('original')
-        self.assertEqual(len(self.host.sent), 1)
-        context = self.hook(turn_id='repair', user_message=self.host.sent[0][0])
+        self.finish('fill')
+        self.assertEqual(len(self.host.sent), 2)
+        context = self.hook(turn_id='repair', user_message=self.host.sent[1][0])
         assert context is not None
         args = json.loads(context.split('Arguments: ', 1)[1])
         self.assertEqual(args, dict(task_name='A', action='success', metadata=metadata, evidence=evidence))
         self.assertTrue(self.call('evolis_checkout', **args)['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(len(self.host.sent), 2)
         self.assertEqual(RunStore(self.root).read(run)['task_states'], {'A': 'S', 'B': 'P'})
 
     def test_changed_file_at_same_ref_counts_only_after_committed_evidence(self):
