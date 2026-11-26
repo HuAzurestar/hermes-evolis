@@ -255,9 +255,9 @@ class RunViews:
 
     def render(self, path, query=''):
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
-        if path == '/platform-preview' and self.platform_preview:
+        if self.platform_preview and path.startswith('/platform-preview'):
             from .dashboard_preview import render_preview
-            return render_preview(self.queries)
+            return render_preview(self.queries, path)
         if path in ('/', '/runs'):
             return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview)
         parts = path.split('/')

@@ -1,7 +1,14 @@
 """Opt-in, read-only platform design proposal, rendered from local query models."""
 
-from .dashboard_runs import link, run_path, task_path, text, timestamp, time_label
-from .workflow import WorkflowLoadError
+from urllib.parse import unquote
+
+from .dashboard_runs import link, run_path, segment, task_path, text, timestamp, time_label
+from .query import QueryNotFound
+from .workflow import WorkflowLoadError, WorkflowNotFoundError
+
+HOME = '/platform-preview'
+WORKFLOWS = HOME + '/workflows'
+CARDS = WORKFLOWS + '/tasks'
 
 STATE = {'P': ('待认领', 'idle'), 'C': ('等待前序', 'idle'), 'R': ('执行中', 'active'),
          'Q': ('等待委派', 'wait'), 'B': ('等待输入', 'wait'), 'E': ('执行异常', 'fail'),
@@ -13,66 +20,126 @@ CSS = """
 .frame{display:grid;grid-template-columns:220px minmax(0,1fr);min-height:100vh}.rail{background:#111520;border-right:1px solid var(--outline);padding:30px 18px}.brand{display:flex;align-items:center;gap:12px;margin:0 8px 42px;font-size:20px;font-weight:760;letter-spacing:-.03em}.mark{height:33px;width:33px;border-radius:10px;display:grid;place-items:center;background:#bbabff;color:#1c1330;font:800 17px var(--mono)}.rail nav{display:grid;gap:5px}.nav-label,.eyebrow{font:700 .72rem/1.4 var(--mono);letter-spacing:.11em;text-transform:uppercase;color:var(--soft)}.nav-label{margin:18px 10px 4px}.rail a{display:block;padding:9px 10px;border-radius:8px;color:var(--soft);text-decoration:none}.rail a:hover,.rail a[aria-current="page"]{background:#231e38;color:#e0d5ff}.main{width:100%;max-width:1450px;margin-inline:auto;padding:24px clamp(16px,3.4vw,52px) 48px;overflow-wrap:anywhere}.top,.section-head,.card-head,.run-head{display:flex;gap:10px 18px;align-items:center;justify-content:space-between;flex-wrap:wrap}.top{margin-bottom:22px}.tag,.status{display:inline-flex;align-items:center;border:1px solid var(--outline);border-radius:999px;padding:3px 10px;font-size:.77rem;font-weight:680}.tag{background:#251e38;border-color:#4c4073;color:#dfd1ff}.hero{position:relative;isolation:isolate;overflow:hidden;padding:30px clamp(16px,4vw,46px);border:1px solid #3d3658;border-radius:16px;background:radial-gradient(ellipse at 94% 10%,#382751 0,transparent 52%),linear-gradient(105deg,#1e1e35,#151a29)}.hero .eyebrow{color:var(--accent)}h1{font-size:clamp(2rem,4vw,3.15rem);line-height:1.12;letter-spacing:-.055em;margin:10px 0}h2{font-size:1.3rem;letter-spacing:-.025em}h3{font-size:1rem}.hero p{max-width:47ch;color:#d2cce2}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:20px}.button{display:inline-block;border:1px solid #51466d;border-radius:8px;padding:8px 13px;text-decoration:none;font-weight:700;color:#ebdfff;background:#241f36}.primary,.primary:hover{background:#c0aeff;border-color:#c0aeff;color:#211638}
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0 26px}.metric,.box,.workflow,.run-row,.empty{background:var(--panel);border:1px solid var(--outline);border-radius:12px;padding:14px 16px}.metric strong{display:block;font-size:1.7rem;font-variant-numeric:tabular-nums;line-height:1.2;margin:4px 0}.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,.68fr);gap:22px}.section-head{margin-bottom:10px}.stack{display:grid;gap:10px}.workflow summary{cursor:pointer}.workflow summary strong{margin-left:5px}.workflow ol{margin:12px 0 0;padding:10px 0 0 1.3rem;border-top:1px solid var(--outline)}.workflow li+li{margin-top:7px}.workflow summary small{display:block;margin:3px 0 0 20px}.run-row h3>a{color:var(--text)}.run-row p{margin-top:6px}.run-row time{font-size:.75rem;color:var(--soft)}.status.active{color:#b9a8ff;background:#2a2140}.status.wait{color:#f4cc80;background:#382c1a}.status.good{color:#99e1c4;background:#17352e}.status.fail{color:#ffb4b6;background:#3b242d}.status.idle{color:#c1ccdc}.box{margin-top:15px}.box p{margin-top:5px}.checkpoint{margin-top:26px}.empty{color:var(--soft)}
 @media(max-width:950px){.frame{grid-template-columns:170px minmax(0,1fr)}.columns{grid-template-columns:minmax(0,1fr)}}@media(max-width:660px){.frame{display:block}.rail{border:0;border-bottom:1px solid var(--outline);padding:10px 16px}.rail nav{display:flex;flex-wrap:wrap;gap:1px 4px}.rail a{padding:6px 7px}.brand{margin:0 0 5px;font-size:17px}.mark{height:26px;width:26px}.nav-label{display:none}.main{padding-top:15px}.metrics{gap:6px}.metric{padding:9px}.metric small{font-size:.72rem}.hero{padding-block:22px}}
+.subnav{display:flex;gap:16px;margin:14px 0}.subnav [aria-current]{color:var(--text);font-weight:700}header{margin-bottom:15px}.card dl{margin-top:14px}.card dt{font-weight:700}.card dd{margin:4px 0 10px}.card pre,.workflow pre{white-space:pre-wrap;font:inherit}.secondary{margin-top:18px;font-size:.86rem}.stack .box{margin-top:0}
 """
 
 
-def _workflows(queries, ids):
+def _nav(path, label, selected):
+    current = ' aria-current="page"' if selected else ''
+    return f'<a href="{path}"{current}>{label}</a>'
+
+
+def _tabs(cards):
+    return ('<nav class="subnav" aria-label="工作流目录">' + _nav(WORKFLOWS, '流程列表', not cards)
+            + _nav(CARDS, '任务卡', cards) + '</nav>')
+
+
+def _instruction(label, value):
+    return f'<dt>{label}</dt><dd><pre>{text(value)}</pre></dd>' if value else ''
+
+
+def _workflows(queries):
     rows = []
-    for workflow_id in ids:
+    for workflow_id in queries.workflow_list()['workflows']:
         try:
             definition = queries.workflow_show(workflow_id)['definition']
         except WorkflowLoadError:
             rows.append(f'<p class="workflow"><strong>{text(workflow_id)}</strong> · 无法读取定义；请在本机检查 YAML。</p>')
             continue
-        nodes = definition['tasks']
-        items = ''.join(f'<li>{text(node["task"]["title"])} <small>· <code>{text(node["id"])}</code></small></li>'
-                        for node in nodes)
-        workspace = 'Git worktree' if definition.get('workspace') == 'git' else '无需 Git 工作区'
+        items = []
+        for node in definition['tasks']:
+            instructions = _instruction('Prompt', node['prompt']) + _instruction('Hint', node['hint'])
+            detail = f'<details><summary>步骤指令</summary><dl>{instructions}</dl></details>' if instructions else ''
+            target = CARDS + '/' + segment(node['uses'])
+            items.append(f'<li><strong>{text(node["task"]["title"])}</strong> · <code>{text(node["id"])}</code>'
+                         f' · {link(target, "任务卡：" + node["uses"])}{detail}</li>')
+        workspace = 'Git 工作区' if definition.get('workspace') == 'git' else '无需 Git 工作区'
         rows.append(f'<details class="workflow"><summary><strong>{text(workflow_id)}</strong>'
-                    f'<small>{len(nodes)} 个步骤 · {workspace} · 未检查宿主能力</small></summary><ol>{items}</ol></details>')
-    return ''.join(rows) or '<p class="empty">当前 Profile 暂无 Workflow 模板。</p>'
+                    f'<small>{len(items)} 个步骤 · {workspace}</small></summary><ol>{"".join(items)}</ol></details>')
+    return _tabs(False) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有工作流定义。</p>') + '</div>'
 
 
-def _recent(runs):
-    ordered = sorted(runs, key=lambda run: (timestamp(run['created_at']) is not None,
-                                           timestamp(run['created_at'])), reverse=True)
+def _runs(queries):
+    def creation_key(run):
+        created = timestamp(run['created_at'])
+        return created is not None, created
+
+    ordered = sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
     rows = []
-    for run in ordered[:5]:
+    for run in ordered:
         name = run['current_task']
         run_id = run['run_id']
         label, tone = STATE.get(run['state'], ('未知状态', 'idle'))
-        task = ('当前：' + link(task_path(run_id, name), name)) if name is not None else '无待办步骤'
-        permission = ' · 执行未授权' if run['execution_allowed'] is False and name is not None else ''
+        task = ('当前步骤：' + link(task_path(run_id, name), name)) if name is not None else '全部步骤通过'
+        permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
         rows.append(f'<article class="run-row"><div class="run-head"><h3>{link(run_path(run_id), run["workflow_id"])}</h3>'
                     f'<span class="status {tone}">{label}</span></div>'
                     f'<p class="muted">{task}{permission}</p><p class="mono muted">'
                     f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</p></article>')
-    return ''.join(rows) or '<p class="empty">当前 Profile 暂无 Run。运行可通过现有 Hermes 会话发起。</p>'
+    if not rows:
+        return ('<div class="box"><h2>还没有运行记录</h2><p class="muted">目前从 Hermes 会话发起运行。</p>'
+                f'<p>{link(WORKFLOWS, "查看工作流")}</p></div>')
+    return '<div class="stack">' + ''.join(rows) + '</div>'
 
 
-def render_preview(queries):
-    ids = queries.workflow_list()['workflows']
-    runs = queries.run_list()['runs']
-    attention = sum(r['state'] in ('B', 'E', 'F') or
-                    (r['state'] != 'S' and r['execution_allowed'] is False) for r in runs)
+def _refs(values):
+    return '、'.join(f'<code>{text(v)}</code>' for v in values) or '未配置'
+
+
+def _card_detail(card_id, card):
+    rules = []
+    for action, spec in card['checkout']:
+        requirements = [f'{name}: {kind}' for name, kind in (*spec['metadata'], *spec['evidence'])]
+        rules.append(f'<li>{text(action)}：{_refs([*requirements, *spec["methods"]])}</li>')
+    return (f'<article class="box card"><h2>{text(card["title"])}</h2><code>{text(card_id)}</code><dl>'
+            f'{_instruction("Task Guide", card["guide"])}<dt>工具引用</dt><dd>{_refs(card["tools"])}</dd>'
+            f'<dt>验收器</dt><dd>{_refs(card["acceptance"])}</dd><dt>Checkout 规则</dt>'
+            f'<dd>{"<ul>" + "".join(rules) + "</ul>" if rules else "未配置"}</dd></dl>'
+            '<p class="muted">仅展示声明，未验证工具和验收器在 Hermes 中可用。</p></article>')
+
+
+def _card_index(queries):
+    rows = []
+    for card_id in queries.task_card_list()['task_cards']:
+        try:
+            card = queries.task_card_show(card_id)['definition']
+        except WorkflowLoadError:
+            rows.append(f'<p class="box"><strong>{text(card_id)}</strong> · 无法读取任务卡，请检查本机 YAML。</p>')
+            continue
+        target = CARDS + '/' + segment(card_id)
+        rows.append(f'<article class="box"><h2>{link(target, card["title"])}</h2><small>{text(card_id)}</small></article>')
+    return _tabs(True) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有任务卡。</p>') + '</div>'
+
+
+def _page(queries, title, body, *, workflows=False):
+    demo = ' · 演示数据' if queries.root.name.startswith('demo-profile') else ''
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>工作流控制台 · Evolis</title><style>{CSS}</style></head>
+<title>{title} · Evolis</title><style>{CSS}</style></head>
 <body><div class="frame"><aside class="rail"><div class="brand"><span class="mark" aria-hidden="true">E</span>Evolis</div>
-<nav aria-label="控制台"><span class="nav-label">工作台</span><a href="/platform-preview" aria-current="page">总览</a>
-<a href="#workflows">模板目录</a><a href="#recent">最近运行</a><a href="#scope">方案边界</a>
-<span class="nav-label">现有视图</span><a href="/runs">Run 列表</a><a href="/requests">Hook 诊断</a></nav></aside>
-<main class="main"><div class="top"><span class="mono muted">Evolis / Profile: {text(queries.root.name)}</span><span class="tag">设计预览 · 只读</span></div>
-<header class="hero"><div class="eyebrow">Workflow console</div><h1>工作流控制台</h1>
-<p>从模板找到流程，从运行找到卡点，从验收记录追到证据。</p>
-<div class="actions"><a class="button primary" href="#workflows">浏览模板</a><a class="button" href="#recent">查看最近运行</a></div></header>
-<section class="metrics" aria-label="Profile 统计"><div class="metric"><small>Workflow 模板</small><strong>{len(ids)}</strong><small>当前 Profile</small></div>
-<div class="metric"><small>已记录 Run</small><strong>{len(runs)}</strong><small>本地已提交记录</small></div>
-<div class="metric"><small>需关注 Run</small><strong>{attention}</strong><small>待输入、异常、失败或未授权</small></div></section>
-<div class="columns"><section id="workflows" aria-labelledby="workflow-title"><div class="section-head"><h2 id="workflow-title">模板目录</h2><small>查看线性步骤</small></div>
-<div class="stack">{_workflows(queries, ids)}</div><div class="box"><h3>运行从哪里发起？</h3><p class="muted">当前仍由 Hermes 主会话发起；本页不执行、编辑或发布模板。</p></div></section>
-<section id="recent" aria-labelledby="recent-title"><div class="section-head"><h2 id="recent-title">最近运行</h2><a href="/runs">查看全部 →</a></div>
-<div class="stack">{_recent(runs)}</div></section></div>
-<section id="scope" class="box checkpoint"><h2>方案边界</h2><p>第一期：把模板、Run、Task、Checkout 和 Evidence 串在同一个控制台里。</p>
-<p class="muted">后续再评估浏览器发起、权限和人工待办。Hook 是诊断记录，不是验收回执；网页不显示或推断主会话在线状态。</p></section>
-</main></div></body></html>'''.encode('utf-8')
+<nav aria-label="主导航">{_nav(HOME, '运行', not workflows)}{_nav(WORKFLOWS, '工作流', workflows)}</nav>
+<nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断</a></nav></aside>
+<main class="main"><div class="top"><span class="mono muted">Profile: {text(queries.root.name)}</span>
+<span class="tag">只读预览{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
+
+
+def render_preview(queries, path):
+    if path == HOME:
+        return _page(queries, '运行', _runs(queries))
+    if path == WORKFLOWS:
+        return _page(queries, '工作流', _workflows(queries), workflows=True)
+    if path == CARDS:
+        return _page(queries, '任务卡', _card_index(queries), workflows=True)
+    if path.startswith(CARDS + '/'):
+        card_id = unquote(path.removeprefix(CARDS + '/'))
+        if card_id not in queries.task_card_list()['task_cards']:
+            raise QueryNotFound('Task card not found')
+        try:
+            card = queries.task_card_show(card_id)['definition']
+        except WorkflowNotFoundError as exc:
+            raise QueryNotFound('Task card not found') from exc
+        except WorkflowLoadError:
+            return _page(queries, '任务卡', _tabs(True) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
+                         workflows=True)
+        return _page(queries, '任务卡', _tabs(True) + _card_detail(card_id, card), workflows=True)
+    raise QueryNotFound('Page not found')

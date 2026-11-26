@@ -41,22 +41,35 @@ python evolis.py start --profile evolis
 
 ## 安装、修复与卸载
 
-- `install`、`doctor`、`uninstall` 只操作 Hermes 自身解析的数据根下的 `profiles/evolis`。它们不接受 `--profile`，也不读 `EVOLIS_PROFILE` 来决定修改目标。发现同名但未标记为 Evolis 管理的 Profile 时会拒绝修改，不自动接管。新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为 `evolis` 配置模型和认证。
+- `install`、`doctor`、`uninstall`、`start` 和 `dashboard` 都接受 `--profile <名称>`。显式指定后只使用该目标，不因目标缺失或不受管理而回退到 `evolis`。不带参数时统一使用 `evolis`，不从环境变量或 `.env` 选择 Profile。
+- `install --profile <名称>` 在 Hermes 自身解析的数据根下创建 `profiles/<名称>`，或修复同名的受管 Profile。普通 Hermes Profile 不会被接管；按名称的 `start`、`dashboard` 也检查 Evolis 的归属标记。Hermes 的 `default` 不能用作 Evolis Profile。插件 ID 始终是 `evolis`，与 Profile 名称无关。
+- 新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为选定 Profile 配置模型和认证。
 - Evolis 管理 `plugins/evolis` 下的插件入口及其 Run 控制模块、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。普通 Profile 不安装此插件。
 - `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
-- 退出正在运行的 Evolis TUI/服务后运行 `evolis uninstall`。它移除 Evolis 的注册和权限，保留专用 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；再次 `install` 可恢复组件。
+- 退出目标 Profile 的 Evolis TUI/服务后运行 `evolis uninstall --profile <名称>`。它移除该 Profile 内 Evolis 的注册、权限和受管插件文件，保留 Profile、归属标记、其他插件配置、Workflow、Run 和 Evidence。卸载后 `doctor` 报插件缺项属于预期；仍可用 Dashboard 看历史数据，或再次 `install` 恢复组件。
+
+测试与日常环境分开时，每条命令都写明目标（首次启动前先为测试 Profile 配模型）：
+
+```sh
+evolis install --profile evolis-test
+evolis doctor --profile evolis-test
+hermes --profile evolis-test model
+evolis start --profile evolis-test
+evolis dashboard --profile evolis-test --port 0
+evolis uninstall --profile evolis-test
+```
 
 ## 配置与排错
 
-- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`EVOLIS_PROFILE`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
+- 只从当前工作目录读 `.env`，不向上查找。启动器从中读取 `HERMES_PYTHON`、`HERMES_TUI_DIR`；实际 Hermes 凭据仍由其 Profile 管理。不要提交真实 `.env`。
 - 如果 Hermes Python 环境与已构建的 TUI 分开，设置 `HERMES_TUI_DIR="/实际/Hermes/checkout/ui-tui"`（目录内必须有 `dist/entry.js`）。请使用与所选 Hermes 安装对应的构建。未设置时沿用 Hermes 自身的 TUI 查找流程。
 - `doctor` 检查 Profile 安装，不检查模型或 TUI。`start` 检查所选 Profile 是否已配置模型；缺少时先运行 `hermes --profile evolis model`（其他 Profile 替换名称）。配置检查不代表推理地址或认证可用，也不需要复制默认 Profile 的凭据。
-- 已设置的环境变量优先于 `.env`；`--profile` 优先于 `EVOLIS_PROFILE`。未配置 Profile 时，仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定不存在的 Profile 时由 Hermes 报错。
+- 运行时路径的环境变量优先于 `.env`。`start` 不带 `--profile` 时仍显式向 Hermes 传入 `evolis`，不会使用当前激活的 Profile。指定的 Profile 不存在时，启动失败并提示如何创建。
 - `HERMES_PYTHON` 仅用于自定义安装覆盖。它应指向能在 `-I` 模式下导入 `hermes_cli.main` 的 Hermes Python，不是 Evolis 虚拟环境。相对路径以当前工作目录为准。旧配置如指向已失效的安装代次，删除这项即可恢复自动发现。
 
 ## Dummy Dashboard（无需启动 Hermes）
 
-在仓库根目录运行 `python evolis.py dashboard`。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此命令不读取 `.env`、不启动 Hermes，也不需要 Workflow 或 Profile。
+运行 `evolis dashboard --hooks-only`（源码入口：`python evolis.py dashboard --hooks-only`）。服务在前台运行，打印 `http://127.0.0.1:8765/`。端口被占用时用 `--port 0` 自动选取空闲端口，并以实印 URL 为准。此模式不读取 `.env`、不调用 Hermes，也不需要 Workflow 或 Profile。
 
 另开终端，替换下方端口为实际端口。以下命令也适用于 Windows PowerShell（保留 `curl.exe`，避免调用别名）：
 
@@ -251,7 +264,7 @@ evolis events <run_id> --task <task_name>
 evolis dashboard
 ```
 
-打开打印的本机 URL。首页是专用 `evolis` Profile 的 Run 列表，点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不打开 Profile 的诊断模式改用 `evolis dashboard --hooks-only`。
+打开打印的本机 URL。首页是选定 Profile 的 Run 列表；默认 `evolis`，可用 `--profile <名称>` 打开其他受管 Profile。要离线读取备份或手工准备的数据目录，用 `--profile-root <目录>`（只读，不要求归属标记）。点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不打开 Profile 的诊断模式改用 `evolis dashboard --hooks-only`。
 
 Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若没有创建时间，会标记为未知、排在最后，不回写数据；可用 Workflow 名称、完整 Run ID 和状态筛选。Run／Task 时间线默认每页 25 条，保留原事件顺序，可按来源、事件类型或在 Run 页按 Task 筛选，跳到最新一页，再展开查看原始字段。带 Profile 的 `/requests` 提供返回 Runs 的链接；独立 Dummy 模式不显示该入口。
 
@@ -260,6 +273,8 @@ Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若
 投递观察与 Hook 使用同一 Run 事件目录。宿主需独立落盘 `delivery_accepted` 或 `delivery_consumed`（`source: hermes`、`revision`、`observed_at`、`binding_id`、`delivery_id`，消费另需实际 `turn_id`；可含 `task_name`）。CLI 和 Web 只显示这些已落盘事实。收尾续行的正式记录生产方属 PR14；本 PR 不新增发送或唤醒动作。
 
 ## 自测
+
+`evolis dashboard --platform-preview --port 0` 可选启用只读栏目预览。从默认 Runs 页进入「平台设计预览」，或在服务打印的地址后加 `/platform-preview`。主栏目是「运行」和「工作流」；「工作流 → 任务卡」也显示未被流程引用的卡片。步骤的 Prompt / Hint 单独展开，卡片详情显示 Guide、声明的工具与验收规则，但不验证宿主能力。未传预览开关时原有 Dashboard 不变；不新增网页启动、编辑、发布或远端访问。
 
 安装后运行 `python -m unittest discover -s tests -v`（在 Evolis venv 内）。测试覆盖启动参数、配置优先级、Dummy Dashboard 的 HTTP 行为、Workflow v1 和 Run 存储。Run 测试使用临时 Profile，覆盖部分写入故障、原子发布边界、写进程退出及跨进程修订冲突。实际 TUI 启动需在终端中按上面的步骤验证。
 

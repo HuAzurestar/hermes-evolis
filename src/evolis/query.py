@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .run_events import read_observations
 from .run_store import RunStore
-from .workflow import list_workflow_ids, read_workflow_definition
+from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
 
 
 class QueryNotFound(LookupError):
@@ -62,6 +62,13 @@ class Queries:
 
     def run_list(self):
         return _view('run_list', runs=[_summary(run) for run in self.store.list_runs()])
+
+    def task_card_list(self):
+        return _view('task_card_list', task_cards=list_task_ids(self.root))
+
+    def task_card_show(self, task_id):
+        return _view('task_card', task_id=task_id, definition=asdict(read_task_definition(self.root, task_id)),
+                     capability_check='not_performed')
 
     def run_snapshot(self, run_id):
         """Legacy local CLI output, not the versioned Web read model."""
