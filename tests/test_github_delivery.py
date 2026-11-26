@@ -469,6 +469,26 @@ class DeliveryTests(unittest.TestCase):
         intents = [d for d in self.store.read(self.rid)['decisions'] if d['kind'] == 'delivery_write_intent']
         self.assertEqual(intents[-1]['retry_of'], first['call_id'])
 
+    def test_scoped_upload_from_multica_needs_no_reviewer_or_pr(self):
+        self.base = 'test/evolis-upload-20261126-000000'
+        seed = self.git(self.source, 'rev-parse', 'HEAD')
+        self.git(self.source, 'push', str(self.origin), f'{seed}:refs/heads/{self.base}')
+        self.candidate_file = 'evolis-upload-test.txt'
+        self.candidate_content = b''
+        self.policy = {'repository': self.repo, 'base_branch': self.base,
+                       'smoke_push': {'workspace_id': self.ws, 'issue_id': self.issue,
+                                      'base_sha': seed, 'empty_file': self.candidate_file}}
+        self.configure()
+        self.workflow = 'multica-github-upload'
+        self.developed()
+        push = self.tool('publish', g.PUSH, head_sha=self.head)
+        self.assertTrue(push.get('upload_only'), push)
+        self.accept('publish', push)
+        self.assertEqual(self.store.read(self.rid)['task_states'], dict.fromkeys(('intake', 'prepare', 'develop', 'publish'), 'S'))
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/' + push['branch']), self.head)
+        self.assertEqual(self.git(self.origin, 'rev-parse', 'refs/heads/' + self.base), seed)
+        self.assertEqual(self.posts, [])
+
     def test_url_never_falls_back_to_another_workspace(self):
         self.configure([{**self.scope, 'workspace_slug': 'polaris'}])
         self.start()

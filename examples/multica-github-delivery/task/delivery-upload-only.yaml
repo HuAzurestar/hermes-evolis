@@ -1,0 +1,10 @@
+title: "仅上传已验证文件到 GitHub Run 分支"
+guide: |
+  只有 prepare 已验证专用 smoke_push 配置时才可继续。用已自测且通过 develop Checkout 的完整 head_sha 调用 evolis_github_push，只准原生工具创建本 Run 的远端分支，不准用终端推送。用 ready=true 且 upload_only=true 的实际 call_id 执行 publish 的 success Checkout。拒绝或未知时保留记录，不重发、不问 Clarify、不改目标。到此结束，不开 PR、不派评审、不合并、不改 Multica 工单状态。
+tools:
+  - ref: evolis_github_push
+acceptance:
+  - method: evolis.github_upload_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

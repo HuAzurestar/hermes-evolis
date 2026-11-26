@@ -20,6 +20,7 @@ DRAFT = 'evolis_github_draft'
 REQUEST = 'evolis_multica_review_request'
 REVIEW = 'evolis_multica_review_read'
 REVIEW_AWAIT = 'evolis_multica_review_await'
+UPLOAD_WORKFLOW = 'multica-github-upload'
 REVIEW_ACTIVE = frozenset(('queued', 'dispatched', 'running', 'waiting_local_directory'))
 REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out'))
 LANDED = 'evolis_github_verify_merge'
@@ -40,9 +41,10 @@ def _policy(root):
         config = json.loads((root / 'evolis/github-delivery.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise WorkspaceError('Missing or invalid Profile evolis/github-delivery.json.') from exc
-    required = {'repository', 'base_branch', 'reviewer_id'}
-    _require(isinstance(config, dict) and config.keys() in (required, required | {'smoke_merge'})
-             and _repo(config['repository']) and _uuid(config['reviewer_id'])
+    common = {'repository', 'base_branch'}
+    required = common | {'reviewer_id'}
+    _require(isinstance(config, dict) and config.keys() in (required, required | {'smoke_merge'}, common | {'smoke_push'})
+             and _repo(config['repository']) and ('reviewer_id' not in config or _uuid(config['reviewer_id']))
              and isinstance(config['base_branch'], str) and _BRANCH.fullmatch(config['base_branch'])
              and not config['base_branch'].startswith('evolis/runs/'), 'Invalid GitHub delivery policy.')
     if 'smoke_merge' in config:
@@ -53,6 +55,14 @@ def _policy(root):
                  and isinstance(smoke['base_sha'], str) and _OID.fullmatch(smoke['base_sha'])
                  and isinstance(smoke['empty_file'], str) and re.fullmatch(r'evolis-smoke-[a-z0-9-]{1,60}\.txt', smoke['empty_file']),
                  'Automatic merge is limited to a pinned, isolated empty-file smoke fixture.')
+    if 'smoke_push' in config:
+        smoke = config['smoke_push']
+        _require(re.fullmatch(r'test/evolis-(?:smoke|await|upload)-[0-9]{8}-[0-9]{6}', config['base_branch'])
+                 and isinstance(smoke, dict) and smoke.keys() == {'workspace_id', 'issue_id', 'base_sha', 'empty_file'}
+                 and _uuid(smoke['workspace_id']) and _uuid(smoke['issue_id'])
+                 and isinstance(smoke['base_sha'], str) and _OID.fullmatch(smoke['base_sha'])
+                 and isinstance(smoke['empty_file'], str) and re.fullmatch(r'evolis-(?:smoke|await|upload)-[a-z0-9-]{1,60}\.txt', smoke['empty_file']),
+                 'Upload-only smoke is limited to a pinned, isolated empty-file fixture.')
     return config
 
 
@@ -428,7 +438,12 @@ def execute(root, snapshot, cwd, tool, args, require_live):
     issue = binding(snapshot)
     if not issue or issue.get('repository') != policy['repository']:
         raise WorkspaceError('Run must bind a Multica issue authorized for this repository.')
-    smoke = policy.get('smoke_merge')
+    upload_only = 'smoke_push' in policy
+    _require(upload_only == (snapshot['definition']['id'] == UPLOAD_WORKFLOW),
+             'Upload-only policy and Workflow must be selected together.')
+    if upload_only:
+        _require(tool in (PREPARE, CANDIDATE, PUSH), 'Upload-only smoke does not authorize PRs, review, merge or cleanup.')
+    smoke = policy.get('smoke_push') if upload_only else policy.get('smoke_merge')
     if smoke:
         _require(all(issue[k] == smoke[k] for k in ('issue_id', 'workspace_id')),
                  'The smoke policy is reserved for one specific Multica issue and cannot run another issue.')
@@ -493,7 +508,7 @@ def execute(root, snapshot, cwd, tool, args, require_live):
             require_live(reserve=True, push_scope=scope)
             _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no', f'--force-with-lease={ref}:', 'origin', f'{head}:{ref}')
         _require(_remote(cwd, ref) == head, 'The pushed branch could not be independently read back.')
-        return {'ready': True, 'branch': branch, 'head_sha': head}
+        return {'ready': True, 'branch': branch, 'head_sha': head, **({'upload_only': True} if upload_only else {})}
     if tool == DRAFT:
         pushed = _receipt(snapshot, PUSH)
         _require(_remote(cwd, ref) == pushed['head_sha'] and _remote(cwd, base_ref) == prepared['base_sha'],
@@ -539,6 +554,8 @@ class DeliveryVerifier:
                and not (d.get('late_after_stop') or d.get('late_after_takeover'))), None)
         if receipt is None:
             return ['A ready receipt from the expected tool, Run, and claim is required.']
+        if self.tool == PUSH and receipt['result'].get('upload_only') is not True:
+            return ['Only a scoped upload-only push receipt can complete this Task.']
         if self.tool == CANDIDATE:
             try:
                 path = values['self_test']
@@ -554,4 +571,5 @@ class DeliveryVerifier:
         return []
 
 
-DELIVERY_ACCEPTANCE = {f'evolis.github_{stage}_receipt': DeliveryVerifier(tool) for stage, tool in STAGES.items()}
+DELIVERY_ACCEPTANCE = {**{f'evolis.github_{stage}_receipt': DeliveryVerifier(tool) for stage, tool in STAGES.items()},
+                       'evolis.github_upload_receipt': DeliveryVerifier(PUSH)}
