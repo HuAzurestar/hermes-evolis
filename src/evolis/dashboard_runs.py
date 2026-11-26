@@ -47,7 +47,7 @@ def section(title, content, *, anchor=None):
     return f'<section{target}><h2>{text(title)}</h2>{content}</section>'
 
 
-def page(title, content, crumbs='', *, scope='', profile=None):
+def page(title, content, crumbs='', *, scope='', profile=None, profile_picker='', picker_css=''):
     runs = scope + '/platform-preview' if scope else '/runs'
     label = f'运行 · {profile}' if scope else 'Runs'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -64,7 +64,7 @@ def page(title, content, crumbs='', *, scope='', profile=None):
             '.timeline{padding:0;list-style:none}.timeline li{border-top:1px solid gray;margin:0}'
             '.timeline summary{padding:.45rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}'
             '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
-            '</style></head><body>'
+            f'{picker_css}</style></head><body>{profile_picker}'
             f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")}{crumbs}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
@@ -269,7 +269,12 @@ class RunViews:
                 self.preview_profiles[root.name] = root
 
     def _page(self, title, body, crumbs=''):
-        return page(title, body, crumbs, scope=self.scope, profile=self.queries.root.name)
+        current = self.queries.root.name
+        if self.platform_preview:
+            from .dashboard_preview import PROFILE_CSS, profile_switcher
+            return page(title, body, crumbs, scope=self.scope, profile=current,
+                        profile_picker=profile_switcher(current, self.preview_profiles), picker_css=PROFILE_CSS)
+        return page(title, body, crumbs)
 
     def render(self, path, query=''):
         if self.platform_preview and not self.scope and path.startswith('/p/'):

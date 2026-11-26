@@ -24,7 +24,11 @@ class PreviewTests(unittest.TestCase):
                 (root / 'task/card.yaml').write_text(
                     f'title: {root.name} title\nguide: {root.name} guide\ntools: []\nacceptance: []\n', encoding='utf8')
             preview = RunViews(primary, platform_preview=True, preview_roots=[other])
-            catalog = preview.render(HOME + '/profiles').decode()
+            catalog = preview.render(HOME).decode()
+            self.assertIn('<details class="profile-switch"><summary', catalog)
+            self.assertIn('aria-current="true">✓ primary', catalog)
+            self.assertNotIn('>Profiles</a>', catalog)
+            self.assertEqual(preview.render(HOME + '/profiles'), preview.render(HOME))
             self.assertIn('href="/p/other/platform-preview"', catalog)
             self.assertNotIn('/p/hidden/', catalog)
             self.assertNotIn('>hidden</h2>', catalog)
@@ -34,6 +38,7 @@ class PreviewTests(unittest.TestCase):
             self.assertIn('other guide', other_page)
             self.assertNotIn('primary guide', other_page)
             self.assertIn('href="/p/other/platform-preview/workflows/tasks"', other_page)
+            self.assertIn('href="/p/primary/platform-preview/workflows/tasks"', other_page)
             self.assertIn(b'primary guide', preview.render(CARDS + '/card'))
             for path in ('/p/hidden' + HOME, '/p/%2e%2e' + HOME, '/p/other/runs',
                          '/p/other/p/primary' + HOME):

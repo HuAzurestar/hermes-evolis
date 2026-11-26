@@ -9,7 +9,7 @@ from .workflow import WorkflowLoadError, WorkflowNotFoundError
 HOME = '/platform-preview'
 WORKFLOWS = HOME + '/workflows'
 CARDS = WORKFLOWS + '/tasks'
-PROFILES = HOME + '/profiles'
+
 
 STATE = {'P': ('待认领', 'idle'), 'C': ('等待前序', 'idle'), 'R': ('执行中', 'active'),
          'Q': ('等待委派', 'wait'), 'B': ('等待输入', 'wait'), 'E': ('执行异常', 'fail'),
@@ -22,6 +22,15 @@ CSS = """
 .metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;margin:16px 0 26px}.metric,.box,.workflow,.run-row,.empty{background:var(--panel);border:1px solid var(--outline);border-radius:12px;padding:14px 16px}.metric strong{display:block;font-size:1.7rem;font-variant-numeric:tabular-nums;line-height:1.2;margin:4px 0}.columns{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,.68fr);gap:22px}.section-head{margin-bottom:10px}.stack{display:grid;gap:10px}.workflow summary{cursor:pointer}.workflow summary strong{margin-left:5px}.workflow ol{margin:12px 0 0;padding:10px 0 0 1.3rem;border-top:1px solid var(--outline)}.workflow li+li{margin-top:7px}.workflow summary small{display:block;margin:3px 0 0 20px}.run-row h3>a{color:var(--text)}.run-row p{margin-top:6px}.run-row time{font-size:.75rem;color:var(--soft)}.status.active{color:#b9a8ff;background:#2a2140}.status.wait{color:#f4cc80;background:#382c1a}.status.good{color:#99e1c4;background:#17352e}.status.fail{color:#ffb4b6;background:#3b242d}.status.idle{color:#c1ccdc}.box{margin-top:15px}.box p{margin-top:5px}.checkpoint{margin-top:26px}.empty{color:var(--soft)}
 @media(max-width:950px){.frame{grid-template-columns:170px minmax(0,1fr)}.columns{grid-template-columns:minmax(0,1fr)}}@media(max-width:660px){.frame{display:block}.rail{border:0;border-bottom:1px solid var(--outline);padding:10px 16px}.rail nav{display:flex;flex-wrap:wrap;gap:1px 4px}.rail a{padding:6px 7px}.brand{margin:0 0 5px;font-size:17px}.mark{height:26px;width:26px}.nav-label{display:none}.main{padding-top:15px}.metrics{gap:6px}.metric{padding:9px}.metric small{font-size:.72rem}.hero{padding-block:22px}}
 .subnav{display:flex;gap:16px;margin:14px 0}.subnav [aria-current]{color:var(--text);font-weight:700}header{margin-bottom:15px}.card dl{margin-top:14px}.card dt{font-weight:700}.card dd{margin:4px 0 10px}.card pre,.workflow pre{white-space:pre-wrap;font:inherit}.secondary{margin-top:18px;font-size:.86rem}.stack .box{margin-top:0}
+.rail .brand{margin-bottom:8px}.rail .profile-switch{display:block;margin:0 4px 12px}
+"""
+
+PROFILE_CSS = """
+.profile-switch{position:relative;display:inline-block;min-width:0;max-width:100%;margin:0 0 .6rem;font: .82rem/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
+.profile-switch summary{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:2rem;padding:.3rem .6rem;border:1px solid var(--outline,gray);border-radius:6px;background:var(--panel,Canvas);color:var(--text,CanvasText);list-style:none;cursor:pointer}
+.profile-switch summary::-webkit-details-marker{display:none}.profile-switch summary::after{content:'▾';flex:none}.profile-switch[open] summary::after{content:'▴'}
+.profile-options{position:absolute;z-index:5;inset:calc(100% + .25rem) 0 auto;min-width:min(11rem,100%);max-height:45vh;overflow:auto;padding:.25rem;margin:0;border:1px solid var(--outline,gray);border-radius:6px;background:var(--panel,Canvas);color:var(--text,CanvasText);box-shadow:0 6px 20px #0004;list-style:none}
+.profile-options li{margin:0;padding:0}.profile-options :is(a,span){display:block;padding:.3rem .4rem}.profile-options a{border-radius:4px}.profile-options a:hover,.profile-options a:focus-visible{background:var(--bg,ButtonFace)}.profile-options [aria-current]{font-weight:650}
 """
 
 
@@ -112,40 +121,39 @@ def _card_index(queries, scope):
     return _tabs(True, scope) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有任务卡。</p>') + '</div>'
 
 
-def _profiles(queries, profiles):
+def profile_switcher(current, profiles, target=HOME):
     rows = []
-    current = queries.root.name
-    for name in sorted(set(profiles) | {current}):
-        if name == current:
-            action = '<span class="status good">当前查看</span>'
-        else:
-            action = link('/p/' + segment(name) + HOME, '查看 ' + name)
-        rows.append(f'<article class="box"><div class="row run-head"><h2>{text(name)}</h2>{action}</div></article>')
-    return ('<p class="muted">切换仅改变本页查看的运行、工作流和任务卡，不会修改 Hermes 配置或当前会话。</p>'
-            '<div class="stack">' + ''.join(rows) + '</div>')
+    for name in (current, *sorted(set(profiles) - {current})):
+        item = (f'<span aria-current="true">✓ {text(name)}</span>' if name == current
+                else link('/p/' + segment(name) + target, name))
+        rows.append(f'<li>{item}</li>')
+    return (f'<details class="profile-switch"><summary aria-label="切换 Profile，当前 {text(current)}">'
+            f'{text(current)}</summary><ul class="profile-options" aria-label="可选 Profiles">'
+            + ''.join(rows) + '</ul></details>')
 
 
-def _page(queries, title, body, *, scope, active='runs'):
+def _page(queries, title, body, *, scope, profiles, active='runs', switch_to=HOME):
     demo = ' · 演示数据' if queries.root.name.startswith('demo-profile') else ''
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{title} · Evolis</title><style>{CSS}</style></head>
+<title>{title} · Evolis</title><style>{CSS}{PROFILE_CSS}</style></head>
 <body><div class="frame"><aside class="rail"><div class="brand"><span class="mark" aria-hidden="true">E</span>Evolis</div>
-<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}{_nav(scope + PROFILES, 'Profiles', active == 'profiles')}</nav>
+{profile_switcher(queries.root.name, profiles, switch_to)}
+<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}</nav>
 <nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断（服务级）</a></nav></aside>
-<main class="main"><div class="top"><span class="mono muted">当前 Profile：<code>{text(queries.root.name)}</code></span>
+<main class="main"><div class="top">
 <span class="tag">只读预览{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
 
 
 def render_preview(queries, path, *, scope='', profiles=()):
-    if path == HOME:
-        return _page(queries, '运行', _runs(queries, scope), scope=scope)
+    if path in (HOME, HOME + '/profiles'):  # The former entry shows the Runs page, not a separate Profiles page.
+        return _page(queries, '运行', _runs(queries, scope), scope=scope, profiles=profiles)
     if path == WORKFLOWS:
-        return _page(queries, '工作流', _workflows(queries, scope), scope=scope, active='workflows')
+        return _page(queries, '工作流', _workflows(queries, scope), scope=scope, profiles=profiles,
+                     active='workflows', switch_to=WORKFLOWS)
     if path == CARDS:
-        return _page(queries, '任务卡', _card_index(queries, scope), scope=scope, active='workflows')
-    if path == PROFILES:
-        return _page(queries, 'Profiles', _profiles(queries, profiles), scope=scope, active='profiles')
+        return _page(queries, '任务卡', _card_index(queries, scope), scope=scope, profiles=profiles,
+                     active='workflows', switch_to=CARDS)
     if path.startswith(CARDS + '/'):
         card_id = unquote(path.removeprefix(CARDS + '/'))
         if card_id not in queries.task_card_list()['task_cards']:
@@ -156,6 +164,7 @@ def render_preview(queries, path, *, scope='', profiles=()):
             raise QueryNotFound('Task card not found') from exc
         except WorkflowLoadError:
             return _page(queries, '任务卡', _tabs(True, scope) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
-                         scope=scope, active='workflows')
-        return _page(queries, '任务卡', _tabs(True, scope) + _card_detail(card_id, card), scope=scope, active='workflows')
+                         scope=scope, profiles=profiles, active='workflows', switch_to=CARDS)
+        return _page(queries, '任务卡', _tabs(True, scope) + _card_detail(card_id, card), scope=scope,
+                     profiles=profiles, active='workflows', switch_to=CARDS)
     raise QueryNotFound('Page not found')
