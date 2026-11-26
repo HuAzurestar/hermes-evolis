@@ -1,7 +1,6 @@
 """Attach a verified, read-only Multica issue to an existing Run."""
 
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -63,12 +62,8 @@ def _config(root):
         cfg = json.loads((root / 'evolis' / 'multica.json').read_text(encoding='utf-8-sig'))
     except (OSError, ValueError) as exc:
         raise WorkspaceError('Missing or invalid Profile evolis/multica.json.') from exc
-    if not isinstance(cfg, dict) or cfg.keys() - {'scopes', 'cli_path', 'cli_profile', 'server_url', 'intake_no_proxy'}:
+    if not isinstance(cfg, dict) or cfg.keys() - {'scopes', 'cli_path', 'cli_profile', 'server_url'}:
         raise WorkspaceError('Invalid Multica connection or scopes.')
-    if type(cfg.get('intake_no_proxy', False)) is not bool:
-        raise WorkspaceError('Multica intake_no_proxy must be a boolean.')
-    if cfg.get('intake_no_proxy') and 'server_url' not in cfg:
-        raise WorkspaceError('Multica intake_no_proxy requires a configured server_url.')
     scopes = cfg.get('scopes')
     if not isinstance(scopes, list) or not scopes or any(
             not isinstance(s, dict) or not {'workspace_id', 'project_id'} <= s.keys()
@@ -83,10 +78,7 @@ def _config(root):
 
 
 def _settings(root):
-    return _command_settings(_config(root))
-
-
-def _command_settings(cfg):
+    cfg = _config(root)
     command = ['multica']
     if 'cli_path' in cfg:
         path = cfg['cli_path']
@@ -156,8 +148,7 @@ def binding(snapshot):
 
 
 def _fetch(root, cwd, identity, bound=None, *, details=False):
-    cfg = _config(root)
-    scopes, command = _command_settings(cfg)
+    scopes, command = _settings(root)
     if 'workspace_id' not in identity:
         # Project scopes may repeat a workspace. Never fall back to the CLI's
         # default workspace or probe a list of possible destinations.
@@ -177,23 +168,10 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
         raise WorkspaceError('The Multica workspace or bound project is outside the configured scope.')
     scopes = _git_scopes(cwd, scopes)
     issue_ref = identity['issue_id']
-    options = {}
-    if cfg.get('intake_no_proxy'):
-        # Derive the exception from operator-owned routing, never from tool arguments.
-        # Keep the gateway, parent process, and all other tools' proxy behavior unchanged.
-        host = _url(cfg['server_url']).hostname
-        assert host is not None  # _url requires a hostname.
-        env = dict(os.environ)
-        current = env.get('NO_PROXY') or env.get('no_proxy', '')
-        entries = [item.strip() for item in current.split(',') if item.strip()]
-        if host not in {item.casefold() for item in entries}:
-            entries.append(host)
-        env['NO_PROXY'] = ','.join(entries)
-        options['env'] = env
     try:
         response = subprocess.run([*command, '--workspace-id', identity['workspace_id'], 'issue', 'get',
                                    issue_ref, '--output', 'json'], capture_output=True,
-                                  check=True, timeout=20, **options)
+                                  check=True, timeout=20)
     except subprocess.CalledProcessError as exc:
         raise MulticaReadFailure('cli_exit', exit_code=exc.returncode) from exc
     except subprocess.TimeoutExpired as exc:
