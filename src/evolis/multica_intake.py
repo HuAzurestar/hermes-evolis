@@ -20,6 +20,16 @@ _PROFILE = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
 _SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
 
 
+class MulticaReadFailure(WorkspaceError):
+    """Fixed failure labels and numbers only; never expose argv or process output."""
+
+    def __init__(self, kind, **codes):
+        self.facts = {'kind': kind, **{k: v for k, v in codes.items() if type(v) is int}}
+        detail = ', '.join(f'{k}={v}' for k, v in self.facts.items() if k != 'kind')
+        suffix = f'{kind}, {detail}' if detail else kind
+        super().__init__(f'Could not read the issue via the configured Multica CLI ({suffix}).')
+
+
 def _uuid(value):
     return isinstance(value, str) and _UUID.fullmatch(value) is not None
 
@@ -161,10 +171,23 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
     try:
         response = subprocess.run([*command, '--workspace-id', identity['workspace_id'], 'issue', 'get',
                                    issue_ref, '--output', 'json'], capture_output=True,
-                                  check=True, timeout=20, encoding='utf-8-sig')
-        row = json.loads(response.stdout)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise WorkspaceError('Could not read the issue via the configured Multica CLI.') from exc
+                                  check=True, timeout=20)
+    except subprocess.CalledProcessError as exc:
+        raise MulticaReadFailure('cli_exit', exit_code=exc.returncode) from exc
+    except subprocess.TimeoutExpired as exc:
+        raise MulticaReadFailure('timeout') from exc
+    except OSError as exc:
+        raise MulticaReadFailure('spawn_error', errno=exc.errno, winerror=getattr(exc, 'winerror', None)) from exc
+    except (ValueError, subprocess.SubprocessError) as exc:
+        raise MulticaReadFailure('subprocess_error') from exc
+    # Decode stdout on this thread. On Windows, subprocess text mode decodes
+    # inside reader threads and can lose the decoding exception. Stderr is not JSON.
+    try:
+        row = json.loads(response.stdout.decode('utf-8-sig'))
+    except UnicodeDecodeError as exc:
+        raise MulticaReadFailure('output_encoding') from exc
+    except (ValueError, RecursionError) as exc:
+        raise MulticaReadFailure('invalid_json') from exc
     if isinstance(row, dict) and 'issue' in row:
         row = row['issue']
     if (not isinstance(row, dict) or not _uuid(row.get('id'))

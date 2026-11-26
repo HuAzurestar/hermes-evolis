@@ -82,7 +82,7 @@ class DeliveryTests(unittest.TestCase):
                 self.read_scopes.append(argv[ix + 1])
                 return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(dict(
                     id=argv[-3], workspace_id=argv[ix + 1], project_id=None, identifier='TEST-2',
-                    status='todo', description='body must not be written to Run state')))
+                    status='todo', description='body must not be written to Run state')).encode())
             return original(argv, *args, **kwargs)
 
         self.patch('evolis.multica_intake.subprocess.run', route)

@@ -52,7 +52,8 @@ class MulticaIntakeTests(unittest.TestCase):
             if callback := self.before_response:
                 self.before_response = None
                 callback()
-            return subprocess.CompletedProcess(command, 0, stdout=json.dumps(response))
+            payload = json.dumps(response)
+            return subprocess.CompletedProcess(command, 0, stdout=payload if 'encoding' in kwargs else payload.encode())
 
         transport = patch('evolis.multica_intake.subprocess.run', side_effect=route)
         transport.start()
@@ -88,6 +89,53 @@ class MulticaIntakeTests(unittest.TestCase):
         self.configure(scopes=[{**self.scope, 'workspace_slug': 'test'}], server_url=server)
         accepted = self.call('evolis_task_tool', task_name=NODE, tool_name=BIND, tool_args=url)
         self.assertEqual(accepted.get('workspace_id'), self.workspace, accepted)
+
+    def test_cli_failure_keeps_only_safe_diagnostics_on_the_original_call(self):
+        rid = self.create()
+        self.assertTrue(self.host.checkout(NODE, 'claim')['accepted'])
+        prior = self.store.read(rid)
+        private = 'never-retain-test-credential-or-provider-output'
+        launch_error = OSError(9, private)
+        setattr(launch_error, 'winerror', 6)
+        for exc, expected in (
+            (launch_error, {'kind': 'spawn_error', 'errno': 9, 'winerror': 6}),
+            (subprocess.CalledProcessError(7, [private], output=private, stderr=private),
+             {'kind': 'cli_exit', 'exit_code': 7}),
+            (subprocess.TimeoutExpired([private], 20, output=private, stderr=private),
+             {'kind': 'timeout'}),
+            (UnicodeDecodeError('utf-8', private.encode(), 0, 1, private),
+             {'kind': 'output_encoding'}),
+            (json.JSONDecodeError(private, private, 0), {'kind': 'invalid_json'}),
+        ):
+            with self.subTest(kind=expected['kind']):
+                original_run = subprocess.run
+
+                def invoke(command, *args, **kwargs):
+                    if command[-4:-2] == ['get', self.issue]:
+                        self.calls.append(command)
+                        if isinstance(exc, json.JSONDecodeError):
+                            raw = private if 'encoding' in kwargs else private.encode()
+                            return subprocess.CompletedProcess(command, 0, stdout=raw)
+                        if isinstance(exc, UnicodeDecodeError) and 'encoding' not in kwargs:
+                            return subprocess.CompletedProcess(command, 0, stdout=b'\xff')
+                        raise exc
+                    return original_run(command, *args, **kwargs)
+
+                with patch('evolis.multica_intake.subprocess.run', side_effect=invoke):
+                    reply = self.bind()
+                current = self.store.read(rid)
+                operation = self.call('evolis_list', instance='workflow_run', operation_id=reply['call_id'])
+                self.assertEqual(reply.get('multica_failure'), expected, reply)
+                self.assertEqual(operation['receipt'].get('multica_failure'), expected, operation)
+                self.assertEqual(current['revision'], prior['revision'] + 2)
+                self.assertEqual(current['task_states'], prior['task_states'])
+                self.assertIsNone(self.bound(rid))
+                self.assertNotIn(private, json.dumps([reply, operation, current]))
+                prior = current
+        self.assertEqual(len(self.calls), 5)
+        result = self.bind()
+        self.assertEqual(result.get('issue_id'), self.issue, result)
+        self.assertEqual(len(self.calls), 6)
 
     def identifier_inputs(self):
         identifier = self.remote['identifier']

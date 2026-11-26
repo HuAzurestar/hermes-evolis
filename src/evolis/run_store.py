@@ -220,7 +220,8 @@ class RunStore:
                         'outcome': 'recorded' if result else 'unknown'}
             if result:
                 response['receipt'] = {field: result[field] for field in (
-                    'status', 'result', 'experiment_result', 'late_after_stop', 'late_after_takeover') if field in result}
+                    'status', 'result', 'experiment_result', 'multica_failure', 'late_after_stop',
+                    'late_after_takeover') if field in result}
             return response
         return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
                 'operation_id': operation_id, 'outcome': 'unknown'}
