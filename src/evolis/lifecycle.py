@@ -20,7 +20,8 @@ PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py", "__init__.py")
+         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
+         "development_delivery.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",

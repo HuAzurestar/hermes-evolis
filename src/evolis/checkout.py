@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
+from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
@@ -140,7 +141,7 @@ def _nonzero_exit(_metadata, values):
 
 
 BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, **EXPERIMENT_ACCEPTANCE,
-                      **DELIVERY_ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
+                      **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
 
 def _receipt(snapshot, decision, revision):

@@ -1,0 +1,10 @@
+title: "回报并关闭原 Multica 工单"
+guide: |
+  调用 evolis_development_close_issue（空参数），独立回读 PR 落地和清理，给同一工单写交付评论并流转到配置完成状态，读回状态。只关闭本 Run 原工单；使用 ready=true call_id 执行最后一次 success Checkout。
+tools:
+  - ref: evolis_development_close_issue
+acceptance:
+  - method: evolis.development_close_receipt
+checkout:
+  success:
+    metadata: {call_id: string}

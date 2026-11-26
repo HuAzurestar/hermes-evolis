@@ -108,11 +108,11 @@ def _absent(path):
     return False
 
 
-def cleanup_recovery_source(snapshot):
+def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
     """Use the bound source for readback only, after a recorded removal attempt."""
     workspace = snapshot['workspace']
     path = Path(workspace['worktree'])
-    if not _prior_write(snapshot, CLEANUP) or not _absent(path):
+    if not (removed_now or _prior_write(snapshot, tool)) or not _absent(path):
         return None
     repo = Path(workspace['repo_dir'])
     common = Path(workspace['git_common_dir'])
@@ -251,6 +251,18 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     pending = facts.get('state') == 'review_run_unconfirmed' and not facts.get('review_run_id')
     if not _uuid(facts.get('trigger_comment_id')) or not (identified or pending):
         raise ControlDenied('Await requires a verified review-request thread from this claim.')
+    from . import development_delivery as development
+    if snapshot['definition']['id'] == development.WORKFLOW:
+        issue = binding(snapshot)
+        policy = development._policy(root, issue)
+        intake = _receipt(snapshot, development.ACCEPT, accepted=True)
+        _, command = multica_settings(root)
+        connection = sha256(json.dumps(command, ensure_ascii=True).encode('ascii')).hexdigest()
+        _require(intake['policy'] == policy and intake['connection'] == connection and
+                 facts['head_sha'] == development._published(snapshot)['head_sha'], 'Development review identity changed.')
+        return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha')},
+                'reviewer_id': policy['reviewer_id'], 'workspace_id': policy['workspace_id'],
+                'issue_id': policy['issue_id'], 'request_call_id': call_id}
     policy = _policy(root)
     prepared = _receipt(snapshot, PREPARE, accepted=True)
     _, command = multica_settings(root)

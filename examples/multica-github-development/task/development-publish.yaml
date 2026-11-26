@@ -1,0 +1,10 @@
+title: "推送开发分支并提交唯一 PR"
+guide: |
+  调用 evolis_development_publish（空参数），只推通过 develop Checkout 的提交，只创建/核对同一 Run 的 PR。工具验证了分支、PR、目标和 head 才用它的 ready=true call_id 执行 success Checkout。写入未知先核对原对象；不得换分支、另开 PR、强推或直接推目标分支。
+tools:
+  - ref: evolis_development_publish
+acceptance:
+  - method: evolis.development_publish_receipt
+checkout:
+  success:
+    metadata: {call_id: string}

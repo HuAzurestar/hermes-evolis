@@ -153,7 +153,9 @@ class RunStore:
             # Exclusive mkdir reserves this ID. Writers cannot commit until
             # run.json is published, so creation does not need a writer.lock.
             if definition.workspace == 'git':
-                workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
+                workspace = snapshot['workspace'] = (create_workspace(self._profile, run_id, nested=True)
+                                                      if definition.id == 'multica-github-development'
+                                                      else create_workspace(self._profile, run_id))
             else:
                 snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
             snapshot['created_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds')
