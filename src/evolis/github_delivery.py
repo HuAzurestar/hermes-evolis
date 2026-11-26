@@ -72,6 +72,24 @@ def _prior_write(snapshot, tool):
     return any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool for d in snapshot['decisions'])
 
 
+def push_retry_of(snapshot, scope, claim_id, binding_id):
+    """Permit one create-only retry after a classified, settled push failure."""
+    rows = snapshot['decisions']
+    intents = [d for d in rows if d['kind'] == 'delivery_write_intent' and d.get('tool_name') == PUSH]
+    if len(intents) != 1:
+        return None
+    first = intents[0]
+    if (first.get('claim_id'), first.get('binding_id'), first.get('push_scope')) != (claim_id, binding_id, scope):
+        return None
+    if first.get('stop_revision') != snapshot['control'].get('stop_revision'):
+        return None
+    call_id = first['call_id']
+    return next((call_id for d in rows if d['kind'] == 'task_tool_finished' and d.get('call_id') == call_id
+                 and d.get('status') == 'error' and not (d.get('late_after_stop') or d.get('late_after_takeover'))
+                 and d.get('git_failure', {}).get('command') == 'push'
+                 and d['git_failure'].get('kind') in ('spawn', 'timeout')), None)
+
+
 def _absent(path):
     try:
         path.lstat()
@@ -471,8 +489,8 @@ def execute(root, snapshot, cwd, tool, args, require_live):
         observed = _remote(cwd, ref)
         _require(observed in (None, head), 'Run branch already contains a different candidate; no overwrite.')
         if observed is None:
-            _require(not _prior_write(snapshot, PUSH), 'Earlier push is unconfirmed; reconcile the original remote branch. No repost.')
-            require_live(reserve=True)
+            scope = {'repository': policy['repository'], 'ref': ref, 'head_sha': head, 'base_sha': prepared['base_sha']}
+            require_live(reserve=True, push_scope=scope)
             _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no', f'--force-with-lease={ref}:', 'origin', f'{head}:{ref}')
         _require(_remote(cwd, ref) == head, 'The pushed branch could not be independently read back.')
         return {'ready': True, 'branch': branch, 'head_sha': head}

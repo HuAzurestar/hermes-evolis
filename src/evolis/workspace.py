@@ -12,6 +12,21 @@ class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
 
 
+class GitCommandFailure(WorkspaceError):
+    """Safe diagnostics; never publish argv, stdout, stderr or credentials."""
+
+    def __init__(self, command, exc):
+        super().__init__(f'Git {command} failed in the configured repository/worktree.')
+        if isinstance(exc, subprocess.TimeoutExpired):
+            self.facts = {'kind': 'timeout'}
+        elif isinstance(exc, subprocess.CalledProcessError):
+            self.facts = {'kind': 'exit', 'exit_code': exc.returncode}
+        else:
+            self.facts = {'kind': 'spawn', **{key: getattr(exc, key) for key in ('errno', 'winerror')
+                                             if type(getattr(exc, key, None)) is int}}
+        self.facts['command'] = command if command in ('push', 'ls-remote', 'fetch') else 'git'
+
+
 def _git(cwd, *args):
     # An inherited GIT_DIR, index, config override, etc. must not retarget Git.
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
@@ -23,7 +38,7 @@ def _git(cwd, *args):
         result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
                                 encoding='utf-8', errors='replace', check=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise WorkspaceError(f'Git {args[0]} failed in the configured repository/worktree.') from exc
+        raise GitCommandFailure(args[0], exc) from exc
     return result.stdout.rstrip('\r\n')
 
 

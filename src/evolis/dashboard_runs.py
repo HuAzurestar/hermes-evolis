@@ -17,6 +17,10 @@ PAGE_SIZE = 25
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
                 'run_resume': 'Run execution permitted',
+                'await_operation': 'Child Await', 'await_late': 'Late Await result',
+                'external_operation_started': 'External Await started',
+                'external_operation_finished': 'External Await finished',
+                'external_wake_attempt': 'External wake attempted', 'delivery_write_intent': 'Delivery write reserved',
                 'task_tool_started': 'Task tool started', 'task_tool_finished': 'Task tool finished'}
 
 

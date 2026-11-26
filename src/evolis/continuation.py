@@ -63,7 +63,8 @@ def _candidate(snapshot, caller):
             if digests := recorded.get('evidence_file_digests'):
                 progress = [progress, digests]
         elif completion := external_candidate(snapshot, task):
-            draft, action, progress = completion, 'external_review', completion['operation_id']
+            draft, progress = completion, completion['operation_id']
+            action = 'child_result' if completion['kind'] == 'await_operation' else 'external_review'
         elif node['hint']:
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute'
@@ -87,7 +88,7 @@ class Continuation:
     def finish(self, caller, turn_id, *, user_message=None):
         snapshot = self.binding.bound_run(caller)
         candidate, _ = _candidate(snapshot, caller)
-        if not candidate or candidate['action'] == 'external_review':
+        if not candidate or candidate['action'] in ('external_review', 'child_result'):
             return  # External completion is delivered by the durable supervisor.
         store = self.binding.store
         observed = read_observations(store, snapshot)
@@ -142,9 +143,13 @@ class Continuation:
             return self._blocked()
         if not candidate:
             return self._blocked()
-        offer = ({'delivery_id': draft['delivery_id'], 'candidate': candidate,
-                  'origin_turn_id': draft['origin_turn_id']} if candidate['action'] == 'external_review' else
-                 next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'continuation_offer'), None))
+        if candidate['action'] in ('external_review', 'child_result'):
+            if draft is None:
+                return self._blocked()
+            offer = {'delivery_id': draft['delivery_id'], 'candidate': candidate,
+                     'origin_turn_id': draft['origin_turn_id']}
+        else:
+            offer = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'continuation_offer'), None)
         store = self.binding.store
         if (not offer or offer['delivery_id'] != match[1] or offer['candidate'] != candidate
                 or offer['origin_turn_id'] == turn_id
@@ -155,7 +160,7 @@ class Continuation:
             return self._blocked()
         task = json.dumps(candidate['task_name'], ensure_ascii=True)
         action = candidate['action']
-        if action == 'external_review':
+        if action == 'external_review' and draft is not None:
             status = json.dumps({k: draft['result'][k] for k in ('review_run_id', 'review_status', 'head_sha')})
             text = ('The original Multica review reached a terminal provider state: ' + status +
                     '. Call evolis_task_tool with task_name=' + task +
@@ -166,6 +171,10 @@ class Continuation:
                          'The Profile has authorized this specific disposable smoke fixture; never merge via shell.')
             else:
                 text += ' Never merge or publish from this wake turn.'
+        elif action == 'child_result' and draft is not None:
+            args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
+            text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '
+                    + json.dumps(args, ensure_ascii=True) + '. Do not relaunch. Validate the receipt before Checkout.')
         elif action == 'checkout' and draft is not None:
             args = {'task_name': candidate['task_name'], 'action': 'success', **draft}
             text = ('Complete the current Task by calling evolis_checkout with the recorded candidate below. '

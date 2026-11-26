@@ -140,6 +140,10 @@ class Queries:
                 # A committed tool fact is not a host Hook or a Checkout verdict.
                 # Raw results, paths, error bodies and authority IDs are not timeline fields.
                 details = {key: decision[key] for key in _TOOL_EVENT_FIELDS if key in decision}
+            elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
+                          'external_wake_attempt', 'await_late', 'delivery_write_intent'):
+                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of')
+                details = {key: decision[key] for key in keys if key in decision}
             else:
                 continue
             events.append({'source': 'evolis', 'kind': kind,

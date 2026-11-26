@@ -122,6 +122,36 @@ class AwaitTests(unittest.TestCase):
         self.assertEqual(self.poll()['child_state'], 'FAILED')
         self.assertEqual(self.read()['task_states'], {'A': 'R', 'B': 'C'})
 
+    def test_child_wait_uses_same_supervisor_and_delivery_on_supported_host(self):
+        from evolis.continuation import Continuation
+        from evolis.external_await import ExternalAwait
+        allow_completion = Event()
+        self.addCleanup(allow_completion.set)
+        timed_wait = self.host.wait
+        self.host.wait = lambda handle, *, timeout_seconds: (
+            {'completed': allow_completion.wait(2)} if timeout_seconds is None else
+            timed_wait(handle, timeout_seconds=timeout_seconds))
+        self.await_tool.wake_available = lambda: True
+        self.assertEqual(self.await_tool.call(self.main, 'A', 'op-1', 'test', turn_id='started')['status'], 'waiting')
+        self.host.mode = 'ready'
+        allow_completion.set()
+        deadline = monotonic() + 2
+        while self.read()['task_states']['A'] == 'Q' and monotonic() < deadline:
+            sleep(.01)
+        self.assertEqual(self.read()['task_states'], {'A': 'R', 'B': 'C'})
+        sent = []
+        def deliver(message, *, session_key):
+            sent.append((message, session_key))
+            return True
+        ExternalAwait(self.binding, deliver, lambda: True).sweep()
+        self.assertEqual(len(sent), 1)
+        message, key = sent[0]
+        self.assertEqual(key, 'route')
+        completion = Continuation(self.binding, deliver).consume(self.main, 'resumed', message)
+        self.assertIn('evolis_await_tool', completion['context'])
+        self.assertEqual(self.await_tool.call(self.main, 'A', 'op-1', turn_id='resumed')['status'], 'finished')
+        self.assertEqual(self.host.launches, 1)
+
     def test_launch_outcome_unknown_is_not_replayed(self):
         self.host.mode = 'launch_error'
         self.assertEqual(self.launch()['status'], 'unknown')

@@ -3,12 +3,13 @@
 from uuid import uuid4
 
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
-from .github_delivery import CLEANUP, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source, execute as execute_delivery
+from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
+                              execute as execute_delivery, push_retry_of)
 from .multica_intake import (BIND, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
-from .workspace import WORKSPACE_TOOLS, WorkspaceError, bound_worktree
+from .workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
@@ -70,19 +71,26 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
 
-    def require_live(*, reserve=False):
+    def require_live(*, reserve=False, push_scope=None):
         live = store.read(run_id)
         require_execution(live, caller, task_id=task_name, claim_id=claim)
         require_current_turn(store, live, turn_id)
         if live['control'].get('stop_revision') != control.get('stop_revision'):
             raise ControlDenied('The original delivery call was stopped.')
         if reserve:
+            facts = {'stop_revision': control.get('stop_revision')}
+            if push_scope is not None:
+                facts['push_scope'] = push_scope
             if any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool_name
                    for d in live['decisions']):
-                raise ControlDenied('An earlier delivery write may have occurred; read it back. No repeat.')
+                retry = (push_retry_of(live, push_scope, claim, call['binding_id'])
+                         if tool_name == PUSH and push_scope is not None else None)
+                if not retry:
+                    raise ControlDenied('An earlier delivery write may have occurred; read it back. No repeat.')
+                facts['retry_of'] = retry
             try:
                 store.commit(run_id, expected_revision=live['revision'], task_states={},
-                             decision={**call, 'kind': 'delivery_write_intent'})
+                             decision={**call, **facts, 'kind': 'delivery_write_intent'})
             except RunConflictError as exc:
                 raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
 
@@ -100,6 +108,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'
     except MulticaReadFailure as exc:
         result, status = {'error': str(exc), 'multica_failure': exc.facts}, 'error'
+    except GitCommandFailure as exc:
+        result, status = {'error': str(exc), 'git_failure': exc.facts}, 'error'
     except (WorkspaceError, ControlDenied) as exc:
         result, status = {'error': str(exc)}, 'error'
     except Exception:
@@ -115,6 +125,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         receipt['experiment_failure'] = result['experiment_failure']
     elif multica and 'multica_failure' in result:
         receipt['multica_failure'] = result['multica_failure']
+    elif 'git_failure' in result:
+        receipt['git_failure'] = result['git_failure']
     latest = started
     for _ in range(8):
         try:

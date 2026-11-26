@@ -179,7 +179,6 @@ def _register_run_tools(ctx):
     root = get_hermes_home().resolve()
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
-    await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None))
     clarify = Clarify(service)
     continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
 
@@ -190,6 +189,7 @@ def _register_run_tools(ctx):
                      or getattr(manager, 'has_tui_message_injector', False))
                 and callable(consent) and consent() is True)
 
+    await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None), wake_available=external_available)
     external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available)
     if callable(getattr(ctx, 'on_unload', None)):
         ctx.on_unload(external.close)

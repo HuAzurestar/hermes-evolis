@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import evolis.github_delivery as g
+import evolis.workspace as workspace
 from evolis.run_store import RunStore
 from evolis.workspace import _git
 import test_guides
@@ -425,6 +426,48 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(stopped['control']['execution_allowed'])
         self.assertFalse(self.host.host.sent)
         self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_refused_wake_does_not_throttle_a_different_host(self):
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        from evolis.external_await import ExternalAwait
+        from evolis.query import Queries
+        from evolis.session_binding import SessionBinding
+        service = SessionBinding(self.profile)
+        self.runs[0]['status'] = 'completed'
+        ExternalAwait(service, lambda *a, **kw: False, lambda: True).sweep()
+        ExternalAwait(service, self.host.host.inject_message, lambda: True).sweep()
+        self.assertEqual(len(self.host.host.sent), 1)
+        rows = Queries(self.profile).events(self.rid, 'review')['events']
+        self.assertEqual([r['decision']['status'] for r in rows if r['kind'] == 'external_wake_attempt'],
+                         ['refused', 'scheduled'])
+        complete = next(r['decision'] for r in rows if r['kind'] == 'external_operation_finished')
+        self.assertEqual(complete['operation_id'], q['operation_id'])
+        self.assertNotIn('target', complete)
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_classified_push_timeout_can_retry_once_create_only(self):
+        self.developed()
+        git = g._git
+        pushes = []
+        def fail_once(cwd, *argv):
+            if argv[0] == 'push':
+                pushes.append(argv)
+                if len(pushes) == 1:
+                    with patch.object(workspace.subprocess, 'run', side_effect=subprocess.TimeoutExpired(['private-command'], 30)):
+                        workspace._git(cwd, *argv)
+            return git(cwd, *argv)
+        with patch.object(g, '_git', fail_once):
+            first = self.tool('publish', g.PUSH, head_sha=self.head)
+            self.assertIn('error', first)
+            again = self.tool('publish', g.PUSH, head_sha=self.head)
+            self.assertTrue(again.get('ready'), again)
+        self.assertEqual(first['git_failure'], {'kind': 'timeout', 'command': 'push'})
+        self.assertEqual(len(pushes), 2)
+        self.assertEqual(pushes[0], pushes[1])
+        self.assertTrue(any(s.startswith('--force-with-lease=refs/heads/evolis/runs/') and s.endswith(':') for s in pushes[1]))
+        intents = [d for d in self.store.read(self.rid)['decisions'] if d['kind'] == 'delivery_write_intent']
+        self.assertEqual(intents[-1]['retry_of'], first['call_id'])
 
     def test_url_never_falls_back_to_another_workspace(self):
         self.configure([{**self.scope, 'workspace_slug': 'polaris'}])
