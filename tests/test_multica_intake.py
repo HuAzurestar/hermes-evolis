@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -38,6 +39,7 @@ class MulticaIntakeTests(unittest.TestCase):
         self.configure()
         self.store = RunStore(root)
         self.calls = []
+        self.call_env = []
         self.remote: dict[str, str | None] = {'workspace_id': self.workspace, 'project_id': self.project,
                        'identifier': 'TEST-1', 'status': 'backlog', 'description': 'PRIVATE-BODY'}
         self.before_response = None
@@ -47,6 +49,7 @@ class MulticaIntakeTests(unittest.TestCase):
             if 'issue' not in command or 'get' not in command:
                 return original(command, *args, **kwargs)
             self.calls.append(command)
+            self.call_env.append(kwargs.get('env'))
             selector = command[-3]
             response = {'id': self.issue if selector == self.remote['identifier'] else selector, **self.remote}
             if callback := self.before_response:
@@ -136,6 +139,35 @@ class MulticaIntakeTests(unittest.TestCase):
         result = self.bind()
         self.assertEqual(result.get('issue_id'), self.issue, result)
         self.assertEqual(len(self.calls), 6)
+
+    def test_read_proxy_bypass_requires_opt_in_and_changes_only_this_cli(self):
+        server, number = self.identifier_inputs()
+        scope = {**self.scope, 'workspace_slug': 'test'}
+        self.configure(scopes=[scope], server_url=server)
+        rid = self.create()
+        self.assertTrue(self.host.checkout(NODE, 'claim')['accepted'])
+        with patch.dict(os.environ, {'NO_PROXY': 'localhost,existing.example.invalid',
+                                    'HTTPS_PROXY': 'http://127.0.0.1:1234'}):
+            inherited = self.bind_url(server, 'test', number)
+            self.assertEqual(inherited.get('issue_id'), self.issue, inherited)
+            self.assertIsNone(self.call_env[-1])
+            for invalid in ('true', 1, None):
+                self.configure(scopes=[scope], server_url=server, intake_no_proxy=invalid)
+                before = len(self.calls)
+                rejected = self.bind_url(server, 'test', number)
+                self.assertIn('intake_no_proxy', rejected['error'])
+                self.assertEqual(len(self.calls), before)
+            self.configure(scopes=[scope], intake_no_proxy=True)
+            rejected = self.bind_by_issue_id(number)
+            self.assertIn('server_url', rejected['error'])
+            self.configure(scopes=[scope], server_url=server, intake_no_proxy=True)
+            direct = self.bind_url(server, 'test', number)
+            self.assertEqual(direct.get('issue_id'), self.issue, direct)
+            self.assertEqual(self.call_env[-1]['NO_PROXY'],
+                             'localhost,existing.example.invalid,multica.example.invalid')
+            self.assertEqual(self.call_env[-1]['HTTPS_PROXY'], os.environ['HTTPS_PROXY'])
+            self.assertEqual(os.environ['NO_PROXY'], 'localhost,existing.example.invalid')
+        self.assertEqual(self.binding_value(rid, 'issue_id'), self.issue)
 
     def identifier_inputs(self):
         identifier = self.remote['identifier']
