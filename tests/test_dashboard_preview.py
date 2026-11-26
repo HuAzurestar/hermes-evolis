@@ -6,8 +6,10 @@ from urllib.request import urlopen
 
 from test_dashboard_runs import serving
 from evolis.dashboard_runs import RunViews
-from evolis.profile import OWNER, OWNER_FILE, managed_profile_roots
+from evolis.profile import OWNER, OWNER_FILE, dashboard_profiles
 from evolis.query import QueryNotFound
+from evolis.run_store import RunStore
+from evolis.workflow import CapabilityRegistry
 
 HOME = '/platform-preview'
 WORKFLOWS = HOME + '/workflows'
@@ -49,17 +51,74 @@ class PreviewTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 RunViews(primary, platform_preview=True, preview_roots=[primary])
 
-    def test_discovery_finds_only_configured_managed_siblings(self):
+    def test_discovery_includes_empty_and_unmanaged_but_not_ghosts(self):
         with tempfile.TemporaryDirectory() as temp:
-            profiles = Path(temp).resolve() / 'profiles'
-            for name in ('evolis', 'team', 'unmanaged', 'default', 'incomplete'):
+            base = Path(temp).resolve()
+            profiles = base / 'profiles'
+            for name in ('evolis', 'delivery', 'unrelated', 'default', 'ghost', 'removed'):
                 root = profiles / name
                 root.mkdir(parents=True)
-                if name != 'incomplete':
-                    (root / 'config.yaml').write_text('{}\n', encoding='utf8')
-                if name != 'unmanaged':
+                if name != 'ghost':
+                    (root / ('SOUL.md' if name == 'unrelated' else 'config.yaml')).touch()
+                if name == 'evolis':
                     (root / OWNER_FILE).write_bytes(OWNER)
-            self.assertEqual(managed_profile_roots(profiles / 'evolis'), (profiles / 'team',))
+            (profiles / '.deleted').mkdir()
+            (profiles / '.deleted/removed').touch()
+            self.assertEqual(dashboard_profiles(base), {'default': base, **{
+                name: profiles / name for name in ('evolis', 'delivery', 'unrelated')}})
+
+    def test_one_http_server_scopes_records_and_renders_real_empty_profiles(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp).resolve()
+            managed, delivery, other = (base / 'profiles' / name for name in
+                                        ('evolis', 'evolisdeliverywin', 'unrelated'))
+            runs = []
+            for root in (managed, delivery):
+                (root / 'workflow').mkdir(parents=True)
+                (root / 'task').mkdir()
+                (root / 'config.yaml').touch()
+                (root / 'workflow/flow.yaml').write_text(
+                    'schema: evolis.workflow/v1\nid: flow\ntasks: [{id: a, uses: card, rely: []}]\n', encoding='utf8')
+                (root / 'task/card.yaml').write_text(
+                    f'title: {root.name} card\nguide: Read only\ntools: []\nacceptance: []\n', encoding='utf8')
+                runs.append(RunStore(root).create('flow', CapabilityRegistry({}, {}))['run_id'])
+            (managed / OWNER_FILE).write_bytes(OWNER)
+            other.mkdir()
+            (other / 'SOUL.md').touch()
+            before = {p: p.read_bytes() for p in base.rglob('*') if p.is_file()}
+            with serving(data_root=base, initial_profile='evolisdeliverywin') as url:
+                def get(path):
+                    with urlopen(url + path, timeout=5) as response:
+                        return response.read().decode('utf8')
+
+                scope, run = '/p/evolisdeliverywin', runs[1]
+                first = get('/')
+                self.assertIn('切换 Profile，当前 evolisdeliverywin', first)
+                self.assertIn(f'href="{scope}/runs/{run}"', first)
+                self.assertNotIn(runs[0], first)
+                self.assertIn('/p/default' + HOME, first)
+                self.assertIn('/p/evolis' + HOME, first)
+                self.assertIn('/p/unrelated' + HOME, first)
+                for path, message in ((HOME, '还没有运行记录'), (WORKFLOWS, '还没有工作流定义'),
+                                      (CARDS, '还没有任务卡')):
+                    empty = get('/p/unrelated' + path)
+                    self.assertIn(message, empty)
+                    self.assertIn('切换 Profile，当前 unrelated', empty)
+                    self.assertNotIn(run, empty)
+                self.assertIn('切换 Profile，当前 default', get('/p/default' + HOME))
+                self.assertIn(f'action="{scope}/runs"', get(scope + '/runs?q=' + run))
+                self.assertIn('Run details', get(scope + '/runs/' + run))
+                self.assertIn('Task details', get(scope + '/runs/' + run + '/tasks/a'))
+                self.assertIn('evolisdeliverywin card', get(scope + CARDS + '/card'))
+                for path in ('/p/no-such' + HOME, '/p/%2e%2e' + HOME, '/p/unrelated/runs/' + run,
+                             '/p/evolis/runs/' + run):
+                    with self.subTest(path=path), self.assertRaises(HTTPError) as caught:
+                        get(path)
+                    self.assertEqual(caught.exception.code, 404)
+                    caught.exception.close()
+                self.assertEqual(get('/'), first)
+                self.assertIn('Events (0)', get('/requests'))
+            self.assertEqual({p: p.read_bytes() for p in base.rglob('*') if p.is_file()}, before)
 
     def test_opt_in_and_empty_states(self):
         with tempfile.TemporaryDirectory() as root:

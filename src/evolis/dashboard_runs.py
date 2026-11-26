@@ -188,7 +188,8 @@ def timeline(model, path, params):
             '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
 
 
-def run_listing(runs, params, *, platform_preview=False):
+def run_listing(runs, params, *, platform_preview=False, scope='', render_page=page):
+    listing = scope + '/runs'
     query = params.get('q', '').strip()
     state = params.get('state', '')
     states = sorted({run['state'] for run in runs})
@@ -212,17 +213,17 @@ def run_listing(runs, params, *, platform_preview=False):
         values = list(run['task_states'].values())
         rows.append(f'<article class="run-row"><strong>{text(run["workflow_id"])}</strong> · '
                     f'State: {text(run["state"])}<p>Created: {time_label(created)}</p>'
-                    f'<p>{link(run_path(run_id), run_id)}</p>'
+                    f'<p>{link(scope + run_path(run_id), run_id)}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
-    controls = ('<form class="controls" method="get" action="/runs">'
+    controls = (f'<form class="controls" method="get" action="{text(listing)}">'
                 f'<label>Workflow or full Run ID<input name="q" type="search" value="{text(query)}"></label>' +
                 select('state', 'State', [(s, s) for s in states], state) +
-                '<button type="submit">Find Runs</button>' + link('/runs', 'Clear search') + '</form>')
+                '<button type="submit">Find Runs</button>' + link(listing, 'Clear search') + '</form>')
     order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
     empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
     preview = (' · ' + link('/platform-preview', '平台设计预览')) if platform_preview else ''
-    return page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
+    return render_page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
 
 
 def milestones(model):
@@ -252,11 +253,36 @@ def _decode_preview(data):
     return prefix
 
 
+class ProfileViews:
+    """Resolve each page in one Profile, without a mutable server-wide selection."""
+
+    def __init__(self, data_root, initial_profile):
+        self.data_root = Path(data_root).resolve()
+        self.initial_profile = initial_profile
+
+    def render(self, path, query=''):
+        from .dashboard_preview import HOME
+        from .profile import dashboard_profiles
+
+        profiles = dashboard_profiles(self.data_root)
+        if path.startswith('/p/'):
+            name, sep, tail = path[3:].partition('/')
+            if not sep or not tail or name not in profiles:
+                raise QueryNotFound('Profile or page not found')
+            path = '/' + tail
+        else:
+            name = self.initial_profile if self.initial_profile in profiles else 'default'
+        scoped = RunViews(profiles[name], platform_preview=True, scope='/p/' + name, profile=name)
+        scoped.preview_profiles = profiles
+        return scoped.render(HOME if path == '/' else path, query)
+
+
 class RunViews:
-    def __init__(self, profile_root, *, platform_preview=False, preview_roots=(), scope=''):
+    def __init__(self, profile_root, *, platform_preview=False, preview_roots=(), scope='', profile=None):
         self.queries = Queries(profile_root)
         self.platform_preview = platform_preview
         self.scope = scope
+        self.profile = profile
         self.preview_profiles = {}
         if platform_preview and not scope:
             home = self.queries.root
@@ -268,12 +294,12 @@ class RunViews:
                     raise ValueError('Preview Profiles must be existing directories with unique valid names')
                 self.preview_profiles[root.name] = root
 
-    def _page(self, title, body, crumbs=''):
-        current = self.queries.root.name
+    def _page(self, title, body, crumbs='', *, switch_to=None):
+        current = self.profile or self.queries.root.name
         if self.platform_preview:
-            from .dashboard_preview import PROFILE_CSS, profile_switcher
-            return page(title, body, crumbs, scope=self.scope, profile=current,
-                        profile_picker=profile_switcher(current, self.preview_profiles), picker_css=PROFILE_CSS)
+            from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
+            return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
+                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME))
         return page(title, body, crumbs)
 
     def render(self, path, query=''):
@@ -288,8 +314,12 @@ class RunViews:
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
         if self.platform_preview and path.startswith('/platform-preview'):
             from .dashboard_preview import render_preview
-            return render_preview(self.queries, path, scope=self.scope, profiles=self.preview_profiles)
+            return render_preview(self.queries, path, scope=self.scope, profiles=self.preview_profiles,
+                                  profile=self.profile)
         if path in ('/', '/runs'):
+            if self.profile is not None:
+                return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,
+                                   render_page=lambda *args: self._page(*args, switch_to='/runs'))
             if self.scope:
                 raise QueryNotFound('Use the scoped preview homepage')
             return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview)

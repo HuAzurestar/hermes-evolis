@@ -9,18 +9,43 @@ import subprocess
 import sys
 
 from .dashboard import DEFAULT_PORT, serve
-from .profile import DEFAULT_PROFILE, is_managed, managed_profile_roots, valid_name, validate_managed_name
+from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 
 RUN_CONTROL = {"stop", "resume", "takeover"}
 
 
-def _profile_options(parser, *, required=False, dashboard=False):
+def _profile_options(parser, *, required=False):
     options = parser.add_mutually_exclusive_group(required=required)
-    label = "Managed Evolis profile name" if dashboard else "Hermes profile name"
+    label = "Hermes profile name"
     options.add_argument("--profile", help=(label if required else f"{label} (default: {DEFAULT_PROFILE})"))
     options.add_argument("--profile-root", type=Path, help="Use a specific Profile directory directly")
-    if dashboard:
-        options.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
+
+
+def _dashboard_homes():
+    launcher = shutil.which('hermes')
+    if not launcher:
+        raise ValueError('Hermes command not found on PATH; use --profile-root for offline viewing')
+
+    def home(*selector):
+        try:
+            result = subprocess.run([os.path.abspath(launcher), *selector, 'config', 'path'],
+                                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, capture_output=True,
+                                    encoding='utf-8-sig', timeout=20, check=False)
+            lines = result.stdout.strip().splitlines()
+            if result.returncode == 0 and len(lines) == 1:
+                config = Path(lines[0])
+                if config.is_absolute() and config.name == 'config.yaml':
+                    return config.parent.resolve()
+        except (UnicodeError, RuntimeError, ValueError, OSError, subprocess.TimeoutExpired):
+            pass
+        return None
+
+    root = home('--profile', 'default')
+    if root is None or root.parent == root or not root.is_dir():
+        raise ValueError('could not resolve the Hermes data root')
+    active = home()
+    initial = active.name if active is not None and active.parent == root / 'profiles' else 'default'
+    return root, initial
 
 
 def _named_profile_root(profile: str, command: list[str], parser: argparse.ArgumentParser,
@@ -195,9 +220,12 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
-    _profile_options(dashboard, dashboard=True)
+    dashboard_modes = dashboard.add_mutually_exclusive_group()
+    dashboard_modes.add_argument("--profile", help="Deprecated and ignored; choose a Profile in the Dashboard")
+    dashboard_modes.add_argument("--profile-root", type=Path, help="Offline mode for a specific Profile directory")
+    dashboard_modes.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
     dashboard.add_argument("--platform-preview", action="store_true",
-                           help="Enable the read-only workflow platform design preview")
+                           help="Enable the workflow console in explicit --profile-root mode (already on by default)")
     dashboard.add_argument("--preview-profile-root", action="append", type=Path, default=[],
                            help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
     query_options = argparse.ArgumentParser(add_help=False)
@@ -236,14 +264,21 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
             dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
         try:
-            if args.platform_preview:
-                if args.hooks_only:
-                    dashboard.error("--platform-preview requires a Profile")
-                root = _profile_root(args, dashboard, managed=True)
-                roots = args.preview_profile_root if args.profile_root is not None else managed_profile_roots(root)
-                serve(args.port, root, platform_preview=True, preview_roots=roots)
+            if args.hooks_only:
+                if args.platform_preview:
+                    dashboard.error("--platform-preview is not available with --hooks-only")
+                serve(args.port, None)
+            elif args.profile_root is not None:
+                root = args.profile_root.expanduser()
+                if args.platform_preview:
+                    serve(args.port, root, platform_preview=True, preview_roots=args.preview_profile_root)
+                else:
+                    serve(args.port, root)
             else:
-                serve(args.port, None if args.hooks_only else _profile_root(args, dashboard, managed=True))
+                if args.profile is not None:
+                    print('dashboard --profile is ignored; choose a Profile in the Dashboard.', file=sys.stderr)
+                root, initial = _dashboard_homes()
+                serve(args.port, data_root=root, initial_profile=initial)
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
         except (OSError, ValueError) as exc:

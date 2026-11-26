@@ -132,28 +132,34 @@ def profile_switcher(current, profiles, target=HOME):
             + ''.join(rows) + '</ul></details>')
 
 
-def _page(queries, title, body, *, scope, profiles, active='runs', switch_to=HOME):
-    demo = ' · 演示数据' if queries.root.name.startswith('demo-profile') else ''
+def _page(title, body, *, scope, profiles, current, unified, active='runs', switch_to=HOME):
+    demo = ' · 演示数据' if current.startswith('demo-profile') else ''
+    mode = '只读' if unified else '只读预览'
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{title} · Evolis</title><style>{CSS}{PROFILE_CSS}</style></head>
 <body><div class="frame"><aside class="rail"><div class="brand"><span class="mark" aria-hidden="true">E</span>Evolis</div>
-{profile_switcher(queries.root.name, profiles, switch_to)}
+{profile_switcher(current, profiles, switch_to)}
 <nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}</nav>
 <nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断（服务级）</a></nav></aside>
 <main class="main"><div class="top">
-<span class="tag">只读预览{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
+<span class="tag">{mode}{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
 
 
-def render_preview(queries, path, *, scope='', profiles=()):
+def render_preview(queries, path, *, scope='', profiles=(), profile=None):
+    def page(title, body, **kwargs):
+        return _page(title, body, scope=scope, profiles=profiles, current=profile or queries.root.name,
+                     unified=profile is not None, **kwargs)
+
     if path in (HOME, HOME + '/profiles'):  # The former entry shows the Runs page, not a separate Profiles page.
-        return _page(queries, '运行', _runs(queries, scope), scope=scope, profiles=profiles)
+        runs = _runs(queries, scope)
+        if profile is not None:
+            runs = f'<p class="section-head">{link(scope + "/runs", "筛选运行记录")}</p>' + runs
+        return page('运行', runs)
     if path == WORKFLOWS:
-        return _page(queries, '工作流', _workflows(queries, scope), scope=scope, profiles=profiles,
-                     active='workflows', switch_to=WORKFLOWS)
+        return page('工作流', _workflows(queries, scope), active='workflows', switch_to=WORKFLOWS)
     if path == CARDS:
-        return _page(queries, '任务卡', _card_index(queries, scope), scope=scope, profiles=profiles,
-                     active='workflows', switch_to=CARDS)
+        return page('任务卡', _card_index(queries, scope), active='workflows', switch_to=CARDS)
     if path.startswith(CARDS + '/'):
         card_id = unquote(path.removeprefix(CARDS + '/'))
         if card_id not in queries.task_card_list()['task_cards']:
@@ -163,8 +169,7 @@ def render_preview(queries, path, *, scope='', profiles=()):
         except WorkflowNotFoundError as exc:
             raise QueryNotFound('Task card not found') from exc
         except WorkflowLoadError:
-            return _page(queries, '任务卡', _tabs(True, scope) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
-                         scope=scope, profiles=profiles, active='workflows', switch_to=CARDS)
-        return _page(queries, '任务卡', _tabs(True, scope) + _card_detail(card_id, card), scope=scope,
-                     profiles=profiles, active='workflows', switch_to=CARDS)
+            return page('任务卡', _tabs(True, scope) + '<p class="box">无法读取任务卡，请检查本机 YAML。</p>',
+                        active='workflows', switch_to=CARDS)
+        return page('任务卡', _tabs(True, scope) + _card_detail(card_id, card), active='workflows', switch_to=CARDS)
     raise QueryNotFound('Page not found')

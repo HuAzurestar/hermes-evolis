@@ -19,8 +19,8 @@ import test_workspace
 
 
 @contextmanager
-def serving(root):
-    with DashboardServer(0, root) as server:
+def serving(root=None, **kwargs):
+    with DashboardServer(0, root, **kwargs) as server:
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .01})
         thread.start()
         try:

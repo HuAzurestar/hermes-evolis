@@ -42,7 +42,7 @@ python evolis.py start --profile evolis
 ## 安装、修复与卸载
 
 - `install`、`doctor`、`uninstall`、`start` 和 `dashboard` 都接受 `--profile <名称>`。显式指定后只使用该目标，不因目标缺失或不受管理而回退到 `evolis`。不带参数时统一使用 `evolis`，不从环境变量或 `.env` 选择 Profile。
-- `install --profile <名称>` 在 Hermes 自身解析的数据根下创建 `profiles/<名称>`，或修复同名的受管 Profile。普通 Hermes Profile 不会被接管；按名称的 `start`、`dashboard` 也检查 Evolis 的归属标记。Hermes 的 `default` 不能用作 Evolis Profile。插件 ID 始终是 `evolis`，与 Profile 名称无关。
+- `install --profile <名称>` 在 Hermes 自身解析的数据根下创建 `profiles/<名称>`，或修复同名的受管 Profile。普通 Hermes Profile 不会被接管；按名称的 `start` 也检查 Evolis 的归属标记。Hermes 的 `default` 不能由 Evolis 安装器管理，但可以在 Dashboard 浏览。插件 ID 始终是 `evolis`，与 Profile 名称无关。
 - 新 Profile 不克隆凭据：支持 `--no-credentials` 的 Hermes 使用原生选项；旧宿主在空的临时 Hermes 根目录创建后再移入专用位置，避免旧版从默认 Profile 复制模型及提供商设置。如需对话，按 Hermes 正常流程为选定 Profile 配置模型和认证。
 - Evolis 管理 `plugins/evolis` 下的插件入口及其 Run 控制模块、`plugins.enabled` 中的 `evolis`、`plugins.entries.evolis.allow_gateway_injection`，并确保 `workflow/`、`evolis/runs/`、`evolis/evidence/` 存在。普通 Profile 不安装此插件。
 - `doctor` 不修改配置，逐项报告 `OK`、`MISSING` 或 `CONFLICT`；有缺项或冲突时退出 `1`。重跑 `install` 补齐缺项并升级未修改的 PR02 插件入口，不覆盖已有数据；遇到被改写的入口文件或显式拒绝的配置时停止并报告，不覆盖用户选择。
@@ -55,7 +55,7 @@ evolis install --profile evolis-test
 evolis doctor --profile evolis-test
 hermes --profile evolis-test model
 evolis start --profile evolis-test
-evolis dashboard --profile evolis-test --port 0
+evolis dashboard --port 0  # 左上角选择 evolis-test
 evolis uninstall --profile evolis-test
 ```
 
@@ -264,7 +264,7 @@ evolis events <run_id> --task <task_name>
 evolis dashboard
 ```
 
-打开打印的本机 URL。首页是选定 Profile 的 Run 列表；默认 `evolis`，可用 `--profile <名称>` 打开其他受管 Profile。要离线读取备份或手工准备的数据目录，用 `--profile-root <目录>`（只读，不要求归属标记）。点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不打开 Profile 的诊断模式改用 `evolis dashboard --hooks-only`。
+打开打印的本机 URL。一个 Dashboard 可以浏览同一 Hermes 数据根下的全部 Profile。用左上角下拉切换，包括未被 Evolis 管理的 Profile；没配置 Evolis 的 Profile 显示空状态。选择保留在详情 URL 中，不改变 Hermes 的活跃 Profile。旧 `dashboard --profile` 仅兼容解析并打印提示，不更改范围或预选。要离线读取备份或手工准备的数据目录，用 `--profile-root <目录>`（只读，不要求归属标记）。点入 Run 后可查看各 Task 的状态、Git 基线 SHA、Checkout 和事件时间线；Task 详情显示提交的 Metadata、Evidence 和裁决。文件引用仅提供已登记的 UTF-8 文本预览；URL 引用由浏览器打开，服务端不代取。查询和刷新不绑定、认领或续行。投递接受、消费、Checkout 分开显示，无记录即未知，不从 Hook 或另一个阶段推断。`/requests` 保留原有 Hook 请求查看器；不打开 Profile 的诊断模式改用 `evolis dashboard --hooks-only`。
 
 Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若没有创建时间，会标记为未知、排在最后，不回写数据；可用 Workflow 名称、完整 Run ID 和状态筛选。Run／Task 时间线默认每页 25 条，保留原事件顺序，可按来源、事件类型或在 Run 页按 Task 筛选，跳到最新一页，再展开查看原始字段。带 Profile 的 `/requests` 提供返回 Runs 的链接；独立 Dummy 模式不显示该入口。
 
@@ -274,7 +274,7 @@ Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若
 
 ## 自测
 
-`evolis dashboard --platform-preview --port 0` 可选启用只读栏目预览。从默认 Runs 页进入「平台设计预览」，或在服务打印的地址后加 `/platform-preview`。主栏目是「运行」和「工作流」；「工作流 → 任务卡」也显示未被流程引用的卡片。步骤的 Prompt / Hint 单独展开，卡片详情显示 Guide、声明的工具与验收规则，但不验证宿主能力。未传预览开关时原有 Dashboard 不变；不新增网页启动、编辑、发布或远端访问。
+`evolis dashboard --port 0` 默认打开只读控制台。旧 `/platform-preview` 链接仍有效。主栏目是「运行」和「工作流」；「工作流 → 任务卡」也显示未被流程引用的卡片。步骤的 Prompt / Hint 单独展开，卡片详情显示 Guide、声明的工具与验收规则，但不验证宿主能力。显式 `--profile-root` 是独立离线模式；该模式可加 `--platform-preview` 预览栏目。不新增网页启动、编辑、发布或远端访问。
 
 点左上角 Evolis 标志下方的 Profile 名称，在下拉菜单切换当前浏览的数据范围；不修改 Hermes 默认 Profile、配置或会话。没有独立的 Profiles 栏目。以命名方式启动时，预览列出同一个 `profiles/` 下的其他 Evolis 管理 Profile；用 `--profile-root` 启动时只打开指定目录，可重复添加 `--preview-profile-root <目录>` 来显式提供其他选项。各目录名称必须唯一；切换后的 URL 保留 Profile，方便刷新或打开详情。Hook 请求查看器仍是服务级诊断，不跟随切换。
 
