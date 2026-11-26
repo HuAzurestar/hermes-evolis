@@ -184,7 +184,7 @@ def timeline(model, path, params):
             '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
 
 
-def run_listing(runs, params):
+def run_listing(runs, params, *, platform_preview=False):
     query = params.get('q', '').strip()
     state = params.get('state', '')
     states = sorted({run['state'] for run in runs})
@@ -217,7 +217,8 @@ def run_listing(runs, params):
                 '<button type="submit">Find Runs</button>' + link('/runs', 'Clear search') + '</form>')
     order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
     empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
-    return page('Evolis Runs', controls + order + (''.join(rows) or empty))
+    preview = (' · ' + link('/platform-preview', '平台设计预览')) if platform_preview else ''
+    return page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
 
 
 def milestones(model):
@@ -248,13 +249,17 @@ def _decode_preview(data):
 
 
 class RunViews:
-    def __init__(self, profile_root):
+    def __init__(self, profile_root, *, platform_preview=False):
         self.queries = Queries(profile_root)
+        self.platform_preview = platform_preview
 
     def render(self, path, query=''):
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        if path == '/platform-preview' and self.platform_preview:
+            from .dashboard_preview import render_preview
+            return render_preview(self.queries)
         if path in ('/', '/runs'):
-            return run_listing(self.queries.run_list()['runs'], params)
+            return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview)
         parts = path.split('/')
         if len(parts) not in (3, 5, 7) or parts[1] != 'runs' or not re.fullmatch(r'[0-9a-f]{32}', parts[2]):
             raise QueryNotFound('Page not found')

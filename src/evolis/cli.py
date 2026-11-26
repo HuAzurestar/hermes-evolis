@@ -166,6 +166,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
     _profile_options(dashboard, dashboard=True)
+    dashboard.add_argument("--platform-preview", action="store_true",
+                           help="Enable the read-only workflow platform design preview")
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover")), ("task", ("show",))):
@@ -200,7 +202,12 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
         try:
-            serve(args.port, None if args.hooks_only else _profile_root(args, dashboard))
+            if args.platform_preview:
+                if args.hooks_only:
+                    dashboard.error("--platform-preview requires a Profile")
+                serve(args.port, _profile_root(args, dashboard), platform_preview=True)
+            else:
+                serve(args.port, None if args.hooks_only else _profile_root(args, dashboard))
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
         except OSError as exc:
