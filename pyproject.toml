@@ -18,3 +18,4 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "evolis._plugin" = ["plugin.yaml"]
+"evolis.assets" = ["workflows/*.yaml", "tasks/*.yaml"]
