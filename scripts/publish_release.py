@@ -46,7 +46,7 @@ def smoke(remote, ref, sha, version):
         command(str(root / 'bin' / ('evolis.exe' if windows else 'evolis')), '--help', env=env, cwd=root)
 
 
-def publish(remote, base, sha, version, fixed, alias):
+def publish_fixed(remote, sha, fixed):
     existing = remote_tag_commit(remote, fixed)
     if existing not in {None, sha}:
         raise PolicyError(f'fixed tag {fixed} is already used by {existing}; will not move it')
@@ -54,6 +54,10 @@ def publish(remote, base, sha, version, fixed, alias):
         git('push', remote, f'{sha}:refs/tags/{fixed}')
     if remote_tag_commit(remote, fixed) != sha:
         raise PolicyError(f'fixed tag {fixed} did not resolve to {sha}')
+
+
+def publish(remote, base, sha, version, fixed, alias):
+    publish_fixed(remote, sha, fixed)
     smoke(remote, fixed, sha, version)
     if not alias:
         return
