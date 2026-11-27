@@ -1,0 +1,10 @@
+title: "清理本 Run 工作树和工作分支"
+guide: |
+  调用 evolis_development_cleanup（空参数）。工具重查实际合并，只有工作树无额外文件、分支未漂移才清理这条远端与本地开发分支和本 Run 目录。保留证据、原仓库和目标分支；不强删，不全局清理。用 ready=true call_id 执行 success Checkout。
+tools:
+  - ref: evolis_development_cleanup
+acceptance:
+  - method: evolis.development_cleanup_receipt
+checkout:
+  success:
+    metadata: {call_id: string}

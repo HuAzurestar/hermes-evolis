@@ -153,7 +153,9 @@ class RunStore:
             # Exclusive mkdir reserves this ID. Writers cannot commit until
             # run.json is published, so creation does not need a writer.lock.
             if definition.workspace == 'git':
-                workspace = snapshot['workspace'] = create_workspace(self._profile, run_id)
+                workspace = snapshot['workspace'] = (create_workspace(self._profile, run_id, nested=True)
+                                                      if definition.id == 'multica-github-development'
+                                                      else create_workspace(self._profile, run_id))
             else:
                 snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
             snapshot['created_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds')
@@ -220,10 +222,36 @@ class RunStore:
                         'outcome': 'recorded' if result else 'unknown'}
             if result:
                 response['receipt'] = {field: result[field] for field in (
-                    'status', 'result', 'experiment_result', 'late_after_stop', 'late_after_takeover') if field in result}
+                    'status', 'result', 'experiment_result', 'multica_failure', 'git_failure', 'late_after_stop',
+                    'late_after_takeover') if field in result}
             return response
         return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
                 'operation_id': operation_id, 'outcome': 'unknown'}
+
+    def unblock(self, run_id, task_name, *, expected_revision):
+        """Local operator recovery of a reason-only Checkout, not a Clarify answer."""
+        with self.binding_lock():
+            snapshot = self.read(run_id)
+            if snapshot['revision'] != expected_revision:
+                raise RunConflictError('Run changed; inspect the current Blocked Checkout before unblocking.')
+            control = snapshot.get('control') or {}
+            binding = control.get('binding') or {}
+            claim = (control.get('claims') or {}).get(task_name) or {}
+            last = next((d for d in reversed(snapshot['decisions'])
+                         if d.get('task_name') == task_name and d.get('from') != d.get('to')), None)
+            if (snapshot['task_states'].get(task_name) != 'B' or control.get('execution_allowed') is not True
+                    or not claim.get('claim_id') or claim.get('binding_id') != binding.get('binding_id')
+                    or not last or last.get('kind') != 'checkout' or last.get('action') != 'blocked'
+                    or last.get('to') != 'B' or last.get('claim_id') != claim['claim_id']):
+                raise ValueError('Unblock requires the current reason-only Blocked Checkout and its original claim.')
+            # Reuse the execution fence for old delivery tokens without discarding claim-bound work.
+            control['stop_revision'] = expected_revision + 1
+            result = self.commit(run_id, expected_revision=expected_revision, task_states={task_name: 'R'},
+                                 control=control, decision={'kind': 'run_unblock', 'source': 'local_cli',
+                                 'task_name': task_name, 'from': 'B', 'to': 'R', 'claim_id': claim['claim_id'],
+                                 'binding_id': binding['binding_id']})
+            return {'run_id': run_id, 'revision': result['revision'], 'task_name': task_name, 'state': 'R',
+                    'session_connection': 'unverified'}
 
     def set_execution(self, run_id, *, allowed):
         """Apply an explicit local operator decision, without adjudicating any Task."""

@@ -1,0 +1,10 @@
+title: "取 GitHub 代码到 Run 的隔离工作树"
+guide: |
+  调用 evolis_github_prepare（空参数），在本 Run 的 worktree 固定目标 base_sha。ready=false 或工具报错时，不 Checkout（也不提交 external_question），保留当前认领，报告实际原因；管理员修复配置后在原 Run 重试，无须表单。仅用 ready=true 的实际 call_id 提交成功 Checkout。不要自主换仓库、分支或目录。
+tools:
+  - ref: evolis_github_prepare
+acceptance:
+  - method: evolis.github_prepare_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

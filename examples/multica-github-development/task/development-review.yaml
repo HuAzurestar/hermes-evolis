@@ -1,0 +1,15 @@
+title: "交给 Multica 评审并确认实际合并"
+guide: |
+  若因缺少送审许可进入 B，用户重试时按 blocker 指调用原生 Clarify，仅确认现有 PR、精确 head 与原单的评审状态和评审请求。收到 B → R 后沿原 Task 对账，已有请求不重发；Q 等待与合并权限不因此改变。
+  调用 evolis_multica_review_request（空参数）将原单置为评审中，提及配置的评审 Agent 并交接同一 PR、精确 head 与基线。单独调用 evolis_multica_review_await(task_name=review, request_call_id=<原请求工具的 call_id>) 跟踪并结束本轮。唤醒后用 evolis_multica_review_read（空参数）读取原评审。changes_requested 时，在同一工作树修改、提交并复测；base_changed 时，把核对过的新基线正常合入开发分支并复测。禁止重写公开历史。将真实报告写入 evolis/evidence/<run_id>/review-<新完整head>.json，字段 head_sha、exit_code、command；调用 evolis_development_update_pr(head_sha=<新 head>)，再为新 head 请求评审并 Await。BLOCKED 或权限、检查、队列阻塞时保留 PR 和工作树，报告确切原因，不绕过。评审 Agent 根据 GitHub 门禁合并；开发会话不能代合并。只有 review_read 独立验证 GitHub 已合并，才用 ready=true call_id 做 success Checkout。
+tools:
+  - ref: evolis_multica_review_request
+  - ref: evolis_multica_review_await
+  - ref: evolis_multica_review_read
+  - ref: evolis_development_update_pr
+  - ref: evolis_git_status
+acceptance:
+  - method: evolis.development_review_receipt
+checkout:
+  success:
+    metadata: {call_id: string}

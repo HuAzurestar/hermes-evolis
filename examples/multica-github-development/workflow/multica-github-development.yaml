@@ -1,0 +1,11 @@
+schema: evolis.workflow/v1
+id: multica-github-development
+workspace: git
+tasks:
+  - {id: intake, uses: development-intake, rely: []}
+  - {id: prepare, uses: development-prepare, rely: [intake]}
+  - {id: develop, uses: development-develop, rely: [prepare]}
+  - {id: publish, uses: development-publish, rely: [develop]}
+  - {id: review, uses: development-review, rely: [publish]}
+  - {id: cleanup, uses: development-cleanup, rely: [review]}
+  - {id: close, uses: development-close, rely: [cleanup]}

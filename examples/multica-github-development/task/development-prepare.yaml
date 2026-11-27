@@ -1,0 +1,10 @@
+title: "同步 GitHub 并创建本地开发分支"
+guide: |
+  调用 evolis_development_prepare（空参数），在 <run-workspace>/<repo-name>/ 从配置的目标分支 fetch 指定提交，再创建 work-evolis-<issue-key>-yyyymmddhhmmss，本 Run 使用 UTC 创建时间。使用已固定基线，不能另选仓库、覆盖同名分支或把代码拉进公共工作区。用实际 ready=true call_id 执行 success Checkout。
+tools:
+  - ref: evolis_development_prepare
+acceptance:
+  - method: evolis.development_prepare_receipt
+checkout:
+  success:
+    metadata: {call_id: string}

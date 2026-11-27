@@ -1,0 +1,10 @@
+title: "按授权合并或核验落地"
+guide: |
+  经 evolis_task_tool 空参调用 evolis_github_verify_merge。普通交付仍等待人工合并；若 awaiting_human_merge，把确切 PR、head SHA、base SHA 给负责人。仅当 Profile 对当前隔离冒烟工单预授权时，此工具才会按锁定的 head 自动转 Ready、合并并独立取回 Git 核验。工具执行前无需再问人，禁止使用 shell 合并。只用独立回读 ready=true 的真实 call_id Checkout；随后继续 cleanup。
+tools:
+  - ref: evolis_github_verify_merge
+acceptance:
+  - method: evolis.github_merge_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

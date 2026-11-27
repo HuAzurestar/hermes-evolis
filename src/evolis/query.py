@@ -4,6 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
+from .multica_intake import binding as multica_binding
 from .run_events import read_observations
 from .run_store import RunStore
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
@@ -31,14 +32,16 @@ def _summary(run):
 
 
 def _decisions(run, task_name=None):
-    return [{**record, 'revision': revision}
+    return [{**{k: v for k, v in record.items() if k != 'retry_form'}, 'revision': revision}
             for revision, record in enumerate(run['decisions'], 1)
             if task_name is None or record.get('task_name') == task_name]
 
 
-_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover'))
+_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover', 'run_unblock'))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
+_CLARIFY_EVENTS = frozenset(('clarify_wait', 'clarify_resolved', 'clarify_result'))
+_CLARIFY_EVENT_FIELDS = ('call_id', 'turn_id', 'request_id', 'from', 'to', 'outcome', 'reason')
 
 
 class Queries:
@@ -83,8 +86,9 @@ class Queries:
     @staticmethod
     def _run_view(run):
         workspace = run.get('workspace') or {}
+        issue = multica_binding(run)
         return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
-                     base_sha=workspace.get('base_sha'))
+                     base_sha=workspace.get('base_sha'), **({'multica_issue': issue} if issue else {}))
 
     @staticmethod
     def _task(run, task_name):
@@ -145,6 +149,12 @@ class Queries:
                 # A committed tool fact is not a host Hook or a Checkout verdict.
                 # Raw results, paths, error bodies and authority IDs are not timeline fields.
                 details = {key: decision[key] for key in _TOOL_EVENT_FIELDS if key in decision}
+            elif kind in _CLARIFY_EVENTS:
+                details = {key: decision[key] for key in _CLARIFY_EVENT_FIELDS if key in decision}
+            elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
+                          'external_wake_attempt', 'await_late', 'delivery_write_intent'):
+                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of')
+                details = {key: decision[key] for key in keys if key in decision}
             else:
                 continue
             events.append({'source': 'evolis', 'kind': kind,

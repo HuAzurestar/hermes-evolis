@@ -4,9 +4,11 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from uuid import uuid4
 
+from .multica_intake import binding as multica_binding
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore
 from .workflow import list_workflow_ids
@@ -64,8 +66,87 @@ def require_execution(snapshot, caller, *, task_id, claim_id=None):
     raise ControlDenied('The task is not claimable or the current claim is invalid.')
 
 
+KEEP_BLOCKED = 'Keep blocked'
+RESUME_BLOCKED = 'Confirm and resume this Task'
+
+
+def active_block(snapshot, task_name, claim_id, binding_id):
+    """Find the current lock, not an earlier attempt on this claim."""
+    return next((d for d in reversed(snapshot['decisions']) if d.get('task_name') == task_name
+                 and d.get('claim_id') == claim_id and d.get('binding_id') == binding_id
+                 and d.get('to') == 'B' and d['kind'] in ('clarify_wait', 'checkout')), None)
+
+
+def _review_target(snapshot, task_name, issue):
+    from . import development_delivery as dev, github_delivery as gh
+    from .workspace import WorkspaceError
+
+    workflow = snapshot['definition']['id']
+    if task_name != 'review' or issue is None or workflow not in ('multica-github-delivery', dev.WORKFLOW):
+        return None
+    task = next((node['task'] for node in snapshot['definition']['tasks'] if node['id'] == task_name), {})
+    if gh.REQUEST not in task.get('tools', ()):
+        return None
+    try:
+        result = dev._published(snapshot) if workflow == dev.WORKFLOW else gh._receipt(snapshot, gh.DRAFT, accepted=True)
+        pr, head = result['pr_url'], result['head_sha']
+    except (WorkspaceError, KeyError, TypeError):
+        return None
+    if (isinstance(pr, str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*', pr)
+            and isinstance(head, str) and re.fullmatch('[a-f0-9]{40}', head)):
+        return pr, head, workflow
+    return None
+
+
+def blocked_confirmation(snapshot, wait):
+    """A reason-only Checkout pairs with one native, affirmative confirmation."""
+    reason = wait['metadata']['reason'].strip()
+    scope = f"Run {snapshot['run_id']}, task {wait['task_name']}"
+    issue = multica_binding(snapshot)
+    if issue:
+        scope += f"; Multica issue {issue['issue_id']}"
+    if target := _review_target(snapshot, wait['task_name'], issue):
+        pr, head, workflow = target
+        operation = ('set this issue to in review and ' if workflow == 'multica-github-development' else '')
+        operation += 'post one review request on this issue if none was sent, or reconcile the original request if already sent'
+        prompt = f'Has the blocker been resolved, and may this Task {operation} for {pr} at head {head}?'
+    else:
+        prompt = 'Has this blocker been resolved, and may the original Task retry its pending step?'
+    return {'question': f'{scope}. Recorded blocker: {reason}\n'
+                        f'{prompt} '
+                        'Confirmation only applies to this Task and does not override policy or authorize later stages.',
+            'choices': [KEEP_BLOCKED, RESUME_BLOCKED]}
+
+
+def _blocker_view(snapshot, task_name, claim, binding_id):
+    wait = active_block(snapshot, task_name, claim['claim_id'], binding_id)
+    if wait is None:
+        return None
+    if wait['kind'] == 'clarify_wait':
+        kind, form = ('blocked_checkout' if wait.get('require_confirmation') else 'native_clarify'), wait.get('retry_form')
+    elif wait.get('action') == 'blocked':
+        kind, form = 'blocked_checkout', [blocked_confirmation(snapshot, wait)]
+    elif wait.get('external_question'):
+        kind, form = 'external_question', [{'question': wait['external_question'].strip()}]
+    else:
+        return None
+    result: dict[str, object] = {'kind': kind, 'tool': 'clarify'}
+    if form:
+        result['arguments'] = {'questions': form}
+    if kind == 'blocked_checkout':
+        original = next((d for d in reversed(snapshot['decisions']) if d.get('task_name') == task_name
+                         and d.get('claim_id') == claim['claim_id'] and d.get('binding_id') == binding_id
+                         and d['kind'] == 'checkout' and d.get('action') == 'blocked'
+                         and d.get('from') == 'R' and d.get('to') == 'B'), None)
+        if original:
+            result['reason'] = original['metadata']['reason']
+    return result
+
+
 def _view(snapshot):
     view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+    if issue := multica_binding(snapshot):
+        view['multica_issue'] = issue
     if workspace := snapshot.get('workspace'):
         view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:
@@ -93,6 +174,10 @@ def _view(snapshot):
                 task_view.update(next='claim', next_call={
                     'name': 'evolis_checkout', 'arguments': {'task_name': node['id'], 'action': 'claim'},
                 })
+        elif (state == 'B' and control['execution_allowed'] is True and claim.get('claim_id')
+              and claim.get('binding_id') == control['binding']['binding_id']
+              and (blocker := _blocker_view(snapshot, node['id'], claim, control['binding']['binding_id']))):
+            task_view.update(next='clarify_blocker', blocker=blocker)
         return task_view
     return {**view, 'state': 'S', 'next': 'logout'}
 

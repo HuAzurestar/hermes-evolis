@@ -1,0 +1,12 @@
+title: "推 Run 分支并创建 Draft PR"
+guide: |
+  发布前核对已经得到本任务推分支和开 Draft 的授权。用已自测的完整 head_sha 调用 evolis_github_push，再用空参数调用 evolis_github_draft。用后者的真实 call_id Checkout。不要直推目标分支，不能转 Ready、合并、不另开 PR；结果未知先回读。
+  缺少发布授权时，用原生 Clarify 问清此次分支与 Draft 的范围；若表单被取消或超时，保留同一 Task，重试时按 blocker 指引重开原表单。拒绝或仅说「重试」不等于批准发布；已确认的写入不得重复。
+tools:
+  - ref: evolis_github_push
+  - ref: evolis_github_draft
+acceptance:
+  - method: evolis.github_publish_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}

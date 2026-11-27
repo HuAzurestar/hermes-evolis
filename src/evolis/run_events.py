@@ -63,9 +63,11 @@ def continuation_revoked(snapshot, observation):
     stop = (snapshot.get('control') or {}).get('stop_revision')
     if stop is None:
         return False
-    return not any(record.get('kind') == 'continuation_offer'
-                   and record.get('delivery_id') == observation['delivery_id']
-                   and record['candidate'].get('stop_revision') == stop
+    return not any(record.get('delivery_id') == observation['delivery_id']
+                   and ((record.get('kind') == 'continuation_offer'
+                         and record['candidate'].get('stop_revision') == stop)
+                        or (record.get('kind') in ('external_operation_finished', 'await_operation')
+                            and record.get('stop_revision') == stop))
                    for record in snapshot['decisions'])
 
 

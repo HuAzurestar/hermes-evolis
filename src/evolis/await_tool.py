@@ -47,10 +47,11 @@ def _receipt(snapshot, operation):
 
 
 class AwaitTool:
-    def __init__(self, binding, lifecycle):
+    def __init__(self, binding, lifecycle, *, wake_available=lambda: False):
         self.binding = binding
         self.store = binding.store
         self.lifecycle = lifecycle
+        self.wake_available = wake_available
 
     def call(self, caller, task_name, operation_id, goal=None, *, turn_id=None):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', operation_id):
@@ -93,6 +94,9 @@ class AwaitTool:
             operation = dict(kind='await_operation', operation_id=operation_id, run_id=run_id,
                              task_name=task_name, binding_id=binding_id, claim_id=claim,
                              correlation_id=uuid4().hex, goal_hash=goal_hash, status='launching')
+            if caller.session_key and turn_id and self.wake_available():
+                operation.update(session_id=caller.session_id, origin_turn_id=turn_id,
+                                 stop_revision=stop_revision)
             # Q is the exclusive reservation, before any host side effect. No write
             # lock is held across host calls, and a CAS loser never launches.
             control['await'] = {'operation_id': operation_id}
@@ -201,8 +205,9 @@ class AwaitTool:
             # can reconcile it. Results of revoked polls cannot clear Q.
             if existing['status'] == 'finished':
                 return _receipt(snapshot, existing)
-            if audit_only and authorized:
-                return _receipt(snapshot, existing)  # Only an explicit poll may release Q.
+            auto = bool(audit_only and authorized and existing.get('origin_turn_id') and self.wake_available())
+            if audit_only and authorized and not auto:
+                return _receipt(snapshot, existing)  # Unsupported hosts keep explicit same-ID polling.
             if not current or (status == 'finished' and not authorized):
                 event = {**existing, 'kind': 'await_late', 'status': status, **(receipt or {})}
                 if any(all(row.get(key) == event.get(key) for key in (
@@ -220,6 +225,8 @@ class AwaitTool:
                 if status == 'finished':
                     changes[operation['task_name']] = 'R'
                     del control['await']
+                    if auto:
+                        update['delivery_id'] = uuid4().hex
                 elif handle is None and update == existing:
                     return _receipt(snapshot, existing)
             try:

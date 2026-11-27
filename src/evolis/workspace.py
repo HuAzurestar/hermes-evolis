@@ -12,6 +12,21 @@ class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
 
 
+class GitCommandFailure(WorkspaceError):
+    """Safe diagnostics; never publish argv, stdout, stderr or credentials."""
+
+    def __init__(self, command, exc):
+        super().__init__(f'Git {command} failed in the configured repository/worktree.')
+        if isinstance(exc, subprocess.TimeoutExpired):
+            self.facts = {'kind': 'timeout'}
+        elif isinstance(exc, subprocess.CalledProcessError):
+            self.facts = {'kind': 'exit', 'exit_code': exc.returncode}
+        else:
+            self.facts = {'kind': 'spawn', **{key: getattr(exc, key) for key in ('errno', 'winerror')
+                                             if type(getattr(exc, key, None)) is int}}
+        self.facts['command'] = command if command in ('push', 'ls-remote', 'fetch') else 'git'
+
+
 def _git(cwd, *args):
     # An inherited GIT_DIR, index, config override, etc. must not retarget Git.
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
@@ -23,7 +38,7 @@ def _git(cwd, *args):
         result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
                                 encoding='utf-8', errors='replace', check=True, timeout=30)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise WorkspaceError(f'Git {args[0]} failed in the configured repository/worktree.') from exc
+        raise GitCommandFailure(args[0], exc) from exc
     return result.stdout.rstrip('\r\n')
 
 
@@ -54,7 +69,7 @@ def _settings(profile_root):
     raise WorkspaceError('Git workflows require TEST_REPO_DIR and WORKSPACE_ROOT in the same .env.')
 
 
-def create_workspace(profile_root, run_id):
+def create_workspace(profile_root, run_id, *, nested=False):
     repo, root = _settings(profile_root)
     if root.is_relative_to(repo):
         raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
@@ -64,10 +79,20 @@ def create_workspace(profile_root, run_id):
         raise WorkspaceError('Git did not return a full commit SHA for HEAD.')
     root.mkdir(parents=True, exist_ok=True)
     path = root / run_id
+    container = None
+    if nested:
+        origin = _git(repo, 'config', '--get-all', 'remote.origin.url')
+        match = re.fullmatch(r'https://github\.com/[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)\.git', origin)
+        if not match or match[1].endswith('.') or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', match[1].split('.')[0], re.I):
+            raise WorkspaceError('The development workflow requires a portable GitHub repository name.')
+        path.mkdir()
+        container, path = path, path / match[1]
     # Reserve a new empty directory; never adopt, replace or force-remove one.
-    path.mkdir()
     added = False
+    reserved = False
     try:
+        path.mkdir()
+        reserved = True
         _git(repo, 'worktree', 'add', '--detach', '--', str(path), base_sha)
         added = True
         actual_common, git_dir = _identity(path)
@@ -76,20 +101,28 @@ def create_workspace(profile_root, run_id):
     except BaseException:
         if added:
             discard_workspace({'repo_dir': str(repo), 'worktree': str(path)})
-        else:
+        elif reserved:
             try:
                 path.rmdir()  # Only if still empty after a failed Git command.
             except OSError:
                 pass
+        if container is not None:
+            try:
+                container.rmdir()
+            except OSError:
+                pass
         raise
     return {'repo_dir': str(repo), 'base_sha': base_sha, 'worktree': str(path),
-            'git_common_dir': str(common), 'git_dir': str(git_dir)}
+            'git_common_dir': str(common), 'git_dir': str(git_dir),
+            **({'run_container': str(container)} if container is not None else {})}
 
 
 def discard_workspace(binding):
     try:
         _git(Path(binding['repo_dir']), 'worktree', 'remove', '--', binding['worktree'])
-    except WorkspaceError:
+        if container := binding.get('run_container'):
+            Path(container).rmdir()
+    except (WorkspaceError, OSError):
         pass  # Preserve any dirty/unconfirmed workspace instead of forcing removal.
 
 

@@ -1,0 +1,13 @@
+title: "实现、提交并验证候选"
+guide: |
+  如果不记得需求，调用 evolis_multica_issue_details（空参数）回读原单。只在本 Run 已准备的 worktree 实现，不操作别的目录、不推送。先提交限定改动，执行真实自测；在 Profile 的 evolis/evidence/<run_id>/ 下保存 self-test.json，字段为 head_sha（实际提交的完整 SHA）、exit_code（实际退出码）、command（实际验证命令或检查描述）。用该 SHA 调用 evolis_github_candidate。用实际 call_id 和 self_test 文件证据 {kind: file, ref: self-test.json} Checkout。不能伪造测试。
+tools:
+  - ref: evolis_multica_issue_details
+  - ref: evolis_git_status
+  - ref: evolis_github_candidate
+acceptance:
+  - method: evolis.github_develop_receipt
+checkout:
+  success:
+    metadata: {"call_id": "string"}
+    evidence: {"self_test": "file"}

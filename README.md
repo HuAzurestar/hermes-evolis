@@ -177,6 +177,10 @@ Run 创建时固定仓库路径和当前 `HEAD` 的完整 `base_sha`，并在 `W
 
 可在 Task 卡 `tools` 中声明 `- {ref: evolis_git_status}`。有效认领后调用 `evolis_task_tool(task_name="a", tool_name="evolis_git_status", tool_args={})` 读取该 worktree 的状态。可选 `tool_args.cwd` 仅用于核对，必须指向绑定的 worktree 根，不能覆盖执行目录。每次调用根据当前已提交的 Run 检查主控、执行许可、认领和工具白名单；不转发 Hermes 原生工具。该权限边界只适用于 Evolis 入口，不会约束独立调用的 Hermes 原生工具。完整 Checkout 认领入口属 PR09；写文件、commit、远端推送及双 Task 实验不由 PR10 提供。
 
+### Multica × GitHub 交付示例
+
+见 [multica-github-delivery](examples/multica-github-delivery/README.md)：按同一个 Run 从 Multica 工单和指定 GitHub 基线工作，经 Draft PR 与同 SHA 的独立评审，到人工合并后的远端核验和安全清理。另有 [只读入单示例](examples/multica-intake/README.md)，不执行开发或外部写入。
+
 ### 委派与等待（PR19）
 
 Task 卡须显式声明 `- {ref: evolis_await_tool}`。主 Session 认领后，调用
@@ -204,7 +208,7 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 
 ## 正常收尾后的跨 Turn 续行（PR14）
 
-`post_llm_call` 只读已提交的任务状态和事实，不用模型的最终回复推断完成情况。插件可向原主会话发送待认领提示、已声明的下一步提示，或补交 Checkout 的提示。等待、终态、未绑定及撤权时不续行。相同缺项没有新的已确认进展时只提醒一次；提示被接受或消费不算业务进展。
+`post_llm_call` 根据已提交的任务状态和事实发起续行，不用模型的最终回复推断完成情况。正常结束一轮时，当前 Task 仍为 `R`，即使没有 Hint 或可补交的验收材料，也会在原 Session、原认领下提示继续。不能继续时调用 `evolis_checkout(task_name, action="blocked", metadata={"reason": "具体阻塞原因"})`。只有 Checkout 提交成功才是 `R → B`；投递、消费或暂停都不能代替 Checkout。相同缺项没有已确认的新进展时只自动提醒一次。真实 Await 的 `Q` 只在原操作的匹配结果到达后回到 `R`，再由原操作唤醒，不走普通提醒。终态、未绑定及撤权时不续行。
 
 需要先保留 Evidence 的 Task，可调用 `evolis_record_evidence(task_name, metadata, evidence)`。它验证并保存当前认领下的候选成功材料，但不执行验收器、不改变任务状态。已通过并保留 `R` 的 Checkout `attempt`，若提交的 Evidence 与元数据满足 `success` 的字段要求，也可用于补交，不需要另设下一步提示。文件 Evidence 在提交时记录内容摘要：原路径更新内容、且新证据已提交后，才算新进展；不会探测未提交的文件变化或访问 URL。`evolis_checkout` 仍会重新核查材料并执行验收。宿主接收投递、目标 Turn 消费和 Checkout 裁决分开留痕。补交 A 后只解锁 B（`P`）；本次补交 Turn 不自动接着认领 B。续行提示不是新的执行许可。复测步骤见 [只读双 Task 示例](examples/read-only-continuation/README.md)。
 
@@ -213,7 +217,10 @@ A02 实机验收：在 Windows Ink TUI、Hermes `647db4dd` 上，用无凭据的
 ```text
 evolis run stop <run_id> --profile evolis --json
 evolis run resume <run_id> --profile evolis --json
+evolis run unblock <run_id> <task_name> --profile evolis --expected-revision <revision> --json
 ```
+
+`unblock` 保留为本地故障维护入口，只解除指定修订上的 reason-only Blocked Checkout，不回答 Clarify、不解除 Await，也不启动新一轮。日常恢复在原会话完成，不需要用户运行这条命令。
 
 `stop` 先原子撤销执行许可并记录决定，不修改 Task 状态、认领或已确认的 Evidence。重启和同一主 Session 重连不恢复许可；已排队的旧续行不会因 `resume` 重新有效。停止时已通过准入的工具可能仍在结束，迟到回执按原调用留档，不能作为新的验收依据。
 
@@ -285,6 +292,16 @@ Runs 按快照中记录的创建时间（UTC）从新到旧排列。旧记录若
 当前 Task 已认领且需要人工输入时，主会话直接调用 Hermes 的 `clarify`。Evolis 收到原生表单的发起通知后、展示前登记本次请求和必答题，Task 才进入 `B`；宿主在表单发起前拦截调用时，不改变 Task 状态。直接发起的表单中所有题均为必答；若 Task 已通过 Checkout `attempt` 声明 `metadata.external_question`，表单必须包含且仅包含一次该原文题目，只有该题必答。
 
 表单结束通知不会恢复任务。只有同一会话、同一调用的已提交结果包含匹配且非空的必答答案，Task 才回到 `R`，并保留原 claim；取消、超时、缺答和无关问题都保持 `B`。如需重试，应重新提交相同题目、顺序、选项和选择模式。普通对话消息不会解锁；Evolis Run 快照不保存原生表单的答复正文。
+
+同一个原会话重新请求继续时，Task Guide 以 `next: clarify_blocker` 提供原生表单入口。恢复方法与产生 `B` 的来源配对：
+
+| `B` 来源 | 原会话恢复 |
+| --- | --- |
+| 原生 `clarify` 被取消、超时或缺答 | 复用同一题目、选项、顺序和模式。新 Run 记录原表单题目和选项供原会话重开，Dashboard 不展示这些内容；旧记录只有摘要时，从原会话历史取原表单。 |
+| Checkout `attempt` 的 `external_question` | 按记录的原文调用 `clarify` 并取得匹配的必答项。 |
+| Checkout `blocked` 的 `reason` | 使用由当前 Run、Task、认领和阻塞记录生成的原生确认表单；只有明确选择恢复且提交成功，才记 `B → R`。拒绝、超时、普通聊天和无关表单不解除。送审 Task 的确认绑定原工单、PR 和完整 head，不授予合并或关单。 |
+
+`B → R` 不重领 Task，不自动审批外部写操作，不消除工具的配置/权限门禁；继续执行前核对已写入的原回执。`Q` 始终只由匹配的原 Await 结果释放。
 
 ### 实验性 TUI 控制入口（POLA-33）
 

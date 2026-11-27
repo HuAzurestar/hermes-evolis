@@ -3,7 +3,8 @@
 from hashlib import sha256
 import json
 
-from .session_binding import require_controller, require_current_turn, require_execution
+from .session_binding import (RESUME_BLOCKED, active_block, blocked_confirmation, require_controller,
+                              require_current_turn, require_execution)
 
 
 def _digest(text):
@@ -14,6 +15,12 @@ def question_contract(normalized):
     return [{'question_id': q['qid'], 'prompt_digest': _digest(q['question']),
              'choices_digest': [_digest(c) for c in q['choices_offered'] or ()],
              'multi_select': q['multi_select']} for q in normalized]
+
+
+def retry_form(normalized):
+    """Persist just what Hermes needs to reopen the same form, never its answers."""
+    return [{'question': q['question'], **({'choices': q['choices_offered']} if q['choices_offered'] else {}),
+             **({'multi_select': True} if q['multi_select'] else {})} for q in normalized]
 
 
 def _matches(contract, row):
@@ -63,7 +70,7 @@ class Clarify:
             return (active[0]['run_id'], *active[1:])
         return None
 
-    def register(self, caller, turn_id, call_id, request_id, owner, questions):
+    def register(self, caller, turn_id, call_id, request_id, owner, questions, presentation=None):
         active = self._active(caller, turn_id)
         if not active or (active[0]['run_id'], *active[1:]) != owner or not questions:
             return
@@ -73,21 +80,26 @@ class Clarify:
         if any(d.get('kind') == 'clarify_wait' and all(d.get(k) == facts[k] for k in ('binding_id', 'turn_id', 'call_id'))
                for d in snapshot['decisions']):
             return
+        require_confirmation = False
         if state == 'R':
             require_execution(snapshot, caller, task_id=task, claim_id=claim_id)
             required = [q['question_id'] for q in questions]
         else:
             # A retry cannot rewrite the task's outstanding requirement. For a
             # legacy Checkout attempt, require its exact external_question once.
-            wait = next((d for d in reversed(snapshot['decisions'])
-                         if d.get('task_name') == task and d.get('claim_id') == claim_id
-                         and d.get('to') == 'B' and d['kind'] in ('clarify_wait', 'checkout')), None)
+            wait = active_block(snapshot, task, claim_id, binding_id)
             if not wait:
                 return
             if wait['kind'] == 'clarify_wait':
                 if questions != wait['questions']:
                     return
                 required = wait['required_question_ids']
+                require_confirmation = wait.get('require_confirmation', False)
+            elif wait.get('action') == 'blocked':
+                if presentation != [blocked_confirmation(snapshot, wait)] or len(questions) != 1:
+                    return
+                required = [questions[0]['question_id']]
+                require_confirmation = True
             elif wait['kind'] == 'checkout' and wait.get('external_question'):
                 prompt = _digest(wait['external_question'].strip())
                 required = [q['question_id'] for q in questions if q['prompt_digest'] == prompt]
@@ -95,17 +107,20 @@ class Clarify:
                     return
             else:
                 return
-        self._commit(snapshot, dict(facts, kind='clarify_wait', request_id=request_id, questions=questions,
-                                    required_question_ids=required, **{'from': state, 'to': 'B'}), {task: 'B'})
+        record = dict(facts, kind='clarify_wait', request_id=request_id, questions=questions,
+                      required_question_ids=required, **{'from': state, 'to': 'B'})
+        if presentation is not None:
+            record['retry_form'] = presentation
+        if require_confirmation:
+            record['require_confirmation'] = True
+        self._commit(snapshot, record, {task: 'B'})
 
     def _pending(self, caller, turn_id, call_id):
         active = self._active(caller, turn_id)
         if not active or active[2] != 'B':
             return None
         snapshot, task, _, binding_id, claim_id, stop_revision = active
-        pending = next((d for d in reversed(snapshot['decisions'])
-                        if d['kind'] in ('clarify_wait', 'checkout') and d.get('to') == 'B' and d.get('task_name') == task
-                        and d.get('claim_id') == claim_id and d.get('binding_id') == binding_id), None)
+        pending = active_block(snapshot, task, claim_id, binding_id)
         if (not pending or pending['kind'] != 'clarify_wait'
                 or (pending['turn_id'], pending['call_id'], pending['stop_revision'])
                 != (turn_id, call_id, stop_revision)):
@@ -147,6 +162,8 @@ class Clarify:
             elif not all(_answered(q, row) for q, row in zip(questions, rows)
                          if q['question_id'] in pending['required_question_ids']):
                 reason = 'required_answer_missing'
+            elif pending.get('require_confirmation') and rows[0].get('user_response') != RESUME_BLOCKED:
+                reason = 'recovery_not_confirmed'
             else:
                 reason = 'sufficient'
         state = 'R' if reason == 'sufficient' else 'B'

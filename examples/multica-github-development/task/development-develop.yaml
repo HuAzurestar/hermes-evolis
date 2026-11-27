@@ -1,0 +1,13 @@
+title: "开发、提交、自测"
+guide: |
+  只在绑定的开发分支和工作树内落实原工单；按需回读原 issue。提交限定 diff，实际运行验证。将真实 head_sha、exit_code、command 写到 Profile 的 evolis/evidence/<run_id>/self-test.json。用完整 head_sha 调用 evolis_github_candidate；用实际 call_id 及 self_test: {kind: file, ref: self-test.json} 执行 success Checkout。开发阶段不推送、不合并。
+tools:
+  - ref: evolis_multica_issue_details
+  - ref: evolis_git_status
+  - ref: evolis_github_candidate
+acceptance:
+  - method: evolis.github_develop_receipt
+checkout:
+  success:
+    metadata: {call_id: string}
+    evidence: {self_test: file}

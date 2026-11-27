@@ -1,0 +1,7 @@
+schema: evolis.workflow/v1
+id: evolis-multica-intake
+
+tasks:
+  - id: intake
+    uses: multica-intake
+    rely: []

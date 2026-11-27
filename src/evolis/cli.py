@@ -11,7 +11,7 @@ import sys
 from .dashboard import DEFAULT_PORT, serve
 from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 
-RUN_CONTROL = {"stop", "resume", "takeover"}
+RUN_CONTROL = {"stop", "resume", "takeover", "unblock"}
 
 
 def _profile_options(parser, *, required=False):
@@ -188,6 +188,9 @@ def _execution_command(args, parser, source_dir, argv):
             from .session_binding import SessionBinding
             result = SessionBinding(args.profile_root).takeover(
                 args.run_id, args.session_id, expected_revision=args.expected_revision)
+        elif action == 'unblock':
+            result = RunStore(args.profile_root).unblock(args.run_id, args.task_name,
+                                                        expected_revision=args.expected_revision)
         else:
             store = RunStore(args.profile_root)
             with store.binding_lock():
@@ -230,7 +233,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                            help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
-    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover")), ("task", ("show",))):
+    for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", "stop", "resume", "takeover", "unblock")), ("task", ("show",))):
         group = commands.add_parser(name, help=("Query or control Runs" if name == "run" else
                                                 f"Query {name} records offline"))
         sub = group.add_subparsers(dest="query_action", required=True)
@@ -238,13 +241,14 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
             leaf = sub.add_parser(action, parents=[query_options])
             _profile_options(leaf, required=action in RUN_CONTROL)
             leaf.set_defaults(profile_parser=leaf)
-            if action in ("show", "stop", "resume", "takeover"):
+            if action in ("show", "stop", "resume", "takeover", "unblock"):
                 leaf.add_argument("workflow_id" if name == "workflow" else "run_id")
-                if name == "task":
+                if name == "task" or action == "unblock":
                     leaf.add_argument("task_name")
             if action == "takeover":
                 leaf.add_argument("--session-id", required=True, help="Target main Hermes Session ID")
-                leaf.add_argument("--expected-revision", required=True, type=int, help="Revision read before takeover")
+            if action in ("takeover", "unblock"):
+                leaf.add_argument("--expected-revision", required=True, type=int, help="Run revision read before changing it")
     events = commands.add_parser("events", parents=[query_options], help="Read the committed Run timeline")
     _profile_options(events)
     events.set_defaults(profile_parser=events)

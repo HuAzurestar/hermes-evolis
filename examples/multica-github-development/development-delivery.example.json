@@ -1,0 +1,16 @@
+{
+  "repository": "OWNER/REPO",
+  "base_branch": "main",
+  "workspace_id": "<Multica workspace UUID>",
+  "issue_id": "<authorized issue UUID>",
+  "assignee_id": "<approved developer UUID>",
+  "reviewer_id": "<independent Multica reviewer Agent UUID>",
+  "intake_from": [
+    "backlog",
+    "todo"
+  ],
+  "active_status": "in_progress",
+  "review_status": "in_review",
+  "done_status": "done",
+  "allow_reviewer_merge": false
+}

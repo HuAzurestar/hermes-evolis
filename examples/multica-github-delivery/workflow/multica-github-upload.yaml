@@ -1,0 +1,8 @@
+schema: evolis.workflow/v1
+id: multica-github-upload
+workspace: git
+tasks:
+  - {id: intake, uses: delivery-intake, rely: []}
+  - {id: prepare, uses: delivery-prepare, rely: [intake]}
+  - {id: develop, uses: delivery-develop, rely: [prepare]}
+  - {id: publish, uses: delivery-upload-only, rely: [develop]}
