@@ -227,9 +227,22 @@ class Installation:
         with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
             isolated = {**env, "HERMES_HOME": str(staging)}
-            if resolve_root(self.python, isolated) != staging:
-                raise LifecycleError("Hermes did not honor isolated profile creation")
-            subprocess.run([*command, self.name, "--no-alias", "--no-skills"], env=isolated, check=True)
+            # Check isolation and launch in the same interpreter. A mismatch
+            # must exit before importing or running the CLI, never as a retry.
+            code = """\
+import runpy, sys
+from pathlib import Path
+from hermes_constants import get_default_hermes_root
+expected = Path(sys.argv.pop(1))
+if get_default_hermes_root().resolve() != expected:
+    sys.exit('Hermes did not honor isolated profile creation')
+from hermes_cli.plugins_context import PluginContext
+if not callable(PluginContext.inject_message):
+    sys.exit('HERMES_PYTHON must point to a compatible Hermes runtime')
+runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
+"""
+            subprocess.run([*command[:2], '-c', code, str(staging), *command[4:], self.name,
+                            '--no-alias', '--no-skills'], env=isolated, check=True)
             created = Installation(staging, self.python, self.name)
             created.mark_profile()
             if self.home.exists() or self.home.is_symlink():

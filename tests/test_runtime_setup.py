@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from evolis.bootstrap import source_python, venv_python
-from evolis.hermes_runtime import discover_runtime, recorded_python, reported_project
+from evolis.hermes_runtime import _UV_CONSOLE_SCRIPT, discover_runtime, recorded_python, reported_project
 from evolis.lifecycle import LifecycleError
 
 
@@ -59,6 +59,28 @@ class RuntimeSetupTests(unittest.TestCase):
         with patch('evolis.hermes_runtime.subprocess.run', return_value=subprocess.CompletedProcess([], 0, report)):
             self.assertIsNone(reported_project(self.root / 'hermes'))
         self.assertFalse(target.exists())
+
+    def test_direct_console_skips_report_only_for_matching_runtime_and_exact_script(self):
+        launcher = self.root / 'hermes'
+        python = self.root / 'python'
+        python.touch()
+        launcher.write_bytes(_UV_CONSOLE_SCRIPT)
+        with patch('evolis.hermes_runtime.cli_root', return_value=self.root) as cli, \
+                patch('evolis.hermes_runtime.resolve_root', return_value=self.root) as probe, \
+                patch('evolis.hermes_runtime.reported_project', return_value=None) as report:
+            self.assertEqual(discover_runtime(launcher), (self.root, python))
+            cli.assert_called_once_with(launcher)
+            probe.assert_called_once_with(python)
+            report.assert_not_called()
+            probe.return_value = self.root / 'wrong-root'
+            with self.assertRaisesRegex(LifecycleError, 'no compatible runtime'):
+                discover_runtime(launcher)
+            report.assert_called_once_with(launcher)
+            report.reset_mock()
+            probe.return_value = self.root
+            launcher.write_bytes(_UV_CONSOLE_SCRIPT + b'# not the known entry point\n')
+            self.assertEqual(discover_runtime(launcher), (self.root, python))
+            report.assert_called_once_with(launcher)
 
     def test_failed_dependency_install_does_not_publish_or_change_user_venv(self):
         existing = self.root / '.venv'

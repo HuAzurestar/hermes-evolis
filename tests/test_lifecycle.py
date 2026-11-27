@@ -1,9 +1,10 @@
 import contextlib
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess
 import io
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -95,19 +96,43 @@ class LifecycleTests(unittest.TestCase):
             self.assertFalse(staging.is_relative_to(self.root))
             self.assertEqual(list(staging.iterdir()), [])
             self.assertEqual(command[-4:], ['create', 'evolis', '--no-alias', '--no-skills'])
+            self.assertEqual(command[1:3], ['-I', '-c'])
+            self.assertEqual(Path(command[4]), staging)
+            fake_constants = SimpleNamespace(get_default_hermes_root=lambda: staging)
+            plugins_context = SimpleNamespace(PluginContext=SimpleNamespace(inject_message=lambda: None))
+            with patch.dict(sys.modules, {'hermes_constants': fake_constants,
+                                         'hermes_cli.plugins_context': plugins_context}), \
+                    patch('sys.argv', ['-c', *command[4:]]), patch('runpy.run_module') as entry:
+                exec(command[3], {})
+                entry.assert_called_once_with('hermes_cli.main', run_name='__main__', alter_sys=True)
+                self.assertEqual(sys.argv[1:], command[5:])
             (staging / 'profiles' / 'evolis').mkdir(parents=True)
 
-        def resolve(_, env):
-            staging = Path(env['HERMES_HOME'])
-            return self.root if staging.is_relative_to(self.root) else staging
-
-        with patch('evolis.lifecycle.subprocess.run', side_effect=native), patch(
-                'evolis.lifecycle.resolve_root', side_effect=resolve):
+        with patch('evolis.lifecycle.subprocess.run', side_effect=native) as run:
             self.assertEqual(self.invoke('install')[0], 0)
             self.assertEqual(self.invoke('doctor')[0], 0)
+            self.assertEqual(run.call_count, 2)
         self.assertEqual(self.target.config.read_text().count('never-copy-this'), 0)
         self.assertFalse((self.target.home / 'auth.json').exists())
         self.assertEqual(list(self.target.home.parent.iterdir()), [self.target.home])
+
+    def test_legacy_creation_rejects_wrong_resolved_root_before_running_cli(self):
+        def native(command, **kwargs):
+            if command[-1] == '--help':
+                return CompletedProcess(command, 0, stdout=b'--no-skills')
+            fake_constants = SimpleNamespace(get_default_hermes_root=lambda: self.root)
+            with patch.dict(sys.modules, hermes_constants=fake_constants), \
+                    patch('sys.argv', ['-c', *command[4:]]), patch('runpy.run_module') as entry:
+                with self.assertRaisesRegex(SystemExit, 'did not honor isolated profile creation'):
+                    exec(command[3], {})
+                entry.assert_not_called()
+            raise CalledProcessError(1, command)
+
+        with patch('evolis.lifecycle.subprocess.run', side_effect=native) as run:
+            with self.assertRaises(CalledProcessError):
+                self.invoke('install')
+            self.assertEqual(run.call_count, 2)
+        self.assertFalse(self.target.home.exists())
 
     def test_never_adopts_existing_unmarked_profile(self):
         self.target.home.mkdir(parents=True)
