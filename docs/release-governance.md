@@ -8,15 +8,17 @@
 
 普通工作从 `develop` 切出；工作分支、`develop` 本身和 fork 的同名分支都不能直接晋级到 `main` / `develop`。不直推、强推、删除受保护分支，不用 rebase merge。GitHub 仍允许发起不符规则的 PR；`release-integration` 将拒绝不符规则的来源和版本，设置为必需检查后才能在平台上禁止合并。
 
-**每个合入这三个目标的 PR 都是一个可安装版本。** 在送测前修改该 PR 的 `pyproject.toml`，不能合完再补版本。CI 读取实际测试合并提交，校验其父提交、目标分支、来源、标题、包版本和已安装 wheel 的版本。版本不变不得通过；`0.1.0` 改成 `0.1` 也不算稳定版升级。合并后必须把固定 tag 落到该 PR 的实际合并提交，再从 GitHub 按 tag 验证 `uv` 安装；开 PR 或 CI 绿灯都不算发布。热测、预览、稳定分别选号，不跨渠道比较包版本大小。
+**每个合入这三个目标的 PR 都是一个可安装版本。** 在送测前修改该 PR 的 `pyproject.toml`，不能合完再补版本。CI 读取实际测试合并提交，校验其父提交、目标分支、来源、包版本和已安装 wheel 的版本。版本不变不得通过；`0.1.0` 改成 `0.1` 也不算稳定版升级。合并后必须把固定 tag 落到该 PR 的实际合并提交，再从 GitHub 按 tag 验证 `uv` 安装；开 PR 或 CI 绿灯都不算发布。热测、预览、稳定分别选号，不跨渠道比较包版本大小。
+
+PR 标题和合并提交文案只用于帮助审阅和整理日志，以下格式是撰写提示，不是 CI 或发版门禁。允许使用 GitHub 默认的 Merge / Squash 文案；提交正文为空也不影响发版。
 
 仓库 owner 默认放行晋级和发布。Agent 仅可在 owner 明确指定仓库、分支/渠道、动作、候选完整 SHA 及有效期时操作。审批不能代替 CI；源/目标 SHA 变化或冲突修复后，重跑最新合并结果。合并前核对实时 base/head 和门禁，合并后核对落地 tree 与已测 tree 一致，才运行发布命令。
 
 ## 三级晋级与日志
 
-1. **工作分支 → 热测 `release-*`。** 发布者从登记的 `develop` 基线创建 `release-yyyymmddhhmmss-<sha3>`；时间为 UTC，三位取补版本前的工作提交 SHA，完整 SHA 写入 PR。每个热测分支只能合入一次，基线之上只有一条 squash commit。PR 标题和最终 commit 标题用 `类型 EVOLIS-<本 PR 编号> 正文标题`，类型限 `feat`、`bugfix`、`refactor`、`perf`、`docs`、`test`、`chore`；commit 正文不能为空。例如 `bugfix EVOLIS-42 修复 Profile 查找`。热测日志写原工单、改动、基线/锚点/head/测试树/落地 SHA、审批、固定 tag 和安装复测。
+1. **工作分支 → 热测 `release-*`。** 发布者从登记的 `develop` 基线创建 `release-yyyymmddhhmmss-<sha3>`；时间为 UTC，三位取补版本前的工作提交 SHA，完整 SHA 写入 PR。每个热测分支只能合入一次，基线之上只有一条 squash commit。建议用 `类型 EVOLIS-<本 PR 编号> 正文标题`，类型可用 `feat`、`bugfix`、`refactor`、`perf`、`docs`、`test`、`chore`，例如 `bugfix EVOLIS-42 修复 Profile 查找`。热测日志写原工单、改动、基线/锚点/head/测试树/落地 SHA、审批、固定 tag 和安装复测。
 2. **`release-*` → `develop`。** 发布者从已验证的热测提交准备一个本仓库 `release-*` 晋级源分支（例如 `release-promote-develop-<时间戳>-<sha3>`），在该候选准备下一预览批次和冲突修复；不回写已经发布的热测分支和 tag。晋级源只作为 PR 的来源，不接收 PR。本次标题概括改动，如 `新功能快速发布`。单次发布日志关联热测 PR/快照、实测与限制、实际 `develop` 合并 SHA、固定批次及 `preview` 复测。
-3. **`release-*` → `main`。** 发布者从已审 `develop` 候选准备一个本仓库 `release-*` 晋级源分支（例如 `release-promote-main-<时间戳>-<sha3>`），在该候选写入稳定包版本，**不从 `develop` 直接向 `main` 开 PR**。PR 和最终 merge commit 标题都为 `deploy vx.x`。汇总上个稳定 tag 后实际进入 `develop` 的单次日志，去重并写清兼容性、迁移和限制；从实际 `main` 合并提交发固定 tag 和 `latest`，再用该固定 tag 创建题为 `vx.x` 的 GitHub Release。
+3. **`release-*` → `main`。** 发布者从已审 `develop` 候选准备一个本仓库 `release-*` 晋级源分支（例如 `release-promote-main-<时间戳>-<sha3>`），在该候选写入稳定包版本，**不从 `develop` 直接向 `main` 开 PR**。PR 标题可用 `deploy vx.x`，合并时可保留 GitHub 默认标题。汇总上个稳定 tag 后实际进入 `develop` 的单次日志，去重并写清兼容性、迁移和限制；从实际 `main` 合并提交发固定 tag 和 `latest`，再用该固定 tag 创建题为 `vx.x` 的 GitHub Release。
 
 发布者创建晋级源分支时一次性提供带版本的完整候选，不直接更新已建立的受保护分支。若候选在开 PR 后需改动且源受保护，重新准备新的 `release-*` 晋级源并送审；仅保留一条有效的晋级 PR。热测分支允许更新的是 PR 的源，不是已建立的热测目标。
 

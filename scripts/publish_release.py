@@ -88,12 +88,10 @@ def plan(pr_number):
     parents = git('show', '-s', '--format=%P', sha).split()
     if not parents:
         raise PolicyError('merge commit parents unavailable; use a full clone')
-    title = git('show', '-s', '--format=%s', sha)
-    pr = pr | {'title': title}
     version = revision_version(sha)
     fixed, alias, method = release_plan(pr, revision_version(parents[0]), version)
-    if method == 'squash' and (len(parents) != 1 or not git('show', '-s', '--format=%b', sha).strip()):
-        raise PolicyError('hot-test release requires a one-parent squash commit with a body')
+    if method == 'squash' and len(parents) != 1:
+        raise PolicyError('hot-test release requires a one-parent squash commit')
     if method == 'merge' and (len(parents) != 2 or parents[1] != pr['head']['sha']):
         raise PolicyError('promotion requires a merge commit with the PR head as the second parent')
     return base, sha, version, fixed, alias

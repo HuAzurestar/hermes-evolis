@@ -1,11 +1,17 @@
 import json
+from importlib import import_module
 from pathlib import Path
+import subprocess
 import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 try:
+    publish_release = import_module('publish_release')
     from release_gate import PolicyError, REPO, release_plan
 finally:
     sys.path.pop(0)
@@ -14,7 +20,7 @@ HEAT = 'release-20261127071459-6d0'
 HEAT_VERSION = '0.1.dev20261127071459+g6d0'
 
 
-def pr(base, head='release-promotion', title='deploy v0.2', repo=REPO):
+def pr(base, head='release-promotion', title: str | None = 'deploy v0.2', repo=REPO):
     return {'number': 33, 'title': title, 'base': {'ref': base, 'repo': {'full_name': REPO}},
             'head': {'ref': head, 'repo': {'full_name': repo} if repo else None}}
 
@@ -28,12 +34,17 @@ class ReleaseGateTests(unittest.TestCase):
                 with self.subTest(base=base, head=head, repo=repo), self.assertRaisesRegex(PolicyError, 'only accepts'):
                     release_plan(pr(base, head, repo=repo), old, new)
 
-    def test_main_rejects_same_version_wrong_shape_and_wrong_title(self):
+    def test_main_rejects_same_version_and_wrong_shape(self):
         for version in ('0.1', '0.1.0', '0.0', '0.2.1', '0.2.dev5+gabc'):
             with self.subTest(version=version), self.assertRaises(PolicyError):
                 release_plan(pr('main', title=f'deploy v{version}'), '0.1.0', version)
-        with self.assertRaisesRegex(PolicyError, 'PR title'):
-            release_plan(pr('main', title='release 0.2'), '0.1', '0.2')
+
+    def test_pr_titles_are_not_release_gates(self):
+        for title in ('Update release tools', 'Merge pull request #33 from owner/release-promotion', None):
+            with self.subTest(title=title):
+                self.assertEqual(release_plan(pr('main', title=title), '0.1', '0.2'), ('0.2', 'latest', 'merge'))
+                self.assertEqual(release_plan(pr(HEAT, 'work-loop', title=title), '0.1.0', HEAT_VERSION),
+                                 ('0.1.20261127071459.6d0', None, 'squash'))
 
     def test_develop_requires_the_next_preview(self):
         self.assertEqual(release_plan(pr('develop'), '0.1.0', '0.1.1'), ('0.1.1', 'preview', 'merge'))
@@ -48,15 +59,13 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual(release_plan(pr(HEAT, head, 'chore EVOLIS-33 Govern releases', repo), '0.1.0', HEAT_VERSION),
                              ('0.1.20261127071459.6d0', None, 'squash'))
 
-    def test_hot_test_rejects_wrong_version_suffix_or_number_or_reuse(self):
+    def test_hot_test_rejects_wrong_version_suffix_or_reuse(self):
         valid = pr(HEAT, 'work-loop', 'chore EVOLIS-33 Govern releases')
         for version in ('0.1.0', '0.1.dev20261127071458+g6d0', '0.1.dev20261127071459+ga1b'):
             with self.subTest(version=version), self.assertRaisesRegex(PolicyError, 'must match'):
                 release_plan(valid, '0.1.0', version)
         with self.assertRaisesRegex(PolicyError, 'already taken'):
             release_plan(valid, HEAT_VERSION, HEAT_VERSION)
-        with self.assertRaisesRegex(PolicyError, 'PR title'):
-            release_plan(pr(HEAT, title='chore EVOLIS-34 Wrong PR'), '0.1.0', HEAT_VERSION)
 
     def test_importable_rulesets_are_explicit(self):
         cases = [('main-develop', ['refs/heads/main', 'refs/heads/develop'], 'merge'),
@@ -70,3 +79,61 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual(rules['pull_request']['allowed_merge_methods'], [method])
             self.assertTrue(rules['required_status_checks']['strict_required_status_checks_policy'])
             self.assertEqual(rules['required_status_checks']['required_status_checks'], [{'context': 'release-integration'}])
+
+
+class PublishPlanTests(unittest.TestCase):
+    def landed_plan(self, base, version, source, title, parent_count, expected_error=None):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            repo = root / 'repo'
+            remote = root / 'remote.git'
+            subprocess.run(['git', 'init', '--bare', '-q', str(remote)], check=True)
+            subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+
+            def git(*args):
+                return subprocess.check_output(['git', '-C', str(repo), *args], text=True).rstrip('\n')
+
+            def commit_tree(subject, *parents):
+                tree = git('write-tree')
+                return git('commit-tree', tree, *[arg for sha in parents for arg in ('-p', sha)], '-m', subject)
+
+            git('config', 'user.name', 'Evolis test')
+            git('config', 'user.email', 'fixture@example.invalid')
+            pyproject = repo / 'pyproject.toml'
+            pyproject.write_text('[project]\nversion = "0.1.0"\n', encoding='utf-8')
+            git('add', 'pyproject.toml')
+            initial = commit_tree('Initial release')
+            pyproject.write_text(f'[project]\nversion = "{version}"\n', encoding='utf-8')
+            git('add', 'pyproject.toml')
+            head = commit_tree('Prepare next version', initial)
+            landed = commit_tree(title, *(initial, head)[:parent_count])
+            git('push', '--quiet', remote.as_uri(), f'{landed}:refs/heads/{base}')
+            data = pr(base, head=source, title='Version rollout')
+            data.update(merged=True, merge_commit_sha=landed)
+            data['head']['sha'] = head
+            gh = SimpleNamespace(check_output=lambda args, text: json.dumps(data))
+            with patch.object(sys.modules['release_gate'], 'git', git), \
+                    patch.multiple(publish_release, git=git, ORIGIN=remote.as_uri(), subprocess=gh):
+                if expected_error:
+                    with self.assertRaisesRegex(PolicyError, expected_error):
+                        publish_release.plan(33)
+                    return None, landed
+                self.assertEqual(git('show', '-s', '--format=%b', landed), '')
+                self.assertEqual(git('ls-remote', '--tags', remote.as_uri()), '')
+                return publish_release.plan(33), landed
+
+    def test_main_can_plan_from_github_default_merge_subject(self):
+        source = 'release-promote-main-20261127071459-6d0'
+        plan, landed = self.landed_plan('main', '0.2', source,
+                                       f'Merge pull request #33 from HuAzurestar/{source}', 2)
+        self.assertEqual(plan, ('main', landed, '0.2', '0.2', 'latest'))
+
+    def test_hot_test_can_plan_from_squash_without_body(self):
+        for subject in ('Update packaging (#33)', 'chore EVOLIS-33 Update packaging'):
+            with self.subTest(subject=subject):
+                plan, landed = self.landed_plan(HEAT, HEAT_VERSION, 'work-loop', subject, 1)
+                self.assertEqual(plan, (HEAT, landed, HEAT_VERSION, '0.1.20261127071459.6d0', None))
+
+    def test_publisher_still_rejects_wrong_landed_merge_shape(self):
+        self.landed_plan('main', '0.2', 'release-promotion', 'deploy v0.2', 1, 'requires a merge commit')
+        self.landed_plan(HEAT, HEAT_VERSION, 'work-loop', 'chore EVOLIS-33 Update packaging', 2, 'one-parent squash')

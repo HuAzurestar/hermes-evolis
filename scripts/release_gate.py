@@ -14,7 +14,6 @@ STABLE = rf'{NUMBER}\.{NUMBER}'
 PREVIEW = rf'{STABLE}\.[1-9][0-9]*'
 HEAT_BRANCH = r'release-([0-9]{14})-([0-9a-f]{3})'
 HEAT_VERSION = rf'({STABLE})\.dev([0-9]{{14}})\+g([0-9a-f]{{3}})'
-COMMIT_TYPES = 'feat|bugfix|refactor|perf|docs|test|chore'
 
 
 class PolicyError(ValueError):
@@ -44,7 +43,6 @@ def release_plan(pr, old, new):
     """Return (fixed tag, alias, GitHub merge method); reject incompatible PRs."""
     base = pr['base']['ref']
     head = pr['head']['ref']
-    title = pr['title']
     if base in {'main', 'develop'}:
         if (not head.startswith('release-') or len(head) == len('release-')
                 or (pr['head'].get('repo') or {}).get('full_name') != pr['base']['repo']['full_name']):
@@ -58,8 +56,6 @@ def release_plan(pr, old, new):
             current = current if len(current) == 3 else (*current, 0)
             if (*map(int, new.split('.')), 0) <= current:
                 raise PolicyError('main needs a new version greater than the current stable version')
-            if title != f'deploy v{new}':
-                raise PolicyError(f'main PR title must be deploy v{new}')
             return new, 'latest', 'merge'
         if not re.fullmatch(PREVIEW, new):
             raise PolicyError('develop needs a preview version x.y.N, N starts at 1')
@@ -80,8 +76,6 @@ def release_plan(pr, old, new):
         raise PolicyError('hot-test package version must match the release branch timestamp and SHA suffix')
     if old == new:
         raise PolicyError('this hot-test branch has already taken its squash PR/version')
-    if not re.fullmatch(rf'(?:{COMMIT_TYPES}) EVOLIS-{pr["number"]} \S.*', title):
-        raise PolicyError('hot-test PR title must be <type> EVOLIS-<this PR number> <title>')
     return f'{version[1]}.{stamp}.{anchor}', None, 'squash'
 
 
