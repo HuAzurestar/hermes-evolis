@@ -140,7 +140,24 @@ def _nonzero_exit(_metadata, values):
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
 
 
-BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, **EXPERIMENT_ACCEPTANCE,
+def _verification_passed(_metadata, values):
+    report = values.get('verification_report')
+    if isinstance(report, Path):
+        try:
+            with report.open('rb') as stream:
+                data = stream.read(65537)
+            raw = json.loads(data) if len(data) <= 65536 else None
+        except (OSError, ValueError, RecursionError):
+            raw = None
+        if isinstance(raw, dict) and _text(raw.get('command')):
+            code = raw.get('exit_code')
+            if type(code) is int and code == 0:
+                return []
+    return ['evidence.verification_report: expected a JSON file with command and integer exit_code 0']
+
+
+BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
+                      **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
 

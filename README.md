@@ -37,6 +37,20 @@ evolis dashboard
 
 打开命令打印的本机 URL（默认 `http://127.0.0.1:8765`）。通过左上角选择 Profile，查看工作流、运行记录或证据。没有运行记录时会显示空列表。无需先启动 TUI；按 Ctrl+C 只关闭这个 Dashboard。
 
+## 内置工作流
+
+内置资产随安装包分发。普通 `evolis install` 不会擅自选装 Workflow；可以先预览，再选择安装「只验证、不发布」：
+
+```sh
+evolis install --list-assets
+evolis install --preview-asset verify-only
+evolis install --add-asset verify-only
+```
+
+默认目标是 `evolis` Profile；使用其他 Profile 时，所有命令加同一个 `--profile <名称>`。选装会同时安装依赖的 Task，不安装外部工具。再次运行 `--list-assets` 可查看已装版本和冲突。更新 CLI 后，用 `--upgrade-asset verify-only` 更新资产；用 `--configure-asset verify-only --definition ./verify-only.yaml` 提交保留原 Task 依赖的自定义 Workflow；用 `--remove-asset verify-only` 移除它。升级不会覆盖本地改动，移除会保留其他 Workflow 仍在用的 Task 和 Run 历史。
+
+「只验证、不发布」需要一个 Git 工作区，配置和运行原理见[工作流与运行机制](docs/workflow-runtime.md)。
+
 ## 常见配置与排错
 
 | 情况 | 处理方式 |

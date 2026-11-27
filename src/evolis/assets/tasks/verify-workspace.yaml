@@ -1,0 +1,10 @@
+title: 确认隔离工作区
+guide: |
+  从 Run 读取其已绑定的工作树与基线，核对实际工作树路径及提交。
+  仅使用该工作树，不写入原工作区，不创建 PR、不推送、不发布。
+  找不到有效工作区则提交 blocked 并记录原因；确认后提交真实的 workspace 和 baseline。
+tools: []
+acceptance: []
+checkout:
+  success:
+    metadata: {workspace: string, baseline: string}
