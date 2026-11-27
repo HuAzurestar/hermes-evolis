@@ -210,7 +210,7 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, 'unpublished'):
                 self.create()
         self.assertEqual(list(self.service.store.list_runs()), [])
-        self.assertEqual(list((self.profile / 'evolis/runs').glob('*/')), [])
+        self.assertFalse(any(path.is_dir() for path in (self.profile / 'evolis/runs').glob('*')))
         kept, = (self.root / 'work trees').glob('*/keep.txt')
         self.assertEqual(kept.read_text(encoding='utf-8'), 'uncommitted work')
 
