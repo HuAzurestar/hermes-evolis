@@ -30,7 +30,9 @@ PR 标题和合并提交文案只用于帮助审阅和整理日志，以下格�
 | 预览 | `0.1.1`、`0.1.2` | `preview` |
 | 稳定 | `0.1`、`0.2` | `latest` |
 
-owner 在完整克隆中用 Python 3.11+（Python 3.10 需 `tomli`）、已登录的 `gh`、有仓库权限的 Git 和 `uv` 执行：
+**固定 tag 自动发布。** 当已包含 `.github/workflows/release-cd.yml` 的目标分支收到正常更新时，`Release CD` 用目标 ref 和实际落地 SHA 查找匹配的已合并 PR，再按发布门禁校验来源、合并结构和包版本。仅创建固定 tag，随后在独立只读作业中从 tag 安装并核对 commit、包版本和 CLI；分支新建、删除、强推、普通直推和工作分支不会生成发布。写权限只用于打 tag，不用于运行安装。`preview`、`latest` 和 GitHub Release 仍按渠道放行，不由此工作流自动更新。
+
+**失败恢复。** 从 Actions 查看具体作业，可在确认仍是同一提交后重跑；同一固定 tag 已指向该提交时只复用并重新验证，不覆盖同名 tag。`Release CD` 不补发工作流落地前已经完成的合并。若需人工补发，或获准推进渠道别名，owner 在完整克隆中用 Python 3.11+（Python 3.10 需 `tomli`）、已登录的 `gh`、有仓库权限的 Git 和 `uv` 执行：
 
 ```sh
 python scripts/publish_release.py --pr 42          # 只读：核对已合并的 SHA、提交方式、包版本及拟用 tag
