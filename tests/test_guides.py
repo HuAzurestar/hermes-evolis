@@ -273,7 +273,7 @@ tasks:
         self.assertNotIn('run_id', result)
         self.assertRegex(result['error'], f'demo.*节点 A.*task/a.yaml.*tools\\[0\\].ref.*{ref}.*{reason}')
         self.assertEqual(list(RunStore(self.root).list_runs()), [])
-        self.assertEqual(list((self.root / 'evolis/runs').glob('*/')), [])
+        self.assertFalse(any(path.is_dir() for path in (self.root / 'evolis/runs').glob('*')))
         self.assertFalse((self.root.parent / 'work').exists())
 
     def test_run_preflight_reports_yaml_date_location_and_accepts_quoted_text(self):
