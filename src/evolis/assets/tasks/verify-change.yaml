@@ -1,0 +1,15 @@
+title: 验证改动
+guide: |
+  在 Run 的工作树内执行操作者指定或项目文档中与本次改动匹配的验证命令。
+  未执行或无法确定命令时提交 blocked。将实际 command、exit_code 与脱敏执行证据写入
+  Run 的 Evidence 目录。退出码为 0 时以 verification_report 文件提交 success；
+  正数退出码用 failure_report 提交 fail。被信号终止或结果未知不能提交 success。
+  仅验证，不推送、不合并、不发布。
+tools: []
+acceptance: [{method: evolis.verification_passed}]
+checkout:
+  success:
+    evidence: {verification_report: file}
+  fail:
+    evidence: {failure_report: file}
+    methods: [{method: evolis.nonzero_exit}]

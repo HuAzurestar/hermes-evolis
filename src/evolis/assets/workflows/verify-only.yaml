@@ -1,0 +1,7 @@
+schema: evolis.workflow/v1
+id: verify-only
+workspace: git
+tasks:
+  - {id: prepare, uses: verify-workspace, rely: []}
+  - {id: verify, uses: verify-change, rely: [prepare]}
+  - {id: summarize, uses: verify-summary, rely: [verify]}
