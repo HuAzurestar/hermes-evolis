@@ -2,7 +2,8 @@
 
 - 关联工单：
 - 目标与改动：
-- 晋级类型：治理初始化 / work → release / release → develop / develop → main
+- 晋级类型：工作 → 热测 release（Squash） / release → develop（Merge） / release → main（Merge）
+- 目标包版本（已随本 PR 写入 `pyproject.toml`）：
 
 ## 验证与放行
 
@@ -15,7 +16,7 @@
 
 - **work → release**：基线 SHA、命名前的完整工作 SHA、热测日志、拟用类型；拿到 PR 编号后填写 squash 标题 `类型 EVOLIS-PR号 正文标题` 与正文说明。
 - **release → develop**：批次标题、来源 PR / 热测日志、单次发布日志、冲突处理与复测。
-- **develop → main**：标题 `deploy vx.x`、本周期单次日志清单、汇总 Release 日志。
+- **release → main**：标题 `deploy vx.x`、本周期单次日志清单、汇总 Release 日志。
 - **安装校验**：拟用 ref、预期/实测包版本；合并后由发布者补记实际合并 SHA、tag 对应的完整 SHA 与 `uv` 复测证据。
 
 维护手册：[Evolis 分支与版本发布规范](https://github.com/HuAzurestar/hermes-evolis/blob/main/docs/release-governance.md)
