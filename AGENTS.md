@@ -1,0 +1,29 @@
+# Evolis 代码导航
+
+下表的 Python 模块路径相对 `src/evolis/`；测试路径相对 `tests/`，其他路径相对仓库根目录。
+
+| 代码位置 | 职责 | 对应测试 |
+| --- | --- | --- |
+| 根目录 `evolis.py`、`pyproject.toml`；`bootstrap.py`、`cli.py` | 源码入口、包命令入口、依赖引导、CLI 参数与分发 | `test_cli.py`、`test_cli_profile_defaults.py`、`test_runtime_setup.py` |
+| `lifecycle.py`、`profile.py`、`hermes_runtime.py` | 安装、诊断与卸载；Profile 归属和 Hermes 运行时定位 | `test_lifecycle.py`、`test_named_profiles.py`、`test_runtime_setup.py` |
+| `workflow.py`、`run_store.py`、`workspace.py` | Workflow／Task 定义加载、Run 快照与修订、Git worktree | `test_workflow.py`、`test_run_store.py`、`test_workspace.py` |
+| `session_binding.py`、`checkout.py`、`task_tools.py` | 主会话绑定、任务认领与裁决、受控工具分发 | `test_session_binding.py`、`test_checkout.py`、`test_guides.py` |
+| `_plugin/`、`continuation.py`、`clarify.py`、`await_tool.py`、`external_await.py`、`tui_control.py` | Hermes 插件与 Hook、续行、原生澄清、操作等待、TUI 控制 | `test_hooks.py`、`test_guides.py`、`test_await_tool.py`、`test_tui_control.py` |
+| `query.py`、`run_events.py` | 只读查询与 Run 事件记录 | `test_query.py`、`test_read_views_regression.py` |
+| `dashboard.py`、`dashboard_runs.py`、`dashboard_preview.py` | 本机 HTTP 与 Hook 查看器、Run 页面、工作流与任务卡界面 | `test_dashboard.py`、`test_dashboard_runs.py`、`test_dashboard_preview.py` |
+| `git_experiment.py`、`github_delivery.py`、`development_delivery.py`、`multica_intake.py` | Git 实验、GitHub 交付工具、Multica 入单 | `test_git_experiment.py`、`test_github_delivery.py`、`test_development_delivery.py`、`test_multica_intake.py`、`test_multica_pr_smoke_recovery.py` |
+| 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
+| 正式内置资产目录（规划中，尚未创建） | 随包分发的 Workflow／Task，与 `examples/` 分开 | — |
+| 根目录 `docs/`、`tests/` | 内部设计说明、`unittest` 测试入口 | `test_*.py` |
+
+## 本地测试
+
+在仓库根目录、已激活的开发虚拟环境中运行：
+
+```sh
+python -m pip install -e .
+python -m unittest discover -s tests -v
+python -m unittest discover -s tests -p "test_workflow.py" -v
+```
+
+定向测试时，将 `test_workflow.py` 换成上表对应的测试文件名。
