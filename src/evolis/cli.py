@@ -220,6 +220,19 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     for command_parser in management.values():
         command_parser.add_argument("--profile", default=DEFAULT_PROFILE,
                                     help=f"Target Evolis profile (default: {DEFAULT_PROFILE})")
+    asset_actions = management['install'].add_mutually_exclusive_group()
+    asset_actions.add_argument('--list-assets', dest='asset_action', action='store_const', const='list',
+                               help='List available and installed Workflow/Task assets and their versions')
+    for action, description in (
+        ('preview', 'Preview a bundled Workflow, its dependencies and conflicts'),
+        ('add', 'Install a bundled Workflow and its Task dependencies'),
+        ('upgrade', 'Upgrade an installed, unedited bundled Workflow'),
+        ('configure', 'Apply an explicit Workflow YAML without replacing shared Tasks'),
+        ('remove', 'Remove a managed Workflow; retain referenced or edited Tasks'),
+    ):
+        asset_actions.add_argument(f'--{action}-asset', metavar='WORKFLOW', help=description)
+    management['install'].add_argument('--definition', type=Path, metavar='YAML',
+                                       help='Replacement definition for --configure-asset only')
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
@@ -255,6 +268,15 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
+
+    asset_action = asset_name = None
+    if args.command == 'install':
+        asset_action = args.asset_action
+        for action in ('preview', 'add', 'upgrade', 'configure', 'remove'):
+            if (name := getattr(args, f'{action}_asset')) is not None:
+                asset_action, asset_name = action, name
+        if (asset_action == 'configure') != (args.definition is not None):
+            management['install'].error('--definition and --configure-asset must be supplied together')
 
     if args.command in {"workflow", "run", "task", "events"}:
         args.profile_root = _profile_root(args, args.profile_parser)
@@ -330,8 +352,12 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 else:
                     from .hermes_runtime import discover_runtime
                     root, python = discover_runtime(Path(command[0]))
-                return lifecycle(args.command, Installation(root, python, profile))
-            except (LifecycleError, OSError, subprocess.SubprocessError) as exc:
+                target = Installation(root, python, profile)
+                if asset_action is not None:
+                    from .asset_install import asset_command
+                    return asset_command(target, asset_action, asset_name, args.definition)
+                return lifecycle(args.command, target)
+            except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
         _named_profile_root(profile, command, start, managed=True)
