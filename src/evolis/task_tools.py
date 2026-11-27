@@ -4,6 +4,7 @@ from contextlib import nullcontext
 import re
 from uuid import uuid4
 
+from . import builtin_development as builtin
 from . import development_delivery as development
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
@@ -18,7 +19,8 @@ from .workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, bound
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
                       **dict.fromkeys(MULTICA_TOOLS, execute_multica),
                       **dict.fromkeys(development.TOOLS, development.execute),
-                      **dict.fromkeys(DELIVERY_TOOLS, execute_delivery)}
+                      **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
+                      **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -36,6 +38,11 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     if tool_name in development.TOOLS or (workflow_id == development.WORKFLOW and tool_name in DELIVERY_TOOLS):
         if workflow_id != development.WORKFLOW or development.TASKS.get(tool_name) != task_name:
             return 'Tool is scoped to its development delivery Task.'
+    if tool_name == builtin.ROLE:
+        return None  # Reusable on any frozen Task, with a verified issue binding.
+    if tool_name in builtin.STAGES and (workflow_id not in (builtin.GENERIC, builtin.EVOLIS)
+                                        or task_name != builtin.STAGES[tool_name]):
+        return 'Tool is scoped to its bundled development stage.'
     if tool_name in TASK_TOOL_REGISTRY:
         if workspace != 'git':
             return 'Workflow 缺少 workspace: git'
@@ -62,6 +69,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
     multica = tool_name in MULTICA_TOOLS
+    read_gate = tool_name in builtin.STAGES or tool_name == builtin.ROLE
     full = snapshot['definition']['id'] == development.WORKFLOW and tool_name in development.TASKS
     delivery = tool_name in DELIVERY_TOOLS or full
 
@@ -73,7 +81,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 if tool_name in (CLEANUP, development.CLEANUP, development.CLOSE) and workspace and requested is None else None)
     if tool_name == development.CLOSE and recovery is None:
         raise WorkspaceError('Close requires the original worktree to have been cleaned.')
-    cwd = recovery or (None if multica and not workspace and requested is None else bound_worktree(workspace, requested))
+    cwd = recovery or (None if (multica or tool_name == builtin.ROLE) and not workspace and requested is None else bound_worktree(workspace, requested))
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
@@ -127,6 +135,9 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             result = execute(tool_name, snapshot, cwd, args)
         elif multica:
             result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
+        elif read_gate:
+            result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
+                      else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
             handler = development.execute if full else execute_delivery
             result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
@@ -166,7 +177,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             if (current_control.get('binding') or {}).get('binding_id') != call['binding_id']:
                 flags['late_after_takeover'] = True
             finished, reply = {**receipt, **flags}, result
-            if (multica or delivery) and status == 'ok':
+            if (multica or delivery or read_gate) and status == 'ok':
                 try:
                     require_execution(latest, caller, task_id=task_name, claim_id=claim)
                     require_current_turn(store, latest, turn_id)

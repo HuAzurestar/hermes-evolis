@@ -9,6 +9,7 @@ import stat
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import builtin_development as builtin
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
@@ -140,7 +141,7 @@ def _nonzero_exit(_metadata, values):
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
 
 
-def _verification_passed(_metadata, values):
+def _verification_passed(snapshot, _task, _claim, _metadata, values):
     report = values.get('verification_report')
     if isinstance(report, Path):
         try:
@@ -152,11 +153,14 @@ def _verification_passed(_metadata, values):
         if isinstance(raw, dict) and _text(raw.get('command')):
             code = raw.get('exit_code')
             if type(code) is int and code == 0:
+                if snapshot['definition']['id'] in (builtin.GENERIC, builtin.EVOLIS):
+                    return builtin.verify_self_test(snapshot, raw)
                 return []
     return ['evidence.verification_report: expected a JSON file with command and integer exit_code 0']
 
 
-BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
+BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE,
+                      'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
                       **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
@@ -278,7 +282,8 @@ class Checkout:
                     try:
                         method = self.acceptance[name]
                         args = (json.loads(json.dumps(metadata)), dict(values))
-                        if isinstance(method, (ExperimentVerifier, DeliveryVerifier)) or method is verify_intake_receipt:
+                        if (isinstance(method, (ExperimentVerifier, DeliveryVerifier))
+                                or method in (verify_intake_receipt, _verification_passed, builtin.verify_targeted_test)):
                             issues = method(snapshot, task_name, claim_id, *args)
                         else:
                             issues = method(*args)

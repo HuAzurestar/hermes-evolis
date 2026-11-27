@@ -1,0 +1,10 @@
+schema: evolis.workflow/v1
+id: evolis-development
+workspace: git
+tasks:
+  - {id: prepare, uses: prepare-development, rely: [], prompt: '从已同步的远端 develop 开始。由获准发布者从同一基线登记一个新的 release-* 热测目标。'}
+  - {id: develop, uses: develop-change, rely: [prepare], prompt: '遵循仓库设计模式，并在同一候选内按热测目标调整包版本。'}
+  - {id: verify, uses: verify-change, rely: [develop], prompt: '在 JSON 验证报告中同时写入 develop 已登记的完整 head_sha。'}
+  - {id: acceptance, uses: targeted-environment-test, rely: [verify]}
+  - {id: review, uses: verify-pr-review, rely: [acceptance], prompt: '只向已登记的 release-* 提 PR；不直推或向 develop/main 提 PR。'}
+  - {id: landing, uses: verify-pr-landing, rely: [review], prompt: '由获准发布者执行 Squash。晋级及发布验装是独立动作。'}
