@@ -38,10 +38,9 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         other = '00000000-0000-4000-8000-000000000003'
         base_url = 'https://multica.example.test/multica'
         link = base_url + '/somewhere/issues/TEST-4'
-        self.assertEqual(entry.issue_input('完成 ' + link), link)
-        self.assertEqual(entry.issue_input(link), link)
-        self.assertIsNone(entry.issue_input('检查一下 ' + link))
-        self.assertIsNone(entry.issue_input('`' + link + '`'))
+        self.assertEqual(entry.issue_entities('完成 ' + link + '。')[0], (link,))
+        self.assertEqual(entry.issue_entities(link)[0], (link,))
+        self.assertEqual(entry.issue_entities('`' + link + '`')[0], ())
         for repo, workflow in (('Org/repo', entry.GENERIC), (entry.EVOLIS_REPO, entry.EVOLIS)):
             git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{repo}.git')
             (self.profile / 'evolis' / 'multica.json').write_text(json.dumps({'server_url': base_url,
@@ -344,6 +343,13 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.assertIn('not permitted', self.call('landing', pipeline.LAND, merge=True)['error'])
             (self.profile / 'evolis' / f'{entry.EVOLIS}.json').write_text(json.dumps({
                 'repository': repo, 'allow_merge': True}), encoding='utf-8')
+            self.assertTrue(pipeline._merge_permission(self.profile, entry.EVOLIS, repo))
+            registry = self.profile / 'evolis' / 'repositories.json'
+            registry.write_text('{"repositories": []}', encoding='utf-8')
+            self.assertIn('not permitted', self.call('landing', pipeline.LAND, merge=True)['error'])
+            registry.write_text(json.dumps({'repositories': [{'repository': repo,
+                'repo_dir': str(self.repo), 'workspace_root': str(self.root / 'trees'), 'allow_merge': True}]}),
+                encoding='utf-8')
             blocked = self.call('landing', pipeline.LAND, merge=True)
             self.assertEqual(blocked.get('state'), 'github_checks_pending_or_blocked', blocked)
             self.assertEqual(operations, [('draft', 1), ('draft', 2), ('close', 1), ('ready', 2)])

@@ -14,7 +14,7 @@ from . import github_delivery as gh
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 from .multica_intake import DETAILS, binding
-from .workspace import WorkspaceError, _git, bound_worktree
+from .workspace import WorkspaceError, _git, bound_worktree, repository_merge_allowed
 
 PREPARE = 'evolis_bundled_prepare'
 REVIEW = 'evolis_development_collaborate'
@@ -401,9 +401,9 @@ def _read_landing(cwd, workflow, pr, facts):
 def _merge_permission(root, workflow, repository):
     # A registry is authoritative as soon as it exists, including a missing or
     # unchecked row. Do not resurrect older authorization in that case.
-    if (root / 'evolis' / 'repositories.json').exists() or (root / 'evolis' / 'repositories.json').is_symlink():
-        from .workspace import repository_merge_allowed
-        return repository_merge_allowed(root, repository) is True
+    grant = repository_merge_allowed(root, repository)
+    if grant is not None:
+        return grant
     legacy = root / 'evolis' / f'{workflow}.json'
     if not legacy.is_file():
         return False

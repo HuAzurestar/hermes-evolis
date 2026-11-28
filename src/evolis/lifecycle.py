@@ -333,6 +333,43 @@ PREVIEW_026_TRAJECTORY_PAYLOAD = {
 }
 
 
+# Exact shipped LF/CRLF inputs from 0.2.7 (unchanged since 0.2.6 except the entry).
+PREVIEW_027_INTAKE_PAYLOAD = {
+    '__init__.py': (
+        '2e6ef30ab72360cf20245ed7dbc40da8a5866e915e82efcc7aff40b46030f8b9',
+        '486e9c76e5a2a925680a7ee60ad670e062badcffbdc4e48d427286ad03cb5e37',
+    ),
+    'builtin_pipeline.py': (
+        'b9c35c4f8ce5f577ba19bdd874d1e1c7d527906187b0643c09da130c71fe86fd',
+        'c6f375a9336e9dca0ca2adae99bd9e39660fc2def6b570499fe5653f060e0000',
+    ),
+    'checkout.py': (
+        'a0f15ee3dc1236475213cf29d37c084cd73c74ea23d11a0f1742d65c6a497519',
+        '2acb9c4976fdc4b5183e7aaf143a273eb11893219d2f7ebedc7461591ca4483e',
+    ),
+    'development_entry.py': (
+        'fb350e935b25a048ed98b7be7db1f19ecdd69458e61a450bc575bbca77eed862',
+        '6823b3e1b73fffde6a2dc88e0f925c89ad19326e206a4635bb427c696ded079e',
+    ),
+    'multica_intake.py': (
+        'c024ddb4490bf6dea98197f1a939060c8b155eccf2dce1155e0b88d12336e19f',
+        'e2a9e5cf1528d5d7902f4058f37d6f5422e18db420c8866ea9e978202d8e3bbe',
+    ),
+    'session_binding.py': (
+        '31862eac8765be082e70667c33d583ddee3f20196e9391a92c82aee554357c29',
+        '7c4a1feacb73ecdf55de1b5faf87d288a3214892288d340862efe9b90c0fdb87',
+    ),
+    'task_tools.py': (
+        '27f8243a06b80c5a4cdfddade538437e7e52e2d8972049b219f3d9d861ec6f31',
+        'fb7e251ed68c23d115a164fab1769bd1df208ebf6efa39f59f16cbb9a9e30a65',
+    ),
+    'workspace.py': (
+        '6c61bf4d1fce1155003c769df2b56bcdbc0262652322652b2075cd12d0bd4c33',
+        '592a274bb08132b8a1e042e69a5659e507b518a5f2bd44ff3c3e222d79a3eee7',
+    ),
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -349,7 +386,8 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
-            or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())):
+            or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())
+            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 
@@ -434,7 +472,8 @@ def _older_plugin(home, current):
     entry = sha256(installed['__init__.py']).hexdigest()
     for release, digests in (('0.2.4', PREVIEW_024_PAYLOAD['__init__.py']),
                              ('0.2.5', PROMOTION_PARENT_PAYLOAD['__init__.py'][2:]),
-                             ('0.2.6', PREVIEW_026_TRAJECTORY_PAYLOAD['__init__.py'])):
+                             ('0.2.6', PREVIEW_026_TRAJECTORY_PAYLOAD['__init__.py']),
+                             ('0.2.7', PREVIEW_027_INTAKE_PAYLOAD['__init__.py'])):
         if entry in digests and _version(release) < current:
             states = {payload_state(name, data, shipped[name]) for name, data in installed.items()}
             if 'legacy' in states and 'foreign' not in states:

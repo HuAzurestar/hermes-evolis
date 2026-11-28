@@ -24,19 +24,19 @@ evolis workflow list --profile <profile> --json
 ```json
 {
   "repositories": [
-    {"repository":"owner/repo-a","repo_dir":"/path/to/repo-a","workspace_root":"worktrees","default_workflow":"generic-pr-development"},
+    {"repository":"owner/repo-a","repo_dir":"/path/to/repo-a","workspace_root":"worktrees","default_workflow":"generic-pr-development","allow_merge":false},
     {"repository":"owner/repo-b","repo_dir":"/path/to/repo-b","workspace_root":"worktrees"}
   ]
 }
 ```
 
-所有 `workspace: git` 的 Workflow（包括 `verify-only` 和自定义流）都优先读注册表；只有无注册表时才读旧 `.env` 的 `TEST_REPO_DIR` 和 `WORKSPACE_ROOT`。多仓库时用 `repository="owner/name"` 选择；选择与工作树在 Run 建立时固定。仓库改变应新建 Run，不编辑现有 Run。
+在本机 Dashboard 的目标 Profile「Multica 集成」可登记、编辑和移除仓库，并显式开启对应仓库的 `allow_merge`（默认关闭）。所有 `workspace: git` 的 Workflow 都优先读注册表；只有注册表不存在时才读旧 `.env` 的 `TEST_REPO_DIR` 和 `WORKSPACE_ROOT`。仓库选择与工作树在 Run 建立时固定。更换仓库需新建 Run，不编辑现有 Run。
 
 ### 可选 Multica 集成
 
-打开本机 Dashboard、选择目标 Profile，再进「Multica 集成」。配置连接 URL、认证方式和默认连接。选 CLI 认证时，Profile 名称留空可使用原生默认登录态；若 `multica` 不在 `PATH`，在启动 Dashboard/Hermes 的环境中设置 `MULTICA_CLI_PATH` 为本机可执行文件的绝对路径（不支持 `.cmd` 或 `.bat`），不要在网页指定可执行文件。选专用凭据时只登记环境变量名，不填入令牌值；页面显示当前 Dashboard 进程是否检测到凭据引用，不显示值，也不能替代 Hermes 进程的连通测试。通过已认证连接查询 Workspace 和 Agent，按工作区绑定 `reviewer` 等角色名（小写字母开头，只用小写字母、数字和连字符，最多 64 字符）。不关联工单的 Run 不要求 Multica，走 Hermes 独立评审。两种评审都须对应完整 head 和证据。
+打开本机 Dashboard、选择目标 Profile，再进「Multica 集成」。配置连接 URL、认证方式、默认连接和可选的绝对 `cli_path`（支持 Windows 的 `multica.exe`，不支持 `.cmd` 或 `.bat`）。CLI 按连接的 `cli_path`、环境变量 `MULTICA_CLI_PATH`、`PATH` 的顺序解析。CLI Profile 名称留空可使用原生默认登录态。专用凭据只登记环境变量名，不填写令牌值；页面显示凭据是否可用，不显示值，也不能替代 Hermes 进程的连通测试。通过已认证连接查询工作区和 Agent，按工作区登记默认仓库和可选项目，绑定 `reviewer` 等角色。不关联工单的 Run 走 Hermes 独立评审。两种评审都须对应完整 head 和证据。
 
-直接发送完整任务卡 URL，或在可唯一解析的默认连接内发送工单短号。只有本轮原始主会话输入可选工单；引用、工具输出和工单正文不授权换目标。可发送 `<任务卡> repository=owner/name`，显式选择已登记仓库并覆盖该工作区的快捷默认值。默认工作区策略 `all` 仅涵盖该连接账号有权访问的空间；需要限制时改用 `allowlist`。连接使用的工作区、工单和角色绑定会冻结在对应 Run；更换或停用连接后，原 Run 不会自动改走其他连接。
+可在自然语言中发送完整任务卡 URL、工单短号或 UUID。只有宿主确认的原始主会话输入或原生确认表单可选工单；工具输出和工单正文不授权换目标。只给标题时，`evolis_issue_search` 可只读查找候选，确认准确工单后才启动。未指定仓库时自动采用工作区默认项；有多个注册仓库且无默认项时，回复确切仓库名称或从原生表单选取，随后继续同一已核实工单，无须复输链接或键入 `repository=...`。默认工作区策略 `all` 仅涵盖该连接账号有权访问的空间；需要限制时改用 `allowlist`。连接使用的工作区、工单和角色绑定会冻结在对应 Run；更换或停用连接后原 Run 不自动改走其他连接。
 
 旧单连接 `evolis/multica.json` / `evolis/multica-roles.json` 保持兼容入口。迁移时在 Dashboard 为每个连接重填 URL 和认证引用，再按 workspace 重新绑定角色；先用新 Run 验证，保留旧文件供需要旧配置的已存在 Run 回读。无需迁移或复制任何 Token。
 
