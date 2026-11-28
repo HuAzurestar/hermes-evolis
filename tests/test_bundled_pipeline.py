@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from threading import Event
 from unittest.mock import patch
 
@@ -21,6 +22,10 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
     test_shared_verification_survives_removing_one_asset = None
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         super().setUp()
         self.manager = AssetManager(self.profile, package_version='current')
         self.manager.mutate('add', entry.GENERIC)

@@ -28,6 +28,9 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
+    # Identical shipped Multica transport in 0.2.6 and 0.2.7 (LF and CRLF).
+    "multica_integration.py": {"6f444221cfad3db34be82ab05a4ef8eb46e6458a88d758cf9d344e18d2a4ffdd",
+                               "99d5129f9d7c914bd8d9242103ec1835f2f4111b5bd0bd87ed3417499fa44192"},
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"8aa05af0a68984bf6451e40b82dda0326476ce59dd3bffcd1658505b8ede156a",

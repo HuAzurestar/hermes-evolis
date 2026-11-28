@@ -1,5 +1,6 @@
 from importlib.resources import files
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -26,6 +27,10 @@ class RepositoryRegistryTests(unittest.TestCase):
     NUMBER = 'POLA-93'
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
