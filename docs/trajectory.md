@@ -7,4 +7,4 @@
 - `summarize` 的结果率分母是调用方选定的一种结束事件，不能混算 Turn、Task 和 Run。没有报告的 Token 保持 `null`，同时返回各字段报告数；零与未报告不同。
 - 只对 `agent` 轨的 `llm.usage` 事件累计 Token 和估算费用。Adapter 必须将宿主上报规范化为互斥计价桶：未缓存输入、输出、缓存读、缓存写。Reasoning 是观测指标，不与输出重复计价。缺单价或缺任何非零费率桶的数量视为未计价，而不是估算成零。成本字段是已计价子集，附带计价覆盖数。
 
-当前切片只提供存储和统计 API，尚未接入 Hermes、Evolis 决策写入、CLI 或 Dashboard；不要把单元测试构造的事件当作真实 Run 验收记录。
+Evolis 业务轨在 Run 快照成功发布后投影 `run.created`、`task.checkout`、`tool.started`、`tool.finished` 等事件。工作流、任务和已有节点 Prompt 使用冻结定义的内容哈希。发布失败或修订冲突不会生成轨迹。轨迹写入失败不撤销已确认的 Run 决策；诊断日志只记录 Run ID 与修订号。在验证期间，应将真实 Run 采集与单元测试构造的事件明确区分。
