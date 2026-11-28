@@ -6,7 +6,9 @@ from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
+
 from typing import cast
+from urllib.parse import parse_qs
 
 
 HOST = "127.0.0.1"
@@ -66,6 +68,10 @@ class DashboardServer(HTTPServer):
             from .dashboard_runs import RunViews
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
+        from .updates import package_version
+        from .dashboard_updates import ReleaseCheck
+        self.running_version = package_version()
+        self.update_check = ReleaseCheck(self.running_version, self.shutdown)
         # Serial handling keeps accepted events in receive order without shared locks.
         super().__init__((HOST, port), DashboardHandler)
         self.authority = f"{HOST}:{self.server_port}"
@@ -83,13 +89,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Request URLs can contain private data; never print them to the console.
         pass
 
-    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False):
+    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: bool = False):
         self.send_response(status)
         self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'")
+        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+        if refresh:
+            self.send_header('Refresh', '1; url=/updates')
         self.end_headers()
         self.wfile.write(body)
 
@@ -98,6 +106,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.FORBIDDEN, b"Use the printed dashboard URL.\n")
             return False
         return True
+
+    def _updates_page(self):
+        from .dashboard_runs import page
+        body, pending, finished = self.dashboard.update_check.render()
+        self._reply(HTTPStatus.OK, page('版本更新', body), html=True, refresh=pending)
+        if finished:
+            self.dashboard.update_check.close_if_queued()
 
     def do_GET(self):
         if not self._local_request():
@@ -115,6 +130,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         from .dashboard_runs import page
         from .query import QueryNotFound
+        if path == '/updates':
+            if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
+                self._reply(HTTPStatus.FORBIDDEN)
+                return
+            params = parse_qs(query, max_num_fields=8) if query.count('&') < 8 else {}
+            if params.get('check') == ['1']:
+                self.dashboard.update_check.check(params.get('test') == ['1'])
+            self._updates_page()
+            return
         try:
             body = views.render(path, query)
         except QueryNotFound:
@@ -148,6 +172,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         path, _, query = self.path.partition("?")
+        if path == '/updates/install' and self.dashboard.run_views is not None:
+            from .dashboard_updates import install_request
+            status = install_request(self.dashboard.update_check, headers=self.headers,
+                                     origin=self.dashboard.url, query=query, data=data)
+            if status == HTTPStatus.OK:
+                self._updates_page()
+            else:
+                self._reply(status)
+            return
         if path != "/events":
             self._reply(HTTPStatus.NOT_FOUND)
             return
