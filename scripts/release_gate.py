@@ -12,8 +12,9 @@ ORIGIN = f'https://github.com/{REPO}.git'
 NUMBER = r'(?:0|[1-9][0-9]*)'
 STABLE = rf'{NUMBER}\.{NUMBER}'
 PREVIEW = rf'{STABLE}\.[1-9][0-9]*'
+BASE_BATCH = rf'{STABLE}\.{NUMBER}'
 HEAT_BRANCH = r'release-([0-9]{14})-([0-9a-f]{3})'
-HEAT_VERSION = rf'({STABLE})\.dev([0-9]{{14}})\+g([0-9a-f]{{3}})'
+HEAT_VERSION = rf'({BASE_BATCH})\.post([1-9][0-9]{{13}})\+g([0-9a-f]{{3}})'
 
 
 class PolicyError(ValueError):
@@ -71,11 +72,16 @@ def release_plan(pr, old, new):
         raise PolicyError('release PR target must be release-yyyymmddhhmmss-sha3')
     stamp, anchor = branch.groups()
     datetime.strptime(stamp, '%Y%m%d%H%M%S')
+    if re.fullmatch(HEAT_VERSION, old):
+        raise PolicyError('this hot-test branch has already taken its squash PR/version')
     version = re.fullmatch(HEAT_VERSION, new)
     if not version or version.groups()[1:] != (stamp, anchor):
         raise PolicyError('hot-test package version must match the release branch timestamp and SHA suffix')
-    if old == new:
-        raise PolicyError('this hot-test branch has already taken its squash PR/version')
+    if not re.fullmatch(rf'{STABLE}(?:\.{NUMBER})?', old):
+        raise PolicyError(f'unexpected hot-test base package version: {old}')
+    batch = old if re.fullmatch(BASE_BATCH, old) else old + '.0'
+    if version[1] != batch:
+        raise PolicyError(f'hot-test package version must keep the target base version prefix {batch}')
     return f'{version[1]}.{stamp}.{anchor}', None, 'squash'
 
 

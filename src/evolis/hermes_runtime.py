@@ -9,6 +9,36 @@ import subprocess
 from .bootstrap import venv_python
 from .lifecycle import LifecycleError, resolve_root
 
+# The relocatable uv console entry point has no profile routing of its own.
+# Unknown launchers (including wrappers and Windows executables) still use
+# capability discovery, even if there happens to be a Python beside them.
+_UV_CONSOLE_SCRIPT = b'''#!/bin/sh
+\'\'\'exec\' "$(dirname -- "$(realpath -- "$0")")"/\'python\' "$0" "$@"
+\' \'\'\'
+# -*- coding: utf-8 -*-
+import sys
+from hermes_cli.main import main
+if __name__ == "__main__":
+    if sys.argv[0].endswith("-script.pyw"):
+        sys.argv[0] = sys.argv[0][:-11]
+    elif sys.argv[0].endswith(".exe"):
+        sys.argv[0] = sys.argv[0][:-4]
+    sys.exit(main())
+'''
+
+
+def console_python(bound: Path) -> Path | None:
+    if not bound.is_file():
+        return None
+    try:
+        with bound.open('rb') as stream:
+            if stream.read(len(_UV_CONSOLE_SCRIPT) + 1) != _UV_CONSOLE_SCRIPT:
+                return None
+    except OSError:
+        return None
+    python = bound.with_name('python')
+    return python if python.is_file() else None
+
 
 def cli_root(launcher: Path) -> Path:
     result = subprocess.run([str(launcher), '--profile', 'default', 'config', 'path'],
@@ -74,6 +104,14 @@ def discover_runtime(launcher: Path) -> tuple[Path, Path]:
     # A packaged console script normally lives next to its interpreter. A
     # managed source launcher lives under <checkout>/.hermes/bin instead.
     managed = bound.parent.name == 'bin' and bound.parent.parent.name == '.hermes'
+    if not managed:
+        python = console_python(bound)
+        if python is not None:
+            try:
+                if resolve_root(python) == root:
+                    return root, python
+            except (LifecycleError, OSError):
+                pass
     project = bound.parent.parent.parent if managed else reported_project(launcher)
     if project is not None:
         for owner in dict.fromkeys((root, project.parent)):

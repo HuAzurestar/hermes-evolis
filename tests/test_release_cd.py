@@ -14,8 +14,8 @@ finally:
 TARGET = 'release-20261127091012-fae'
 SHA = 'a' * 40
 REF = f'refs/heads/{TARGET}'
-VERSION = '0.1.dev20261127091012+gfae'
-TAG = '0.1.20261127091012.fae'
+VERSION = '0.1.2.post20261127091012+gfae'
+TAG = '0.1.2.20261127091012.fae'
 
 
 def record(target=TARGET, sha=SHA, *, number=35, merged=True, repo=cd.REPO):
@@ -69,6 +69,7 @@ class ReleaseCDTests(unittest.TestCase):
         self.assertEqual(cd.fixed_tag(TARGET, VERSION), TAG)
         self.assertEqual(cd.fixed_tag('develop', '0.2.1'), '0.2.1')
         self.assertEqual(cd.fixed_tag('main', '0.2'), '0.2')
-        for target, version in [(TARGET, '0.1.dev20261127091012+gabc'), ('main', '0.2.1'), ('develop', '0.2')]:
+        for target, version in [(TARGET, '0.1.2.post20261127091012+gabc'),
+                                (TARGET, '0.1.dev20261127091012+gfae'), ('main', '0.2.1'), ('develop', '0.2')]:
             with self.subTest(target=target, version=version), self.assertRaises(cd.PolicyError):
                 cd.fixed_tag(target, version)

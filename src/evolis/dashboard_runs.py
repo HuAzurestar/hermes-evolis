@@ -71,7 +71,8 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             '.timeline summary{padding:.45rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}'
             '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
             f'{picker_css}</style></head><body>{profile_picker}'
-            f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")}{crumbs}</nav>'
+            f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")} · '
+            f'{link("/updates", "版本更新")}{crumbs}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
 

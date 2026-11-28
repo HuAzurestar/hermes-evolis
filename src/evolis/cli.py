@@ -208,7 +208,14 @@ def _execution_command(args, parser, source_dir, argv):
 def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
+    from .updates import package_version
+    version = f'evolis {package_version(source_dir)}' if '--version' in argv else 'evolis'
+    parser.add_argument('--version', action='version', version=version)
     commands = parser.add_subparsers(dest="command", required=True)
+    updater = commands.add_parser('update', help='Update the uv-managed CLI to a published release')
+    updater.add_argument('--channel', choices=('stable', 'preview', 'test'), default='stable',
+                         help='Release channel (default: stable)')
+    updater.add_argument('--check', action='store_true', help='Show the channel version without installing')
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
     start.add_argument("--profile", default=DEFAULT_PROFILE,
                        help=f"Managed Evolis profile (default: {DEFAULT_PROFILE})")
@@ -233,6 +240,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         asset_actions.add_argument(f'--{action}-asset', metavar='WORKFLOW', help=description)
     management['install'].add_argument('--definition', type=Path, metavar='YAML',
                                        help='Replacement definition for --configure-asset only')
+    management['install'].add_argument('--inherit-default-model', action='store_true',
+                                       help='Seed only provider and model from default if the target has no model')
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
@@ -269,6 +278,16 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     args = parser.parse_args(argv)
 
+    if args.command == 'update':
+        from .updates import UpdateError, update
+        try:
+            return update(args.channel, check=args.check, source_dir=source_dir)
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
+        except UpdateError as exc:
+            print(f'evolis update: {exc}', file=sys.stderr)
+            return 1
+
     asset_action = asset_name = None
     if args.command == 'install':
         asset_action = args.asset_action
@@ -277,6 +296,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 asset_action, asset_name = action, name
         if (asset_action == 'configure') != (args.definition is not None):
             management['install'].error('--definition and --configure-asset must be supplied together')
+        if asset_action is not None and args.inherit_default_model:
+            management['install'].error('--inherit-default-model is for Profile install, not asset operations')
 
     if args.command in {"workflow", "run", "task", "events"}:
         args.profile_root = _profile_root(args, args.profile_parser)
@@ -356,6 +377,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 if asset_action is not None:
                     from .asset_install import asset_command
                     return asset_command(target, asset_action, asset_name, args.definition)
+                if args.command == 'install' and args.inherit_default_model:
+                    from .lifecycle import inherit_model
+                    return inherit_model(target)
                 return lifecycle(args.command, target)
             except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
