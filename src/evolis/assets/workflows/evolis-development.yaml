@@ -1,0 +1,28 @@
+schema: evolis.workflow/v1
+id: evolis-development
+workspace: git
+tasks:
+  - id: intake
+    uses: bundled-development-intake
+    rely: []
+  - id: prepare
+    uses: bundled-development-prepare
+    rely: [intake]
+    prompt: '从已同步且包含稳定回流的远端 develop 切出工作分支；在评审前按工作提交锚点建并登记同基线 release-*。'
+  - id: develop
+    uses: bundled-development-self-test
+    rely: [prepare]
+    prompt: '按受影响功能的设计模式实现，按热测规则更新候选版本。'
+  - id: review
+    uses: bundled-development-collaborative-review
+    rely: [develop]
+  - id: acceptance
+    uses: bundled-development-targeted-handoff
+    rely: [review]
+  - id: landing
+    uses: bundled-development-verified-landing
+    rely: [acceptance]
+    prompt: '热测只 Squash 到已验 release-*。快捷晋级 release → develop、整合发布 develop → main → develop 均按仓库 release-governance.md，由获准发布者各级独立准备、验收、合并并核对固定 tag；不直接推送或自动晋级。'
+  - id: report
+    uses: bundled-development-delivery-report
+    rely: [landing]

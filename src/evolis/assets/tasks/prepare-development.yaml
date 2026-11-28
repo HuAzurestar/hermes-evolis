@@ -1,0 +1,10 @@
+title: 准备开发分支
+guide: |
+  仅在当前 Run 的隔离工作树工作。先核对授权仓库、实时起点及授权范围。
+  从核验的起点创建独立 work- 分支，不更改原工作区、远端基线或既有分支。
+  提交实际的完整 baseline SHA 与 branch。无法核对则提交 blocked。
+tools: []
+acceptance: []
+checkout:
+  success:
+    metadata: {baseline: string, branch: string}

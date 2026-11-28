@@ -1,0 +1,10 @@
+title: 实现与冻结候选
+guide: |
+  在 Run 的隔离工作树中按项目约定实现任务，检查实际 diff，只提交本轮改动。
+  记录干净工作树的完整 head_sha。不得在此步推送、合并、发布或修改审批设置。
+  任何后续修订都要重新验证该候选，不复用旧 SHA 的回执。
+tools: []
+acceptance: []
+checkout:
+  success:
+    metadata: {head_sha: string}

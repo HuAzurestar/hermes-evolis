@@ -1,0 +1,148 @@
+import json
+from unittest.mock import patch
+
+from evolis import builtin_pipeline as pipeline, development_entry as entry
+from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis.clarify import Clarify, question_contract
+from evolis.multica_intake import BIND, DETAILS
+from evolis.workspace import WorkspaceError
+import test_builtin_development as fixtures
+
+git = fixtures.git
+
+
+class PipelineTests(fixtures.BundledDevelopmentTests):
+    # Reuse the real-Git fixture without the legacy cases/test suite.
+    test_evolis_run_targeted_evidence_and_role_policy = None
+    test_generic_run_exact_review_then_real_git_landing = None
+    test_role_mapping_is_reusable_without_git_and_never_switches_workspace = None
+    test_shared_verification_survives_removing_one_asset = None
+
+    def setUp(self):
+        super().setUp()
+        self.manager = AssetManager(self.profile, package_version='current')
+        self.manager.mutate('add', entry.GENERIC)
+        self.manager.mutate('add', entry.EVOLIS)
+
+    def test_raw_link_enters_both_scoped_workflows_and_cannot_switch_issue(self):
+        workspace = '00000000-0000-4000-8000-000000000001'
+        issue = '00000000-0000-4000-8000-000000000002'
+        other = '00000000-0000-4000-8000-000000000003'
+        base_url = 'https://multica.example.test/multica'
+        link = base_url + '/somewhere/issues/TEST-4'
+        self.assertEqual(entry.issue_input('完成 ' + link), link)
+        self.assertEqual(entry.issue_input(link), link)
+        self.assertIsNone(entry.issue_input('检查一下 ' + link))
+        self.assertIsNone(entry.issue_input('`' + link + '`'))
+        for repo, workflow in (('Org/repo', entry.GENERIC), (entry.EVOLIS_REPO, entry.EVOLIS)):
+            git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{repo}.git')
+            (self.profile / 'evolis' / 'multica.json').write_text(json.dumps({'server_url': base_url,
+                    'scopes': [{'workspace_id': workspace, 'project_id': None, 'workspace_slug': 'somewhere',
+                                'repository': repo}]}))
+            row = {'id': issue, 'workspace_id': workspace, 'project_id': None, 'identifier': 'TEST-4', 'status': 'todo',
+                   'title': 'Fixture demand'}
+            from types import SimpleNamespace
+            fixture = SimpleNamespace(stdout=json.dumps(row).encode())
+            # Patch only native provider reads, never Git or the Run store.
+            import subprocess
+            run = subprocess.run
+            def execute(argv, *args, **kwargs):
+                return fixture if argv[0] == 'multica' else run(argv, *args, **kwargs)
+            with patch('evolis.multica_intake.subprocess.run', side_effect=execute):
+                with self.assertRaises(WorkspaceError):
+                    self.binding.run(self.caller, {'issue_url': link.replace('multica.example.test', 'other.test')}, CAPABILITIES)
+                result = self.binding.run(self.caller, {'issue_url': link}, CAPABILITIES)
+                self.assertEqual(result['workflow_name'], workflow)
+                self.assertEqual(result['task_name'], 'intake')
+                self.assertEqual(result['intake_target']['issue_id'], issue)
+                self.submit('intake', 'claim')
+                self.submit('intake', 'success', {'work_content': 'skip'}, accepted=False)
+                self.assertIn('original routed', self.call('intake', BIND, issue_id=other)['error'])
+                self.assertEqual(self.call('intake', BIND, workspace_id=workspace, issue_id=issue)['issue_id'], issue)
+                details = self.call('intake', DETAILS)
+                self.assertEqual(details['issue_content']['title'], 'Fixture demand')
+                self.submit('intake', 'success', {'work_content': 'Fixture demand', 'call_id': details['call_id']})
+                self.assertEqual(self.binding.store.read(result['run_id'])['task_states']['prepare'], 'P')
+                self.binding.logout(self.caller)
+
+    def ask(self, facts, choice, call_id, *, alter=False):
+        q = facts['clarify']['questions'][0].copy()
+        if alter:
+            q['question'] += ' altered'
+        spec = question_contract([{'qid': '1', 'question': q['question'], 'choices_offered': q['choices'],
+                                   'multi_select': False}])
+        clarify = Clarify(self.binding)
+        turn = 'turn-' + call_id
+        clarify.register(self.caller, turn, call_id, 'form-id', clarify.capture(self.caller, turn), spec, [q])
+        clarify.resolved(self.caller, turn, call_id, 'form-id', 'submitted')
+        clarify.result(self.caller, turn, call_id, json.dumps({'outcome': 'submitted', 'responses': [{
+            'status': 'answered', 'question': q['question'], 'choices_offered': q['choices'], 'user_response': choice,
+        }]}), spec)
+
+    def test_generic_revision_approval_and_verified_git_landing(self):
+        result = self.binding.run(self.caller, {'workflow_name': entry.GENERIC}, CAPABILITIES)
+        self.run_id = result['run_id']
+        self.cwd = self.root / 'trees' / self.run_id
+        self.submit('intake', 'claim')
+        self.submit('intake', 'success', {'work_content': 'Modify change.txt'})
+        self.submit('prepare', 'claim')
+        git(self.cwd, 'switch', '-qc', 'work-demo')
+        raw_git = pipeline._git
+        def local_git(cwd, *args):
+            if args[:3] == ('remote', 'add', 'origin'):
+                args = (*args[:3], str(self.remote))
+            return raw_git(cwd, *args)
+        with (patch.object(pipeline, 'configured_origin', return_value=(self.repo, 'Org/repo')),
+              patch.object(pipeline.gh, '_origin'), patch.object(pipeline, '_git', side_effect=local_git)):
+            ready = self.call('prepare', pipeline.PREPARE, branch='work-demo')
+            self.submit('prepare', 'success', {'call_id': ready['call_id']})
+            for i in (1, 2):
+                self.submit('develop', 'claim')
+                (self.cwd / 'change.txt').write_text(f'candidate {i}\n')
+                git(self.cwd, 'commit', '-qam', 'change')
+                head = git(self.cwd, 'rev-parse', 'HEAD')
+                produced = self.report('verification_report', {'command': 'git diff --check', 'exit_code': 0,
+                                                                'head_sha': self.base})
+                self.submit('develop', 'success', {'head_sha': head}, produced, accepted=False)
+                git(self.cwd, 'diff', '--check', self.base, head)
+                self.submit('develop', 'success', {'head_sha': head}, self.report('verification_report', {
+                    'command': 'git diff --check', 'exit_code': 0, 'head_sha': head}))
+                git(self.cwd, 'push', '-q', 'origin', 'work-demo')
+                self.submit('review', 'claim')
+                if i == 1:
+                    self.submit('review', 'revise', {'reason': 'A test change is requested.'})
+                    self.assertEqual(self.binding.store.read(self.run_id)['task_states']['develop'], 'P')
+            pr = {'number': 4, 'state': 'open', 'merged': False, 'draft': True,
+                  'base': {'ref': 'main', 'sha': self.base, 'repo': {'full_name': 'Org/repo'}},
+                  'head': {'ref': 'work-demo', 'sha': head, 'repo': {'full_name': 'Org/repo'}}}
+            with patch.object(pipeline.gh, '_gh', return_value=pr), patch.object(pipeline, '_child_review',
+                  side_effect=lambda snap, facts, op: {**facts, 'ready': op == 'fake-fixture-review'}):
+                missing = self.call('review', pipeline.REVIEW, pr_number=4)
+                self.assertEqual(missing['state'], 'hermes_review_required')
+                self.submit('review', 'success', {'call_id': missing['call_id']}, accepted=False)
+                review = self.call('review', pipeline.REVIEW, pr_number=4, operation_id='fake-fixture-review')
+                self.submit('review', 'success', {'call_id': review['call_id']})
+                self.submit('acceptance', 'claim')
+                handoff = self.call('acceptance', pipeline.ACCEPT)
+                plan = self.report('validation_plan', {'head_sha': head, 'pr_url': handoff['pr_url'],
+                         'features': 'text change', 'test_method': 'inspect tree', 'test_environment': 'local fixture'})
+                self.ask(handoff, pipeline.APPROVE, 'altered', alter=True)
+                self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
+                self.ask(handoff, pipeline.DECLINE, 'declined')
+                self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
+                self.ask(handoff, pipeline.APPROVE, 'approved')
+                self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan)
+                self.submit('landing', 'claim')
+                self.assertIn('Waiting', self.call('landing', pipeline.LAND)['error'])
+                git(self.repo, 'merge', '--no-ff', '--no-edit', 'work-demo')
+                landed = git(self.repo, 'rev-parse', 'HEAD')
+                git(self.repo, 'push', '-q', 'origin', 'main')
+                pr.update(state='closed', merged=True, merge_commit_sha=landed)
+                proof = self.call('landing', pipeline.LAND)
+                self.assertEqual(proof.get('merge_sha'), landed, proof)
+                self.submit('landing', 'success', {'call_id': proof['call_id']})
+                self.submit('report', 'claim')
+                report = self.call('report', pipeline.REPORT, summary='Delivered test file with clean Git diff.')
+                self.submit('report', 'success', {'call_id': report['call_id']})
+        self.assertEqual(set(self.binding.store.read(self.run_id)['task_states'].values()), {'S'})
+        self.assertEqual(git(self.remote, 'show', 'main:change.txt'), 'candidate 2')

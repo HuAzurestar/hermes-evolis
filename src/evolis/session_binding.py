@@ -147,6 +147,8 @@ def _view(snapshot):
     view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
     if issue := multica_binding(snapshot):
         view['multica_issue'] = issue
+    if source := snapshot.get('control', {}).get('development_issue'):
+        view['intake_target'] = source
     if workspace := snapshot.get('workspace'):
         view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:
@@ -228,8 +230,8 @@ class SessionBinding:
         raise ValueError('instance must be workflow or workflow_run.')
 
     def run(self, caller, args, registry):
-        if set(args) not in ({'workflow_name'}, {'run_id'}):
-            raise ValueError('Supply exactly one of workflow_name or run_id.')
+        if set(args) not in ({'workflow_name'}, {'run_id'}, {'issue_url'}):
+            raise ValueError('Supply exactly one of workflow_name, issue_url or run_id.')
         if not caller.session_key or not caller.session_id:
             raise ControlDenied('A confirmed host session and delivery route are required.')
         with self.store.binding_lock():
@@ -254,7 +256,12 @@ class SessionBinding:
             control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                    'binding_id': uuid4().hex},
                        'execution_allowed': True, 'claims': {}}
-            return _view(self.store.create(args['workflow_name'], registry, control=control))
+            if 'issue_url' in args:
+                from .development_entry import route_issue
+                workflow, control['development_issue'] = route_issue(self.profile_root, args['issue_url'])
+            else:
+                workflow = args['workflow_name']
+            return _view(self.store.create(workflow, registry, control=control))
 
     def takeover(self, run_id, session_id, *, expected_revision):
         """Local operator action, never exposed as a model tool.

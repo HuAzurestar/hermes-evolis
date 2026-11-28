@@ -1,0 +1,173 @@
+"""Controlled Multica handoffs for the bundled development workflows.
+
+The caller verifies the PR or landing, owns the live Task claim and commits
+write intents via ``authorize(reserve=True, write_key=...)``. Retain the
+intent in the Run even if the provider call fails: only readback may recover
+it. These adapters neither publish Git refs nor change Multica issue state.
+"""
+
+from hashlib import sha256
+import json
+import re
+
+from . import builtin_development as dev, github_delivery as gh
+from .development_delivery import _issue_row
+from .multica_intake import _git_scopes, _repo, _settings, _uuid, binding
+from .workspace import WorkspaceError
+
+_RUN_ID = re.compile(r'[0-9a-f]{32}')
+_PR = re.compile(r'https://github\.com/([^/]+/[^/]+)/pull/([1-9][0-9]{0,19})')
+_VERDICT = re.compile(r'(PASS|CHANGES_REQUESTED|FAIL|BLOCKED) ([0-9a-f]{40})')
+_VERDICT_START = re.compile(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b')
+
+
+def _candidate(snapshot, facts):
+    run = snapshot['run_id']
+    gh._require(snapshot['definition']['id'] in (dev.GENERIC, dev.EVOLIS)
+                and dev._matches(_RUN_ID, run),
+                'Multica collaboration is scoped to bundled development Runs.')
+    url, head = facts.get('pr_url'), facts.get('head_sha')
+    pr = _PR.fullmatch(url) if isinstance(url, str) else None
+    if pr is None or not _repo(pr[1]) or not dev._matches(gh._OID, head):
+        raise WorkspaceError('Expected the verified canonical GitHub PR URL and full candidate head.')
+    if 'pr_number' in facts:
+        gh._require(type(facts['pr_number']) is int and facts['pr_number'] == int(pr[2]),
+                    'The verified PR number does not match its URL.')
+    return run, url, head, pr[1]
+
+
+def _context(root, snapshot, cwd, repository):
+    issue = binding(snapshot)
+    if (not issue or not _uuid(issue.get('issue_id')) or not _uuid(issue.get('workspace_id'))
+            or 'project_id' not in issue or (issue['project_id'] is not None and not _uuid(issue['project_id']))
+            or ('repository' in issue and (not _repo(issue['repository'])
+                or issue['repository'].casefold() != repository.casefold()))):
+        raise WorkspaceError('Expected the verified Run issue binding for this repository.')
+    scopes, cli = _settings(root)
+    eligible = [s for s in scopes if s['workspace_id'] == issue['workspace_id']
+                and s['project_id'] == issue['project_id']
+                and s.get('repository', repository).casefold() == repository.casefold()]
+    gh._require('--server-url' in cli and eligible and _git_scopes(cwd, eligible),
+                'The original Multica issue is outside the current collaboration scope.')
+    command = [*cli, '--workspace-id', issue['workspace_id'], 'issue', 'comment']
+    return issue, command
+
+
+def _comment(snapshot, cwd, issue, command, kind, marker, head, body, authorize):
+    # Competing calls must reserve the same key even if their payloads differ.
+    # Put the connection identity in the exact readback body instead of making
+    # it part of the slot and thereby allowing both writes to be reserved.
+    key = f'multica-{kind}:{head}'
+    scope = sha256(json.dumps([command, issue['issue_id'], issue['project_id']],
+                              ensure_ascii=True).encode('ascii')).hexdigest()
+    body += f'\n\nEvolis-Scope: {scope}'
+    intents = sum(row['kind'] == 'delivery_write_intent' and row.get('write_key') == key
+                  for row in snapshot['decisions'])
+    gh._require(intents <= 1, 'Ambiguous Multica write reservation; no repeat.')
+
+    _issue_row(command, cwd, issue)
+    roots = gh._comments(command, cwd, issue, '--roots-only', '--full')
+    found = [r for r in roots if r.get('parent_id') is None and isinstance(r.get('content'), str)
+             and marker in r['content'].split('\n', 2)[:2]]
+    gh._require(len(found) <= 1, 'Ambiguous Multica comment marker; no repeat.')
+    if found:
+        gh._require(intents and found[0]['content'] == body,
+                    'The matching Multica comment was not reserved with this exact content.')
+        comment_id = found[0]['id']
+    else:
+        gh._require(not intents, 'Earlier Multica write is unconfirmed; read back the original comment. No repeat.')
+        authorize(reserve=True, write_key=key)
+        written = gh._cli([*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+                          'Multica comment write', cwd, data=body)
+        gh._require(isinstance(written, dict) and _uuid(written.get('id')), 'Multica comment returned no ID.')
+        comment_id = written['id']
+
+    thread = gh._comments(command, cwd, issue, '--thread', comment_id, '--full')
+    exact = [r for r in thread if r['id'] == comment_id]
+    gh._require(len(exact) == 1 and exact[0].get('parent_id') is None and exact[0].get('content') == body,
+                'The original Multica comment could not be read back.')
+    return comment_id, thread
+
+
+def review(root, snapshot, cwd, facts, authorize):
+    """Request or read review of the caller-verified, exact published PR head.
+
+    ``facts`` contains pr_url, pr_number and head_sha. A pending or negative
+    result is not Checkout evidence. Only a matching direct PASS with evidence
+    from the completed provider Run returns ready=True.
+    """
+    run, url, head, repository = _candidate(snapshot, facts)
+    gh._require('pr_number' in facts, 'Expected the verified PR number.')
+    issue, command = _context(root, snapshot, cwd, repository)
+    reviewer = dev.resolve_role(root, snapshot, cwd, {'role': 'reviewer'})['agent_id']
+    marker = f'Evolis-Review: {run}:{head}'
+    body = (f'[@Reviewer](mention://agent/{reviewer})\n{marker}\nPR: {url}\nHead: {head}\n'
+            'Independently review only this exact PR head. Do not modify the PR, repository, or issue. '
+            f'Reply directly with `PASS {head}` on the first line and a separate `Evidence: <verification>` line. '
+            f'Otherwise reply `CHANGES_REQUESTED {head}`, `FAIL {head}`, or `BLOCKED {head}` on the first line '
+            'and explain why on the following lines.')
+    trigger, thread = _comment(snapshot, cwd, issue, command, 'review', marker, head, body, authorize)
+    result = {'ready': False, 'state': 'review_run_unconfirmed', 'trigger_comment_id': trigger,
+              'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'],
+              'reviewer_id': reviewer, 'head_sha': head, 'pr_url': url, 'pr_number': facts['pr_number']}
+    runs = gh._review_runs(command, cwd, issue, trigger, reviewer)
+    if len(runs) != 1 or not _uuid(runs[0].get('id')):
+        return result
+    review_id = runs[0]['id']
+    status = runs[0].get('status')
+    result['review_run_id'] = review_id
+    if isinstance(status, str) and status in gh.REVIEW_ACTIVE:
+        return {**result, 'state': 'review_in_progress', 'review_status': status}
+    if status != 'completed':
+        result['state'] = 'review_run_not_successful'
+        if isinstance(status, str) and status in gh.REVIEW_TERMINAL:
+            result['review_status'] = status
+        return result
+    result['review_status'] = status
+    replies = [r for r in thread if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
+               and r.get('author_id') == reviewer and r.get('source_task_id') == review_id]
+    if len(replies) != 1:
+        return {**result, 'state': 'review_reply_missing_or_ambiguous'}
+    result['reply_comment_id'] = replies[0]['id']
+    text = replies[0].get('content')
+    lines = text.strip().splitlines() if isinstance(text, str) and len(text) <= 24000 else []
+    verdict = _VERDICT.fullmatch(lines[0].strip()) if lines else None
+    detail = [line.strip() for line in lines[1:] if line.strip()]
+    if not verdict or verdict[2] != head or not detail or any(_VERDICT_START.match(line) for line in detail):
+        return {**result, 'state': 'unverified_review_verdict'}
+    if verdict[1] != 'PASS':
+        return {**result, 'state': verdict[1].lower(), 'verdict': verdict[1]}
+    if not any(line.startswith('Evidence:') and line[9:].strip() for line in detail):
+        return {**result, 'state': 'unverified_review_verdict'}
+    return {**result, 'ready': True, 'state': 'approved', 'verdict': 'PASS'}
+
+
+def _report_text(value):
+    gh._require(isinstance(value, str) and 0 < len(value) <= 4000 and value.strip()
+                and all(c in '\r\n\t' or c.isprintable() for c in value),
+                'Expected nonempty delivery report text of at most 4000 characters per field.')
+    # This is an informational comment, not another handoff. Neutralize both
+    # simple @mentions and mention URIs, including markup/entity spellings.
+    value = value.replace('\r\n', '\n').replace('\r', '\n').strip()
+    value = value.replace('&', '&amp;').replace('<', '&lt;').replace('@', '＠')
+    return re.sub(r'mention:', 'mention :', value, flags=re.IGNORECASE)
+
+
+def report(root, snapshot, cwd, facts, authorize):
+    """Post or recover one informational report for the verified landing.
+
+    ``facts`` contains pr_url, head_sha, merge_sha, summary and optionally
+    test/evidence text. ``ready`` confirms comment readback, not landing itself.
+    """
+    run, url, head, repository = _candidate(snapshot, facts)
+    merge = facts.get('merge_sha')
+    gh._require(dev._matches(gh._OID, merge), 'Expected the verified full merge SHA.')
+    fields = [('Summary', _report_text(facts.get('summary')))]
+    fields += [(name.title(), _report_text(facts[name])) for name in ('test', 'evidence') if name in facts]
+    marker = f'Evolis-Report: {run}:{head}'
+    body = f'{marker}\nPR: {url}\nHead: {head}\nMerge: {merge}\n\n' + '\n\n'.join(
+        f'{label}:\n{text}' for label, text in fields)
+    issue, command = _context(root, snapshot, cwd, repository)
+    comment_id, _ = _comment(snapshot, cwd, issue, command, 'report', marker, head, body, authorize)
+    return {'ready': True, 'report_comment_id': comment_id, 'workspace_id': issue['workspace_id'],
+            'issue_id': issue['issue_id'], 'pr_url': url, 'head_sha': head, 'merge_sha': merge}

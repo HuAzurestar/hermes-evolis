@@ -1,5 +1,7 @@
 """Install, inspect and unregister the components of the dedicated Evolis profile."""
 
+from ast import literal_eval
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from io import StringIO
@@ -21,7 +23,8 @@ PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
-         "development_delivery.py", "__init__.py")
+         "development_delivery.py", "builtin_development.py", "development_entry.py",
+         "builtin_pipeline.py", "builtin_collaboration.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
@@ -33,7 +36,8 @@ LEGACY_PAYLOAD = {
                           "8782dd339f2d691d779c26f9b6395941fb392af6be12387dc815d0250a247fe0",
                           "8229496b001ee3795d791f2f5f68cccec93e7c2eaef4b3258c3c92a625dc6edc"},
     "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
-    "checkout.py": {"3ea88f61c9fd3b558c4bfcf5846e270789348a185a7c18434fa7fabf5560db06",
+    "checkout.py": {"9a48d22c0d0748a623802664b62a7255ee37d9e5aa3100539a1fb132668197a8",
+                    "3ea88f61c9fd3b558c4bfcf5846e270789348a185a7c18434fa7fabf5560db06",
                     "01a94f9e1e2c484bc6f99f7a253d9e9c4bcc28062f634c5d8d10028763a7e24c",
                     "94e76ff3a5371d29adc6cc541006778fd3d2f80f53e7022f642c16ed78f58e31",
                     "e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
@@ -50,7 +54,8 @@ LEGACY_PAYLOAD = {
                         "8de5b5414991e8178bf846d530cab47ca179df34ac414ec692423956828228b3"},
     "run_events.py": {"578c7813bb154c9479e1946d42406d690206e626852be576fea54d89d4434d13",
                       "ea2d6b2bcfea81b79f70823ea5568166b1c699790d148a70e6e11f424ce85439"},
-    "task_tools.py": {"57901fd6f0965d901a083801beb0d9c74d108ab44b7dd378c642b851754df1e3",
+    "task_tools.py": {"2e4d6223349d0793e2d400c8607869feb268af8db5b00bc37de5f3bfa692e188",
+                     "57901fd6f0965d901a083801beb0d9c74d108ab44b7dd378c642b851754df1e3",
                      "97eaf07ace40253cdd1c78f8bdfd58579d5d55b89dae9928693591013bd48317",
                          "7b524e57f8d43e1c2f37777aa26cb1fe94d07a8d40cedc704065b8048cbad8f0",
                       "baa51a70db2a99108e105d75f85be9f3eeeedfa85cc8569e1e809b3a2ec6b84c",
@@ -118,16 +123,98 @@ LEGACY_PAYLOAD = {
                     "b96970bd9991ca7435edbc0cc18584b778ba60f918f7c92084d04e7b52eb8b72"},
     "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
 }
+# Exact Windows checkout bytes of the owned blobs in 0.2.20261127134645.eba
+# (340e83597e1c), computed from Git's LF bytes, not from an installed profile.
+RELEASE_CRLF = {
+    "plugin.yaml": "ab0583b6d345d2a4eccf219c5be5a26e8b7fa9c7039e716d94b753f39498a93a",
+    "workflow.py": "44b254ec5f75095f5edba695beda61021039dddf8fdbf95f1d4a6a3e44622d19",
+    "workspace.py": "391bf3ab50b400e1e793c312b4e81b1b760937ec02f846edebeac1ab4283f719",
+    "run_store.py": "a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725",
+    "session_binding.py": "78b041e1b245579a0d15dcbe85523d08fa8fba4ebdc9c3631f9c6dcacbe37a18",
+    "checkout.py": "80734ed42ac00600c94ec7b1f2107aab13c6407dd1cef393e7d08187a9cd742d",
+    "task_tools.py": "230d9c0a074e3c742174b1181a3bc536aeacf755a06aa717bed9ef331853d72b",
+    "run_events.py": "1300fb30eb9be9e6a79fda81c486455eebcb2ee1de056b5a83e2f513b2a404b8",
+    "git_experiment.py": "83802c27fea1e6f9128f8d97bf4c70d939dca8902cfa3e134d83197007077998",
+    "continuation.py": "68b5c65d161873b65ddcbfc303dc209429f2d1435bb4ef8cafdbbc1f1679f4e3",
+    "await_tool.py": "1269ef06468d4239c4b91b97191e399c83708234c71040f5882ddf56bd5b7387",
+    "external_await.py": "cd0ce4a198290b7f5e070ca8a2156ac978891a992e8a6db5274d881cd4e188e7",
+    "clarify.py": "4c8cdb7ce137b5a1982eebfa4e26ebaacef23a16abba2ef83a2f7d84cfc12152",
+    "multica_intake.py": "0c429329e6e90ebad7dcc089ac85d1211f05431d6476cf0c62008f61ef4dca43",
+    "github_delivery.py": "2f2ec37755996a1124f9b7c0b5461ba4d61ac2c5ab79b54893e98aefd8987d39",
+    "development_delivery.py": "9aad37953d8b07f073f4aa25f757cf278c2348d3be81c9b7a2a448551dba49b5",
+    "__init__.py": "9709b386c9e523f6a89c50459e506a50f04ffa12ed5d103872ff281bcb0bae14",
+}
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
 
+
+# POLA-87 Draft #41 was used as an install source before this upgrade.
+DRAFT41_PAYLOAD = {
+    'checkout.py': {"1addd457b19e225bc1d715136405c1bd1939ae5ed1276814f0ae4d15c696c08a",
+                  "a1391b8f610e53bf549f37b6e5bb479087ca80b6a24921e579aabc6acd66e798"},
+    'clarify.py': {"787efb44a771be0835e05e2c64a7286ca383ab4857ed4ad22f4cb93100ab47ed",
+                  "4c8cdb7ce137b5a1982eebfa4e26ebaacef23a16abba2ef83a2f7d84cfc12152"},
+    'continuation.py': {"ca2e831ed3167b6819a2068e657b01fe527f98af3df3577350c852f9330f1f26",
+                  "68b5c65d161873b65ddcbfc303dc209429f2d1435bb4ef8cafdbbc1f1679f4e3"},
+    'external_await.py': {"5323487feaaa5f835ff577777e46769f8084d6b2ae13c6d115ba3f5957d98776",
+                  "cd0ce4a198290b7f5e070ca8a2156ac978891a992e8a6db5274d881cd4e188e7"},
+    'github_delivery.py': {"c31592bc81e4d7b6953c9fee4706b936ebf92c3df532bb5494d0b5eb380e3b0a",
+                  "2f2ec37755996a1124f9b7c0b5461ba4d61ac2c5ab79b54893e98aefd8987d39"},
+    'multica_intake.py': {"06e7eed1405b136c170e55b10cfbb1529ddb78bc9543a85b631dc772ee7ace1a",
+                  "0c429329e6e90ebad7dcc089ac85d1211f05431d6476cf0c62008f61ef4dca43"},
+    'session_binding.py': {"f422a059d0a3e601e56eac8162993df845f8a5c64be7c7e7243ea0af4b03e004",
+                  "78b041e1b245579a0d15dcbe85523d08fa8fba4ebdc9c3631f9c6dcacbe37a18"},
+    'task_tools.py': {"69e4b01077940c8abcec69b4c7684fde9dbde6f893344115465d8b7b0ecced12",
+                  "c10366f5aadc49418f3900579186d2838a9b9ca44b82eaf7524bd977f9105367"},
+    '__init__.py': {"7c155bd447e0e93eba5955c4adf6e24e978afdd1f2c40593e3423067ab7f0f85",
+                  "9709b386c9e523f6a89c50459e506a50f04ffa12ed5d103872ff281bcb0bae14"},
+}
 
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
 
 
+def payload_state(name: str, installed: bytes, current: bytes) -> str:
+    # Recognize the current build across checkout styles without accepting mixed
+    # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
+    lf, crlf = sorted((installed, current), key=len)
+    if installed == current or (b"\r" not in lf and lf.replace(b"\n", b"\r\n") == crlf):
+        return "current"
+    digest = sha256(installed).hexdigest()
+    if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
+            or digest in DRAFT41_PAYLOAD.get(name, ())):
+        return "legacy"
+    return "foreign"
+
+
 class LifecycleError(Exception):
     """Invalid or unsafe installation state."""
+
+
+def config_mapping(cfg: dict, key: str) -> dict:
+    value = cfg.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LifecycleError(f"{key} must be a mapping")
+    return value
+
+
+def config_list(value, path: str, *, scalar_name: bool = False) -> list | None:
+    if value is None:
+        return None
+    # Hermes config set on older builds can persist a quoted list literal.
+    if isinstance(value, str):
+        if value.strip().startswith("["):
+            try:
+                value = literal_eval(value.strip())
+            except (SyntaxError, ValueError) as exc:
+                raise LifecycleError(f"{path} must be a list") from exc
+        elif scalar_name:
+            return [value]
+    if not isinstance(value, list):
+        raise LifecycleError(f"{path} must be a list")
+    return value
 
 
 def child(parent: Path, name: str) -> Path:
@@ -247,10 +334,10 @@ class Installation:
                 continue
             if not path.is_file():
                 return "CONFLICT", f"modified or foreign plugin file: {path}"
-            data = path.read_bytes()
-            if data == payload_bytes(name):
+            state = payload_state(name, path.read_bytes(), payload_bytes(name))
+            if state == "current":
                 continue
-            if sha256(data).hexdigest() not in LEGACY_PAYLOAD.get(name, ()):
+            if state == "foreign":
                 return "CONFLICT", f"modified or foreign plugin file: {path}"
             missing.append(f"{name} (upgrade required)")
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
@@ -263,7 +350,7 @@ class Installation:
             if not path.exists():
                 with path.open("xb") as stream:
                     stream.write(data)
-            elif sha256(path.read_bytes()).hexdigest() in LEGACY_PAYLOAD.get(name, ()):
+            elif payload_state(name, path.read_bytes(), data) == "legacy":
                 atomic_write(path, data)
 
     def remove_payload(self) -> None:
@@ -299,6 +386,22 @@ class Installation:
                 cfg.setdefault("plugins", {}).setdefault("enabled", []).append(PLUGIN_ID)
             else:
                 plugins["enabled"][:] = [name for name in enabled if name != PLUGIN_ID]
+        elif key == "cli_toolset":
+            toolsets = config_mapping(cfg, "platform_toolsets")
+            cli = config_list(toolsets.get("cli"), "platform_toolsets.cli")
+            if (cli is not None and PLUGIN_ID in cli) == install:
+                return
+            # Detach YAML aliases before editing a list that may be shared with
+            # another platform. Preserve comments and existing toolset order.
+            cli = deepcopy(cli) if cli is not None else ["hermes-cli"]
+            if install:
+                cli.append(PLUGIN_ID)
+            else:
+                for index in reversed(range(len(cli))):
+                    if cli[index] == PLUGIN_ID:
+                        del cli[index]
+            toolsets["cli"] = cli
+            cfg["platform_toolsets"] = toolsets
         else:
             entry = plugins.get("entries", {}).get(PLUGIN_ID, {})
             if install and entry.get(PERMISSION) is not True:
@@ -318,6 +421,25 @@ class Installation:
         if PLUGIN_ID in plugins.get("disabled", []):
             return "CONFLICT", "evolis is explicitly disabled in plugins.disabled"
         return ("OK" if PLUGIN_ID in plugins.get("enabled", []) else "MISSING", "plugins.enabled[evolis]")
+
+    def cli_toolset(self) -> tuple[str, str]:
+        # Native Ink reads platform_toolsets.cli, not the legacy top-level toolsets.
+        _, cfg, plugins = self.read_config()
+        key = "platform_toolsets.cli"
+        cli = config_list(config_mapping(cfg, "platform_toolsets").get("cli"), key) or []
+        disabled = config_list(config_mapping(cfg, "agent").get("disabled_toolsets"),
+                               "agent.disabled_toolsets", scalar_name=True) or []
+        if any(str(name).strip() == PLUGIN_ID for name in disabled):
+            return "CONFLICT", "evolis is explicitly disabled in agent.disabled_toolsets"
+        if PLUGIN_ID in cli:
+            return "OK", f"{key}[{PLUGIN_ID}]"
+        # Hermes records plugin toolsets offered by its picker. For an active
+        # plugin, absence from the selection after it was offered is an opt-out.
+        known = config_list(config_mapping(cfg, "known_plugin_toolsets").get("cli"),
+                            "known_plugin_toolsets.cli") or []
+        if PLUGIN_ID in known and PLUGIN_ID in plugins.get("enabled", []):
+            return "CONFLICT", "evolis is known in known_plugin_toolsets.cli but not selected in platform_toolsets.cli"
+        return "MISSING", f"{key}[{PLUGIN_ID}]"
 
     def injection(self) -> tuple[str, str]:
         _, _, plugins = self.read_config()
@@ -355,6 +477,8 @@ COMPONENTS = (
     Component("plugin_entry", Installation.payload, Installation.copy_payload, Installation.remove_payload),
     Component("plugin_enabled", Installation.enabled,
               lambda i: i.update_config("plugin_enabled", True), lambda i: i.update_config("plugin_enabled", False)),
+    Component("cli_toolset", Installation.cli_toolset,
+              lambda i: i.update_config("cli_toolset", True), lambda i: i.update_config("cli_toolset", False)),
     Component("message_injection", Installation.injection,
               lambda i: i.update_config("message_injection", True), lambda i: i.update_config("message_injection", False)),
     Component("data_directories", Installation.data, Installation.ensure_data),

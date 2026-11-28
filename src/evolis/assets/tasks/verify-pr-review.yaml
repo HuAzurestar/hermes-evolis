@@ -1,0 +1,11 @@
+title: PR 与指定审核人
+guide: |
+  仅在已获授权时推送验证通过的 work- 分支并发起或复用 PR；未经授权提交 blocked。
+  由配置指定的独立 reviewer 审查同一 head，作者、口头回执或旧提交的审批不能代替。
+  调用 evolis_development_review，参数 pr_number 为此 PR 编号，用 ready 回执的 call_id
+  提交 Checkout。未获有效审批或候选已变时不得提交 success。
+tools: [{ref: evolis_development_review}]
+acceptance: [{method: evolis.builtin_development_review}]
+checkout:
+  success:
+    metadata: {call_id: string}

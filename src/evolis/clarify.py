@@ -3,6 +3,8 @@
 from hashlib import sha256
 import json
 
+from .builtin_pipeline import APPROVE, DECLINE, approval_context
+
 from .session_binding import (RESUME_BLOCKED, active_block, blocked_confirmation, require_controller,
                               require_current_turn, require_execution)
 
@@ -113,6 +115,12 @@ class Clarify:
             record['retry_form'] = presentation
         if require_confirmation:
             record['require_confirmation'] = True
+        if approval := approval_context(snapshot, task, claim_id, presentation):
+            form = presentation[0]
+            if (len(questions) == 1 and questions[0]['prompt_digest'] == _digest(form['question'])
+                    and questions[0]['choices_digest'] == [_digest(c) for c in form['choices']]
+                    and not questions[0]['multi_select']):
+                record['development_approval_call'] = approval
         self._commit(snapshot, record, {task: 'B'})
 
     def _pending(self, caller, turn_id, call_id):
@@ -166,6 +174,15 @@ class Clarify:
                 reason = 'recovery_not_confirmed'
             else:
                 reason = 'sufficient'
+        approval = {}
+        if reason == 'sufficient' and pending.get('development_approval_call'):
+            choice = rows[0].get('user_response')
+            if choice == APPROVE:
+                approval['development_approval'] = pending['development_approval_call']
+            elif choice == DECLINE:
+                approval['development_declined'] = pending['development_approval_call']
+            else:
+                reason = 'verification_choice_required'
         state = 'R' if reason == 'sufficient' else 'B'
         self._commit(snapshot, dict(facts, kind='clarify_result', request_id=resolved['request_id'],
-                                    reason=reason, **{'from': 'B', 'to': state}), {pending['task_name']: state})
+                                    reason=reason, **approval, **{'from': 'B', 'to': state}), {pending['task_name']: state})

@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
+from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
+from .github_delivery import REVIEW_AWAIT
 from .checkout import BUILTIN_ACCEPTANCE
 from .lifecycle import LifecycleError, atomic_write, child, lifecycle
 from .run_store import _writer_lock
@@ -19,7 +21,11 @@ MANIFEST = 'assets.json'
 SCHEMA = 'evolis.assets/v1'
 KINDS = ('workflow', 'task')
 ASSET_ID = re.compile(r'[a-z][a-z0-9-]*\Z')
-CAPABILITIES = CapabilityRegistry(TASK_TOOL_REGISTRY, BUILTIN_ACCEPTANCE, preflight_task_tool)
+def _external_shape(*_args, **_kwargs):
+    raise RuntimeError('Asset validation never executes external Await.')
+
+
+CAPABILITIES = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: AwaitTool.call, REVIEW_AWAIT: _external_shape}, BUILTIN_ACCEPTANCE, preflight_task_tool)
 
 
 def _check_id(name):

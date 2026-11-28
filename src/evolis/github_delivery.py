@@ -242,8 +242,11 @@ def _review_runs(command, cwd, issue, trigger, reviewer):
 def review_wait_target(root, snapshot, task, claim, call_id):
     from .session_binding import ControlDenied
     owner = snapshot['control']['binding']['binding_id']
+    from . import builtin_pipeline as pipeline
+    bundled = pipeline.enabled(snapshot)
+    request_tool = pipeline.REVIEW if bundled else REQUEST
     receipt = next((d for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
-                    and d.get('tool_name') == REQUEST and d.get('call_id') == call_id
+                    and d.get('tool_name') == request_tool and d.get('call_id') == call_id
                     and d.get('task_name') == task and d.get('claim_id') == claim and d.get('binding_id') == owner
                     and d.get('status') == 'ok' and not (d.get('late_after_stop') or d.get('late_after_takeover'))), None)
     facts = (receipt or {}).get('result', {})
@@ -251,6 +254,15 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     pending = facts.get('state') == 'review_run_unconfirmed' and not facts.get('review_run_id')
     if not _uuid(facts.get('trigger_comment_id')) or not (identified or pending):
         raise ControlDenied('Await requires a verified review-request thread from this claim.')
+    if bundled:
+        issue = binding(snapshot)
+        if not issue or any(facts.get(k) != issue[k] for k in ('workspace_id', 'issue_id')):
+            raise ControlDenied('Await requires the original bound Multica issue.')
+        reviewer = pipeline.configured_reviewer(root, snapshot)
+        _require(reviewer == facts.get('reviewer_id') and facts.get('head_sha') == pipeline.current_head(snapshot),
+                 'Bundled development review identity changed.')
+        return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha', 'workspace_id', 'issue_id')},
+                'reviewer_id': reviewer, 'request_call_id': call_id, 'pr_number': facts['pr_number']}
     from . import development_delivery as development
     if snapshot['definition']['id'] == development.WORKFLOW:
         issue = binding(snapshot)

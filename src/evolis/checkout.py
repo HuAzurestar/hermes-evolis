@@ -9,6 +9,7 @@ import stat
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import builtin_development as builtin, builtin_pipeline as pipeline
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
@@ -16,7 +17,7 @@ from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as 
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
 
-ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked')
+ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
             'Do not resend Checkout automatically, even if the task is still R.')
 _METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
@@ -140,7 +141,7 @@ def _nonzero_exit(_metadata, values):
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
 
 
-def _verification_passed(_metadata, values):
+def _verification_passed(snapshot, _task, _claim, _metadata, values):
     report = values.get('verification_report')
     if isinstance(report, Path):
         try:
@@ -152,11 +153,14 @@ def _verification_passed(_metadata, values):
         if isinstance(raw, dict) and _text(raw.get('command')):
             code = raw.get('exit_code')
             if type(code) is int and code == 0:
+                if snapshot['definition']['id'] in (builtin.GENERIC, builtin.EVOLIS):
+                    return builtin.verify_self_test(snapshot, raw)
                 return []
     return ['evidence.verification_report: expected a JSON file with command and integer exit_code 0']
 
 
-BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
+BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
+                      'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
                       **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
@@ -252,7 +256,19 @@ class Checkout:
         claim = control['claims'].get(task_name, {})
         missing, verified, error, question = [], {}, None, None
         file_digests = {}
-        if action == 'claim':
+        if action == 'revise':
+            # Retain the same Run, issue, worktree and branch. Old claims remain
+            # auditable but can never qualify for a later candidate's gates.
+            if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance')
+                    or set(metadata) != {'reason'} or evidence
+                    or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                raise ControlDenied('Revision requires a current review or acceptance claim and a reason only.')
+            require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+            if not claim.get('claim_id'):
+                raise ControlDenied('Claim the current Task before requesting revision.')
+            after = 'C'
+            del control['claims'][task_name]
+        elif action == 'claim':
             require_execution(snapshot, caller, task_id=task_name)
             claim = {'claim_id': uuid4().hex, 'binding_id': binding_id}
             control['claims'][task_name] = claim
@@ -278,7 +294,9 @@ class Checkout:
                     try:
                         method = self.acceptance[name]
                         args = (json.loads(json.dumps(metadata)), dict(values))
-                        if isinstance(method, (ExperimentVerifier, DeliveryVerifier)) or method is verify_intake_receipt:
+                        if (isinstance(method, (ExperimentVerifier, DeliveryVerifier, pipeline.StageVerifier))
+                                or method in (verify_intake_receipt, _verification_passed, builtin.verify_targeted_test,
+                                              pipeline.verify_intake, pipeline.verify_develop)):
                             issues = method(snapshot, task_name, claim_id, *args)
                         else:
                             issues = method(*args)
@@ -300,7 +318,8 @@ class Checkout:
                     after = 'S' if action == 'success' else 'F'
                     del control['claims'][task_name]
 
-        states = {task_name: after}
+        states = ({'develop': 'P', **{stage: 'C' for stage in ('review', 'acceptance', 'landing', 'report')}}
+                  if action == 'revise' else {task_name: after})
         if after == 'S':
             projected = {**snapshot['task_states'], **states}
             for successor in nodes:

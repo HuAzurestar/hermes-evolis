@@ -1,0 +1,10 @@
+title: 开发、自测并冻结候选
+guide: |
+  只在当前 Run 工作树改动并提交。检查所有验收条件；运行实际验证并记录非空 command、整数 exit_code 和完整 head_sha 到 Run 的 verification_report JSON Evidence。
+  以同一个 head_sha 和报告完成 Checkout。自测不通过继续修复，不声称已完成；此阶段不得用交付动作代替自测。
+tools: []
+acceptance: [{method: evolis.development_self_test}]
+checkout:
+  success:
+    metadata: {head_sha: string}
+    evidence: {verification_report: file}
