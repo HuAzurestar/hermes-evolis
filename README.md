@@ -93,3 +93,4 @@ uv tool uninstall hermes-evolis
 ## 许可
 
 Evolis 采用非商业源码许可与单独商业授权的双许可模式。[PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）允许依条款为非商业目的及许可列举的个人用途使用、修改和分发。未经单独授权，不得将软件用于该许可证不允许的商业用途（包括商业盈利）。如需商业授权，请联系[仓库维护者](https://github.com/HuAzurestar)。完整的许可范围与条件以 [LICENSE](LICENSE) 为准；此许可不改变 Hermes Agent 或第三方组件各自的许可。
+<!-- evolis 0.2.9 smoke test -->
