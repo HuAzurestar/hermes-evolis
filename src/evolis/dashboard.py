@@ -18,6 +18,7 @@ DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 64 * 1024
 MAX_EVENTS = 100
 INTEGRATIONS = '/integrations'
+PROFILE_SUMMARY_PATHS = {'/', '/runs', '/platform-preview', '/platform-preview/profiles'}
 
 
 def _integration_path(path):
@@ -66,7 +67,7 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
 
 class DashboardServer(HTTPServer):
     def __init__(self, port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-                 data_root=None, initial_profile='default'):
+                 data_root=None, initial_profile='default', running_version=None):
         self.run_views = None
         if data_root is not None:
             from .dashboard_runs import ProfileViews
@@ -78,7 +79,7 @@ class DashboardServer(HTTPServer):
         self.integration_token = token_urlsafe(32)
         from .updates import package_version
         from .dashboard_updates import ReleaseCheck
-        self.running_version = package_version()
+        self.running_version = package_version() if running_version is None else running_version
         self.update_check = ReleaseCheck(self.running_version, self.shutdown)
         # Serial handling keeps accepted events in receive order without shared locks.
         super().__init__((HOST, port), DashboardHandler)
@@ -121,6 +122,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.OK, page('版本更新', body), html=True, refresh=pending)
         if finished:
             self.dashboard.update_check.close_if_queued()
+
+    def _profile_summary(self, views, path, body):
+        from .dashboard_runs import ProfileViews
+        from .lifecycle import profile_drift
+
+        if isinstance(views, ProfileViews):
+            scoped, _ = views.resolve(path)
+            home = scoped.queries.root
+        elif path.startswith('/p/'):
+            name = path[3:].partition('/')[0]
+            home = views.preview_profiles.get(name)
+        else:
+            home = views.queries.root
+        if home is None:
+            return body
+        lines = profile_drift(home, home.name, self.dashboard.running_version)
+        if not lines:
+            return body
+        # Both static summary templates start their <main> content with a single h1.
+        heading, separator, content = body.partition(b'</h1>')
+        if not separator:
+            return body
+        banner = (f'<section role="alert"><p><strong>{escape(lines[0])}</strong></p>'
+                  + ''.join(f'<p><code>{escape(command)}</code></p>' for command in lines[1:-1])
+                  + f'<p>{escape(lines[-1])}</p></section>')
+        return heading + separator + banner.encode('utf-8') + content
 
     def _integrations(self, path, query, data=None):
         from .dashboard_runs import ProfileViews, page
@@ -182,6 +209,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             body = views.render(path, query)
+            summary_path = '/' + path.split('/', 3)[-1] if path.startswith('/p/') else path
+            if summary_path in PROFILE_SUMMARY_PATHS:
+                body = self._profile_summary(views, path, body)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND, page('Not found', '<p>No matching committed record.</p>'), html=True)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
@@ -248,8 +278,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-          data_root=None, initial_profile='default') -> None:
+          data_root=None, initial_profile='default', running_version=None) -> None:
     with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots,
-                         data_root=data_root, initial_profile=initial_profile) as server:
+                         data_root=data_root, initial_profile=initial_profile, running_version=running_version) as server:
         print(f"{server.url}/", flush=True)
         server.serve_forever()

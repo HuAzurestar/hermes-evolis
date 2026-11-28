@@ -1,6 +1,7 @@
 """Installable entry point for the Evolis launcher."""
 
 import argparse
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -416,21 +417,22 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
             dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
         try:
+            dashboard_serve = serve if source_dir is None else partial(serve, running_version=package_version(source_dir))
             if args.hooks_only:
                 if args.platform_preview:
                     dashboard.error("--platform-preview is not available with --hooks-only")
-                serve(args.port, None)
+                dashboard_serve(args.port, None)
             elif args.profile_root is not None:
                 root = args.profile_root.expanduser()
                 if args.platform_preview:
-                    serve(args.port, root, platform_preview=True, preview_roots=args.preview_profile_root)
+                    dashboard_serve(args.port, root, platform_preview=True, preview_roots=args.preview_profile_root)
                 else:
-                    serve(args.port, root)
+                    dashboard_serve(args.port, root)
             else:
                 if args.profile is not None:
                     print('dashboard --profile is ignored; choose a Profile in the Dashboard.', file=sys.stderr)
                 root, initial = _dashboard_homes()
-                serve(args.port, data_root=root, initial_profile=initial)
+                dashboard_serve(args.port, data_root=root, initial_profile=initial)
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
         except (OSError, ValueError) as exc:
@@ -478,7 +480,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 else:
                     from .hermes_runtime import discover_runtime
                     root, python = discover_runtime(Path(command[0]))
-                target = Installation(root, python, profile)
+                target = Installation(root, python, profile, running_version=package_version(source_dir))
                 if asset_action is not None:
                     from .asset_install import asset_command
                     return asset_command(target, asset_action, asset_name, args.definition)
@@ -489,7 +491,13 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
             except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"evolis {args.command}: {exc}", file=sys.stderr)
                 return 1
-        _named_profile_root(profile, command, start, managed=True)
+        home = _named_profile_root(profile, command, start, managed=True)
+        try:
+            from .lifecycle import profile_drift
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
+        for line in profile_drift(home, profile, package_version(source_dir)):
+            print(line, file=sys.stderr)
         code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(f"cannot launch {'HERMES_PYTHON' if configured else 'Hermes'}: {exc}")
