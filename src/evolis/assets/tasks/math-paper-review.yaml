@@ -1,0 +1,9 @@
+title: 等待人工审阅 PDF
+guide: |
+  用空参数回读待审的确切 PDF 身份。人工审阅人回复当前 PDF 评论，以 JSON 提供 identity 和 verdict（approve 或 revise）；revise 另带 category 与 reason。用 decision_comment_id 回读具体回复；仅 approved 提交 success。revision_required 用 revise 并提交该回执的 call_id。不得合并。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+tools: [{ref: evolis_math_pdf_review}]
+acceptance: [{method: evolis.math_paper_review}]
+checkout:
+  success:
+    metadata: {call_id: string}

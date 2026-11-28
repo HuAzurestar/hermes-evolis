@@ -1,0 +1,9 @@
+title: 编译并交付 PDF
+guide: |
+  空参数派发或回读 PDF Builder 子卡。完成后提供 dispatch_call_id 和 report_comment_id。报告为纯 JSON 对象，含 pr_number、head_sha、comment_id、attachment_id、exit_code、missing_references、serious_warnings、page_count；comment_id 指父卡的 PDF 评论。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+tools: [{ref: evolis_math_pdf_builder}]
+acceptance: [{method: evolis.math_paper_pdf_builder}]
+checkout:
+  success:
+    metadata: {call_id: string}

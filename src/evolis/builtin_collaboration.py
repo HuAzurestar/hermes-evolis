@@ -145,10 +145,10 @@ def review(root, snapshot, cwd, facts, authorize):
     return {**result, 'ready': True, 'state': 'approved', 'verdict': 'PASS'}
 
 
-def _report_text(value):
-    gh._require(isinstance(value, str) and 0 < len(value) <= 4000 and value.strip()
+def _report_text(value, *, max_chars=4000):
+    gh._require(isinstance(value, str) and 0 < len(value) <= max_chars and value.strip()
                 and all(c in '\r\n\t' or c.isprintable() for c in value),
-                'Expected nonempty delivery report text of at most 4000 characters per field.')
+                f'Expected nonempty delivery report text of at most {max_chars} characters per field.')
     # This is an informational comment, not another handoff. Neutralize both
     # simple @mentions and mention URIs, including markup/entity spellings.
     value = value.replace('\r\n', '\n').replace('\r', '\n').strip()

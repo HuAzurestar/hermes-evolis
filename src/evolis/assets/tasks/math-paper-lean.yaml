@@ -1,0 +1,9 @@
+title: Lean 证明
+guide: |
+  空参数派发或回读原 Lean 子卡。完成后提供 dispatch_call_id 和原子卡的 report_comment_id。报告为纯 JSON 对象，字段 head_sha、branch、lake_exit_code、sorry_count、proof_summary。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+tools: [{ref: evolis_math_lean}]
+acceptance: [{method: evolis.math_paper_lean}]
+checkout:
+  success:
+    metadata: {call_id: string}

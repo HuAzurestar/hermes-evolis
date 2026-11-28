@@ -9,6 +9,7 @@ from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.clarify import Clarify, question_contract
 from evolis.multica_intake import BIND, DETAILS
+from evolis.session_binding import ControlDenied
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
 
@@ -340,6 +341,13 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.submit('acceptance', 'success', {'call_id': handoff['call_id']},
                         {**plan, 'targeted_test': {'kind': 'file', 'ref': target_path.name}})
             self.submit('landing', 'claim')
+            # A pending merge must not be bypassed by the shared Checkout revise action.
+            before = self.binding.store.read(self.run_id)
+            with patch.object(pipeline, '_reserved', return_value=True) as reserved:
+                with self.assertRaisesRegex(ControlDenied, 'Read back the outstanding merge'):
+                    self.submit('landing', 'revise', {'reason': 'Rebaseline before landing'})
+                reserved.assert_called_once_with(before, pipeline.LAND, 'merge:' + final_head)
+            self.assertEqual(self.binding.store.read(self.run_id), before)
             self.assertIn('not permitted', self.call('landing', pipeline.LAND, merge=True)['error'])
             (self.profile / 'evolis' / f'{entry.EVOLIS}.json').write_text(json.dumps({
                 'repository': repo, 'allow_merge': True}), encoding='utf-8')

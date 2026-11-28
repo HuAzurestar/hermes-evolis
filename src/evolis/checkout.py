@@ -10,12 +10,15 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
+from .builtin_math_paper import PLAN as MATH_PAPER_PLAN
+from . import math_workflow
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
+from .workspace import WorkspaceError
 
 ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
@@ -160,6 +163,9 @@ def _verification_passed(snapshot, _task, _claim, _metadata, values):
 
 
 BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
+                      'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
+                      **{f'evolis.math_paper_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
+                         for tool, stage in math_workflow.STAGES.items()},
                       'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
                       **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
@@ -256,19 +262,28 @@ class Checkout:
         claim = control['claims'].get(task_name, {})
         missing, verified, error, question = [], {}, None, None
         file_digests = {}
+        revision_states = None
         if action == 'revise':
             # Retain the same Run, issue, worktree and branch. Old claims remain
             # auditable but can never qualify for a later candidate's gates.
-            if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
-                    or set(metadata) != {'reason'} or evidence
-                    or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
-                raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
-            require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
-            if not claim.get('claim_id'):
-                raise ControlDenied('Claim the current Task before requesting revision.')
-            if task_name == 'landing' and pipeline._reserved(snapshot, pipeline.LAND,
-                                                             'merge:' + pipeline.current_head(snapshot)):
-                raise ControlDenied('Read back the outstanding merge before revising this Run.')
+            if snapshot['definition']['id'] == math_workflow.paper.WORKFLOW and not evidence:
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim the current Task before requesting revision.')
+                math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim['claim_id'],
+                                             metadata, 'revision_required')
+                revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
+            else:
+                if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
+                        or set(metadata) != {'reason'} or evidence
+                        or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim the current Task before requesting revision.')
+                if task_name == 'landing' and pipeline._reserved(snapshot, pipeline.LAND,
+                                                                 'merge:' + pipeline.current_head(snapshot)):
+                    raise ControlDenied('Read back the outstanding merge before revising this Run.')
             after = 'C'
             del control['claims'][task_name]
         elif action == 'claim':
@@ -292,6 +307,13 @@ class Checkout:
                 file_digests = _file_digests(values, missing)
             if action == 'fail' and not methods:
                 missing.append('failure condition: Task does not define a failure verifier')
+            if (not missing and action == 'success' and task_name == 'review'
+                    and snapshot['definition']['id'] == math_workflow.paper.WORKFLOW):
+                try:
+                    math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim_id,
+                                                 metadata, 'approved')
+                except WorkspaceError as exc:
+                    missing.append(f'Current human PDF decision: {exc}')
             if not missing:
                 for name in methods:
                     try:
@@ -321,7 +343,7 @@ class Checkout:
                     after = 'S' if action == 'success' else 'F'
                     del control['claims'][task_name]
 
-        states = ({'develop': 'P', **{stage: 'C' for stage in ('review', 'acceptance', 'landing', 'report')}}
+        states = ((revision_states or {'develop': 'P', **{stage: 'C' for stage in ('review', 'acceptance', 'landing', 'report')}})
                   if action == 'revise' else {task_name: after})
         if after == 'S':
             projected = {**snapshot['task_states'], **states}
