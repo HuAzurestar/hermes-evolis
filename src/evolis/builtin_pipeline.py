@@ -4,7 +4,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
-from .builtin_development import _checkout_metadata, _matches, _read, resolve_role, verify_targeted_test
+from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 from .multica_intake import DETAILS, binding
 from .workspace import WorkspaceError, _git, bound_worktree
@@ -19,6 +19,26 @@ APPROVE = 'Verified — approve merging this exact head'
 DECLINE = 'Do not merge'
 BRANCH = re.compile(r'work-[A-Za-z0-9][A-Za-z0-9._-]{0,100}')
 RELEASE = re.compile(r'release-\d{14}-[a-f0-9]{3}')
+
+
+def freeze_scope(root, workflow, repository, issue, release_branch):
+    """Capture candidate identity once; never read target selection in a later stage."""
+    scope = {'tracker': 'multica' if issue else 'none', 'repository': repository}
+    if issue:
+        if 'roles' not in issue and (root / 'evolis' / 'multica-roles.json').is_file():
+            try:
+                issue = {**issue, 'roles': legacy_roles(root, issue['workspace_id'])}
+            except WorkspaceError:
+                # A legacy mapping for workspace A must not block reading a card in workspace B.
+                issue = {**issue, 'roles': {}}
+        scope['issue'] = issue
+    if workflow != EVOLIS:
+        gh._require(release_branch is None, 'A release_branch is only valid for Evolis development.')
+        return scope
+    if release_branch is not None:
+        gh._require(_matches(RELEASE, release_branch), 'Expected a dedicated Evolis release-* branch.')
+        scope['release_branch'] = release_branch
+    return scope
 
 
 def enabled(snapshot):
@@ -46,9 +66,26 @@ def _text(value, limit=4000):
     return isinstance(value, str) and 0 < len(value.strip()) <= limit and len(value) <= limit
 
 
-def _spec(root, snapshot, cwd, *, preparing):
+def release_target(snapshot, prepared=None):
+    """Read the immutable target from creation, an older Prepare, or a Review binding."""
+    if snapshot['definition']['id'] != EVOLIS:
+        return None
+    if target := (snapshot.get('execution_scope') or {}).get('release_branch'):
+        return target
+    if prepared is None and snapshot['task_states'].get('prepare') == 'S':
+        prepared = _ready(snapshot, PREPARE)
+    if (prepared and snapshot.get('execution_scope')
+            and (target := prepared['policy'].get('base_branch'))):
+        return target
+    return next((row['release_target'] for row in snapshot['decisions']
+                 if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == REVIEW
+                 and row.get('status') == 'ok' and 'release_target' in row), None)
+
+
+def _spec(root, snapshot, cwd, *, preparing, release_branch=None):
     workflow = snapshot['definition']['id']
-    _, repo = configured_origin(root)
+    frozen = snapshot.get('execution_scope')
+    repo = frozen['repository'] if frozen else configured_origin(root)[1]
     url = f'https://github.com/{repo}.git'
     gh._origin(cwd, url)
     gh._require(workflow_for(repo) == workflow, 'The selected workflow does not match the configured repository.')
@@ -57,9 +94,19 @@ def _spec(root, snapshot, cwd, *, preparing):
     base, target = 'main', 'main'
     if workflow == EVOLIS:
         base = 'develop'
-        target = None if preparing else _read(root / 'evolis' / f'{EVOLIS}.json').get('release_branch')
-        if not preparing:
-            gh._require(_matches(RELEASE, target), 'Register the authorized Evolis release-* heat-test target before review.')
+        if frozen:
+            target = release_target(snapshot)
+            gh._require(release_branch is None or target in (None, release_branch),
+                        'Cannot change this Run’s frozen release target.')
+            if preparing:
+                gh._require(release_branch is None or target == release_branch,
+                            'Bind a new release target in Review, after the work commit exists.')
+            target = target or release_branch
+        else:
+            # Runs created before per-Run scopes retain the old readback path.
+            target = None if preparing else _read(root / 'evolis' / f'{EVOLIS}.json').get('release_branch')
+        if target is not None or not preparing:
+            gh._require(_matches(RELEASE, target), 'Bind this Run’s authorized Evolis release-* target in Review before opening a PR.')
     return {'repository': repo, 'base_branch': target, 'start_branch': base, 'url': url}
 
 
@@ -106,6 +153,7 @@ def _pr(snapshot, cwd, spec, prepared, number, *, open_only):
     head = current_head(snapshot)
     branch, base = prepared['branch'], prepared['base_sha']
     gh._require(all(prepared['policy'][k] == spec[k] for k in ('repository', 'start_branch', 'url'))
+                and prepared['policy'].get('base_branch') in (None, spec['base_branch'])
                 and _branch(cwd, prepared) == head, 'Prepared policy or candidate changed.')
     prior = next((row['result'] for row in snapshot['decisions'] if row.get('kind') == 'task_tool_finished'
                  and row.get('tool_name') == REVIEW and row.get('status') == 'ok' and 'pr_number' in row['result']), None)
@@ -159,10 +207,12 @@ def _read_landing(cwd, workflow, pr, facts):
 def execute(root, snapshot, cwd, tool, args, authorize):
     gh._require(enabled(snapshot), 'Use the seven-stage bundled workflow.')
     workflow = snapshot['definition']['id']
-    spec = _spec(root, snapshot, cwd, preparing=tool == PREPARE)
     if tool == PREPARE:
         branch = args.get('branch')
-        gh._require(args.keys() == {'branch'} and _matches(BRANCH, branch), 'Expected the Run work- branch.')
+        allowed = {'branch', 'release_branch'} if workflow == EVOLIS and snapshot.get('execution_scope') else {'branch'}
+        gh._require('branch' in args and args.keys() <= allowed and _matches(BRANCH, branch),
+                    'Expected the Run work- branch and optionally its Evolis release target.')
+        spec = _spec(root, snapshot, cwd, preparing=True, release_branch=args.get('release_branch'))
         base = gh._remote(cwd, gh._ref(cwd, spec['start_branch']))
         facts = {'ready': True, 'branch': branch, 'base_sha': base, 'policy': spec}
         gh._require(base and _branch(cwd, facts) == base, 'Prepare from the live start ref.')
@@ -172,6 +222,22 @@ def execute(root, snapshot, cwd, tool, args, authorize):
             _git(cwd, 'merge-base', '--is-ancestor', stable, base)
         return facts
     prepared = _ready(snapshot, PREPARE)
+    if tool == REVIEW and args.keys() == {'release_branch'} and workflow == EVOLIS and snapshot.get('execution_scope'):
+        target = args['release_branch']
+        gh._require(_matches(RELEASE, target), 'Expected the authorized Evolis release-* target.')
+        _spec(root, snapshot, cwd, preparing=False, release_branch=target)
+        head = current_head(snapshot)
+        gh._require(_branch(cwd, prepared) == head, 'Bind the release target from the exact self-tested work branch.')
+        if release_target(snapshot) is None:
+            anchor = target.rsplit('-', 1)[1]
+            commits = _git(cwd, 'rev-list', '--ancestry-path', f'{prepared["base_sha"]}..{head}').splitlines()
+            gh._require(any(commit.startswith(anchor) for commit in commits),
+                        'The release target suffix must match a work commit after this Run’s develop baseline.')
+        gh._require(gh._remote(cwd, gh._ref(cwd, target)) == prepared['base_sha'],
+                    'The release target must exist at this Run’s verified develop baseline.')
+        # The dispatcher commits the target with a live claim and revision check.
+        return {'ready': False, 'state': 'release_target_bound', 'release_branch': target, 'head_sha': head}
+    spec = _spec(root, snapshot, cwd, preparing=False)
     if tool == REVIEW:
         number = args.get('pr_number')
         gh._require(args.keys() <= {'pr_number', 'operation_id'} and type(number) is int and number > 0,
@@ -231,7 +297,7 @@ def verify_intake(snapshot, task, claim, metadata, _values):
     if not _text(content, 16000):
         return ['Checkout must record the work content (brief text is sufficient).']
     issue = binding(snapshot)
-    expected = snapshot['control'].get('development_issue')
+    expected = (snapshot.get('execution_scope') or {}).get('issue') or snapshot['control'].get('development_issue')
     if not issue and not expected:
         return [] if 'call_id' not in metadata else ['Do not supply a Multica receipt for direct work content.']
     got = _current_receipt(snapshot, DETAILS, task, claim, metadata.get('call_id'))

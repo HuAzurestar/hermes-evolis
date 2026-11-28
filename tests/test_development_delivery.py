@@ -104,6 +104,17 @@ class DevelopmentDeliveryTests(unittest.TestCase):
         desc = f.tool('intake', 'evolis_multica_issue_details')
         self.assertIn('description', desc['issue_content'])
 
+    def test_legacy_intake_keeps_migrated_connection_environment_on_all_calls(self):
+        self.start()
+        with self.f.migrated_cli(self.multica) as observed:
+            intake = self.f.tool('intake', d.ACCEPT)
+        self.assertTrue(intake.get('ready'), intake)
+        self.assertEqual(self.updates, ['in_progress'])
+        for label, count in (('Multica reviewer identity read', 1), ('Multica issue read', 2),
+                             ('Multica issue update', 1), ('Multica comment write', 1), ('Multica comment read', 2)):
+            with self.subTest(operation=label):
+                self.assertEqual(observed[label], [True] * count)
+
     def advance(self):
         f = self.f
         self.start()

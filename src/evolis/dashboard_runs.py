@@ -9,6 +9,7 @@ import re
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from .checkout import _file, _url
+from .dashboard import INTEGRATIONS
 from .profile import valid_name
 from .query import Queries, QueryNotFound
 
@@ -54,7 +55,7 @@ def section(title, content, *, anchor=None):
     return f'<section{target}><h2>{text(title)}</h2>{content}</section>'
 
 
-def page(title, content, crumbs='', *, scope='', profile=None, profile_picker='', picker_css=''):
+def page(title, content, crumbs='', *, scope='', profile=None, profile_picker='', picker_css='', integrations=False):
     runs = scope + '/platform-preview' if scope else '/runs'
     label = f'运行 · {profile}' if scope else 'Runs'
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
@@ -73,7 +74,9 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
             f'{picker_css}</style></head><body>{profile_picker}'
             f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")} · '
-            f'{link("/updates", "版本更新")}{crumbs}</nav>'
+            f'{link("/updates", "版本更新")}'
+            + (' · ' + link(scope + INTEGRATIONS, '集成配置') if integrations else '') +
+            f'{crumbs}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
 
@@ -272,8 +275,7 @@ class ProfileViews:
         self.data_root = Path(data_root).resolve()
         self.initial_profile = initial_profile
 
-    def render(self, path, query=''):
-        from .dashboard_preview import HOME
+    def resolve(self, path):
         from .profile import dashboard_profiles
 
         profiles = dashboard_profiles(self.data_root)
@@ -286,6 +288,12 @@ class ProfileViews:
             name = self.initial_profile if self.initial_profile in profiles else 'default'
         scoped = RunViews(profiles[name], platform_preview=True, scope='/p/' + name, profile=name)
         scoped.preview_profiles = profiles
+        return scoped, path
+
+    def render(self, path, query=''):
+        from .dashboard_preview import HOME
+
+        scoped, path = self.resolve(path)
         return scoped.render(HOME if path == '/' else path, query)
 
 
@@ -306,13 +314,19 @@ class RunViews:
                     raise ValueError('Preview Profiles must be existing directories with unique valid names')
                 self.preview_profiles[root.name] = root
 
+    @property
+    def integrations_enabled(self):
+        # Explicit platform previews (including hand-picked roots) remain read-only.
+        return self.profile is not None or not self.platform_preview
+
     def _page(self, title, body, crumbs='', *, switch_to=None):
         current = self.profile or self.queries.root.name
         if self.platform_preview:
             from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
             return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
-                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME))
-        return page(title, body, crumbs)
+                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME),
+                        integrations=self.integrations_enabled)
+        return page(title, body, crumbs, integrations=self.integrations_enabled)
 
     def render(self, path, query=''):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
@@ -334,7 +348,8 @@ class RunViews:
                                    render_page=lambda *args: self._page(*args, switch_to='/runs'))
             if self.scope:
                 raise QueryNotFound('Use the scoped preview homepage')
-            return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview)
+            return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview,
+                               render_page=self._page if not self.platform_preview else page)
         parts = path.split('/')
         if len(parts) not in (3, 5, 7) or parts[1] != 'runs' or not re.fullmatch(r'[0-9a-f]{32}', parts[2]):
             raise QueryNotFound('Page not found')

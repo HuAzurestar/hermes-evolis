@@ -129,7 +129,8 @@ class RunStore:
         with _writer_lock(self._runs / 'binding.lock'):
             yield
 
-    def create(self, workflow_id: str, registry: CapabilityRegistry, *, control=None) -> dict:
+    def create(self, workflow_id: str, registry: CapabilityRegistry, *, control=None,
+               execution_scope=None, workspace_selection=None) -> dict:
         """Validate the template first, then freeze the resolved definition in a new Run."""
         definition = load_workflow(self._profile, workflow_id, registry)
         run_id = uuid4().hex
@@ -147,15 +148,20 @@ class RunStore:
             snapshot['control'] = control
             if binding := control.get('binding'):
                 snapshot['initial_binding'] = {key: binding[key] for key in ('session_id', 'binding_id')}
+        if execution_scope is not None:
+            snapshot['execution_scope'] = json.loads(json.dumps(execution_scope, allow_nan=False))
+        if workspace_selection is not None and definition.workspace != 'git':
+            raise ValueError('Repository selection requires a Git workflow.')
         path.parent.mkdir(parents=True)  # An existing Run ID is never overwritten.
         workspace = None
         try:
             # Exclusive mkdir reserves this ID. Writers cannot commit until
             # run.json is published, so creation does not need a writer.lock.
             if definition.workspace == 'git':
-                workspace = snapshot['workspace'] = (create_workspace(self._profile, run_id, nested=True)
-                                                      if definition.id == 'multica-github-development'
-                                                      else create_workspace(self._profile, run_id))
+                workspace_options = {'nested': True} if definition.id == 'multica-github-development' else {}
+                if workspace_selection is not None:
+                    workspace_options['selection'] = workspace_selection
+                workspace = snapshot['workspace'] = create_workspace(self._profile, run_id, **workspace_options)
             else:
                 snapshot['definition'].pop('workspace')  # Retain the non-Git v1 shape.
             snapshot['created_at'] = datetime.now(timezone.utc).isoformat(timespec='microseconds')

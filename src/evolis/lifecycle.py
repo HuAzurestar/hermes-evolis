@@ -22,7 +22,7 @@ PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
+         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
@@ -169,27 +169,140 @@ DRAFT41_PAYLOAD = {
                   "9709b386c9e523f6a89c50459e506a50f04ffa12ed5d103872ff281bcb0bae14"},
 }
 
-# Exact shipped 0.2.4 payload (0364592), LF and Git checkout CRLF.
+# Exact bytes from the published 0.2.4 preview.
 PREVIEW_024_PAYLOAD = {
-    '__init__.py': {'9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed',
-                    '98de7977b9e86f9ecd0f02f2cf3e4e2af1922f8067f6a70e596e481d3939d2ad'},
-    'builtin_pipeline.py': {'76a7cbf6786fa8bf6158717828d4e7460ed907c2d1c2f0b50203fd861964c4da',
-                            '327c73096e584b61e34b7c61e2c47e4902e5bbf4ef36af8e37810f26db06f53e'},
-    'clarify.py': {'068e2f7094e9c85fad14ce64fab391fd42091d8eeb674bf254b9cc3a7a418f14',
-                   '017be4af1c27d8911f8ae90f77d51ff734535385f561ec4251fd93c8e91dfab7'},
-    'session_binding.py': {'5c20ced0394b1b3e0a304b9507eb877bf80ce727600d3766c00f5544a9c00d7c',
-                           '565fe73f2d504fa83040dd5eaa17419ef3305729c34fcfa98e2d7340e5e4ba21'},
+    '__init__.py': (
+        '9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed',
+        '98de7977b9e86f9ecd0f02f2cf3e4e2af1922f8067f6a70e596e481d3939d2ad',
+    ),
+    'builtin_collaboration.py': (
+        'b494f1cbab108275ff914988c18f847453f8bc57e87d82a4955e17b86971bbcc',
+        'd0b1d99c7abfd07d7a7bd21fda41dfec68e5cd97898274077e3fdbecbdad7233',
+    ),
+    'builtin_development.py': (
+        'e46a53d823721a45dfc836196d7bcbbf982fa3c2c67a3375905ede196c9c4706',
+        'e6420b46050ad976e6130c2e8cee632d719d436c028ac5f0d83b795cb5b3cab3',
+    ),
+    'builtin_pipeline.py': (
+        '327c73096e584b61e34b7c61e2c47e4902e5bbf4ef36af8e37810f26db06f53e',
+        '76a7cbf6786fa8bf6158717828d4e7460ed907c2d1c2f0b50203fd861964c4da',
+    ),
+    'clarify.py': (
+        '017be4af1c27d8911f8ae90f77d51ff734535385f561ec4251fd93c8e91dfab7',
+        '068e2f7094e9c85fad14ce64fab391fd42091d8eeb674bf254b9cc3a7a418f14',
+    ),
+    'development_delivery.py': (
+        '9aad37953d8b07f073f4aa25f757cf278c2348d3be81c9b7a2a448551dba49b5',
+        'c23ccf045d7daff3f90089d49f0d32b466e2177b6ae35dd1fec97896b25e0f1f',
+    ),
+    'development_entry.py': (
+        'a2ee2e02fc681c6b94ca0395d1302c819df88488a7fe702361264aebf7efb3b8',
+        'b95dc9ffc458382145cf37d345a3a7ff866302500f46eddd01f7a0ebd7c527b0',
+    ),
+    'github_delivery.py': (
+        '0781f8c69cecd6dd1f84348ca0c37c7ffc95aae8e4d3ffc6213ac0c9fec68117',
+        'ad44e77ca5b2173ccd360be1527ed3d561d600371a27fe6e50836e5064e3ec88',
+    ),
+    'multica_intake.py': (
+        '3af35329f5dd85db5fef19abfd5ee216e2845a92afb7fc5fd4715f1b1be0e171',
+        '972a6ff0b8126fb275eb5ca501c0bcc8069c9ae9c56f98d2e623ad0266687c48',
+    ),
+    'run_store.py': (
+        '611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
+        'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725',
+    ),
+    'session_binding.py': (
+        '565fe73f2d504fa83040dd5eaa17419ef3305729c34fcfa98e2d7340e5e4ba21',
+        '5c20ced0394b1b3e0a304b9507eb877bf80ce727600d3766c00f5544a9c00d7c',
+    ),
+    'task_tools.py': (
+        '334dcbbd8bf2a14f2661eea6c8679d1573a437e02644a4b4c1581a7f4fb69f45',
+        'b00eff0a024aecad31f47c8dfdd236d9e99aa9c7f2628a659ae33e010d18c0fc',
+    ),
+    'workspace.py': (
+        '391bf3ab50b400e1e793c312b4e81b1b760937ec02f846edebeac1ab4283f719',
+        '4f4c6b1a5ddecfc1c28df60018db75dd4a2a95278051d17e3cb6bfb634e91676',
+    ),
 }
 
-
-# Exact LF/CRLF of the first distributed PR #46 preview (30c3149).
+# Exact bytes from the first distributed POLA-94 Draft (30c3149).
 POLA94_PREVIEW_PAYLOAD = {
-    '__init__.py': {'d7bf83fc2ea3e9eb5516a668147aa8d3fc6ed6b93e56225bc68ad4f1a7b7973a',
-                    'a190a92e0924459d8e2860050e79a686682e97b3c4af8da5da20b645f215fe28'},
-    'session_binding.py': {'9bb2fcbc7b52486227f01b30e6f3b17c7d0c0cd0e2c0d9e1ac61119787273e05',
-                           '5c156f909c754608774d0af5a9d1a8fb7d5738bf0e7f5962b6e2ac5475c7776c'},
-    'run_store.py': {'611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
-                     'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725'},
+    '__init__.py': (
+        'a190a92e0924459d8e2860050e79a686682e97b3c4af8da5da20b645f215fe28',
+        'd7bf83fc2ea3e9eb5516a668147aa8d3fc6ed6b93e56225bc68ad4f1a7b7973a',
+    ),
+    'run_store.py': (
+        '611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
+        'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725',
+    ),
+    'session_binding.py': (
+        '5c156f909c754608774d0af5a9d1a8fb7d5738bf0e7f5962b6e2ac5475c7776c',
+        '9bb2fcbc7b52486227f01b30e6f3b17c7d0c0cd0e2c0d9e1ac61119787273e05',
+    ),
+}
+
+# Exact LF/CRLF bytes of changed payloads from 0.2.5 and the POLA-94 hot-test tag.
+PROMOTION_PARENT_PAYLOAD = {
+    '__init__.py': (
+        '131fddcb4707c0a20dea51cb515e482a0e91cc972799e88844bd377c5cd475ba',
+        '323a491516ce61054fcb14e8b9687b805e2e54e7a5f7711c37679ebc0d8b073e',
+        '4251c740753d03cc62bfaa69b96cc2d323617bab8b866e50fbf0c74a7bb01a44',
+        '95782d947a823adcd7cc77ff58654e40dcba650230ae60df110680ea592bbff5',
+    ),
+    'builtin_collaboration.py': (
+        'b494f1cbab108275ff914988c18f847453f8bc57e87d82a4955e17b86971bbcc',
+        'd0b1d99c7abfd07d7a7bd21fda41dfec68e5cd97898274077e3fdbecbdad7233',
+    ),
+    'builtin_development.py': (
+        'e46a53d823721a45dfc836196d7bcbbf982fa3c2c67a3375905ede196c9c4706',
+        'e6420b46050ad976e6130c2e8cee632d719d436c028ac5f0d83b795cb5b3cab3',
+    ),
+    'builtin_pipeline.py': (
+        '5cc227a9ea7e41fd0c1076a0df9b0d4ac164e2d0cdbb5538407f06cf97b5a7e0',
+        '621e3b900005332c76123f64f8569574c4d9fcb711794395e66789e11c980baf',
+        '996c8fd3ccbce76732bf2633ea7babf259b84f3c27ad4bab29de130317b0a919',
+        'bfb3fd3d13a66b16e5a3ce1d9d03e052ea2163aeae9121fb0aacb6a6f859c1c8',
+    ),
+    'clarify.py': (
+        '017be4af1c27d8911f8ae90f77d51ff734535385f561ec4251fd93c8e91dfab7',
+        '068e2f7094e9c85fad14ce64fab391fd42091d8eeb674bf254b9cc3a7a418f14',
+    ),
+    'development_delivery.py': (
+        '9aad37953d8b07f073f4aa25f757cf278c2348d3be81c9b7a2a448551dba49b5',
+        'c23ccf045d7daff3f90089d49f0d32b466e2177b6ae35dd1fec97896b25e0f1f',
+    ),
+    'development_entry.py': (
+        'a2ee2e02fc681c6b94ca0395d1302c819df88488a7fe702361264aebf7efb3b8',
+        'b95dc9ffc458382145cf37d345a3a7ff866302500f46eddd01f7a0ebd7c527b0',
+    ),
+    'github_delivery.py': (
+        '0781f8c69cecd6dd1f84348ca0c37c7ffc95aae8e4d3ffc6213ac0c9fec68117',
+        'ad44e77ca5b2173ccd360be1527ed3d561d600371a27fe6e50836e5064e3ec88',
+    ),
+    'multica_intake.py': (
+        '3af35329f5dd85db5fef19abfd5ee216e2845a92afb7fc5fd4715f1b1be0e171',
+        '972a6ff0b8126fb275eb5ca501c0bcc8069c9ae9c56f98d2e623ad0266687c48',
+    ),
+    'run_store.py': (
+        '11f44edabd16f59d32fd52e6495071bcb6516680157c2694c65fab65a6f9fee1',
+        '67fac4d08ed04a6cf747648e9188b9cba3150d4a82e0c7aa6000016475847f3a',
+        '8571e9405c0c91d79cb0b4528a117b6a305b0363dd2276c6ad26f2a33ed49620',
+        '8c12a981d8f95d208e48bbc71f3450e5db9c4ce31fda9a5dcbd8462589323d94',
+    ),
+    'session_binding.py': (
+        '5e0169f486057a3993dc4ddf2902c2453b957e6dc0a3aadd8b8cfe49b32b4b84',
+        '90fb4c6366ba640b4bcb109c53e30e7fb7a6c3998ee0c61a8b737d5563d238cb',
+        'df57f83bac539dc97f6e1c1b71da0662bc875cc022af881fceba8219f81fa8c0',
+        'fa05a52adc43d0753de555e15d19a6e369283afb5ec9e94225ddd08a72173937',
+    ),
+    'task_tools.py': (
+        '334dcbbd8bf2a14f2661eea6c8679d1573a437e02644a4b4c1581a7f4fb69f45',
+        'b00eff0a024aecad31f47c8dfdd236d9e99aa9c7f2628a659ae33e010d18c0fc',
+    ),
+    'workspace.py': (
+        '391bf3ab50b400e1e793c312b4e81b1b760937ec02f846edebeac1ab4283f719',
+        '4f4c6b1a5ddecfc1c28df60018db75dd4a2a95278051d17e3cb6bfb634e91676',
+    ),
 }
 
 
@@ -207,7 +320,8 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
-            or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())):
+            or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
+            or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 

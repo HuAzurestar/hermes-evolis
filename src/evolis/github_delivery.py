@@ -129,8 +129,8 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
     return repo
 
 
-def _cli(cmd, label, cwd, data=None):
-    env = {**os.environ, 'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1'}
+def _cli(cmd, label, cwd, data=None, *, child_env=None):
+    env = {**(os.environ if child_env is None else child_env), 'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1'}
     try:
         payload = None if data is None else data.encode('utf-8')
         result = subprocess.run(cmd, cwd=cwd, env=env, input=payload, capture_output=True,
@@ -219,6 +219,11 @@ def _find_pr(cwd, policy, branch, head, *, create, issue, run_id, require_live):
 
 
 def _multica(root, cwd, issue):
+    from .multica_integration import _load, command_for_bound
+    if issue.get('connection') or _load(root) is not None:
+        _git_scopes(cwd, [issue])
+        command, env = command_for_bound(root, issue)
+        return _MulticaCommand([*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment'], env)
     scopes, command = multica_settings(root)
     _require('--server-url' in command and any(s['workspace_id'] == issue['workspace_id']
              and s['project_id'] == issue['project_id'] for s in _git_scopes(cwd, scopes)),
@@ -226,14 +231,29 @@ def _multica(root, cwd, issue):
     return [*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment']
 
 
+class _MulticaCommand(list):
+    def __init__(self, argv, env):
+        super().__init__(argv)
+        self.env = env
+
+
+def _multica_cli(command, argv, label, cwd, **kwargs):
+    child_env = getattr(command, 'env', None)
+    if child_env is not None:
+        kwargs['child_env'] = child_env
+    return _cli(argv, label, cwd, **kwargs)
+
+
 def _comments(command, cwd, issue, *filters):
-    rows = _cli([*command, 'list', issue['issue_id'], *filters, '--output', 'json'], 'Multica comment read', cwd)
+    rows = _multica_cli(command, [*command, 'list', issue['issue_id'], *filters, '--output', 'json'],
+                        'Multica comment read', cwd)
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica comments response.')
     return [r for r in rows if r.get('issue_id') == issue['issue_id'] and _uuid(r.get('id'))]
 
 
 def _review_runs(command, cwd, issue, trigger, reviewer):
-    rows = _cli([*command[:-1], 'runs', issue['issue_id'], '--output', 'json'], 'Multica reviewer Run read', cwd)
+    rows = _multica_cli(command, [*command[:-1], 'runs', issue['issue_id'], '--output', 'json'],
+                        'Multica reviewer Run read', cwd)
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica runs response.')
     return [r for r in rows if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
             and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
@@ -327,8 +347,8 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
         if not matches:
             _require(not _prior_write(snapshot, REQUEST), 'Earlier review request is unconfirmed; reconcile the original thread. No repost.')
             require_live(reserve=True)
-            reply = _cli([*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
-                         'Multica review request', cwd, data=request)
+            reply = _multica_cli(command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+                                 'Multica review request', cwd, data=request)
             _require(isinstance(reply, dict) and _uuid(reply.get('id')), 'Review request returned no verified comment ID.')
             matches = [reply['id']]
         trigger = matches[0]

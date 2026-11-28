@@ -234,6 +234,28 @@ tasks:
         self.assertIn('different issue', result['request']['messages'][0]['content'])
         self.assertEqual(store.read(run), replaced)
 
+    def test_multica_entry_only_uses_exact_current_host_input(self):
+        from evolis.session_binding import SessionBinding
+
+        card = 'https://multica.example.test/multica/team/issues/TEST-4'
+        with (patch.object(SessionBinding, 'run', return_value={'accepted': True}) as run,
+              patch.object(plugin, '_host_call_ids', return_value={'turn_id': 'current'}) as dispatch):
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.hook(turn_id='current', user_message='检查一下 ' + card)
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.hook(turn_id='current', user_message=card, parent_session_id='parent')
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            hint = self.hook(turn_id='current', user_message='完成 ' + card + ' repository=Owner/Repo')
+            self.assertIn('Owner/Repo', hint)
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card, repository='Other/Repo')['error'])
+            dispatch.return_value = {'turn_id': 'other'}
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card, repository='Owner/Repo')['error'])
+            run.assert_not_called()
+            dispatch.return_value = {'turn_id': 'current'}
+            self.assertEqual(self.call('evolis_run', issue_url=card, repository='Owner/Repo'), {'accepted': True})
+            run.assert_called_once()
+
     def test_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context
 

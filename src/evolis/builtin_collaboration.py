@@ -12,6 +12,7 @@ import re
 
 from . import builtin_development as dev, github_delivery as gh
 from .development_delivery import _issue_row
+from .multica_integration import _load
 from .multica_intake import _git_scopes, _repo, _settings, _uuid, binding
 from .workspace import WorkspaceError
 
@@ -43,6 +44,8 @@ def _context(root, snapshot, cwd, repository):
             or ('repository' in issue and (not _repo(issue['repository'])
                 or issue['repository'].casefold() != repository.casefold()))):
         raise WorkspaceError('Expected the verified Run issue binding for this repository.')
+    if issue.get('connection') or _load(root) is not None:
+        return issue, gh._multica(root, cwd, issue)
     scopes, cli = _settings(root)
     eligible = [s for s in scopes if s['workspace_id'] == issue['workspace_id']
                 and s['project_id'] == issue['project_id']
@@ -77,8 +80,8 @@ def _comment(snapshot, cwd, issue, command, kind, marker, head, body, authorize)
     else:
         gh._require(not intents, 'Earlier Multica write is unconfirmed; read back the original comment. No repeat.')
         authorize(reserve=True, write_key=key)
-        written = gh._cli([*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
-                          'Multica comment write', cwd, data=body)
+        written = gh._multica_cli(command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+                                  'Multica comment write', cwd, data=body)
         gh._require(isinstance(written, dict) and _uuid(written.get('id')), 'Multica comment returned no ID.')
         comment_id = written['id']
 

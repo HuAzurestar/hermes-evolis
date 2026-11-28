@@ -1,6 +1,8 @@
 """Registered Workflow with real local Git and explicitly simulated provider JSON."""
 
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -99,6 +101,25 @@ class DeliveryTests(unittest.TestCase):
         (d / 'github-delivery.json').write_text(json.dumps(self.policy), encoding='utf-8')
         (d / 'multica.json').write_text(json.dumps({'scopes': [self.scope] if scopes is None else scopes,
                                                     'server_url': self.server, 'cli_profile': 'fixture'}), encoding='utf-8')
+
+    @contextmanager
+    def migrated_cli(self, provider):
+        config = self.profile / 'evolis/integrations/multica.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps({'enabled': True, 'default_connection': 'fixture', 'connections': {'fixture': {
+            'label': 'Fixture', 'server_url': self.server, 'auth': {'type': 'cli_profile', 'cli_profile': 'fixture'},
+        }}}), encoding='utf-8')
+        observed = {}
+
+        def cli(argv, label, cwd, data=None, *, child_env=None):
+            self.assertEqual(argv[:5], ['multica', '--profile', 'fixture', '--server-url', self.server])
+            observed.setdefault(label, []).append(child_env is not None and 'MULTICA_TOKEN' not in child_env)
+            return provider(argv, label, cwd, data=data)
+
+        with (patch.dict(os.environ, {'MULTICA_TOKEN': 'synthetic-ambient-token'}),
+              patch('evolis.multica_integration._workspaces', return_value=[{'id': self.ws}]),
+              patch.object(g, '_cli', side_effect=cli)):
+            yield observed
 
     def network_git(self, cwd, *args):
         if args[0] in ('fetch', 'ls-remote', 'push') and 'origin' in args:
@@ -231,6 +252,15 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(review.get('ready'), review)
         self.accept('review', review)
         self.claim('merge')
+
+    def test_legacy_review_request_keeps_migrated_connection_environment(self):
+        self.publish()
+        with self.migrated_cli(self.mc) as observed:
+            request = self.tool('review', g.REQUEST)
+        self.assertTrue(request.get('ready'), request)
+        self.assertEqual(observed['Multica review request'], [True])
+        self.assertEqual(observed['Multica comment read'], [True, True])
+        self.assertEqual(observed['Multica reviewer Run read'], [True])
 
     def merge_fixture(self):
         other = self.profile.parent / 'operator'
