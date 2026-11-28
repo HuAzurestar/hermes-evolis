@@ -6,6 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
+from .multica_integration import valid_role_name
 from .multica_intake import _repo, _uuid, binding
 from .workspace import WorkspaceError, _git
 
@@ -15,7 +16,6 @@ REVIEW = 'evolis_development_review'
 LANDING = 'evolis_development_landing'
 ROLE = 'evolis_multica_role'
 STAGES = {REVIEW: 'review', LANDING: 'landing'}
-_ROLE = re.compile(r'[a-z][a-z0-9-]{0,63}')
 _PLATFORMS = ('windows', 'macos', 'linux')
 
 
@@ -35,22 +35,35 @@ def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def resolve_role(root, snapshot, _cwd, args):
-    role = args.get('role')
-    gh._require(args.keys() == {'role'} and _matches(_ROLE, role), 'Expected one configured Multica role name.')
+def legacy_roles(root, workspace):
     config = _read(root / 'evolis' / 'multica-roles.json')
-    workspace, roles = config.get('multica_workspace_id'), config.get('roles')
-    gh._require(config.keys() == {'multica_workspace_id', 'roles'} and _uuid(workspace)
+    expected, roles = config.get('multica_workspace_id'), config.get('roles')
+    gh._require(config.keys() == {'multica_workspace_id', 'roles'} and _uuid(expected)
                 and isinstance(roles, dict) and bool(roles) and all(
-                    _matches(_ROLE, name) and isinstance(row, dict)
+                    valid_role_name(name) and isinstance(row, dict)
                     and {'agent_id'} <= row.keys() <= {'agent_id', 'platform'} and _uuid(row['agent_id'])
                     and ('platform' not in row or row['platform'] in _PLATFORMS)
                     for name, row in roles.items()), 'Invalid Multica role configuration.')
-    bound = binding(snapshot)
-    if not bound or bound['workspace_id'] != workspace:
+    if workspace != expected:
         raise WorkspaceError('Role workspace must match the verified Run issue binding.')
-    gh._require(role in roles, 'Role is not configured for this Profile.')
-    return {'workspace_id': workspace, 'issue_id': bound['issue_id'], 'role': role, **roles[role]}
+    return roles
+
+
+def resolve_role(root, snapshot, _cwd, args):
+    role = args.get('role')
+    gh._require(args.keys() == {'role'} and valid_role_name(role), 'Expected one configured Multica role name.')
+    bound = binding(snapshot)
+    if not bound:
+        raise WorkspaceError('Role workspace must match the verified Run issue binding.')
+    if scope := snapshot.get('execution_scope'):
+        original = scope.get('issue') or {}
+        gh._require(all(bound.get(k) == original.get(k) for k in ('connection', 'workspace_id', 'issue_id')),
+                    'Role workspace must match the verified Run issue binding.')
+        roles = original.get('roles') or {}
+    else:
+        roles = legacy_roles(root, bound['workspace_id'])
+    gh._require(role in roles, 'Role was not configured for this Run’s workspace at creation.')
+    return {'workspace_id': bound['workspace_id'], 'issue_id': bound['issue_id'], 'role': role, **roles[role]}
 
 
 def _policy(root, workflow):

@@ -62,8 +62,11 @@ class BundledDevelopmentTests(unittest.TestCase):
 
     def start(self, workflow):
         self.manager.mutate('add', workflow)
+        slug = 'HuAzurestar/hermes-evolis' if workflow == dev.EVOLIS else 'Example/Project'
+        git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{slug}.git')
         self.run_id = self.binding.run(self.caller, {'workflow_name': workflow}, CAPABILITIES)['run_id']
         self.cwd = self.root / 'trees' / self.run_id
+        git(self.cwd, 'remote', 'set-url', 'origin', str(self.remote))
         git(self.cwd, 'switch', '-qc', 'work-demo')
         self.submit('prepare', 'claim')
         self.submit('prepare', 'success', {'baseline': self.base, 'branch': 'work-demo'})
@@ -126,7 +129,7 @@ class BundledDevelopmentTests(unittest.TestCase):
     def test_evolis_run_targeted_evidence_and_role_policy(self):
         self.start(dev.EVOLIS)
         self.submit('acceptance', 'claim')
-        self.assertIn('configuration', self.call('acceptance', dev.ROLE, role='qa-windows')['error'])
+        self.assertIn('verified Run issue binding', self.call('acceptance', dev.ROLE, role='qa-windows')['error'])
         data = {'head_sha': self.head, 'environment': {'host': 'fixture', 'platform': 'windows', 'port': 18065,
                 'profile': 'fixture-qa', 'reachability_evidence': 'fixture-network-log',
                 'isolated_profile': True, 'independent_port': False}, 'cases': [{

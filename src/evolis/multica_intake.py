@@ -4,8 +4,11 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from urllib.parse import urlsplit
 
+from .multica_integration import (
+    MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path, _command, _legacy_command, _load, _named,
+    _policy_allows, _read_json, _repo, _url, _uuid, _workspaces, command_for_bound,
+)
 from .workspace import WorkspaceError, _git
 
 BIND = 'evolis_multica_issue_bind'
@@ -13,47 +16,15 @@ READ = 'evolis_multica_issue_read'
 DETAILS = 'evolis_multica_issue_details'
 TOOLS = frozenset((BIND, READ, DETAILS))
 METHOD = 'evolis.multica_intake_receipt'
-_UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _ISSUE_IDENTIFIER = re.compile(r'[A-Z0-9]{1,64}-[0-9]{1,20}')
-_REPOSITORY = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 _PROFILE = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
-_SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
-
-
-class MulticaReadFailure(WorkspaceError):
-    """Fixed failure labels and numbers only; never expose argv or process output."""
-
-    def __init__(self, kind, **codes):
-        self.facts = {'kind': kind, **{k: v for k, v in codes.items() if type(v) is int}}
-        detail = ', '.join(f'{k}={v}' for k, v in self.facts.items() if k != 'kind')
-        suffix = f'{kind}, {detail}' if detail else kind
-        super().__init__(f'Could not read the issue via the configured Multica CLI ({suffix}).')
-
-
-def _uuid(value):
-    return isinstance(value, str) and _UUID.fullmatch(value) is not None
+BINDING_FIELDS = ('workspace_id', 'project_id', 'issue_id', 'identifier', 'repository',
+                  'connection', 'connection_fingerprint', 'roles')
+BINDING_IDENTITY = ('workspace_id', 'project_id', 'issue_id', 'repository', 'connection', 'connection_fingerprint')
 
 
 def _issue_ref(value):
     return _uuid(value) or (isinstance(value, str) and _ISSUE_IDENTIFIER.fullmatch(value) is not None)
-
-
-def _repo(value):
-    return (isinstance(value, str) and _REPOSITORY.fullmatch(value)
-            and not set(value.split('/')) & {'.', '..'})
-
-
-def _url(value):
-    try:
-        u = urlsplit(value)
-        if (u.scheme == 'https' and u.hostname and u.username is None and u.password is None
-                and u.port != 0 and not u.query and not u.fragment
-                and re.fullmatch(r'(?:/[a-zA-Z0-9_-]+)*/?', u.path)
-                and all(ord(c) > 32 and c not in '\\%' for c in value)):
-            return u
-    except (ValueError, TypeError, AttributeError):
-        pass
-    raise WorkspaceError('Expected a canonical HTTPS Multica URL without credentials or query.')
 
 
 def _config(root):
@@ -81,11 +52,7 @@ def _settings(root):
     cfg = _config(root)
     command = ['multica']
     if 'cli_path' in cfg:
-        path = cfg['cli_path']
-        if (not isinstance(path, str) or not Path(path).is_absolute()
-                or Path(path).suffix.lower() in ('.cmd', '.bat')):
-            raise WorkspaceError('Multica cli_path must be an absolute executable path, not a batch file.')
-        command = [path]
+        command = [_cli_path(cfg['cli_path'])]
     if 'cli_profile' in cfg:
         name = cfg['cli_profile']
         if not isinstance(name, str) or not _PROFILE.fullmatch(name) or name.endswith('.'):
@@ -102,11 +69,10 @@ def _identity_from_link(root, link):
     if 'server_url' not in cfg:
         raise WorkspaceError('This Profile has no trusted Multica server URL; use a confirmed workspace_id and issue_id.')
     configured, target = _url(cfg['server_url']), _url(link)
-    prefix = configured.path.rstrip('/')
-    if (target.hostname, target.port or 443) != (configured.hostname, configured.port or 443):
+    if not _same_origin(configured, target):
         raise WorkspaceError('The Multica link is outside the configured server.')
-    route = re.fullmatch(re.escape(prefix) + r'/([^/]+)/issues/([^/]+)', target.path)
-    if not route or not _SLUG.fullmatch(route[1]):
+    route = _route(configured, target)
+    if not route:
         raise WorkspaceError('Expected a full Multica issue link with a workspace for the configured server.')
     if not _issue_ref(route[2]):
         raise WorkspaceError('Expected a Multica issue UUID or issue identifier such as TEST-4 in the link.')
@@ -114,6 +80,15 @@ def _identity_from_link(root, link):
     if len(matches) != 1:
         raise WorkspaceError(f'Multica workspace slug {route[1]} is not uniquely authorized by this Profile; no issue was queried.')
     return {'workspace_id': matches.pop(), 'issue_id': route[2]}
+
+
+def _same_origin(configured, target):
+    return (target.hostname, target.port or 443) == (configured.hostname, configured.port or 443)
+
+
+def _route(configured, target):
+    match = re.fullmatch(re.escape(configured.path.rstrip('/')) + r'/([^/]+)/issues/([^/]+)', target.path)
+    return match if match and _SLUG.fullmatch(match[1]) else None
 
 
 def _git_scopes(cwd, scopes):
@@ -163,48 +138,48 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
     scopes = [s for s in scopes if s['workspace_id'] == identity['workspace_id']]
     if bound is not None:
         scopes = [s for s in scopes if s['project_id'] == bound['project_id'] and (
-            cwd is None or s.get('repository', '').casefold() == bound.get('repository', '').casefold())]
+            (cwd is None and 'repository' not in bound)
+            or s.get('repository', '').casefold() == bound.get('repository', '').casefold())]
     if not scopes:
         raise WorkspaceError('The Multica workspace or bound project is outside the configured scope.')
     scopes = _git_scopes(cwd, scopes)
-    issue_ref = identity['issue_id']
-    try:
-        response = subprocess.run([*command, '--workspace-id', identity['workspace_id'], 'issue', 'get',
-                                   issue_ref, '--output', 'json'], capture_output=True,
-                                  check=True, timeout=20)
-    except subprocess.CalledProcessError as exc:
-        raise MulticaReadFailure('cli_exit', exit_code=exc.returncode) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise MulticaReadFailure('timeout') from exc
-    except OSError as exc:
-        raise MulticaReadFailure('spawn_error', errno=exc.errno, winerror=getattr(exc, 'winerror', None)) from exc
-    except (ValueError, subprocess.SubprocessError) as exc:
-        raise MulticaReadFailure('subprocess_error') from exc
-    # Decode stdout on this thread. On Windows, subprocess text mode decodes
-    # inside reader threads and can lose the decoding exception. Stderr is not JSON.
-    try:
-        row = json.loads(response.stdout.decode('utf-8-sig'))
-    except UnicodeDecodeError as exc:
-        raise MulticaReadFailure('output_encoding') from exc
-    except (ValueError, RecursionError) as exc:
-        raise MulticaReadFailure('invalid_json') from exc
-    if isinstance(row, dict) and 'issue' in row:
-        row = row['issue']
-    if (not isinstance(row, dict) or not _uuid(row.get('id'))
-            or row.get('workspace_id') != identity['workspace_id'] or 'project_id' not in row
-            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ('identifier', 'status'))
-            or row['id' if _uuid(issue_ref) else 'identifier'] != issue_ref):
-        raise WorkspaceError('Multica did not return the requested issue identity and status.')
+    # A migration must not broaden an old Task's project/repository scope.
+    command, env = _legacy_command(root, identity['workspace_id'], command)
+    row = _issue(command, env, identity['workspace_id'], identity['issue_id'])
+    assert row is not None
     if bound is not None and row['id'] != bound['issue_id']:
         raise WorkspaceError('This Run is already bound to a different Multica issue.')
     scope = next((s for s in scopes if s['project_id'] == row['project_id']), None)
     if scope is None:
         raise WorkspaceError('The Multica issue project is outside the configured scope.')
-    result = {'workspace_id': identity['workspace_id'], 'issue_id': row['id'],
-              'project_id': row['project_id'], 'identifier': row['identifier'],
-              'issue_status': row['status']}
-    if cwd is not None:
-        result['repository'] = scope['repository']
+    routing = {'repository': scope['repository']} if cwd is not None or (bound and 'repository' in bound) else {}
+    return _result(row, details=details, **routing)
+
+
+def _issue(command, env, workspace_id, issue_ref, *, search=False):
+    try:
+        row = _read_json([*command, '--workspace-id', workspace_id, 'issue', 'get', issue_ref,
+                          '--output', 'json'], env)
+    except MulticaReadFailure as exc:
+        # Multica CLI v0.8.1: exit 4 is Not Found. Other failures make
+        # uniqueness unknowable; never silently treat them as a miss.
+        if search and exc.facts == {'kind': 'cli_exit', 'exit_code': 4}:
+            return None
+        raise
+    if isinstance(row, dict) and 'issue' in row:
+        row = row['issue']
+    if (not isinstance(row, dict) or not _uuid(row.get('id'))
+            or row.get('workspace_id') != workspace_id or 'project_id' not in row
+            or (row['project_id'] is not None and not _uuid(row['project_id']))
+            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ('identifier', 'status'))
+            or row['id' if _uuid(issue_ref) else 'identifier'] != issue_ref):
+        raise WorkspaceError('Multica did not return the requested issue identity and status.')
+    return row
+
+
+def _result(row, *, details, **routing):
+    result = {'workspace_id': row['workspace_id'], 'issue_id': row['id'], 'project_id': row['project_id'],
+              'identifier': row['identifier'], 'issue_status': row['status'], **routing}
     if details:
         if isinstance(row.get('description'), str) and len(row['description']) > 24000:
             raise WorkspaceError('Issue description exceeds the inline limit; consult the original issue.')
@@ -213,37 +188,147 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
     return result
 
 
+def _inputs(args):
+    if (not isinstance(args, dict) or not args.keys() <= {'issue_id', 'workspace_id', 'connection'}
+            or not _issue_ref(args.get('issue_id'))
+            or ('workspace_id' in args and not _uuid(args['workspace_id']))):
+        raise WorkspaceError('Supply issue_url, or issue_id (UUID or issue identifier such as TEST-4) '
+                             'with an optional workspace_id UUID.')
+    return args
+
+
+def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=None, details=False):
+    """Resolve an explicitly authorized issue URL or selector; do not route from issue content."""
+    root = Path(profile_root)
+    if not isinstance(identity, dict):
+        raise WorkspaceError('Expected an explicit Multica issue selector.')
+    if repository is not None and not _repo(repository):
+        raise WorkspaceError('Invalid requested GitHub repository.')
+    if bound is not None:
+        args = _inputs(identity)
+        if (args.get('connection', bound.get('connection')) != bound.get('connection')
+                or args.get('workspace_id', bound['workspace_id']) != bound['workspace_id']
+                or args['issue_id'] not in (bound['issue_id'], bound['identifier'])):
+            raise WorkspaceError('This Run is already bound to a different Multica issue.')
+        args = {'workspace_id': bound['workspace_id'], 'issue_id': args['issue_id']}
+        if 'connection' not in bound and 'connection_fingerprint' not in bound:
+            return _fetch(root, cwd, args, bound, details=details)
+        command, env = command_for_bound(root, bound)
+        row = _issue(command, env, args['workspace_id'], args['issue_id'])
+        assert row is not None
+        if (row['id'], row['project_id']) != (bound['issue_id'], bound['project_id']):
+            raise WorkspaceError('Multica did not return the bound issue and project.')
+        return _result(row, details=details, **{k: bound[k] for k in (
+            'repository', 'connection', 'connection_fingerprint', 'roles') if k in bound})
+
+    cfg = _load(root)
+    from_link = identity.keys() == {'issue_url'}
+    if cfg is None:
+        args = _identity_from_link(root, identity['issue_url']) if from_link else _inputs(identity)
+        if 'connection' in args:
+            raise WorkspaceError('The named Multica connection is not configured.')
+        return _fetch(root, cwd, args, details=details)
+    cfg = _active(cfg)
+    workspace_slug = None
+    if from_link:
+        link = _url(identity['issue_url'])
+        candidates = []
+        for name, connection in cfg['connections'].items():
+            server = _url(connection['server_url'])
+            if _same_origin(server, link) and (route := _route(server, link)):
+                candidates.append((name, route[1], route[2]))
+        if len(candidates) != 1:
+            raise WorkspaceError('The Multica link does not match one uniquely configured server and instance path.')
+        name, workspace_slug, issue_ref = candidates[0]
+        args = _inputs({'issue_id': issue_ref})
+    else:
+        args = _inputs(identity)
+        name = args.get('connection', cfg['default_connection'])
+        if name is None and len(cfg['connections']) == 1:
+            name = next(iter(cfg['connections']))
+        if name is None:
+            raise WorkspaceError('Select a configured Multica connection or give its full issue link.')
+    connection = _named(cfg, name)
+    if 'workspace_id' in args and not _policy_allows(connection, args['workspace_id']):
+        raise WorkspaceError('The Multica workspace is outside the configured scope.')
+    command, env = _command(connection, cfg)
+    workspaces = _workspaces(connection, command, env)
+    if workspace_slug is not None:
+        workspaces = [w for w in workspaces if w['slug'] == workspace_slug]
+    elif 'workspace_id' in args:
+        workspaces = [w for w in workspaces if w['id'] == args['workspace_id']]
+    if not workspaces or (workspace_slug is not None and len(workspaces) != 1):
+        raise WorkspaceError('The Multica workspace is not uniquely accessible under this connection.')
+    issue_ref = args['issue_id']
+    if len(workspaces) == 1:
+        row = _issue(command, env, workspaces[0]['id'], issue_ref)
+    else:
+        if _uuid(issue_ref):
+            raise WorkspaceError('Give the workspace ID or full Multica issue URL for this UUID.')
+        row = None
+        for workspace in workspaces:
+            candidate = _issue(command, env, workspace['id'], issue_ref, search=True)
+            if candidate is not None:
+                if row is not None:
+                    raise WorkspaceError('Multica issue identifier is ambiguous. Give the full issue URL.')
+                row = candidate
+        if row is None:
+            raise WorkspaceError('No exact Multica issue identifier was found in the accessible workspaces.')
+    assert row is not None
+    wid = row['workspace_id']
+    if repository is None:
+        defaults = connection.get('defaults', {}).get(wid, {})
+        if 'project_id' not in defaults or defaults['project_id'] == row['project_id']:
+            repository = defaults.get('repository')
+    return _result(row, details=details, connection=name, connection_fingerprint=_bound_fingerprint(cfg, name),
+                   roles=connection['roles'].get(wid, {}), **({'repository': repository} if repository else {}))
+
+
 def execute(root, snapshot, cwd, tool, args):
     bound = binding(snapshot)
+    execution_scope = snapshot.get('execution_scope') or {}
+    if execution_scope.get('tracker') == 'none':
+        raise WorkspaceError('This Run does not use a Multica tracker.')
     if tool == BIND:
+        expected = execution_scope.get('issue') or snapshot.get('control', {}).get('development_issue')
+
+        # Routed Tasks may confirm the frozen selector, but cannot choose a
+        # new URL (which would require discovery before proving equivalence).
+        if args.keys() == {'issue_url'} and (expected is not None or (bound and 'connection' in bound)):
+            raise WorkspaceError('Confirm the original routed issue with its issue_id and workspace_id, not a URL.')
         if args.keys() == {'issue_url'}:
             args = _identity_from_link(root, args['issue_url'])
-        if (args.keys() not in ({'issue_id'}, {'workspace_id', 'issue_id'}) or not _issue_ref(args['issue_id'])
-                or ('workspace_id' in args and not _uuid(args['workspace_id']))):
-            raise WorkspaceError('Supply issue_url, or issue_id (UUID or issue identifier such as TEST-4) '
-                                 'with an optional workspace_id UUID.')
+        args = _inputs(args)
         if bound is None:
-            expected = snapshot.get('control', {}).get('development_issue')
-            if expected:
+            if expected is not None:
                 if (args.get('workspace_id', expected['workspace_id']) != expected['workspace_id']
+                        or args.get('connection', expected.get('connection')) != expected.get('connection')
                         or args['issue_id'] not in (expected['issue_id'], expected['identifier'])):
                     raise WorkspaceError('The Run must bind the original routed issue.')
-                return _fetch(root, cwd, {**args, 'workspace_id': expected['workspace_id']}, expected)
+                return resolve_issue(root, args, cwd=cwd, bound=expected)
+            if 'connection' in args:
+                raise WorkspaceError('This Task cannot select a new Multica connection; use the original routed issue.')
             return _fetch(root, cwd, args)
-        if args.get('workspace_id', bound['workspace_id']) != bound['workspace_id']:
+        if (args.get('workspace_id', bound['workspace_id']) != bound['workspace_id']
+                or args.get('connection', bound.get('connection')) != bound.get('connection')):
             raise WorkspaceError('This Run is already bound to a different Multica issue.')
         if not _uuid(args['issue_id']):
             # Recheck the alias in the bound workspace: it may have been reassigned.
-            result = _fetch(root, cwd, {**args, 'workspace_id': bound['workspace_id']}, bound)
+            identity = {**args, 'workspace_id': bound['workspace_id']}
+            result = (resolve_issue(root, identity, cwd=cwd, bound=bound) if 'connection' in bound
+                      else _fetch(root, cwd, identity, bound))
             return {**result, 'already_bound': True}
         if args['issue_id'] != bound['issue_id']:
             raise WorkspaceError('This Run is already bound to a different Multica issue.')
+        if 'connection' in bound or _load(root) is not None:
+            command_for_bound(root, bound)
         return {**bound, 'already_bound': True}
     if args:
         raise WorkspaceError('Read uses the bound Run; do not pass issue or workspace overrides.')
     if bound is None:
         raise WorkspaceError('No Multica issue is bound to this Run. Use a Task with the bind tool first.')
-    return _fetch(root, cwd, {k: bound[k] for k in ('workspace_id', 'issue_id')}, bound, details=tool == DETAILS)
+    return resolve_issue(root, {k: bound[k] for k in ('workspace_id', 'issue_id')}, cwd=cwd, bound=bound,
+                         details=tool == DETAILS)
 
 
 def verify_receipt(snapshot, task_name, claim_id, metadata, _evidence):
@@ -260,6 +345,6 @@ def verify_receipt(snapshot, task_name, claim_id, metadata, _evidence):
                 and entry.get('tool_name') in TOOLS.intersection(task['tools'])
                 and not entry.get('late_after_stop') and not entry.get('late_after_takeover')
                 and isinstance(result, dict)
-                and all(result.get(k) == bound[k] for k in ('workspace_id', 'issue_id', 'project_id'))):
+                and all(result.get(k) == bound.get(k) for k in BINDING_IDENTITY)):
             return []
     return ['No successful Multica receipt for this Run under the current claim.']
