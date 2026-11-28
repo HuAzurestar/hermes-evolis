@@ -108,7 +108,7 @@ def summarize(events, *, outcome_kind, group_by=(), pricing=None):
     groups = {}
     for event in events:
         total.add(event, outcome_kind, pricing)
-        if group_by and (event['kind'] == outcome_kind or
+        if group_by and ((event['kind'] == outcome_kind and event.get('outcome') in OUTCOMES) or
                          (event['kind'] == 'llm.usage' and event['track'] == 'agent')):
             key = tuple(event.get(name) for name in group_by)
             if key not in groups:

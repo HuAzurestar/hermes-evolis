@@ -28,7 +28,6 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
-    "plugin.yaml": {"efbcfe20bebebcdd8e9f9c035e3abc1dd03b47de23b8dfb2f6d5bdd4c323cf98"},
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"8aa05af0a68984bf6451e40b82dda0326476ce59dd3bffcd1658505b8ede156a",
@@ -125,7 +124,8 @@ LEGACY_PAYLOAD = {
                     "56737a902cd78036091d65441fedd3ddfa7030b68908d3c5827ec6baa5aa5438",
                     "a8b1252f3462b0020c2fd55441ee0e0216f2a74b9c73d0f9d826b0c29800ee0f",
                     "b96970bd9991ca7435edbc0cc18584b778ba60f918f7c92084d04e7b52eb8b72"},
-    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
+    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474",
+                    "efbcfe20bebebcdd8e9f9c035e3abc1dd03b47de23b8dfb2f6d5bdd4c323cf98"},
 }
 # Exact Windows checkout bytes of the owned blobs in 0.2.20261127134645.eba
 # (340e83597e1c), computed from Git's LF bytes, not from an installed profile.

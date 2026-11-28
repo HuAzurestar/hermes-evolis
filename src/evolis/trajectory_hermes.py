@@ -106,7 +106,7 @@ def _served_skill(tool, facts):
         return None
     name, content = _text(result.get('name')), result.get('content')
     args = facts.get('args')
-    if not name or not isinstance(content, str) or not content or (
+    if not name or not isinstance(content, str) or not content or result.get('file_path') or (
             isinstance(args, dict) and args.get('file_path')):
         return None
     return f'{name}@sha256:{sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()}'

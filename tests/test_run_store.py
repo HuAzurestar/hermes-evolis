@@ -97,11 +97,11 @@ class RunStoreTests(unittest.TestCase):
         run_id = self.create()
         self.store.commit(run_id, expected_revision=0, task_states={'A': 'R'}, decision={
             'kind': 'checkout', 'task_name': 'A', 'action': 'claim', 'from': 'P', 'to': 'R'})
-        decision = {'kind': 'checkout', 'task_name': 'A', 'action': 'fail', 'from': 'R', 'to': 'F',
+        decision = {'kind': 'checkout', 'task_name': 'A', 'action': 'success', 'from': 'R', 'to': 'E',
                     'metadata': {'password': 'never-write-this', 'reason': '原始失败原因'}}
         with self.assertRaises(RunConflictError):
             self.store.commit(run_id, expected_revision=0, task_states={'A': 'F'}, decision=decision)
-        self.store.commit(run_id, expected_revision=1, task_states={'A': 'F'}, decision=decision)
+        self.store.commit(run_id, expected_revision=1, task_states={'A': 'E'}, decision=decision)
         log = TrajectoryStore(self.profile)
         events = list(log.events(run_id=run_id, track='evolis'))
         self.assertEqual([event['kind'] for event in events], ['run.created', 'task.checkout', 'task.checkout'])

@@ -35,7 +35,7 @@ _INLINE_SECRET = re.compile(
     r'["\']?[ \t]*(?:[:=][ \t]*|(?<=--token) +))'
     r'(?P<value>"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[^\s,;&"\'}]+)'
 )
-_AUTH = re.compile(r'(?i)\b(?:bearer|basic)[ \t]+[a-z0-9._~+/=-]{4,}')
+_AUTH = re.compile(r'(?i)\bbearer[ \t]+[a-z0-9._~+/=-]{4,}')
 _SECRET_HEADER = re.compile(r'(?im)^((?:authorization|proxy-authorization|cookie|set-cookie|x-api-key):[ \t]*)[^\r\n]*')
 _TOKEN = re.compile(r'\b(?:sk-(?:proj-|ant-)?[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{16,}|'
                     r'github_pat_[a-zA-Z0-9_]{16,}|mul_[a-zA-Z0-9_-]{12,}|'

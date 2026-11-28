@@ -263,8 +263,9 @@ def _trajectory_query(args, parser, source_dir, argv):
                 if not rows:
                     print('No trajectory events matched.')
                 for event in rows:
-                    fields = (event.get(key) for key in ('observed_at', 'track', 'kind', 'outcome',
-                                                        'event_id', 'summary'))
+                    tags = ' '.join(f'{key}={event[key]}' for key in ('tool', 'model', 'run_id') if event.get(key))
+                    fields = (*(event.get(key) for key in ('observed_at', 'track', 'kind', 'outcome',
+                                                         'event_id', 'summary')), tags or None)
                     print('\t'.join('-' if value is None else value if value.isprintable() else json.dumps(value)
                                     for value in fields))
                 return 0

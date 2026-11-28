@@ -30,6 +30,16 @@ class DashboardTrajectoryTests(unittest.TestCase):
         with caught.exception as response:
             self.assertEqual(response.code, status)
 
+    def test_corrupt_sqlite_index_returns_http_error_page(self):
+        self.add('turn.started')
+        self.store.index.write_bytes(b'not a database')
+        with serving(self.root) as url:
+            with self.assertRaises(HTTPError) as caught:
+                self.get(url, '/trajectory')
+            with caught.exception as response:
+                self.assertEqual(response.code, 500)
+                self.assertIn(b'Could not read records', response.read())
+
     def test_missing_log_and_unconfigured_viewer(self):
         with serving(self.root) as url:
             self.assertIn('href="/trajectory"', self.get(url, '/runs'))

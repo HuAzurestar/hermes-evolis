@@ -36,10 +36,10 @@ def record_revision(profile, snapshot, record=None):
     else:
         task_name = record.get('task_name')
         source = record.get('kind', 'decision')
-        kind = {'checkout': 'task.checkout', 'task_tool_started': 'tool.started',
-                'task_tool_finished': 'tool.finished'}.get(source, f'run.{source}')
+        kind = {'checkout': 'task.checkout', 'task_tool_started': 'task_tool.started',
+                'task_tool_finished': 'task_tool.finished'}.get(source, f'run.{source}')
         if source == 'checkout':
-            outcome = {'S': 'ok', 'F': 'error', 'B': 'blocked'}.get(record.get('to'))
+            outcome = {'S': 'ok', 'F': 'error', 'E': 'error', 'B': 'blocked'}.get(record.get('to'))
             text = f'{task_name}：{record.get("action", "checkout")}（{record.get("from", "?")} → {record.get("to", "?")}）'
         else:
             status = record.get('status')

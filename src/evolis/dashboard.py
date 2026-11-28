@@ -6,6 +6,7 @@ from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
+import sqlite3
 
 from typing import cast
 from urllib.parse import parse_qs
@@ -148,7 +149,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             body = views.render(path, query)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND, page('Not found', '<p>No matching committed record.</p>'), html=True)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
                         page('Could not read records', '<p>Check the selected Profile locally.</p>'), html=True)
         else:

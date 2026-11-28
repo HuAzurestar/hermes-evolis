@@ -108,6 +108,6 @@ def render_trajectory(root, path, target, params, render_page):
         body += '<h2>Stored payload</h2>'
         try:
             body += _json_block(store.resolve_payload(event))
-        except (OSError, ValueError):
+        except (OSError, ValueError, KeyError, TypeError):
             body += '<p>The referenced payload is unavailable or failed verification.</p>'
     return render_page('Raw trajectory event', body, switch_to=PATH)

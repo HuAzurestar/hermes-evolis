@@ -38,6 +38,18 @@ class TrajectoryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'blob verification failed'):
             self.store.resolve_payload(failed)
 
+    def test_basic_prose_preserved_but_auth_header_masked(self):
+        eid = self.add('turn.started', payload='Basic usage: a basic example\nAuthorization: Basic dGVzdDp0ZXN0')
+        event = next(self.store.events(event_id=eid))
+        self.assertEqual(self.store.resolve_payload(event),
+                         'Basic usage: a basic example\nAuthorization: [REDACTED]')
+
+    def test_claim_does_not_create_empty_outcome_group(self):
+        self.add('task.checkout', track='evolis', task='claim-only')
+        self.add('task.checkout', track='evolis', task='terminal', outcome='error')
+        result = summarize(self.store.events(), outcome_kind='task.checkout', group_by=('task',))
+        self.assertEqual([x['dimensions'] for x in result['groups']], [{'task': 'terminal'}])
+
     def test_both_tracks_and_utc_window(self):
         old = self.add('tool.finished', run_id='run-1', observed_at='2026-04-01T08:00:00+08:00')
         latest = self.add('task.finished', track='evolis', run_id='run-1', task='verify@sha256:aa',

@@ -7,7 +7,7 @@
 - `summarize` 的结果率分母是调用方选定的一种结束事件，不能混算 Turn、Task 和 Run。没有报告的 Token 保持 `null`，同时返回各字段报告数；零与未报告不同。
 - 只对 `agent` 轨的 `llm.usage` 事件累计 Token 和估算费用。Adapter 必须将宿主上报规范化为互斥计价桶：未缓存输入、输出、缓存读、缓存写。Reasoning 是观测指标，不与输出重复计价。缺单价或缺任何非零费率桶的数量视为未计价，而不是估算成零。成本字段是已计价子集，附带计价覆盖数。
 
-Evolis 业务轨在 Run 快照成功发布后投影 `run.created`、`task.checkout`、`tool.started`、`tool.finished` 等事件。工作流、任务和已有节点 Prompt 使用冻结定义的内容哈希。发布失败或修订冲突不会生成轨迹。轨迹写入失败不撤销已确认的 Run 决策；诊断日志只记录 Run ID 与修订号。在验证期间，应将真实 Run 采集与单元测试构造的事件明确区分。
+Evolis 业务轨在 Run 快照成功发布后投影 `run.created`、`task.checkout`、`task_tool.started`、`task_tool.finished` 等事件。Agent 宿主工具仍使用 `tool.started` 和 `tool.finished`；统计业务工具时使用 `--outcome-kind task_tool.finished`，无需过滤掉同一 Run 的 Agent Token。旧的试运行记录只读保留，不改写。工作流、任务和已有节点 Prompt 使用冻结定义的内容哈希。发布失败或修订冲突不会生成轨迹。轨迹写入失败不撤销已确认的 Run 决策；诊断日志只记录 Run ID 与修订号。在验证期间，应将真实 Run 采集与单元测试构造的事件明确区分。
 
 Hermes 行为轨默认关闭。通过 `plugins.entries.evolis.settings.trajectory_enabled` 选择启用；它记录宿主 Hook 暴露的观测，不补造缺失 ID 或 Token，也不会保留人机确认答案或保险库工具凭证。队列满时会丢弃观测并告警，不阻塞工作流；因此不能把缺失的观测解释为未发生。成功的 `skill_view` 主文档调用记录返回内容的 SHA-256 指纹；预加载、引用文件和宿主未返回正文的调用不推断版本。
 
