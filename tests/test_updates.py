@@ -44,6 +44,18 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(UpdateError, 'current develop'):
                 check_releases(include_test=True)
 
+    def test_batch_hot_test_stays_between_develop_and_its_next_preview(self):
+        tag = '0.2.2.20261128013248.4b1'
+        release = Release(tag, 'd' * 40)
+        legacy = Release('0.2.20261128013248.4b1', 'e' * 40)
+        listing = f'{release.commit}\trefs/tags/{tag}\n{legacy.commit}\trefs/tags/{legacy.tag}'
+        self.assertEqual(str(legacy.version), '0.2.dev20261128013248+g4b1')
+        self.assertEqual(str(release.version), '0.2.2.post20261128013248+g4b1')
+        self.assertEqual(releases(listing), {})
+        self.assertEqual(releases(listing, develop_version='0.2.2'), {'test': release})
+        self.assertEqual(releases(listing, develop_version=str(release.version)), {})
+        self.assertEqual(releases(listing, develop_version='0.2.3'), {})
+
     def test_version_and_check_require_no_hermes_and_do_not_install(self):
         with patch('evolis.updates.package_version', return_value='9.8.7'), contextlib.redirect_stdout(io.StringIO()) as out:
             with self.assertRaises(SystemExit) as exc:

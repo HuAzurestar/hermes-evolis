@@ -105,3 +105,15 @@ class DashboardUpdateTests(unittest.TestCase):
         self.assertEqual(self.submit(), 200)
         self.until('版本或当前安装已变化')
         self.install.assert_not_called()
+
+    def test_disabled_button_stays_visible_when_only_equal_or_older_releases_exist(self):
+        same = Release('0.2.2', 'c' * 40)
+        self.check.return_value = {'stable': self.older, 'preview': same}
+        disabled = '<button type="button" disabled>更新 CLI</button>'
+        self.assertIn(disabled, self.request('/updates')[1])
+        self.request('/updates?check=1&test=1')
+        page = self.until('没有比当前运行版本更新的可用版本')
+        self.assertIn(disabled, page)
+        self.assertNotIn('action="/updates/install"', page)
+        self.assertEqual(self.submit(tag=same.tag, commit=same.commit), 409)
+        self.install.assert_not_called()

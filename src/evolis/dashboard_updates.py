@@ -93,6 +93,7 @@ class ReleaseCheck:
         body += ('<form method="get" action="/updates">'
                  f'<label><input type="checkbox" name="test" value="1"{checked}>包含热测版</label> '
                  '<button name="check" value="1">检查最新版本</button></form>')
+        can_install = False
         if pending:
             body += f'<p role="status">{pending}</p>'
         elif isinstance(result, dict):
@@ -106,12 +107,18 @@ class ReleaseCheck:
                     continue
                 body += f'<p>最新{label}：<code>{escape(str(release.version))}</code></p>'
                 if not finished and release.newer_than(self.version):
+                    can_install = True
                     fields = {'token': self.token, 'channel': channel, 'tag': release.tag, 'commit': release.commit}
                     hidden = ''.join(f'<input type="hidden" name="{k}" value="{escape(v)}">' for k, v in fields.items())
                     action = f'更新到{label}版' + ('并关闭 Dashboard' if os.name == 'nt' else '')
                     body += f'<form method="post" action="/updates/install">{hidden}<button>{action}</button></form>'
         elif isinstance(result, str):
             body += f'<p role="status">{escape(result)}</p>'
+        if not can_install:
+            reason = ('已提交更新。' if finished else '请等待。' if pending else
+                      '没有比当前运行版本更新的可用版本。' if isinstance(result, dict) else
+                      '请先检查可用版本。')
+            body += f'<p><button type="button" disabled>更新 CLI</button> {reason}</p>'
         if receipt:
             body += f'<p role="status">{escape(receipt)}</p>'
         body += '<p>仅更新当前 uv 管理的 CLI，不改动 Hermes Profile。网页不会降级。</p>'

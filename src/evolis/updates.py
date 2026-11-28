@@ -24,7 +24,7 @@ PROJECT = 'hermes-evolis'
 NUMBER = r'(?:0|[1-9][0-9]*)'
 CHANNELS = {'stable': re.compile(rf'{NUMBER}\.{NUMBER}'),
             'preview': re.compile(rf'{NUMBER}\.{NUMBER}\.{NUMBER}'),
-            'test': re.compile(rf'({NUMBER}\.{NUMBER})\.([0-9]{{14}})\.([0-9a-f]{{3}})')}
+            'test': re.compile(rf'({NUMBER}\.{NUMBER}(?:\.{NUMBER})?)\.([0-9]{{14}})\.([0-9a-f]{{3}})')}
 OID = re.compile(r'[a-f0-9]{40}')
 CREATE_NO_WINDOW = 0x08000000
 
@@ -43,8 +43,10 @@ class Release:
         from packaging.version import Version
 
         if match := CHANNELS['test'].fullmatch(self.tag):
-            series, stamp, anchor = match.groups()
-            return Version(f'{series}.dev{stamp}+g{anchor}')
+            base, stamp, anchor = match.groups()
+            # Published two-component tags have legacy .dev metadata. Never relabel them.
+            phase = 'post' if base.count('.') == 2 else 'dev'
+            return Version(f'{base}.{phase}{stamp}+g{anchor}')
         return Version(self.tag)
 
     def newer_than(self, current: str) -> bool:
