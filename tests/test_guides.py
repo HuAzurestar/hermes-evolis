@@ -96,16 +96,17 @@ tasks:
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
 
-    def viewer_reply(self, turn_id, content, *, viewer=True, submission_id=None, **row):
-        meta = {'submission_id': submission_id or turn_id}
-        history = [dict(role='user', content=content, display_metadata=meta, **row)]
-        module = SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: object() if viewer else None))
-        with patch.dict(sys.modules, {'gateway.session_ingress': module}):
-            for callback in self.host.hooks['pre_llm_call']:
-                result = callback(session_id=self.session, turn_id=turn_id, user_message=content,
-                                  conversation_history=history)
-                if result:
-                    return json.loads(result['context'].split('\n', 1)[1])
+    def viewer_reply(self, turn_id, content, *, viewer=True, submission_id=None, finite: bool | None = False,
+                     unattended=False, role='user', send=True, **row):
+        meta = {'submission_id': turn_id if submission_id is None else submission_id}
+        history = [dict(role=role, content=content, display_metadata=meta, **row)]
+        ingress = SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: object() if viewer else None))
+        modes = SimpleNamespace(finite_turn_required=lambda: finite, unattended_turn=lambda: unattended)
+        with patch.dict(sys.modules, {'gateway.session_ingress': ingress, 'gateway.session_finite': modes}):
+            guide = self.hook(turn_id=turn_id, user_message=content, conversation_history=history)
+            if send and (result := self.wire({'messages': []}, turn_id=turn_id)):
+                guide = result['request']['messages'][0]['content']
+            return json.loads(guide.split(plugin.GUIDE_PREFIX, 1)[1]) if guide and plugin.GUIDE_PREFIX in guide else None
 
     def test_manual_text_and_image_resume_same_claim_without_clarify(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
@@ -131,6 +132,12 @@ tasks:
                 decision = snapshot['decisions'][-1]
                 self.assertEqual((decision['kind'], decision['from'], decision['to'], decision['turn_id']),
                                  ('human_reply_resumed', 'B', 'R', turn))
+                timeline = Queries(self.root).events(run, 'A')['events']
+                resumed = next(e for e in timeline if e['kind'] == 'human_reply_resumed'
+                               and e['decision']['turn_id'] == turn)
+                self.assertTrue(resumed['observed_at'])
+                from evolis.dashboard_runs import event_row
+                self.assertIn('B → R', event_row(resumed))
                 self.assertNotIn('clarify_wait', [d['kind'] for d in snapshot['decisions']])
                 self.assertNotIn('private-image', json.dumps(snapshot))
         self.assertNotIn('error', self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={}))
@@ -147,7 +154,9 @@ tasks:
         self.hook(turn_id='no-provenance', user_message='yes', input_source='human')
         self.viewer_reply('automation', 'yes', viewer=False)
         self.viewer_reply('hidden', 'yes', display_kind='hidden')
-        self.viewer_reply('tool', 'yes', viewer=False)
+        self.viewer_reply('tool', 'yes', role='tool')
+        self.viewer_reply('assistant', 'yes', role='assistant')
+        self.viewer_reply('blank', 'yes', submission_id=' ')
         self.assertIn('error', self.checkout('A', 'claim'))
         self.assertEqual(store.read(run), blocked)
         guidance = self.viewer_reply('human', 'the fixture is ready')
@@ -156,6 +165,74 @@ tasks:
         blocked_again = block()
         self.viewer_reply('replay', 'the fixture is ready', submission_id='human')
         self.assertEqual(store.read(run), blocked_again)
+
+    def test_headless_and_unknown_admissions_do_not_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need a fixture'})
+        store = RunStore(self.root)
+        blocked = store.read(run)
+        for index, (finite, unattended) in enumerate(((True, False), (True, True), (False, True), (None, False))):
+            with self.subTest(finite=finite, unattended=unattended):
+                self.viewer_reply(f'noninteractive-{index}', 'Ready', finite=finite, unattended=unattended)
+                self.assertEqual(store.read(run), blocked)
+
+    def test_human_reply_only_commits_when_main_request_is_prepared(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need a fixture'})
+        store = RunStore(self.root)
+        blocked = store.read(run)
+        self.viewer_reply('vetoed', 'fixture', send=False)  # Hermes does not build a request after a veto.
+        self.assertEqual(store.read(run), blocked)
+        self.assertIsNone(self.wire({'messages': []}, turn_id='vetoed:side_question'))
+        self.assertEqual(store.read(run), blocked)
+        self.finish('vetoed')
+        self.assertIsNone(self.wire({'messages': []}, turn_id='vetoed'))
+        self.assertEqual(store.read(run), blocked)
+
+        self.compact()
+        self.viewer_reply('real', 'fixture', send=False)
+        with self.assertLogs(plugin.__name__, level='WARNING'):
+            self.assertIsNone(self.wire({'input': None}, 'codex_responses', turn_id='real'))
+        self.assertEqual(store.read(run), blocked)
+        self.assertEqual(self.checkout('A', 'success')['error'], plugin.GUIDE_PAUSED)
+        restored = self.wire({'messages': []}, turn_id='real')['request']
+        self.assertIn('"state": "R"', restored['messages'][0]['content'])
+        resumed = store.read(run)
+        self.assertEqual(resumed['task_states']['A'], 'R')
+        self.assertEqual(self.wire({'messages': []}, turn_id='real')['request'], restored)
+        self.assertEqual(store.read(run), resumed)
+
+    def test_legacy_question_offers_explicit_revision_bound_operator_recovery(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        self.call('evolis_checkout', task_name='A', action='attempt', metadata={'external_question': 'Which fixture?'})
+        store = RunStore(self.root)
+        before = store.read(run)
+        guide = self.hook(turn_id='legacy', user_message='fixture')
+        assert guide is not None
+        self.assertIn('"next": "operator_unblock"', guide)
+        self.assertNotIn('"questions"', guide)
+        self.assertEqual(store.read(run), before)
+        result = store.unblock(run, 'A', expected_revision=before['revision'])
+        self.assertEqual(result['state'], 'R')
+        self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
+
+    def test_staged_reply_does_not_resume_a_replacement_blocker(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'first'})
+        initial = store.read(run)
+        self.viewer_reply('stale-reply', 'first answer', send=False)
+        self.assertEqual(store.read(run), initial)
+        store.unblock(run, 'A', expected_revision=initial['revision'])
+        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'different issue'})
+        replaced = store.read(run)
+        result = self.wire({'messages': []}, turn_id='stale-reply')
+        self.assertIn('different issue', result['request']['messages'][0]['content'])
+        self.assertEqual(store.read(run), replaced)
 
     def test_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context

@@ -182,6 +182,17 @@ PREVIEW_024_PAYLOAD = {
 }
 
 
+# Exact LF/CRLF of the first distributed PR #46 preview (30c3149).
+POLA94_PREVIEW_PAYLOAD = {
+    '__init__.py': {'d7bf83fc2ea3e9eb5516a668147aa8d3fc6ed6b93e56225bc68ad4f1a7b7973a',
+                    'a190a92e0924459d8e2860050e79a686682e97b3c4af8da5da20b645f215fe28'},
+    'session_binding.py': {'9bb2fcbc7b52486227f01b30e6f3b17c7d0c0cd0e2c0d9e1ac61119787273e05',
+                           '5c156f909c754608774d0af5a9d1a8fb7d5738bf0e7f5962b6e2ac5475c7776c'},
+    'run_store.py': {'611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
+                     'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725'},
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -195,7 +206,8 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
         return "current"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
-            or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())):
+            or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
+            or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 

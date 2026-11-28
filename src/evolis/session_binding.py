@@ -114,9 +114,12 @@ def blocked_form(snapshot, wait):
     return None
 
 
-def _ordinary_block(snapshot, wait):
-    return (wait['kind'] == 'checkout' and (wait.get('action') == 'blocked' or wait.get('external_question'))
-            and blocked_form(snapshot, wait) is None)
+def _checkout_block(wait):
+    return wait['kind'] == 'checkout' and (wait.get('action') == 'blocked' or bool(wait.get('external_question')))
+
+
+def ordinary_block(snapshot, wait):
+    return _checkout_block(wait) and blocked_form(snapshot, wait) is None
 
 
 def _blocker_view(snapshot, task_name, claim, binding_id):
@@ -127,7 +130,7 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
         kind, form = 'native_clarify', wait.get('retry_form')
     elif form := blocked_form(snapshot, wait):
         kind, form = 'approval', [form]
-    elif _ordinary_block(snapshot, wait):
+    elif _checkout_block(wait):
         return {'kind': 'human_reply', **({'question': wait['external_question']} if wait.get('external_question')
                                         else {'reason': wait['metadata']['reason']})}
     else:
@@ -206,21 +209,28 @@ class SessionBinding:
             raise ControlDenied('Reconnect the designated Session before using the Run.')
         return snapshot
 
-    def guide_context(self, caller):
+    def guide_context(self, caller, *, operator_fallback=False):
         """Build Turn guidance from the current authorized committed snapshot only."""
         matches = self._owned(caller)
         if (not matches or matches[0]['control']['execution_allowed'] is not True
                 or not matches[0]['control']['binding']['session_key']):
             return None
-        snapshot = matches[0]
+        return self._guide_context(matches[0], operator_fallback=operator_fallback)
+
+    @staticmethod
+    def _guide_context(snapshot, *, operator_fallback=False):
         view = _view(snapshot)
+        if operator_fallback and view['next'] == 'wait_for_human_reply':
+            view['next'] = 'operator_unblock'
         # Do not inject filesystem paths or internal authority data into the prompt.
         view.pop('workspace', None)
         return json.dumps({'revision': snapshot['revision'], **view}, ensure_ascii=False)
 
-    def resume_human_reply(self, caller, turn_id, submission_id):
+    def resume_human_reply(self, caller, turn_id, submission_id, *, expected=None):
         """Host-only path; returning to R is not a verifier verdict or approval."""
         snapshot = self.bound_run(caller)
+        if expected is not None and expected != (snapshot['run_id'], snapshot['revision']):
+            return  # Never apply the reply to a blocker that changed after admission.
         control = require_controller(snapshot, caller)
         if control.get('execution_allowed') is not True or not turn_id or not submission_id:
             return
@@ -234,13 +244,14 @@ class SessionBinding:
             if snapshot['task_states'][task] != 'B' or claim.get('binding_id') != binding_id:
                 continue
             wait = active_block(snapshot, task, claim['claim_id'], binding_id)
-            if not wait or wait.get('turn_id') == turn_id or not _ordinary_block(snapshot, wait):
+            if not wait or wait.get('turn_id') == turn_id or not ordinary_block(snapshot, wait):
                 return
-            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task: 'R'},
-                              decision={'kind': 'human_reply_resumed', 'task_name': task, 'binding_id': binding_id,
-                                        'claim_id': claim['claim_id'], 'turn_id': turn_id, 'reply_id': reply_id,
-                                        'blocked_call_id': wait.get('call_id'), 'from': 'B', 'to': 'R'})
-            return
+            committed = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task: 'R'},
+                                          decision={'kind': 'human_reply_resumed', 'task_name': task, 'binding_id': binding_id,
+                                                    'claim_id': claim['claim_id'], 'turn_id': turn_id, 'reply_id': reply_id,
+                                                    'observed_at': datetime.now(timezone.utc).isoformat(),
+                                                    'blocked_call_id': wait.get('call_id'), 'from': 'B', 'to': 'R'})
+            return self._guide_context(committed)
 
     def list(self, caller, instance):
         if instance == 'workflow':
