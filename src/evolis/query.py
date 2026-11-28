@@ -151,6 +151,8 @@ class Queries:
                 details = {key: decision[key] for key in _TOOL_EVENT_FIELDS if key in decision}
             elif kind in _CLARIFY_EVENTS:
                 details = {key: decision[key] for key in _CLARIFY_EVENT_FIELDS if key in decision}
+            elif kind == 'human_reply_resumed':
+                details = {key: decision[key] for key in ('turn_id', 'blocked_call_id', 'from', 'to')}
             elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
                           'external_wake_attempt', 'await_late', 'delivery_write_intent'):
                 keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of')
