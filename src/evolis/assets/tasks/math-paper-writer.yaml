@@ -1,0 +1,9 @@
+title: 撰写数学论文
+guide: |
+  空参数派发或回读 Writer 子卡；只消费已验 Lean 交付。完成后提供 dispatch_call_id 和 report_comment_id。报告为纯 JSON 对象，包含 pr_number 和完整 head_sha。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+tools: [{ref: evolis_math_writer}]
+acceptance: [{method: evolis.math_paper_writer}]
+checkout:
+  success:
+    metadata: {call_id: string}
