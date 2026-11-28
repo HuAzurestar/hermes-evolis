@@ -223,6 +223,12 @@ def execute(root, snapshot, cwd, tool, args):
             raise WorkspaceError('Supply issue_url, or issue_id (UUID or issue identifier such as TEST-4) '
                                  'with an optional workspace_id UUID.')
         if bound is None:
+            expected = snapshot.get('control', {}).get('development_issue')
+            if expected:
+                if (args.get('workspace_id', expected['workspace_id']) != expected['workspace_id']
+                        or args['issue_id'] not in (expected['issue_id'], expected['identifier'])):
+                    raise WorkspaceError('The Run must bind the original routed issue.')
+                return _fetch(root, cwd, {**args, 'workspace_id': expected['workspace_id']}, expected)
             return _fetch(root, cwd, args)
         if args.get('workspace_id', bound['workspace_id']) != bound['workspace_id']:
             raise WorkspaceError('This Run is already bound to a different Multica issue.')

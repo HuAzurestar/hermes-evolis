@@ -170,7 +170,12 @@ class Continuation:
             text = ('The original Multica review reached a terminal provider state: ' + status +
                     '. Call evolis_task_tool with task_name=' + task +
                     ', tool_name=evolis_multica_review_read, tool_args={}. Do not re-dispatch the old head.')
-            if snapshot['definition']['id'] == DEVELOPMENT_WORKFLOW:
+            if 'pr_number' in draft['target']:
+                args = {'task_name': candidate['task_name'], 'tool_name': 'evolis_development_collaborate',
+                        'tool_args': {'pr_number': draft['target']['pr_number']}}
+                text = ('Read the original Multica review with evolis_task_tool: ' + json.dumps(args)
+                        + '. Do not re-dispatch. Continue according to the actual verdict and frozen Task Guide.')
+            elif snapshot['definition']['id'] == DEVELOPMENT_WORKFLOW:
                 text += (' Continue according to the frozen Task Guide. Only a verified GitHub merge receipt '
                          'allows review Checkout; on changes_requested fix, test and update the same PR, then await the new head. '
                          'Do not merge yourself. After verified merge continue through native cleanup and issue close.')
