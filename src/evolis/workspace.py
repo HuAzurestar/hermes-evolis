@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 
 from dotenv import dotenv_values
 
@@ -20,6 +21,7 @@ EVOLIS_REPO = 'HuAzurestar/hermes-evolis'
 GENERIC = 'generic-pr-development'
 EVOLIS = 'evolis-development'
 WORKFLOWS = (GENERIC, EVOLIS)
+REPOSITORIES = Path('evolis/repositories.json')
 
 
 def workflow_for(repo):
@@ -113,8 +115,41 @@ def _unique_keys(items):
     return result
 
 
-def repository_registry(root):
-    path = root / 'evolis' / 'repositories.json'
+def _registry_entries(root, rows):
+    if not isinstance(rows, list):
+        raise ValueError('Expected a list of repository entries.')
+    result = {}
+    for row in rows:
+        fields = {'repository', 'repo_dir', 'workspace_root'}
+        if (not isinstance(row, dict) or not fields <= row.keys()
+                or row.keys() - (fields | {'default_workflow', 'allow_merge'})
+                or not github_repository(row['repository'])
+                or type(row.get('allow_merge', False)) is not bool):
+            raise ValueError('Invalid repository registry entry.')
+        slug = row['repository']
+        key = slug.casefold()
+        if key in result:
+            raise WorkspaceError('Duplicate repository slug in Profile evolis/repositories.json.')
+        default = row.get('default_workflow')
+        if ('default_workflow' in row and (not isinstance(default, str) or not _WORKFLOW.fullmatch(default)
+                                           or default in WORKFLOWS and default != workflow_for(slug))):
+            raise ValueError('Invalid default workflow for the repository.')
+        paths = []
+        for field in ('repo_dir', 'workspace_root'):
+            value = row[field]
+            if (not isinstance(value, str) or not value.strip()
+                    or any(ord(c) < 32 or ord(c) == 127 for c in value)):
+                raise ValueError('Invalid repository registry path.')
+            paths.append((root / Path(value).expanduser()).resolve())
+        repo, workspaces = paths
+        if workspaces.is_relative_to(repo):
+            raise ValueError('The workspace root must be outside the source checkout.')
+        result[key] = (row, (repo, workspaces))
+    return result
+
+
+def _load_repository_registry(root):
+    path = root / REPOSITORIES
     try:
         raw = path.read_text(encoding='utf-8-sig')
     except FileNotFoundError as exc:
@@ -126,37 +161,68 @@ def repository_registry(root):
     try:
         config = json.loads(raw, object_pairs_hook=_unique_keys)
         rows = config['repositories'] if isinstance(config, dict) and config.keys() == {'repositories'} else None
-        if not isinstance(rows, list) or not rows:
-            raise ValueError('The repository registry must contain at least one entry.')
-        result = {}
-        for row in rows:
-            fields = {'repository', 'repo_dir', 'workspace_root'}
-            if (not isinstance(row, dict) or not fields <= row.keys()
-                    or row.keys() - (fields | {'default_workflow'}) or not github_repository(row['repository'])):
-                raise ValueError('Invalid repository registry entry.')
-            slug = row['repository']
-            key = slug.casefold()
-            if key in result:
-                raise WorkspaceError('Duplicate repository slug in Profile evolis/repositories.json.')
-            default = row.get('default_workflow')
-            if ('default_workflow' in row and (not isinstance(default, str) or not _WORKFLOW.fullmatch(default)
-                                               or default in WORKFLOWS and default != workflow_for(slug))):
-                raise ValueError('Invalid default workflow for the repository.')
-            paths = []
-            for field in ('repo_dir', 'workspace_root'):
-                value = row[field]
-                if not isinstance(value, str) or not value.strip() or '\0' in value:
-                    raise ValueError('Invalid repository registry path.')
-                paths.append((root / Path(value).expanduser()).resolve())
-            repo, workspaces = paths
-            if workspaces.is_relative_to(repo):
-                raise ValueError('The workspace root must be outside the source checkout.')
-            result[key] = (slug, (repo, workspaces), default)
+        return _registry_entries(root, rows)
     except WorkspaceError:
         raise
     except (OSError, ValueError, RuntimeError, RecursionError) as exc:
         raise WorkspaceError('Invalid Profile evolis/repositories.json.') from exc
-    return result
+
+
+def _repository_selections(entries):
+    return {key: (row['repository'], paths, row.get('default_workflow')) for key, (row, paths) in entries.items()}
+
+
+def repository_registry(root):
+    """Read the registry's Git selections without changing the selection contract."""
+    entries = _load_repository_registry(root)
+    return None if entries is None else _repository_selections(entries)
+
+
+def repository_merge_allowed(root, repository):
+    """Return live merge permission, or None only for an absent registry.
+
+    An existing registry with no matching row or no explicit grant denies.
+    Invalid configuration raises WorkspaceError and must never enable fallback.
+    """
+    if not github_repository(repository):
+        raise WorkspaceError('Expected a GitHub repository as owner/name.')
+    entries = _load_repository_registry(root)
+    if entries is None:
+        return None
+    entry = entries.get(repository.casefold())
+    return entry is not None and entry[0].get('allow_merge') is True
+
+
+def repository_settings(root):
+    """Read editable settings, retaining configured path spellings."""
+    entries = _load_repository_registry(root)
+    return {key: row for key, (row, _) in (entries or {}).items()}
+
+
+def save_repository_settings(root, rows, *, verify_repository=None, before_replace=None):
+    """Validate and atomically save operator-owned settings; caller holds the writer lock."""
+    path = root / REPOSITORIES
+    temporary = None
+    try:
+        entries = _registry_entries(root, rows)
+        if verify_repository is not None:
+            # Reuse the same local checkout and origin checks as Run creation.
+            select_repository(root, _repository_selections(entries), verify_repository)
+        if path.is_symlink():
+            raise WorkspaceError('Refusing to replace a linked repository registry.')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            json.dump({'repositories': rows}, stream, indent=2)
+            stream.write('\n')
+        if before_replace is not None:
+            before_replace()
+        os.replace(temporary, path)
+    except (OSError, RuntimeError) as exc:
+        raise WorkspaceError('Could not save the Profile repository registry.') from exc
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def select_repository(root, entries, repository):
@@ -167,6 +233,8 @@ def select_repository(root, entries, repository):
         selection = _settings(root)
         default = None
     else:
+        if not entries:
+            raise WorkspaceError('Invalid Profile Git workflow configuration: no repositories are registered.')
         if repository is None:
             if len(entries) != 1:
                 slugs = ', '.join(row[0] for _, row in sorted(entries.items()))
