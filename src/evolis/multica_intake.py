@@ -177,6 +177,60 @@ def _issue(command, env, workspace_id, issue_ref, *, search=False):
     return row
 
 
+def search_issues(root, query):
+    """Read candidate identities from authorized workspaces, never issue prose for routing."""
+    if not isinstance(query, str) or not query.strip() or len(query) > 200 or any(ord(c) < 32 for c in query):
+        raise WorkspaceError('Provide a short issue title or search phrase (up to 200 characters).')
+    cfg = _load(root)
+    targets = []
+    if cfg is None:
+        scopes, base = _settings(root)
+        server = _config(root).get('server_url')
+        if server is None:
+            raise WorkspaceError('Configure a trusted Multica server URL to search issue candidates.')
+        workspaces = {(s['workspace_id'], s['workspace_slug']) for s in scopes if 'workspace_slug' in s}
+        for wid, slug in sorted(workspaces):
+            command, env = _legacy_command(root, wid, base)
+            targets.append((wid, slug, server, command, env, None, None,
+                            {s['project_id'] for s in scopes if s['workspace_id'] == wid}))
+    else:
+        cfg = _active(cfg)
+        name = cfg['default_connection']
+        if name is None and len(cfg['connections']) == 1:
+            name = next(iter(cfg['connections']))
+        if name is None:
+            raise WorkspaceError('Configure a default Multica connection or ask the user for the full issue link.')
+        connection = _named(cfg, name)
+        command, env = _command(connection, cfg)
+        fingerprint = _bound_fingerprint(cfg, name)
+        targets = [(w['id'], w['slug'], connection['server_url'], command, env, name, fingerprint, None)
+                   for w in _workspaces(connection, command, env)]
+    if not targets:
+        raise WorkspaceError('No authorized Multica workspace with a known slug is available to search.')
+    results = {}
+    for wid, slug, server, command, env, name, fingerprint, projects in targets:
+        data = _read_json([*command, '--workspace-id', wid, 'issue', 'search', '--limit', '4',
+                           '--output', 'json', '--', query.strip()], env)
+        rows = data.get('issues') if isinstance(data, dict) else None
+        if not isinstance(rows, list):
+            raise WorkspaceError('Multica did not return a list of issue candidates.')
+        for row in rows[:4]:
+            if (not isinstance(row, dict) or row.get('workspace_id') != wid or not _uuid(row.get('id'))
+                    or not isinstance(row.get('identifier'), str) or not _ISSUE_IDENTIFIER.fullmatch(row['identifier'])
+                    or 'project_id' not in row or row['project_id'] is not None and not _uuid(row['project_id'])):
+                raise WorkspaceError('Multica returned an invalid issue candidate.')
+            if projects is not None and row['project_id'] not in projects:
+                continue
+            link = f"{server.rstrip('/')}/{slug}/issues/{row['id']}"
+            if link in results and results[link]['workspace_id'] != wid:
+                raise WorkspaceError('Issue candidates are ambiguous; ask for a full Multica issue link.')
+            results[link] = {'issue_url': link, 'workspace_id': wid, 'project_id': row['project_id'],
+                             'issue_id': row['id'], 'identifier': row['identifier'],
+                             'connection': name, 'connection_fingerprint': fingerprint,
+                             'title': ' '.join(str(row.get('title', '')).split())[:160]}
+    return list(results.values())[:4]
+
+
 def _result(row, *, details, **routing):
     result = {'workspace_id': row['workspace_id'], 'issue_id': row['id'], 'project_id': row['project_id'],
               'identifier': row['identifier'], 'issue_status': row['status'], **routing}

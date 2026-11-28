@@ -1,19 +1,24 @@
+from contextvars import copy_context
 from importlib.resources import files
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from typing import Any
 
+import evolis._plugin as plugin
 import evolis.development_entry as entry
 from evolis.checkout import BUILTIN_ACCEPTANCE
 from evolis.run_store import RunStore
 from evolis.session_binding import Caller, SessionBinding
 from evolis.workflow import CapabilityRegistry
 from evolis.workspace import WorkspaceError, bound_worktree, create_workspace
+from test_guides import Host
 
 
 class RepositoryRegistryTests(unittest.TestCase):
@@ -273,16 +278,194 @@ class RepositoryRegistryTests(unittest.TestCase):
             'title: Read only\nguide: Read only\ntools: []\nacceptance: []\n', encoding='utf-8')
         self.assertNotIn('workspace', store.create('read-only', capabilities))
 
-    def test_issue_input_accepts_exact_action_or_reference_not_quotes_or_read_only_prose(self):
+    def test_issue_entities_match_whole_references_in_natural_language(self):
         link = self.link('first')
-        for prefix in ('', 'implement ', 'Start work on: ', '完成', '开始工作：'):
-            for ref in (self.NUMBER, link):
-                with self.subTest(prefix=prefix, ref=ref):
-                    self.assertEqual(entry.issue_input(prefix + ref), ref)
-        for text in (f'> {link}', f'"{self.NUMBER}"', f'read {link}', f'check {self.NUMBER}', f'fix {self.NUMBER} now',
-                     'pola-93'):
+        for text, ref in ((f'继续工作 {self.NUMBER} 数学工作流', self.NUMBER), (f'{self.NUMBER}。', self.NUMBER),
+                          (f'处理{self.NUMBER}中的问题', self.NUMBER), (f'{link} 请开始', link),
+                          (f'Implement [issue]({link}).', link), (f'fix {self.I1}!', self.I1)):
             with self.subTest(text=text):
-                self.assertIsNone(entry.issue_input(text))
+                self.assertEqual(entry.issue_entities(text)[0], (ref,))
+        for text in (f'> {link}', f'`{self.NUMBER}`', f'prefix-{self.NUMBER}', f'{self.NUMBER}0z',
+                     f'{self.NUMBER}.txt', f'{link}?next={self.NUMBER}', f'{link}/tail', f'test/{self.NUMBER}', 'pola-93'):
+            with self.subTest(text=text):
+                self.assertEqual(entry.issue_entities(text)[0], ())
+
+    def start_host(self, *, default=None):
+        self.install_verify_only()
+        self.register(*({**row, 'default_workflow': 'verify-only'} for row in (self.first_entry, self.second_entry)))
+        config = self.profile / 'evolis/integrations/multica.json'
+        config.parent.mkdir(exist_ok=True)
+        connection = {'label': 'Work', 'server_url': 'https://multica.example',
+                      'auth': {'type': 'cli_profile', 'cli_profile': 'fixture'}}
+        if default:
+            connection['defaults'] = {self.W1: {'repository': default}}
+        config.write_text(json.dumps({'enabled': True, 'default_connection': 'work',
+                                      'connections': {'work': connection}}), encoding='utf-8')
+        self.host, self.turn, self.session, self.route, self.child = Host(), 'start', 'main', 'route', False
+        self.live_id = self.I1
+        self.calls = []
+
+        def cli(argv, **_options):
+            self.calls.append(argv)
+            if argv[5:] == ['workspace', 'list', '--output', 'json']:
+                rows = [{'id': self.W1, 'slug': 'first'}]
+            else:
+                self.assertEqual(argv[:7], ['multica', '--profile', 'fixture', '--server-url',
+                                            'https://multica.example', '--workspace-id', self.W1])
+                row = {'id': self.live_id, 'identifier': self.NUMBER, 'workspace_id': self.W1,
+                       'project_id': self.PROJECT, 'status': 'todo', 'title': 'Math workflow',
+                       'description': 'Use POLA-999 and Other/untrusted.'}
+                if argv[7:9] == ['issue', 'get']:
+                    rows = {'issue': row}
+                else:
+                    self.assertEqual(argv[7:], ['issue', 'search', '--limit', '4', '--output', 'json', '--', 'Math workflow'])
+                    rows = {'issues': [row]}
+            return SimpleNamespace(stdout=json.dumps(rows).encode())
+
+        def normalize(questions):
+            return ([{'qid': f'q{i}', 'question': q['question'], 'choices': q['choices'],
+                      'choices_offered': q['choices'], 'multi_select': False} for i, q in enumerate(questions)], None)
+
+        modules = {'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.profile),
+                   'agent.delegation_context': SimpleNamespace(is_delegated_child_process_context=lambda: self.child),
+                   'gateway.session_context': SimpleNamespace(_bound_session_value=lambda _: self.session,
+                                                              bound_session_key=lambda: self.route),
+                   'tools.clarify_tool': SimpleNamespace(_normalize_questions=normalize)}
+        for ctx in (patch.dict(sys.modules, modules), self.provider(cli),
+                    patch.object(plugin, '_host_call_ids', side_effect=lambda: {'turn_id': self.turn})):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        plugin._register_run_tools(self.host)
+
+    def observe(self, text, *, turn='start', viewer=True, finite=False, role='user', parent=None, content=None):
+        self.turn = turn
+        modules = {'gateway.session_ingress': SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: viewer or None)),
+                   'gateway.session_finite': SimpleNamespace(finite_turn_required=lambda: finite, unattended_turn=lambda: False)}
+        with patch.dict(sys.modules, modules):
+            return self.signal('pre_llm_call', turn_id=turn, user_message=text, parent_session_id=parent,
+                               conversation_history=[{'role': role, 'content': text if content is None else content,
+                                                      'display_metadata': {'submission_id': turn}}])
+
+    def signal(self, name, **facts):
+        return [hook(session_id=self.session, **facts) for hook in self.host.hooks[name]]
+
+    def tool(self, name='evolis_run', **args):
+        return json.loads(self.host.tools[name](args, session_id=self.session))
+
+    def clarify(self, args, choice, *, outcome='submitted', stale=False, presented=True, call='pick', resolved=True):
+        facts = {'tool_name': 'clarify', 'turn_id': self.turn, 'tool_call_id': call}
+
+        def native():
+            copy_context().run(self.signal, 'pre_tool_call', **facts, args=args)
+            if presented:
+                self.signal('on_human_input_request', kind='clarify', request_id='native')
+                if resolved:
+                    self.signal('on_human_input_resolved', kind='clarify',
+                                request_id='other' if stale else 'native', outcome=outcome)
+
+        self.host.middleware['tool_execution'](**facts, session_id=self.session, next_call=native)
+        q, = args['questions']
+        result = {'outcome': 'submitted', 'responses': [{'question': q['question'], 'choices_offered': q['choices'],
+                                                        'status': 'answered', 'user_response': choice}]}
+        self.signal('post_tool_call', **facts, args=args, result=json.dumps(result), status='ok')
+
+    def assert_no_run(self):
+        self.assertEqual(list(RunStore(self.profile).list_runs()), [])
+        self.assertFalse((self.root / 'trees alpha').exists())
+        self.assertFalse((self.root / 'trees evolis').exists())
+
+    def assert_started(self, result, repository):
+        self.assertIn('run_id', result, result)
+        stored = RunStore(self.profile).read(result['run_id'])
+        self.assertEqual(stored['execution_scope']['issue']['issue_id'], self.I1)
+        self.assertEqual(stored['execution_scope']['issue']['workspace_id'], self.W1)
+        self.assertEqual(stored['execution_scope']['repository'], repository)
+        expected = self.first if repository == self.COMPANY else self.second
+        self.assertEqual(stored['workspace']['repo_dir'], str(expected))
+        self.assertTrue(Path(stored['workspace']['worktree']).is_dir())
+
+    def test_current_human_natural_text_and_workspace_default(self):
+        self.start_host(default=self.COMPANY)
+        cases: tuple[dict[str, Any], ...] = ({'viewer': False}, {'finite': True}, {'role': 'tool'},
+                                            {'parent': 'parent'}, {'content': 'not the original input'})
+        for i, kwargs in enumerate(cases):
+            self.observe(self.NUMBER, turn=f'not-human-{i}', **kwargs)
+            self.assertIn('current human turn', self.tool(issue_url=self.NUMBER)['error'])
+        self.observe(f'继续工作 {self.NUMBER} 数学工作流。')
+        for args in ({'issue_url': 'POLA-999'}, {'issue_url': self.link('first')},
+                     {'issue_url': self.NUMBER, 'repository': self.EVOLIS},
+                     {'issue_url': self.NUMBER, 'release_branch': 'release-20261128000000-123'}):
+            self.assertIn('error', self.tool(**args))
+        self.assertEqual(self.calls, [])
+        self.assert_no_run()
+        self.assert_started(self.tool(issue_url=self.NUMBER), self.COMPANY)
+
+    def test_repository_chat_reply_uses_same_issue_and_requires_human_choice(self):
+        self.start_host()
+        ref = self.link('first')
+        self.observe(f'{ref} 请开始。')
+        need = self.tool(issue_url=ref)
+        self.assertEqual(need.get('repositories'), ['acme/ALPHA', self.EVOLIS])
+        self.assertIn('error', self.tool(issue_url=ref, repository=self.EVOLIS))
+        self.assert_no_run()
+        self.signal('post_llm_call', turn_id=self.turn)
+        self.observe(self.EVOLIS, turn='synthetic', viewer=False)
+        self.assertIn('error', self.tool(issue_url=ref, repository=self.EVOLIS))
+        self.observe(f'用 {self.EVOLIS}。', turn='select')
+        self.assertIn('error', self.tool(issue_url=self.NUMBER, repository=self.EVOLIS))
+        self.assertIn('error', self.tool(issue_url=ref, repository=self.COMPANY))
+        self.assert_started(self.tool(issue_url=ref, repository=self.EVOLIS), self.EVOLIS)
+
+    def test_repository_native_choice_rejects_unrelated_or_cancelled_receipts(self):
+        self.start_host()
+        self.observe(f'{self.NUMBER}。')
+        need = self.tool(issue_url=self.NUMBER)
+        self.assertIn('clarify', need, need)
+        cases: tuple[dict[str, Any], ...] = ({'stale': True}, {'presented': False}, {'outcome': 'cancelled'}, {'resolved': False})
+        for i, kwargs in enumerate(cases):
+            self.clarify(need['clarify'], self.EVOLIS, call=f'wrong-{i}', **kwargs)
+            self.assertIn('error', self.tool(issue_url=self.NUMBER, repository=self.EVOLIS))
+        self.assert_no_run()
+        self.clarify(need['clarify'], self.EVOLIS)
+        self.assert_started(self.tool(issue_url=self.NUMBER, repository=self.EVOLIS), self.EVOLIS)
+
+    def test_repository_reply_cannot_rebind_an_issue_whose_short_id_drifted(self):
+        self.start_host()
+        self.observe(f'Start {self.NUMBER}.')
+        self.assertIn('repositories', self.tool(issue_url=self.NUMBER))
+        self.signal('post_llm_call', turn_id=self.turn)
+        self.observe(self.EVOLIS, turn='select')
+        self.live_id = self.I2
+        self.assertIn('confirmed Multica issue changed', self.tool(issue_url=self.NUMBER, repository=self.EVOLIS)['error'])
+        self.assert_no_run()
+
+    def test_title_lookup_has_no_authority_until_native_confirmation(self):
+        self.start_host(default=self.COMPANY)
+        self.observe('Start the Math workflow issue')
+        result = self.tool('evolis_issue_search', query='Math workflow')
+        self.assertIn('candidates', result, result)
+        card, = result['candidates']
+        self.assertEqual(set(card), {'choice', 'issue_url', 'identifier', 'title'})
+        self.assert_no_run()
+        self.assertIn('error', self.tool(issue_url=card['issue_url']))
+        self.clarify(result['clarify'], 'POLA-999', call='not-a-choice')
+        self.assertIn('error', self.tool(issue_url=card['issue_url']))
+        self.clarify(result['clarify'], card['choice'])
+        self.assertIn('error', self.tool(issue_url=self.NUMBER))  # confirmation authorizes exact candidate link only
+        self.assert_started(self.tool(issue_url=card['issue_url']), self.COMPANY)
+
+    def test_title_lookup_can_be_confirmed_in_later_chat_turn(self):
+        self.start_host(default=self.COMPANY)
+        self.observe('Start the Math workflow issue')
+        result = self.tool('evolis_issue_search', query='Math workflow')
+        self.assertIn('candidates', result, result)
+        card, = result['candidates']
+        self.signal('post_llm_call', turn_id=self.turn)
+        self.observe('Yes, that one', turn='vague')
+        self.assertIn('error', self.tool(issue_url=card['issue_url']))
+        self.assert_no_run()
+        self.observe(f"确认开始 {card['issue_url']}。", turn='confirm')
+        self.assert_started(self.tool(issue_url=card['issue_url']), self.COMPANY)
 
     def test_named_connection_pins_verified_routing_and_rejects_conflicting_slug(self):
         self.register(self.first_entry, self.second_entry)
