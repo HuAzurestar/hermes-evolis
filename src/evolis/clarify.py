@@ -5,7 +5,7 @@ import json
 
 from .builtin_pipeline import APPROVE, DECLINE, approval_context
 
-from .session_binding import (RESUME_BLOCKED, active_block, blocked_confirmation, require_controller,
+from .session_binding import (LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block, blocked_form, require_controller,
                               require_current_turn, require_execution)
 
 
@@ -87,8 +87,8 @@ class Clarify:
             require_execution(snapshot, caller, task_id=task, claim_id=claim_id)
             required = [q['question_id'] for q in questions]
         else:
-            # A retry cannot rewrite the task's outstanding requirement. For a
-            # legacy Checkout attempt, require its exact external_question once.
+            # A retry cannot rewrite the outstanding form. Ordinary Checkout
+            # blockers are resumed by a host-confirmed chat reply, not a form.
             wait = active_block(snapshot, task, claim_id, binding_id)
             if not wait:
                 return
@@ -97,16 +97,11 @@ class Clarify:
                     return
                 required = wait['required_question_ids']
                 require_confirmation = wait.get('require_confirmation', False)
-            elif wait.get('action') == 'blocked':
-                if presentation != [blocked_confirmation(snapshot, wait)] or len(questions) != 1:
+            elif form := blocked_form(snapshot, wait):
+                if presentation != [form] or len(questions) != 1:
                     return
                 required = [questions[0]['question_id']]
-                require_confirmation = True
-            elif wait['kind'] == 'checkout' and wait.get('external_question'):
-                prompt = _digest(wait['external_question'].strip())
-                required = [q['question_id'] for q in questions if q['prompt_digest'] == prompt]
-                if len(required) != 1:
-                    return
+                require_confirmation = RESUME_BLOCKED in form['choices']
             else:
                 return
         record = dict(facts, kind='clarify_wait', request_id=request_id, questions=questions,
@@ -170,7 +165,9 @@ class Clarify:
             elif not all(_answered(q, row) for q, row in zip(questions, rows)
                          if q['question_id'] in pending['required_question_ids']):
                 reason = 'required_answer_missing'
-            elif pending.get('require_confirmation') and rows[0].get('user_response') != RESUME_BLOCKED:
+            elif pending.get('require_confirmation') and not any(
+                    rows[0].get('user_response') == choice and _digest(choice) in questions[0]['choices_digest']
+                    for choice in (RESUME_BLOCKED, LEGACY_RESUME_BLOCKED)):
                 reason = 'recovery_not_confirmed'
             else:
                 reason = 'sufficient'

@@ -123,7 +123,7 @@ def _approval_form(facts):
                         f"{facts['policy']['base_branch']} at base {facts['base_sha']}?", 'choices': [DECLINE, APPROVE]}
 
 
-def approval_context(snapshot, task, claim, presentation):
+def pending_approval(snapshot, task, claim):
     if task != 'acceptance' or not enabled(snapshot):
         return None
     bid = snapshot['control']['binding']['binding_id']
@@ -132,8 +132,13 @@ def approval_context(snapshot, task, claim, presentation):
                 and row.get('claim_id') == claim and row.get('binding_id') == bid
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
             facts = row['result']
-            return row['call_id'] if facts.get('ready') and presentation == [_approval_form(facts)] else None
+            return (row['call_id'], _approval_form(facts)) if facts.get('ready') else None
     return None
+
+
+def approval_context(snapshot, task, claim, presentation):
+    approval = pending_approval(snapshot, task, claim)
+    return approval[0] if approval and presentation == [approval[1]] else None
 
 
 def current_head(snapshot):
