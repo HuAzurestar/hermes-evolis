@@ -11,6 +11,7 @@
 | `_plugin/`、`continuation.py`、`clarify.py`、`await_tool.py`、`external_await.py`、`tui_control.py` | Hermes 插件与 Hook、续行、原生澄清、操作等待、TUI 控制 | `test_hooks.py`、`test_guides.py`、`test_await_tool.py`、`test_tui_control.py` |
 | `query.py`、`run_events.py` | 只读查询与 Run 事件记录 | `test_query.py`、`test_read_views_regression.py` |
 | `dashboard.py`、`dashboard_runs.py`、`dashboard_preview.py` | 本机 HTTP 与 Hook 查看器、Run 页面、工作流与任务卡界面 | `test_dashboard.py`、`test_dashboard_runs.py`、`test_dashboard_preview.py` |
+| `dashboard_multica.py`、`multica_integration.py` | Dashboard 的 Profile 级 Multica 设置；连接、认证引用、工作区与角色 | `test_dashboard_multica.py`、`test_multica_integration.py` |
 | `git_experiment.py`、`github_delivery.py`、`development_delivery.py`、`multica_intake.py` | Git 实验、GitHub 交付工具、Multica 入单 | `test_git_experiment.py`、`test_github_delivery.py`、`test_development_delivery.py`、`test_multica_intake.py`、`test_multica_pr_smoke_recovery.py` |
 | 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
 | 正式内置资产目录（规划中，尚未创建） | 随包分发的 Workflow／Task，与 `examples/` 分开 | — |
