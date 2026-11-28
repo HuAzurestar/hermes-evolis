@@ -347,8 +347,8 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
         if not matches:
             _require(not _prior_write(snapshot, REQUEST), 'Earlier review request is unconfirmed; reconcile the original thread. No repost.')
             require_live(reserve=True)
-            reply = _cli([*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
-                         'Multica review request', cwd, data=request)
+            reply = _multica_cli(command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+                                 'Multica review request', cwd, data=request)
             _require(isinstance(reply, dict) and _uuid(reply.get('id')), 'Review request returned no verified comment ID.')
             matches = [reply['id']]
         trigger = matches[0]

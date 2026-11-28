@@ -1,4 +1,5 @@
 import copy
+import hashlib
 from importlib import import_module
 import json
 import os
@@ -45,6 +46,8 @@ class MulticaIntegrationTests(unittest.TestCase):
                                     'MULTICA_SERVER_URL': 'ambient-url', 'MULTICA_WORKSPACE_ID': B})
         p.start()
         self.addCleanup(p.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
+        self.expected_profile = ['--profile', 'desk.host']
         self.api.save_config(self.root, self.cfg)
 
     def cli(self, command, **kwargs):
@@ -54,6 +57,7 @@ class MulticaIntegrationTests(unittest.TestCase):
         self.assertNotIn(TOKEN, str(command))
         self.assertNotIn('MULTICA_SERVER_URL', env)
         self.assertNotIn('MULTICA_WORKSPACE_ID', env)
+
         server = command[command.index('--server-url') + 1]
         if server == R:
             self.assertEqual(env['MULTICA_TOKEN'], TOKEN)
@@ -61,7 +65,7 @@ class MulticaIntegrationTests(unittest.TestCase):
         else:
             self.assertNotIn('MULTICA_TOKEN', env)
             self.assertNotIn('EVOLIS_TEST_TOKEN', env)
-            self.assertEqual(command[1:3], ['--profile', 'desk.host'])
+            self.assertEqual(command[1:command.index('--server-url')], self.expected_profile)
         self.calls.append(command)
         if command[-4:-2] == ['workspace', 'list']:
             result = [{'id': wid, 'slug': 'one' if wid == A else 'two', 'name': 'Workspace', 'secret': TOKEN}
@@ -168,6 +172,84 @@ class MulticaIntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         replacement = self.resolve(issue_url=R + '/one/issues/TEST-1')
         self.assertNotEqual(replacement['connection_fingerprint'], original['connection_fingerprint'])
+
+    def test_cli_precedence_fingerprints_effective_executable_without_persisting_override(self):
+        original = self.resolve(issue_id='TEST-1', workspace_id=A)
+        path = self.root / self.api.CONFIG
+        stored = json.loads(path.read_bytes())
+        route = [L, {'type': 'cli_profile', 'cli_profile': 'desk.host'}, 'multica']
+        old_route = hashlib.sha256(json.dumps(route, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        generation = stored['_connection_ids']['west']
+        old_fingerprint = hashlib.sha256(f'{generation}:{old_route}'.encode()).hexdigest()
+        self.assertEqual(original['connection_fingerprint'], old_fingerprint)
+        self.assertEqual(self.calls[-1][0], 'multica')
+
+        configured = str(self.root / 'configured-cli.exe')
+        override = str(self.root / 'override cli.exe')
+        self.cfg['connections']['west']['cli_path'] = configured
+        self.api.save_config(self.root, self.cfg)
+        configured_binding = self.resolve(issue_id='TEST-1', workspace_id=A)
+        self.assertEqual(self.calls[-1][0], configured)
+        with patch.dict(os.environ, {'MULTICA_CLI_PATH': override}):
+            self.calls.clear()
+            with self.assertRaisesRegex(WorkspaceError, 'changed'):
+                self.api.command_for_bound(self.root, configured_binding)
+            self.assertEqual(self.calls, [])
+            overridden_binding = self.resolve(issue_id='TEST-1', workspace_id=A)
+            self.assertEqual([cmd[0] for cmd in self.calls], [override, override])
+            bound_command, env = self.api.command_for_bound(self.root, overridden_binding)
+            self.assertEqual(bound_command[0], override)
+            self.assertFalse('MULTICA_CLI_PATH' in env)
+            before = path.read_bytes()
+            self.api.save_config(self.root, self.cfg)
+            self.assertEqual(path.read_bytes(), before)
+        self.calls.clear()
+        with self.assertRaisesRegex(WorkspaceError, 'changed'):
+            self.api.command_for_bound(self.root, overridden_binding)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.api.command_for_bound(self.root, configured_binding)[0][0], configured)
+
+    def test_invalid_cli_override_never_falls_back_to_config_or_path(self):
+        self.cfg['connections']['west']['cli_path'] = str(self.root / 'configured-cli.exe')
+        self.api.save_config(self.root, self.cfg)
+        for invalid in ('', 'relative.exe', str(self.root / 'bad.CMD'), str(self.root / 'bad.BAT')):
+            with self.subTest(invalid=invalid), patch.dict(os.environ, {'MULTICA_CLI_PATH': invalid}):
+                with self.assertRaises(WorkspaceError):
+                    self.api.list_workspaces(self.root, 'west')
+        self.assertEqual(self.calls, [])
+
+    def test_default_cli_login_omits_profile_and_unsets_other_connection_credentials(self):
+        self.expected_profile = []
+        auth = {'type': 'cli_profile'}
+        self.cfg['connections']['west']['auth'] = auth
+        self.api.save_config(self.root, self.cfg)
+        issue = self.resolve(issue_id='TEST-1', workspace_id=A)
+        self.assertNotIn('--profile', self.calls[-1])
+        self.cfg['connections']['west']['auth'] = {**auth, 'cli_profile': ''}
+        self.api.save_config(self.root, self.cfg)
+        command, env = self.api.command_for_bound(self.root, issue)
+        self.assertEqual(command, ['multica', '--server-url', L])
+        self.assertNotIn('MULTICA_TOKEN', env)
+        self.assertNotIn('EVOLIS_TEST_TOKEN', env)
+        for invalid in ('bad profile', 'trailing.', None, '../profile'):
+            with self.subTest(invalid=invalid), self.assertRaises(WorkspaceError):
+                self.cfg['connections']['west']['auth']['cli_profile'] = invalid
+                self.api.save_config(self.root, self.cfg)
+
+    def test_config_role_names_match_runtime_contract(self):
+        connection = self.cfg['connections']['west']
+        for invalid in ('Reviewer', 'review_er', 'review.er', '1reviewer', 'a' * 65, ' reviewer'):
+            with self.subTest(invalid=invalid), self.assertRaises(WorkspaceError):
+                connection['roles'][A] = {invalid: ROLE}
+                self.api.save_config(self.root, self.cfg)
+        role = 'reviewer-2' + 'a' * 54
+        connection['roles'][A] = {role: ROLE}
+        self.api.save_config(self.root, self.cfg)
+        issue = self.resolve(issue_id='TEST-1', workspace_id=A)
+        from evolis.builtin_development import resolve_role
+        snapshot = {'execution_scope': {'issue': issue}, 'decisions': [
+            {'kind': 'task_tool_finished', 'tool_name': intake.BIND, 'status': 'ok', 'multica_binding': issue}]}
+        self.assertEqual(resolve_role(self.root, snapshot, None, {'role': role})['agent_id'], AGENT)
 
     def test_routed_bind_cannot_perform_discovery_for_model_redirect(self):
         issue = self.resolve(issue_url=L + '/one/issues/TEST-1')

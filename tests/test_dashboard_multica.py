@@ -20,6 +20,7 @@ AGENT = '33333333-3333-4333-8333-333333333333'
 RUNTIME = '44444444-4444-4444-8444-444444444444'
 UNKNOWN_AGENT = '55555555-5555-4555-8555-555555555555'
 SYNTHETIC_TOKEN = 'local-ui-fixture-token'
+UNRELATED_COOKIE = 'other_local_app=dashboard-test'
 OPAQUE_DEVICE = 'linux-hostname-should-not-be-interpreted-or-printed'
 AGENT_NAME = '<QA & Test>'
 ROUTE = '/p/evolis/integrations'
@@ -37,6 +38,7 @@ class IntegrationFixture(unittest.TestCase):
             (root / 'config.yaml').touch()
         self.calls = []
         stack.enter_context(patch.dict(os.environ, {'UI_FIXTURE_TOKEN': SYNTHETIC_TOKEN}))
+        os.environ.pop('MULTICA_CLI_PATH', None)
         stack.enter_context(patch.object(multica_integration, '_read_json', side_effect=self.read_cli))
         self.url = stack.enter_context(test_dashboard_runs.serving(data_root=self.base, initial_profile='evolis'))
 
@@ -132,6 +134,10 @@ class IntegrationHTTPTests(IntegrationFixture):
             ({'Origin': 'https://different.example.test'}, fields, 403),
             ({'Sec-Fetch-Site': 'same-site'}, fields, 403),
             ({'Content-Type': 'application/json'}, fields, 400),
+            ({'Authorization': 'Bearer ' + SYNTHETIC_TOKEN, 'Cookie': UNRELATED_COOKIE}, fields, 400),
+            ({'Proxy-Authorization': 'Bearer ' + SYNTHETIC_TOKEN, 'Cookie': UNRELATED_COOKIE}, fields, 400),
+            ({'Origin': 'http://127.0.0.1:1', 'Cookie': UNRELATED_COOKIE}, fields, 403),
+            ({'Cookie': UNRELATED_COOKIE}, fields.replace(token, 'invalid'), 403),
             ({}, fields.replace(token, 'invalid'), 403),
             ({}, fields + '&enabled=1', 400),
             ({}, fields + '&token_value=' + SYNTHETIC_TOKEN, 400),
@@ -146,6 +152,52 @@ class IntegrationHTTPTests(IntegrationFixture):
         self.assertFalse((self.root / multica_integration.CONFIG).exists())
         self.assertFalse(self.calls)
         self.assertIn('Events (0)', self.request('/requests')[1])
+
+    def test_unrelated_cookie_is_ignored_on_authorized_form_post(self):
+        headers = self.form_headers() | {'Cookie': UNRELATED_COOKIE}
+        fields = dict(token=self.token(), action='settings', default_connection='', enabled='1')
+        status, html = self.request(body=urlencode(fields), headers=headers)
+        self.assertEqual(status, 200)
+        self.assertNotIn(UNRELATED_COOKIE, html)
+        self.assertNotIn(UNRELATED_COOKIE, (self.root / multica_integration.CONFIG).read_text())
+        self.assertTrue(self.config()['enabled'])
+        self.assertIn('Events (0)', self.request('/requests')[1])
+
+    def test_invalid_role_names_are_rejected_before_discovery_or_save(self):
+        self.seed()
+        token = self.token()
+        path = self.root / multica_integration.CONFIG
+        before = path.read_bytes()
+        for role in ('Reviewer', 'review.er', 'review_er', '2reviewer', 'a' * 65, ' reviewer'):
+            with self.subTest(role=role):
+                status, _ = self.post(token, 'bind', connection='qa', workspace=WORKSPACE, agent=AGENT,
+                                      role=role, platform='')
+                self.assertEqual(status, 400)
+        self.assertFalse(self.calls)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_default_cli_login_and_credential_availability_without_value_echo(self):
+        token = self.token()
+        fields = dict(connection='qa', label='QA', server_url='https://multica.example.test',
+                      cli_profile='', env_var='', workspace_policy='all', allowed_workspace_ids='')
+        status, html = self.post(token, 'create', auth_type='cli_profile', **fields)
+        self.assertEqual(status, 200)
+        self.assertEqual(self.config()['connections']['qa']['auth'], {'type': 'cli_profile'})
+        self.assertIn('留空使用 CLI 默认登录', html)
+        self.assertNotIn('name="cli_path"', html)
+        self.assertNotIn('当前凭据状态', html)
+        fields['env_var'] = 'UI_FIXTURE_TOKEN'
+        status, html = self.post(token, 'update', auth_type='env', **fields)
+        self.assertEqual(status, 200)
+        self.assertIn('当前凭据状态：已检测到', html)
+        self.assertNotIn(SYNTHETIC_TOKEN, html)
+        for index, unavailable in enumerate(('', '   ', SYNTHETIC_TOKEN + '\n')):
+            with self.subTest(case=index), patch.dict(os.environ, {'UI_FIXTURE_TOKEN': unavailable}):
+                status, html = self.request()
+                self.assertEqual(status, 200)
+                self.assertIn('当前凭据状态：未检测到可用凭据', html)
+                self.assertNotIn(SYNTHETIC_TOKEN, html)
+        self.assertFalse(self.calls)
 
     def test_edit_preserves_operator_only_fields_and_role_bindings(self):
         self.seed()
@@ -268,6 +320,7 @@ class IntegrationBrowserTests(IntegrationFixture):
         self.assertEqual(pending.value.status, 200)
         self.expect(self.page.get_by_role('status')).to_have_text(receipt)
         self.expect(self.page.get_by_role('alert')).to_have_count(0)
+        return pending.value.request
 
     def assert_clean(self):
         self.assertEqual(self.console_errors, [])
@@ -276,19 +329,26 @@ class IntegrationBrowserTests(IntegrationFixture):
         self.assertNotIn(OPAQUE_DEVICE, self.page.content())
 
     def test_save_profile_specific_settings_create_edit_and_delete_connection(self):
+        with test_dashboard_runs.serving() as other_url:
+            self.assertNotEqual(urlsplit(other_url).port, urlsplit(self.url).port)
+            self.assertEqual(self.page.goto(other_url).status, 200)
+            self.page.evaluate('(cookie) => { document.cookie = cookie + "; Path=/"; }', UNRELATED_COOKIE)
         self.open('/')
         self.page.get_by_role('link', name='集成配置').click()
         self.expect(self.page).to_have_url(self.url + ROUTE)
         self.expect(self.page.get_by_role('heading', name='集成配置')).to_be_visible()
         new = self.page.locator('section').filter(has=self.page.get_by_role('heading', name='新建连接'))
         new.get_by_label('连接 ID').fill('qa')
+        self.expect(new.get_by_label('显示名称')).to_have_attribute('required', '')
         new.get_by_label('显示名称').fill('QA Connection')
         new.get_by_label('服务 URL').fill('https://multica.example.test')
         new.get_by_label('认证方式').select_option('env')
         new.get_by_label('凭据环境变量名称').fill('UI_FIXTURE_TOKEN')
         new.get_by_label('Workspace 范围').select_option('allowlist')
         new.get_by_label('允许的 Workspace ID', exact=False).fill(WORKSPACE)
-        self.submit(new, '创建连接')
+        request = self.submit(new, '创建连接')
+        self.assertIn(UNRELATED_COOKIE, request.header_value('cookie') or '')
+        self.expect(self.page.get_by_text('当前凭据状态：已检测到')).to_be_visible()
         self.page.get_by_label('启用 Multica').check()
         self.page.get_by_label('默认连接').select_option('qa')
         self.submit(self.page, '保存设置')
@@ -327,14 +387,17 @@ class IntegrationBrowserTests(IntegrationFixture):
         workspaces.select_option(WORKSPACE)
         self.submit(article, '查询 Agent', '已查询 Agent。')
         self.expect(article.get_by_text('在线状态：在线 · Agent 状态：idle · 平台：macos', exact=False)).to_be_visible()
-        self.expect(article.get_by_text('在线状态：未知', exact=False)).to_be_visible()
+        self.expect(article.get_by_text('在线状态：未知 · Agent 状态：未知 · 平台：未知', exact=False)).to_be_visible()
         self.assertNotIn(OPAQUE_DEVICE, self.page.content())
         self.expect(article.locator('qa')).to_have_count(0)
         agents = article.locator('select[name="agent"]')
         self.expect(agents.locator('option')).to_have_count(3)
         agents.select_option(UNKNOWN_AGENT)
         article.locator('select[name="platform"]').select_option('windows')
-        article.get_by_label('角色名称').fill('reviewer')
+        role = article.get_by_label('角色名称')
+        role.fill('review_er')
+        self.assertTrue(role.evaluate('(input) => input.validity.patternMismatch'))
+        role.fill('reviewer')
         self.submit(article, '保存角色绑定')
         self.open(ROUTE)
         self.expect(article.get_by_text('reviewer', exact=True)).to_be_visible()

@@ -1,5 +1,6 @@
-"""Create and verify Run-local Git worktrees; never use a model-selected cwd."""
+"""Resolve trusted Git repositories and create and verify Run-local worktrees."""
 
+import json
 import os
 from pathlib import Path
 import re
@@ -14,6 +15,15 @@ class WorkspaceError(ValueError):
 
 _GITHUB_REPO = re.compile(r'[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)', re.ASCII)
 _WINDOWS_RESERVED = re.compile(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', re.I | re.ASCII)
+_WORKFLOW = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
+EVOLIS_REPO = 'HuAzurestar/hermes-evolis'
+GENERIC = 'generic-pr-development'
+EVOLIS = 'evolis-development'
+WORKFLOWS = (GENERIC, EVOLIS)
+
+
+def workflow_for(repo):
+    return EVOLIS if repo.casefold() == EVOLIS_REPO.casefold() else GENERIC
 
 
 def github_repository(value):
@@ -30,6 +40,13 @@ def github_origin(repo):
     if not url.startswith(prefix) or not url.endswith('.git') or not github_repository(url[len(prefix):-4]):
         raise WorkspaceError('Development requires a unique HTTPS GitHub origin with a portable repository name.')
     return url, url[len(prefix):-4]
+
+
+def require_github_origin(cwd, url):
+    for options in (('config', '--get-all', 'remote.origin.url'), ('remote', 'get-url', '--all', 'origin'),
+                    ('remote', 'get-url', '--push', '--all', 'origin')):
+        if _git(cwd, *options) != url:
+            raise WorkspaceError('GitHub delivery requires the exact configured HTTPS origin for fetch and push.')
 
 
 class GitCommandFailure(WorkspaceError):
@@ -89,9 +106,94 @@ def _settings(profile_root):
     raise WorkspaceError('Git workflows require TEST_REPO_DIR and WORKSPACE_ROOT in the same .env.')
 
 
+def _unique_keys(items):
+    result = dict(items)
+    if len(result) != len(items):
+        raise ValueError('Duplicate repository registry key.')
+    return result
+
+
+def repository_registry(root):
+    path = root / 'evolis' / 'repositories.json'
+    try:
+        raw = path.read_text(encoding='utf-8-sig')
+    except FileNotFoundError as exc:
+        if not path.is_symlink():
+            return None  # Only a missing registry enables the paired .env fallback.
+        raise WorkspaceError('Invalid Profile evolis/repositories.json.') from exc
+    except (OSError, ValueError) as exc:
+        raise WorkspaceError('Invalid Profile evolis/repositories.json.') from exc
+    try:
+        config = json.loads(raw, object_pairs_hook=_unique_keys)
+        rows = config['repositories'] if isinstance(config, dict) and config.keys() == {'repositories'} else None
+        if not isinstance(rows, list) or not rows:
+            raise ValueError('The repository registry must contain at least one entry.')
+        result = {}
+        for row in rows:
+            fields = {'repository', 'repo_dir', 'workspace_root'}
+            if (not isinstance(row, dict) or not fields <= row.keys()
+                    or row.keys() - (fields | {'default_workflow'}) or not github_repository(row['repository'])):
+                raise ValueError('Invalid repository registry entry.')
+            slug = row['repository']
+            key = slug.casefold()
+            if key in result:
+                raise WorkspaceError('Duplicate repository slug in Profile evolis/repositories.json.')
+            default = row.get('default_workflow')
+            if ('default_workflow' in row and (not isinstance(default, str) or not _WORKFLOW.fullmatch(default)
+                                               or default in WORKFLOWS and default != workflow_for(slug))):
+                raise ValueError('Invalid default workflow for the repository.')
+            paths = []
+            for field in ('repo_dir', 'workspace_root'):
+                value = row[field]
+                if not isinstance(value, str) or not value.strip() or '\0' in value:
+                    raise ValueError('Invalid repository registry path.')
+                paths.append((root / Path(value).expanduser()).resolve())
+            repo, workspaces = paths
+            if workspaces.is_relative_to(repo):
+                raise ValueError('The workspace root must be outside the source checkout.')
+            result[key] = (slug, (repo, workspaces), default)
+    except WorkspaceError:
+        raise
+    except (OSError, ValueError, RuntimeError, RecursionError) as exc:
+        raise WorkspaceError('Invalid Profile evolis/repositories.json.') from exc
+    return result
+
+
+def select_repository(root, entries, repository):
+    """Return the verified GitHub slug, path pair and optional default workflow."""
+    if repository is not None and not github_repository(repository):
+        raise WorkspaceError('Select a GitHub repository as owner/name.')
+    if entries is None:
+        selection = _settings(root)
+        default = None
+    else:
+        if repository is None:
+            if len(entries) != 1:
+                slugs = ', '.join(row[0] for _, row in sorted(entries.items()))
+                raise WorkspaceError(f'Multiple Git repositories are configured. Select an explicit repository: {slugs}.')
+            repository = next(iter(entries))
+        entry = entries.get(repository.casefold())
+        if entry is None:
+            raise WorkspaceError('The selected repository is not registered in this Profile.')
+        _, selection, default = entry
+    repo, workspaces = selection
+    if workspaces.is_relative_to(repo):
+        raise WorkspaceError('The workspace root must be outside the source checkout.')
+    _identity(repo)
+    url, actual = github_origin(repo)
+    if repository is not None and actual.casefold() != repository.casefold():
+        raise WorkspaceError('The selected repository does not match the local Git origin.')
+    require_github_origin(repo, url)
+    return actual, selection, default
+
+
 def create_workspace(profile_root, run_id, *, nested=False, selection=None):
-    """Provision a Run from a trusted pre-resolved pair, or legacy Profile settings."""
-    repo, root = _settings(profile_root) if selection is None else selection
+    """Provision a Run from a pre-resolved pair or select from Profile settings."""
+    if selection is None:
+        entries = repository_registry(profile_root)
+        # Old local-only workflows are allowed .env checkouts with no GitHub origin.
+        selection = _settings(profile_root) if entries is None else select_repository(profile_root, entries, None)[1]
+    repo, root = selection
     if root.is_relative_to(repo):
         raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
     common, _ = _identity(repo)

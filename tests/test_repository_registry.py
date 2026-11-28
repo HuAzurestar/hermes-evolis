@@ -1,3 +1,4 @@
+from importlib.resources import files
 import json
 from pathlib import Path
 import subprocess
@@ -7,6 +8,10 @@ import unittest
 from unittest.mock import Mock, patch
 
 import evolis.development_entry as entry
+from evolis.checkout import BUILTIN_ACCEPTANCE
+from evolis.run_store import RunStore
+from evolis.session_binding import Caller, SessionBinding
+from evolis.workflow import CapabilityRegistry
 from evolis.workspace import WorkspaceError, bound_worktree, create_workspace
 
 
@@ -214,6 +219,55 @@ class RepositoryRegistryTests(unittest.TestCase):
         self.assertEqual((workflow, issue['issue_id'], issue['repository']), (entry.GENERIC, self.I1, self.COMPANY))
         read.assert_called_once()
 
+    def install_verify_only(self):
+        assets = files('evolis.assets')
+        for kind, names in (('workflow', ('verify-only',)),
+                            ('task', ('verify-workspace', 'verify-change', 'verify-summary'))):
+            dest = self.profile / kind
+            dest.mkdir()
+            for name in names:
+                filename = f'{name}.yaml'
+                (dest / filename).write_bytes(assets.joinpath(kind + 's').joinpath(filename).read_bytes())
+        return CapabilityRegistry({}, BUILTIN_ACCEPTANCE)
+
+    def test_verify_only_uses_registry_and_keeps_original_worktree_after_registry_changes(self):
+        capabilities = self.install_verify_only()
+        self.register(self.second_entry)
+        (self.profile / '.env').write_text('TEST_REPO_DIR="../src alpha"\nWORKSPACE_ROOT=../legacy\n', encoding='utf-8')
+        service = SessionBinding(self.profile)
+        caller = Caller('fixture-session', 'fixture-route')
+        run = service.run(caller, {'workflow_name': 'verify-only'}, capabilities)
+        workspace = run['workspace']
+        self.assertEqual(workspace['repo_dir'], str(self.second))
+        self.assertEqual(workspace['base_sha'], self.second_head)
+        expected = self.root / 'trees evolis' / run['run_id']
+        self.assertEqual(Path(workspace['worktree']), expected)
+        self.register(self.first_entry)
+        self.assertEqual(service.run(caller, {'run_id': run['run_id']}, capabilities)['workspace'], workspace)
+        self.assertEqual((expected / 'marker.txt').read_text(encoding='ascii'), self.EVOLIS)
+        self.assertFalse((self.root / 'legacy').exists())
+
+    def test_direct_git_run_requires_registry_selection_before_creating_worktree(self):
+        capabilities = self.install_verify_only()
+        store = RunStore(self.profile)
+        (self.profile / '.env').write_text('TEST_REPO_DIR="../src alpha"\nWORKSPACE_ROOT=../legacy\n', encoding='utf-8')
+        self.register(self.first_entry, self.second_entry)
+        with self.assertRaisesRegex(WorkspaceError, 'Select an explicit repository'):
+            store.create('verify-only', capabilities)
+        self.registry.write_text('invalid', encoding='utf-8')
+        with self.assertRaisesRegex(WorkspaceError, 'Invalid Profile'):
+            store.create('verify-only', capabilities)
+        self.assertEqual(list(store.list_runs()), [])
+        self.assertFalse((self.root / 'legacy').exists())
+
+        # Non-Git workflows do not require or inspect repository configuration.
+        (self.profile / 'workflow' / 'read-only.yaml').write_text(
+            'schema: evolis.workflow/v1\nid: read-only\ntasks:\n'
+            '  - {id: read, uses: read, rely: []}\n', encoding='utf-8')
+        (self.profile / 'task' / 'read.yaml').write_text(
+            'title: Read only\nguide: Read only\ntools: []\nacceptance: []\n', encoding='utf-8')
+        self.assertNotIn('workspace', store.create('read-only', capabilities))
+
     def test_issue_input_accepts_exact_action_or_reference_not_quotes_or_read_only_prose(self):
         link = self.link('first')
         for prefix in ('', 'implement ', 'Start work on: ', '完成', '开始工作：'):
@@ -249,8 +303,16 @@ class RepositoryRegistryTests(unittest.TestCase):
                              (entry.GENERIC, self.COMPANY, 'work', self.I1))
             self.assertRegex(issue['connection_fingerprint'], r'^[0-9a-f]{64}$')
             self.assertNotIn('description', issue)
-            with self.assertRaisesRegex(WorkspaceError, 'does not match the configured Multica workspace repository'):
+            override, slug, pair, overridden_issue = entry.development_selection(
+                self.profile, issue_url=self.link('first'), repository=self.EVOLIS.lower())
+            self.assertEqual((override, slug, pair), (entry.EVOLIS, self.EVOLIS, (self.second, self.root / 'trees evolis')))
+            self.assertEqual(overridden_issue, {**issue, 'repository': self.EVOLIS})
+            with self.assertRaisesRegex(WorkspaceError, 'not registered'):
+                entry.route_issue(self.profile, self.link('first'), 'Other/unregistered')
+            self.registry.unlink()
+            (self.profile / '.env').write_text('TEST_REPO_DIR="../src evolis"\nWORKSPACE_ROOT=../legacy\n', encoding='utf-8')
+            with self.assertRaisesRegex(WorkspaceError, 'requires a registered repository'):
                 entry.route_issue(self.profile, self.link('first'), self.EVOLIS)
-        self.assertEqual([choice.args[0][4] for choice in read_issue.call_args_list], [self.W1, self.W1])
+        self.assertEqual([choice.args[0][4] for choice in read_issue.call_args_list], [self.W1] * 3)
         self.assertFalse((self.root / 'trees alpha').exists())
         self.assertFalse((self.root / 'trees evolis').exists())

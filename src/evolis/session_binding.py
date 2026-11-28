@@ -153,6 +153,9 @@ def _view(snapshot):
             'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
     if scope:
         view['execution_scope'] = {key: scope[key] for key in ('tracker', 'repository', 'release_branch') if key in scope}
+        from . import builtin_pipeline
+        if builtin_pipeline.enabled(snapshot) and (target := builtin_pipeline.release_target(snapshot)):
+            view['execution_scope']['release_branch'] = target
     if workspace := snapshot.get('workspace'):
         view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:

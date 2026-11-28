@@ -191,6 +191,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                             finished['multica_binding'] = {key: result[key] for key in BINDING_FIELDS if key in result}
                         elif any(bound.get(key) != result.get(key) for key in BINDING_IDENTITY):
                             raise ControlDenied('This Run was bound to a different Multica issue.')
+                    if tool_name == pipeline.REVIEW and result.get('state') == 'release_target_bound':
+                        target = pipeline.release_target(latest)
+                        if target is None:
+                            finished['release_target'] = result['release_branch']
+                        elif target != result['release_branch']:
+                            raise ControlDenied('This Run was bound to a different release target.')
                 except ControlDenied as exc:
                     finished.pop('result', None)
                     finished['status'] = 'error'

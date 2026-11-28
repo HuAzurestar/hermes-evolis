@@ -6,6 +6,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
+from .multica_integration import valid_role_name
 from .multica_intake import _repo, _uuid, binding
 from .workspace import WorkspaceError, _git
 
@@ -15,7 +16,6 @@ REVIEW = 'evolis_development_review'
 LANDING = 'evolis_development_landing'
 ROLE = 'evolis_multica_role'
 STAGES = {REVIEW: 'review', LANDING: 'landing'}
-_ROLE = re.compile(r'[a-z][a-z0-9-]{0,63}')
 _PLATFORMS = ('windows', 'macos', 'linux')
 
 
@@ -40,7 +40,7 @@ def legacy_roles(root, workspace):
     expected, roles = config.get('multica_workspace_id'), config.get('roles')
     gh._require(config.keys() == {'multica_workspace_id', 'roles'} and _uuid(expected)
                 and isinstance(roles, dict) and bool(roles) and all(
-                    _matches(_ROLE, name) and isinstance(row, dict)
+                    valid_role_name(name) and isinstance(row, dict)
                     and {'agent_id'} <= row.keys() <= {'agent_id', 'platform'} and _uuid(row['agent_id'])
                     and ('platform' not in row or row['platform'] in _PLATFORMS)
                     for name, row in roles.items()), 'Invalid Multica role configuration.')
@@ -51,7 +51,7 @@ def legacy_roles(root, workspace):
 
 def resolve_role(root, snapshot, _cwd, args):
     role = args.get('role')
-    gh._require(args.keys() == {'role'} and _matches(_ROLE, role), 'Expected one configured Multica role name.')
+    gh._require(args.keys() == {'role'} and valid_role_name(role), 'Expected one configured Multica role name.')
     bound = binding(snapshot)
     if not bound:
         raise WorkspaceError('Role workspace must match the verified Run issue binding.')

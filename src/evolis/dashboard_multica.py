@@ -7,6 +7,7 @@ from urllib.parse import parse_qs
 
 from .dashboard import INTEGRATIONS
 from .dashboard_runs import text
+from .multica_integration import ROLE_NAME_PATTERN, credential_available, valid_role_name
 from .run_store import _writer_lock
 
 
@@ -46,9 +47,10 @@ def _parse(data):
     return {key: items[0] for key, items in values.items()}
 
 
-def _input(name, label, value='', *, required=False):
+def _input(name, label, value='', *, required=False, pattern=None):
+    constraint = f' pattern="{text(pattern)}"' if pattern is not None else ''
     return (f'<label>{label}<input name="{name}" value="{text(value)}"'
-            f'{" required" if required else ""}></label>')
+            f'{" required" if required else ""}{constraint}></label>')
 
 
 def _select(name, label, options, selected='', *, required=False):
@@ -66,13 +68,18 @@ def _form(path, token, action, label, *, content='', **fields):
 
 def _connection_fields(connection):
     auth = connection.get('auth', {})
+    env_var = auth.get('env_var', '')
+    credential_status = ''
+    if env_var:
+        status = '已检测到' if credential_available(env_var) else '未检测到可用凭据'
+        credential_status = f'<small>当前凭据状态：{status}</small>'
     return (
-        _input('label', '显示名称', connection.get('label', ''))
+        _input('label', '显示名称', connection.get('label', ''), required=True)
         + _input('server_url', '服务 URL', connection.get('server_url', ''), required=True)
         + _select('auth_type', '认证方式', [('cli_profile', 'Multica CLI Profile'), ('env', '环境变量引用')],
                   auth.get('type', 'cli_profile'))
-        + _input('cli_profile', 'Multica CLI Profile 名称', auth.get('cli_profile', ''))
-        + _input('env_var', '凭据环境变量名称', auth.get('env_var', ''))
+        + _input('cli_profile', 'Multica CLI Profile 名称（留空使用 CLI 默认登录）', auth.get('cli_profile', ''))
+        + _input('env_var', '凭据环境变量名称', env_var) + credential_status
         + _select('workspace_policy', 'Workspace 范围', [('all', '所有可见 Workspace'), ('allowlist', '仅允许列表')],
                   connection.get('workspace_policy', 'all'))
         + _input('allowed_workspace_ids', '允许的 Workspace ID（用逗号或空格分隔）',
@@ -107,12 +114,14 @@ def _discovery(form, name, workspaces, workspace, agents):
         return heading + '<p>没有可见的 Agent。</p>'
     online = {True: '在线', False: '离线', None: '未知'}
     rows = ''.join(f'<li>{text(row["name"] or row["id"])} (<code>{text(row["id"])}</code>) · '
-                   f'在线状态：{online[row.get("online")]} · Agent 状态：{text(row["status"])} · '
-                   f'平台：{text(row["platform"])}</li>' for row in agents)
+                   f'在线状态：{online[row.get("online")]} · Agent 状态：{text(row["status"] or "未知")} · '
+                   f'平台：{text(row["platform"] or "未知")}</li>' for row in agents)
     listing = (heading + '<ul>' + rows + '</ul>'
                '<p>仅当选定 Agent 的平台未知时，选择已确认的操作系统。</p>')
     choices = [('', '请选择 Agent')] + [(row['id'], f'{row["name"] or row["id"]} ({row["id"]})') for row in agents]
-    fields = (_select('agent', 'Agent', choices, required=True) + _input('role', '角色名称', required=True)
+    fields = (_select('agent', 'Agent', choices, required=True)
+              + _input('role', '角色名称（小写字母开头，限小写字母、数字及连字符，最多 64 个字符）',
+                       required=True, pattern=ROLE_NAME_PATTERN)
               + _select('platform', '平台（未知时选择）', [('', '使用已知平台'), *_PLATFORMS.items()]))
     return listing + form('bind', '保存角色绑定', connection=name, workspace=workspace, content=fields)
 
@@ -164,9 +173,10 @@ def _connection_from_form(fields, roles):
     if auth_type not in ('cli_profile', 'env'):
         raise ValueError('Unknown authentication method')
     ref = 'cli_profile' if auth_type == 'cli_profile' else 'env_var'
+    value = fields[ref].strip()
     return {
         'label': fields['label'].strip(), 'server_url': fields['server_url'].strip(),
-        'auth': {'type': auth_type, ref: fields[ref].strip()},
+        'auth': {'type': auth_type, **({ref: value} if value or auth_type == 'env' else {})},
         'workspace_policy': fields['workspace_policy'],
         'allowed_workspace_ids': list(filter(None, re.split(r'[,\s]+', fields['allowed_workspace_ids']))),
         'roles': roles,
@@ -200,13 +210,15 @@ def _apply(backend, root, config, action, fields):
         workspaces = backend.list_workspaces(root, name)
         return '已查询 Workspace。', (name, workspaces, '', None)
     elif action in ('agents', 'bind'):
+        role = fields.get('role', '')
+        if action == 'bind' and not valid_role_name(role):
+            raise ValueError('Invalid role name')
         agents = backend.list_agents(root, name, workspace)
         if action == 'agents':
             return '已查询 Agent。', (name, None, workspace, agents)
         agent = next((row for row in agents if row['id'] == fields['agent']), None)
-        role = fields['role'].strip()
         selected = fields['platform']
-        if agent is None or not role or (selected and selected not in _PLATFORMS):
+        if agent is None or (selected and selected not in _PLATFORMS):
             raise ValueError('Invalid role or no such agent')
         observed = agent['platform'] if agent['platform'] in _PLATFORMS else None
         if (not observed and not selected) or (observed and selected and observed != selected):
@@ -256,8 +268,9 @@ def integration_request(views, *, token, headers, origin, query, data):
     if data is not None:
         if headers.get_all('Origin') != [origin] or headers.get('Sec-Fetch-Site') not in (None, 'same-origin'):
             return HTTPStatus.FORBIDDEN, b''
+        # Loopback ports share a cookie jar. Cookies aren't part of Dashboard authentication.
         if (headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']
-                or any(key in headers for key in ('Authorization', 'Proxy-Authorization', 'Cookie'))):
+                or any(key in headers for key in ('Authorization', 'Proxy-Authorization'))):
             return HTTPStatus.BAD_REQUEST, b''
         if len(data) > _MAX_FORM_BYTES:
             return HTTPStatus.REQUEST_ENTITY_TOO_LARGE, b''

@@ -17,6 +17,10 @@ _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _NAME = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
 _ENV = re.compile(r'[A-Z_][A-Z0-9_]{0,127}')
 _SLUG = re.compile(r'[a-z0-9][a-z0-9-]{0,79}')
+# Escape the literal hyphen for the HTML pattern attribute as well as Python.
+ROLE_NAME_PATTERN = r'[a-z][a-z0-9\-]{0,63}'
+_ROLE_NAME = re.compile(ROLE_NAME_PATTERN)
+_CLI_PATH_ENV = 'MULTICA_CLI_PATH'
 
 
 class MulticaReadFailure(WorkspaceError):
@@ -39,6 +43,10 @@ def _uuid(value):
 
 def _name(value):
     return _matches(_NAME, value) and not value.endswith('.')
+
+
+def valid_role_name(value):
+    return _matches(_ROLE_NAME, value)
 
 
 def _repo(value):
@@ -72,10 +80,25 @@ def _text(value, limit=160):
 
 
 def _cli_path(path):
-    if (not isinstance(path, str) or '\x00' in path or not Path(path).is_absolute()
-            or Path(path).suffix.lower() in ('.cmd', '.bat')):
+    if (not isinstance(path, str) or any(ord(c) < 32 or ord(c) == 127 for c in path)
+            or not Path(path).is_absolute() or Path(path.rstrip(' .')).suffix.lower() in ('.cmd', '.bat')):
         raise WorkspaceError('Multica cli_path must be an absolute executable path, not a batch file.')
     return path
+
+
+def _effective_cli(configured):
+    override = os.environ.get(_CLI_PATH_ENV)
+    return _cli_path(override) if override is not None else configured
+
+
+def _credential(env_var):
+    token = os.environ.get(env_var)
+    return token if token and token.strip() and not any(c in token for c in '\x00\r\n') else None
+
+
+def credential_available(env_var):
+    """Expose only availability of a configured credential, never its value."""
+    return _credential(env_var) is not None
 
 
 def _policy_allows(connection, workspace_id):
@@ -89,9 +112,14 @@ def _connection(raw):
         raise WorkspaceError('Invalid Multica connection settings.')
     server = _server(raw.get('server_url'))
     auth = raw.get('auth')
-    if not isinstance(auth, dict) or not (
-            auth.keys() == {'type', 'cli_profile'} and auth['type'] == 'cli_profile' and _name(auth['cli_profile'])
-            or auth.keys() == {'type', 'env_var'} and auth['type'] == 'env' and _matches(_ENV, auth['env_var'])):
+    if (isinstance(auth, dict) and auth.get('type') == 'cli_profile'
+            and auth.keys() <= {'type', 'cli_profile'}):
+        profile = auth.get('cli_profile', '')
+        if profile != '' and not _name(profile):
+            raise WorkspaceError('Invalid Multica CLI profile name.')
+        auth = {'type': 'cli_profile', **({'cli_profile': profile} if profile else {})}
+    elif not (isinstance(auth, dict) and auth.keys() == {'type', 'env_var'}
+              and auth['type'] == 'env' and _matches(_ENV, auth['env_var'])):
         raise WorkspaceError('Configure a Multica CLI profile or an environment-variable reference, not a token.')
     policy, ids = raw.get('workspace_policy', 'all'), raw.get('allowed_workspace_ids', [])
     if (policy not in ('all', 'allowlist') or not isinstance(ids, list) or not all(map(_uuid, ids))
@@ -102,7 +130,7 @@ def _connection(raw):
         raise WorkspaceError('Invalid Multica workspace roles.')
     for workspace_id, bindings in roles.items():
         if not _uuid(workspace_id) or not isinstance(bindings, dict) or any(
-                not _name(role) or not isinstance(row, dict) or row.keys() != {'agent_id', 'platform', 'label'}
+                not valid_role_name(role) or not isinstance(row, dict) or row.keys() != {'agent_id', 'platform', 'label'}
                 or not _uuid(row['agent_id']) or not _text(row['platform'], 40) or not _text(row['label'])
                 for role, row in bindings.items()):
             raise WorkspaceError('Invalid Multica workspace roles.')
@@ -208,31 +236,33 @@ def _named(cfg, name):
     return cfg['connections'][name]
 
 
-def _command(connection, cfg):
+def _command(connection, cfg, *, cli=None):
     # Prevent ambient Multica settings from overriding or leaking across named
     # connections. The CLI accepts MULTICA_TOKEN and prioritizes it over login.
-    private = {'MULTICA_TOKEN', 'MULTICA_WORKSPACE_ID', 'MULTICA_SERVER_URL', 'MULTICA_DEBUG'} | {
+    private = {_CLI_PATH_ENV, 'MULTICA_TOKEN', 'MULTICA_WORKSPACE_ID', 'MULTICA_SERVER_URL', 'MULTICA_DEBUG'} | {
         c['auth']['env_var'] for c in cfg['connections'].values() if c['auth']['type'] == 'env'}
     env = {k: v for k, v in os.environ.items() if k.upper() not in private}
-    command = [connection.get('cli_path', 'multica')]
+    command = [cli if cli is not None else _effective_cli(connection.get('cli_path', 'multica'))]
     auth = connection['auth']
     if auth['type'] == 'cli_profile':
-        command += ['--profile', auth['cli_profile']]
+        if profile := auth.get('cli_profile'):
+            command += ['--profile', profile]
     else:
-        token = os.environ.get(auth['env_var'])
-        if not token or not token.strip() or any(c in token for c in '\x00\r\n'):
+        token = _credential(auth['env_var'])
+        if token is None:
             raise WorkspaceError('The configured Multica credential environment variable is unavailable.')
         env['MULTICA_TOKEN'] = token
     return [*command, '--server-url', connection['server_url']], env
 
 
-def _fingerprint(connection):
-    route = [connection['server_url'], connection['auth'], connection.get('cli_path', 'multica')]
+def _fingerprint(connection, *, cli=None):
+    route = [connection['server_url'], connection['auth'], cli if cli is not None else connection.get('cli_path', 'multica')]
     return hashlib.sha256(json.dumps(route, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
 
 
-def _bound_fingerprint(cfg, name):
-    route = _fingerprint(cfg['connections'][name])
+def _bound_fingerprint(cfg, name, *, cli=None):
+    connection = cfg['connections'][name]
+    route = _fingerprint(connection, cli=cli if cli is not None else _effective_cli(connection.get('cli_path', 'multica')))
     generation = cfg['_connection_ids'].get(name)
     return hashlib.sha256(f'{generation}:{route}'.encode()).hexdigest() if generation else route
 
@@ -346,8 +376,9 @@ def list_agents(profile_root, connection_name, workspace_id):
 
 def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
     cfg = _load(profile_root) if cfg is None else cfg
+    cli = _effective_cli(command[0])
     if cfg is None:
-        return command, None
+        return [cli, *command[1:]], None
     cfg = _active(cfg)
     if '--server-url' in command and '--profile' in command:
         legacy_route = {'server_url': _server(command[command.index('--server-url') + 1]),
@@ -355,7 +386,7 @@ def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
                                                         'cli_profile': command[command.index('--profile') + 1]}}
         matches = [c for c in cfg['connections'].values() if _fingerprint(c) == _fingerprint(legacy_route)]
         if len(matches) == 1:
-            command, env = _command(matches[0], cfg)
+            command, env = _command(matches[0], cfg, cli=cli)
             _require_workspace(matches[0], workspace_id, command, env)
             return command, env
     raise WorkspaceError('The legacy Multica route is not authorized by the migrated integration.')
@@ -379,8 +410,9 @@ def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, s
     cfg = _active(cfg)
     name = bound_issue.get('connection')
     connection = _named(cfg, name)
-    if bound_issue.get('connection_fingerprint') != _bound_fingerprint(cfg, name):
-        raise WorkspaceError('The bound Multica connection, server, or authentication reference changed.')
-    command, env = _command(connection, cfg)
+    cli = _effective_cli(connection.get('cli_path', 'multica'))
+    if bound_issue.get('connection_fingerprint') != _bound_fingerprint(cfg, name, cli=cli):
+        raise WorkspaceError('The bound Multica connection, server, CLI, or authentication reference changed.')
+    command, env = _command(connection, cfg, cli=cli)
     _require_workspace(connection, bound_issue.get('workspace_id'), command, env)
     return command, env
