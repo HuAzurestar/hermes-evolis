@@ -2,9 +2,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
+from evolis import builtin_math_paper as math_paper
 from evolis.builtin_math_paper import preflight, review_identity, review_outcome
 from evolis.multica_intake import BIND
+from evolis.task_tools import preflight_task_tool
 from evolis.workspace import WorkspaceError
 
 WORKSPACE = '00000000-0000-4000-8000-000000000001'
@@ -83,6 +86,30 @@ class MathPaperPreflightTests(unittest.TestCase):
         self.policy['lean_dir'] = '../proofs'
         with self.assertRaisesRegex(WorkspaceError, 'paths'):
             self.run_preflight()
+
+
+    def test_plan_reads_operator_config_and_validates_bound_parent(self):
+        reviewer = '00000000-0000-4000-8000-000000000006'
+        config = self.root / 'evolis' / 'math-paper.json'
+        config.write_text(json.dumps({**self.policy, 'reviewer_id': reviewer}), encoding='utf-8')
+        with (patch.object(math_paper, '_context', return_value=(self.bound, ['cli'])) as context,
+              patch.object(math_paper, '_issue_row') as issue):
+            result = math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
+            self.assertEqual(result, {**self.run_preflight(), 'reviewer_id': reviewer, 'ready': True})
+            context.assert_called_once_with(self.root, self.snapshot, 'worktree', 'Owner/Paper')
+            issue.assert_called_once_with(['cli'], 'worktree', self.bound)
+            with self.assertRaisesRegex(WorkspaceError, 'empty arguments'):
+                math_paper.execute_plan(self.root, self.snapshot, 'worktree', {'repository': 'other/repo'})
+        config.write_text(json.dumps({**self.policy, 'reviewer_id': LEAN}), encoding='utf-8')
+        with self.assertRaisesRegex(WorkspaceError, 'cannot be one'):
+            math_paper.configured_plan(self.root, self.snapshot, 'worktree')
+
+    def test_plan_route_is_confined_to_its_git_task(self):
+        plan = math_paper.PLAN
+        self.assertIsNone(preflight_task_tool('math-paper', 'plan', plan, 'git'))
+        self.assertIsNotNone(preflight_task_tool('math-paper', 'plan', plan, None))
+        self.assertIsNotNone(preflight_task_tool('evolis-development', 'plan', plan, 'git'))
+        self.assertIsNotNone(preflight_task_tool('math-paper', 'review', plan, 'git'))
 
 
 class MathPaperReviewTests(unittest.TestCase):

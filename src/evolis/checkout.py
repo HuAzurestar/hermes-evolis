@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
+from .builtin_math_paper import PLAN as MATH_PAPER_PLAN
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
@@ -160,6 +161,7 @@ def _verification_passed(snapshot, _task, _claim, _metadata, values):
 
 
 BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
+                      'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
                       'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
                       **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}

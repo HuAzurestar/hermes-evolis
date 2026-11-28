@@ -4,7 +4,7 @@ from pathlib import PurePosixPath, PureWindowsPath
 import json
 import re
 
-from .builtin_development import configured_roles
+from .builtin_development import _read, configured_roles
 from .builtin_collaboration import _context
 from .development_delivery import _issue_row
 from .github_delivery import _comments
@@ -12,6 +12,7 @@ from .multica_intake import _repo, _uuid
 from .workspace import WorkspaceError
 
 WORKFLOW = 'math-paper'
+PLAN = 'evolis_math_paper_plan'
 ROLE_ORDER = ('lean', 'writer', 'pdf-builder')
 _HEAD = re.compile(r'[0-9a-f]{40}')
 _REVISIONS = {'proof': ROLE_ORDER, 'writing': ROLE_ORDER[1:],
@@ -59,6 +60,28 @@ def preflight(root, snapshot, policy):
             'roles': {role: {'stage': stage, 'agent_id': row['agent_id'],
                              **({'platform': row['platform']} if 'platform' in row else {})}
                       for stage, (role, row) in enumerate(assignments.items(), start=1)}}
+
+
+def configured_plan(root, snapshot, cwd):
+    """Resolve a paper plan from operator config and re-read its bound parent."""
+    if cwd is None:
+        raise WorkspaceError('A math-paper plan requires the bound Git worktree.')
+    config = _read(root / 'evolis' / f'{WORKFLOW}.json')
+    reviewer_id = config.get('reviewer_id')
+    if not _uuid(reviewer_id):
+        raise WorkspaceError('Configure an authorized human PDF reviewer.')
+    plan = preflight(root, snapshot, {k: v for k, v in config.items() if k != 'reviewer_id'})
+    if reviewer_id in {row['agent_id'] for row in plan['roles'].values()}:
+        raise WorkspaceError('The PDF reviewer cannot be one of the three role Agents.')
+    bound, command = _context(root, snapshot, cwd, plan['repository'])
+    _issue_row(command, cwd, bound)
+    return {**plan, 'reviewer_id': reviewer_id}
+
+
+def execute_plan(root, snapshot, cwd, args):
+    if args:
+        raise WorkspaceError('Math-paper planning reads only operator configuration; use empty arguments.')
+    return {**configured_plan(root, snapshot, cwd), 'ready': True}
 
 
 def review_identity(candidate):
