@@ -67,7 +67,8 @@ def require_execution(snapshot, caller, *, task_id, claim_id=None):
 
 
 KEEP_BLOCKED = 'Keep blocked'
-RESUME_BLOCKED = 'Confirm and resume this Task'
+RESUME_BLOCKED = 'Authorize review request'
+LEGACY_RESUME_BLOCKED = 'Confirm and resume this Task'
 
 
 def active_block(snapshot, task_name, claim_id, binding_id):
@@ -98,24 +99,24 @@ def _review_target(snapshot, task_name, issue):
     return None
 
 
-def blocked_confirmation(snapshot, wait):
-    """A reason-only Checkout pairs with one native, affirmative confirmation."""
-    reason = wait['metadata']['reason'].strip()
-    scope = f"Run {snapshot['run_id']}, task {wait['task_name']}"
-    issue = multica_binding(snapshot)
-    if issue:
-        scope += f"; Multica issue {issue['issue_id']}"
-    if target := _review_target(snapshot, wait['task_name'], issue):
+def blocked_form(snapshot, wait):
+    """Only a scoped approval, never an ordinary Checkout, requires a form."""
+    from .builtin_pipeline import pending_approval
+
+    if approval := pending_approval(snapshot, wait['task_name'], wait.get('claim_id')):
+        return approval[1]
+    if target := _review_target(snapshot, wait['task_name'], multica_binding(snapshot)):
         pr, head, workflow = target
-        operation = ('set this issue to in review and ' if workflow == 'multica-github-development' else '')
-        operation += 'post one review request on this issue if none was sent, or reconcile the original request if already sent'
-        prompt = f'Has the blocker been resolved, and may this Task {operation} for {pr} at head {head}?'
-    else:
-        prompt = 'Has this blocker been resolved, and may the original Task retry its pending step?'
-    return {'question': f'{scope}. Recorded blocker: {reason}\n'
-                        f'{prompt} '
-                        'Confirmation only applies to this Task and does not override policy or authorize later stages.',
-            'choices': [KEEP_BLOCKED, RESUME_BLOCKED]}
+        operation = ('move this issue to In Review and request review'
+                     if workflow == 'multica-github-development' else 'request review on this issue')
+        return {'question': f'May Evolis {operation} for {pr} at head {head}?',
+                'choices': [KEEP_BLOCKED, RESUME_BLOCKED]}
+    return None
+
+
+def _ordinary_block(snapshot, wait):
+    return (wait['kind'] == 'checkout' and (wait.get('action') == 'blocked' or wait.get('external_question'))
+            and blocked_form(snapshot, wait) is None)
 
 
 def _blocker_view(snapshot, task_name, claim, binding_id):
@@ -123,23 +124,17 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
     if wait is None:
         return None
     if wait['kind'] == 'clarify_wait':
-        kind, form = ('blocked_checkout' if wait.get('require_confirmation') else 'native_clarify'), wait.get('retry_form')
-    elif wait.get('action') == 'blocked':
-        kind, form = 'blocked_checkout', [blocked_confirmation(snapshot, wait)]
-    elif wait.get('external_question'):
-        kind, form = 'external_question', [{'question': wait['external_question'].strip()}]
+        kind, form = 'native_clarify', wait.get('retry_form')
+    elif form := blocked_form(snapshot, wait):
+        kind, form = 'approval', [form]
+    elif _ordinary_block(snapshot, wait):
+        return {'kind': 'human_reply', **({'question': wait['external_question']} if wait.get('external_question')
+                                        else {'reason': wait['metadata']['reason']})}
     else:
         return None
     result: dict[str, object] = {'kind': kind, 'tool': 'clarify'}
     if form:
         result['arguments'] = {'questions': form}
-    if kind == 'blocked_checkout':
-        original = next((d for d in reversed(snapshot['decisions']) if d.get('task_name') == task_name
-                         and d.get('claim_id') == claim['claim_id'] and d.get('binding_id') == binding_id
-                         and d['kind'] == 'checkout' and d.get('action') == 'blocked'
-                         and d.get('from') == 'R' and d.get('to') == 'B'), None)
-        if original:
-            result['reason'] = original['metadata']['reason']
     return result
 
 
@@ -179,7 +174,8 @@ def _view(snapshot):
         elif (state == 'B' and control['execution_allowed'] is True and claim.get('claim_id')
               and claim.get('binding_id') == control['binding']['binding_id']
               and (blocker := _blocker_view(snapshot, node['id'], claim, control['binding']['binding_id']))):
-            task_view.update(next='clarify_blocker', blocker=blocker)
+            task_view.update(next=('wait_for_human_reply' if blocker['kind'] == 'human_reply' else 'clarify_blocker'),
+                             blocker=blocker)
         return task_view
     return {**view, 'state': 'S', 'next': 'logout'}
 
@@ -221,6 +217,30 @@ class SessionBinding:
         # Do not inject filesystem paths or internal authority data into the prompt.
         view.pop('workspace', None)
         return json.dumps({'revision': snapshot['revision'], **view}, ensure_ascii=False)
+
+    def resume_human_reply(self, caller, turn_id, submission_id):
+        """Host-only path; returning to R is not a verifier verdict or approval."""
+        snapshot = self.bound_run(caller)
+        control = require_controller(snapshot, caller)
+        if control.get('execution_allowed') is not True or not turn_id or not submission_id:
+            return
+        require_current_turn(self.store, snapshot, turn_id)
+        binding_id = control['binding']['binding_id']
+        reply_id = sha256(submission_id.encode('utf-8')).hexdigest()
+        if any(d['kind'] == 'human_reply_resumed' and (d.get('reply_id') == reply_id or d.get('turn_id') == turn_id)
+               for d in snapshot['decisions']):
+            return
+        for task, claim in control['claims'].items():
+            if snapshot['task_states'][task] != 'B' or claim.get('binding_id') != binding_id:
+                continue
+            wait = active_block(snapshot, task, claim['claim_id'], binding_id)
+            if not wait or wait.get('turn_id') == turn_id or not _ordinary_block(snapshot, wait):
+                return
+            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task: 'R'},
+                              decision={'kind': 'human_reply_resumed', 'task_name': task, 'binding_id': binding_id,
+                                        'claim_id': claim['claim_id'], 'turn_id': turn_id, 'reply_id': reply_id,
+                                        'blocked_call_id': wait.get('call_id'), 'from': 'B', 'to': 'R'})
+            return
 
     def list(self, caller, instance):
         if instance == 'workflow':

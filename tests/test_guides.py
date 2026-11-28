@@ -96,6 +96,67 @@ tasks:
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
 
+    def viewer_reply(self, turn_id, content, *, viewer=True, submission_id=None, **row):
+        meta = {'submission_id': submission_id or turn_id}
+        history = [dict(role='user', content=content, display_metadata=meta, **row)]
+        module = SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: object() if viewer else None))
+        with patch.dict(sys.modules, {'gateway.session_ingress': module}):
+            for callback in self.host.hooks['pre_llm_call']:
+                result = callback(session_id=self.session, turn_id=turn_id, user_message=content,
+                                  conversation_history=history)
+                if result:
+                    return json.loads(result['context'].split('\n', 1)[1])
+
+    def test_manual_text_and_image_resume_same_claim_without_clarify(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        claim = store.read(run)['control']['claims']['A']
+        cases = [('blocked', {'reason': 'Need a test Profile'}, 'use the test Profile'),
+                 ('attempt', {'external_question': 'Can you send a screenshot?'},
+                  [{'type': 'image_url', 'image_url': {'url': 'private-image'}}])]
+        for index, (action, metadata, content) in enumerate(cases):
+            with self.subTest(action=action):
+                self.assertTrue(self.call('evolis_checkout', task_name='A', action=action,
+                                         metadata=metadata)['accepted'])
+                self.assertEqual(self.current_context()['next'], 'wait_for_human_reply')
+                self.assertNotIn('arguments', self.current_context()['blocker'])
+                turn = f'reply-{index}'
+                guidance = self.viewer_reply(turn, content)
+                assert guidance is not None
+                snapshot = store.read(run)
+                self.assertEqual(guidance['state'], 'R')
+                self.assertEqual(snapshot['task_states'], {'A': 'R', 'B': 'C'})
+                self.assertEqual(snapshot['control']['claims']['A'], claim)
+                decision = snapshot['decisions'][-1]
+                self.assertEqual((decision['kind'], decision['from'], decision['to'], decision['turn_id']),
+                                 ('human_reply_resumed', 'B', 'R', turn))
+                self.assertNotIn('clarify_wait', [d['kind'] for d in snapshot['decisions']])
+                self.assertNotIn('private-image', json.dumps(snapshot))
+        self.assertNotIn('error', self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={}))
+
+    def test_unproven_machinery_and_replayed_admission_cannot_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        def block():
+            self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need fixture'})
+            return store.read(run)
+
+        blocked = block()
+        self.hook(turn_id='no-provenance', user_message='yes', input_source='human')
+        self.viewer_reply('automation', 'yes', viewer=False)
+        self.viewer_reply('hidden', 'yes', display_kind='hidden')
+        self.viewer_reply('tool', 'yes', viewer=False)
+        self.assertIn('error', self.checkout('A', 'claim'))
+        self.assertEqual(store.read(run), blocked)
+        guidance = self.viewer_reply('human', 'the fixture is ready')
+        assert guidance is not None
+        self.assertEqual(guidance['state'], 'R')
+        blocked_again = block()
+        self.viewer_reply('replay', 'the fixture is ready', submission_id='human')
+        self.assertEqual(store.read(run), blocked_again)
+
     def test_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context
 
@@ -598,7 +659,12 @@ tasks:
         self.assertEqual([e['turn_id'] for e in paused], ['continuation'])
         self.assertEqual(len(self.host.sent), 1)
 
-    def test_reason_only_blocked_has_a_matched_native_recovery(self):
+    def test_scoped_review_authorization_requires_native_recovery(self):
+        scoped = patch('evolis.session_binding._review_target', return_value=(
+            'https://github.com/example/demo/pull/10', 'a' * 40, 'multica-github-delivery'))
+        scoped.start()
+        self.addCleanup(scoped.stop)
+
         def normalize(questions):
             return ([dict(q, qid=f'q{i}', choices_offered=q.get('choices'), multi_select=False)
                      for i, q in enumerate(questions)], None)
@@ -616,9 +682,11 @@ tasks:
         context = self.current_context()
         self.assertEqual(context['next'], 'clarify_blocker')
         blocker = context['blocker']
-        self.assertEqual(blocker['kind'], 'blocked_checkout')
+        self.assertEqual(blocker['kind'], 'approval')
         args = blocker['arguments']
-        self.assertIn(blocker['reason'], args['questions'][0]['question'])
+        self.assertIn('request review', args['questions'][0]['question'])
+        self.viewer_reply('chat-approval', 'I approve')
+        self.assertEqual(store.read(run), blocked)
 
         def exchange(call, outcome, submitted_args, answer):
             def fire(hook, **facts):
@@ -656,7 +724,7 @@ tasks:
         self.assertEqual([e['to'] for e in clear], ['B', 'B', 'B', 'R'])
         self.assertNotIn('retry_form', json.dumps(entries))
 
-    def test_external_question_blocker_prompts_exact_declared_question(self):
+    def test_ordinary_question_cannot_be_unlocked_by_followup_form(self):
         from evolis.clarify import Clarify, question_contract, retry_form
         from evolis.session_binding import Caller, SessionBinding
         run = self.call('evolis_run', workflow_name='demo')['run_id']
@@ -665,9 +733,8 @@ tasks:
         self.assertTrue(self.call('evolis_checkout', task_name='A', action='attempt',
                                  metadata={'external_question': question})['accepted'])
         context = self.current_context()
-        self.assertEqual(context['next'], 'clarify_blocker')
-        self.assertEqual(context['blocker']['kind'], 'external_question')
-        self.assertEqual(context['blocker']['arguments'], {'questions': [{'question': question}]})
+        self.assertEqual(context['next'], 'wait_for_human_reply')
+        self.assertEqual(context['blocker'], {'kind': 'human_reply', 'question': question})
         service = SessionBinding(self.root)
         flow, caller = Clarify(service), Caller('main', 'route')
         store = service.store
@@ -679,11 +746,11 @@ tasks:
         flow.resolved(caller, 'turn', 'call', 'request', 'submitted')
         flow.result(caller, 'turn', 'call', json.dumps({'outcome': 'submitted', 'responses': [
             dict(question=question, choices_offered=None, status='answered', user_response='fixture input')]}), check)
-        self.assertEqual(store.read(run)['task_states']['A'], 'R')
+        self.assertEqual(store.read(run)['task_states']['A'], 'B')
         self.assertEqual(store.read(run)['control']['claims']['A'], claim)
 
     def test_review_prompt_pins_only_accepted_draft_head(self):
-        from evolis.session_binding import blocked_confirmation
+        from evolis.session_binding import blocked_form
         from evolis.github_delivery import DRAFT, REQUEST
         from evolis.multica_intake import BIND
         head, pr = 'a' * 40, 'https://github.com/example/demo/pull/10'
@@ -697,11 +764,13 @@ tasks:
             {'kind': 'task_tool_finished', 'tool_name': DRAFT, 'status': 'ok', 'call_id': 'unconfirmed',
              'result': {'ready': True, 'pr_url': 'https://github.com/example/demo/pull/11', 'head_sha': 'b' * 40}},
         ]}
-        form = blocked_confirmation(snapshot, {'task_name': 'review', 'metadata': {'reason': 'Missing permission'}})
+        form = blocked_form(snapshot, {'task_name': 'review', 'metadata': {'reason': 'Missing permission'}})
+        assert form is not None
         question = form['question']
-        for item in (head, pr, issue, 'post one review request', 'does not override policy'):
+        for item in (head, pr, 'request review'):
             self.assertIn(item, question)
-        self.assertNotIn('/pull/11', question)
+        for item in ('/pull/11', issue, 'Missing permission', snapshot['run_id']):
+            self.assertNotIn(item, question)
 
     def test_attempt_evidence_prompts_checkout_without_a_next_step_hint(self):
         workflow = self.root / 'workflow/demo.yaml'
