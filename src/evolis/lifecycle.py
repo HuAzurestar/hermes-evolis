@@ -289,12 +289,13 @@ class Installation:
                        "profile", "create"]
             options = subprocess.run([*command, "--help"], env=env, check=True,
                                      stdout=subprocess.PIPE).stdout
-            if b"--no-credentials" in options:
+            modern = b"--no-credentials" in options
+            if modern and not os.path.lexists(self.root / 'config.yaml'):
                 subprocess.run([*command, self.name, "--no-alias", "--no-credentials", "--no-skills"],
                                env=env, check=True)
                 self.mark_profile()
             else:
-                self.create_legacy_profile(command, env)
+                self.create_isolated_profile(command, env, no_credentials=modern)
 
         if not self.config.exists():
             atomic_write(self.config, b"{}\n")
@@ -305,23 +306,67 @@ class Installation:
         with self.marker.open("xb") as stream:
             stream.write(OWNER)
 
-    def create_legacy_profile(self, command: list[str], env: dict[str, str]) -> None:
-        # Older fresh-create can seed a model AND inline provider settings from
-        # the default profile. Never retry it against the user's live data root.
+    def create_isolated_profile(self, command: list[str], env: dict[str, str], *, no_credentials=False) -> None:
+        # Fresh-create can seed model settings from default independently of auth.
+        # Never offer it the live default config as a seed.
         self.home.parent.mkdir(parents=True, exist_ok=True)
         # Hermes folds any descendant of its native data root back to that root.
         # Stage beside it, not underneath it; retain a same-volume atomic rename.
         with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
             isolated = {**env, "HERMES_HOME": str(staging)}
-            if resolve_root(self.python, isolated) != staging:
-                raise LifecycleError("Hermes did not honor isolated profile creation")
-            subprocess.run([*command, self.name, "--no-alias", "--no-skills"], env=isolated, check=True)
+            # Check isolation and launch in the same interpreter. A mismatch
+            # must exit before importing or running the CLI, never as a retry.
+            code = """\
+import runpy, sys
+from pathlib import Path
+from hermes_constants import get_default_hermes_root
+expected = Path(sys.argv.pop(1))
+if get_default_hermes_root().resolve() != expected:
+    sys.exit('Hermes did not honor isolated profile creation')
+from hermes_cli.plugins_context import PluginContext
+if not callable(PluginContext.inject_message):
+    sys.exit('HERMES_PYTHON must point to a compatible Hermes runtime')
+runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
+"""
+            flags = ['--no-alias', '--no-skills']
+            if no_credentials:
+                flags.append('--no-credentials')
+            subprocess.run([*command[:2], '-c', code, str(staging), *command[4:], self.name,
+                            *flags], env=isolated, check=True)
             created = Installation(staging, self.python, self.name)
             created.mark_profile()
             if self.home.exists() or self.home.is_symlink():
                 raise LifecycleError("dedicated profile appeared during creation; left untouched")
             created.home.rename(self.home)
+
+    def default_model(self) -> dict[str, str]:
+        """Allowlist scalar selection fields; do not copy the model block or credentials."""
+        path = child(self.root, 'config.yaml')
+        try:
+            config = YAML(typ='safe').load(path.read_text(encoding='utf-8-sig')) if path.is_file() else None
+        except (UnicodeError, YAMLError) as exc:
+            raise LifecycleError('could not parse the default Profile model configuration') from exc
+        raw = config.get('model') if isinstance(config, dict) else None
+        model = (raw.get('default') or raw.get('model')) if isinstance(raw, dict) else raw
+        if not isinstance(model, str) or not model.strip():
+            raise LifecycleError('the default Profile has no configured model to inherit')
+        selected = {'default': str(model)}
+        if isinstance(raw, dict) and isinstance(raw.get('provider'), str) and raw['provider'].strip():
+            selected['provider'] = str(raw['provider'])
+        return selected
+
+    def seed_model(self, selection: dict[str, str]) -> bool:
+        if self.profile()[0] != 'OK':
+            raise LifecycleError('model selection requires a managed Profile')
+        yaml, config, _ = self.read_config()
+        if config.get('model') not in (None, '', {}):
+            return False
+        config['model'] = selection
+        text = StringIO()
+        yaml.dump(config, text)
+        atomic_write(self.config, text.getvalue().encode('utf-8'))
+        return True
 
     def payload(self) -> tuple[str, str]:
         if self.plugin.exists() and not self.plugin.is_dir():
@@ -494,6 +539,19 @@ def inspect(target: Installation) -> dict[str, tuple[str, str]]:
             result[component.name] = ("CONFLICT", str(exc))
         if component.name == "profile" and result["profile"][0] == "CONFLICT":
             break
+    return result
+
+
+def inherit_model(target: Installation) -> int:
+    status, _ = target.profile()
+    if status == 'CONFLICT':
+        return lifecycle('install', target)
+    existing = target.read_config()[1].get('model')
+    selection = target.default_model() if existing in (None, '', {}) else None
+    result = lifecycle('install', target)
+    if not result:
+        print('Inherited the default Profile model selection.' if selection and target.seed_model(selection)
+              else 'Kept the target Profile model selection.')
     return result
 
 

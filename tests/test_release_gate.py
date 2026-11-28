@@ -17,7 +17,7 @@ finally:
     sys.path.pop(0)
 
 HEAT = 'release-20261127071459-6d0'
-HEAT_VERSION = '0.1.dev20261127071459+g6d0'
+HEAT_VERSION = '0.1.0.post20261127071459+g6d0'
 
 
 def pr(base, head='release-promotion', title: str | None = 'deploy v0.2', repo=REPO):
@@ -44,7 +44,7 @@ class ReleaseGateTests(unittest.TestCase):
             with self.subTest(title=title):
                 self.assertEqual(release_plan(pr('main', title=title), '0.1', '0.2'), ('0.2', 'latest', 'merge'))
                 self.assertEqual(release_plan(pr(HEAT, 'work-loop', title=title), '0.1.0', HEAT_VERSION),
-                                 ('0.1.20261127071459.6d0', None, 'squash'))
+                                 ('0.1.0.20261127071459.6d0', None, 'squash'))
 
     def test_develop_requires_the_next_preview(self):
         self.assertEqual(release_plan(pr('develop'), '0.1.0', '0.1.1'), ('0.1.1', 'preview', 'merge'))
@@ -57,11 +57,27 @@ class ReleaseGateTests(unittest.TestCase):
     def test_work_and_fork_refs_can_go_to_hot_test(self):
         for head, repo in [('work-loop', REPO), ('topic', 'fork/evolis'), ('release-other', REPO)]:
             self.assertEqual(release_plan(pr(HEAT, head, 'chore EVOLIS-33 Govern releases', repo), '0.1.0', HEAT_VERSION),
-                             ('0.1.20261127071459.6d0', None, 'squash'))
+                             ('0.1.0.20261127071459.6d0', None, 'squash'))
+
+    def test_hot_test_keeps_the_exact_develop_batch_prefix(self):
+        from packaging.version import Version
+
+        for base, batch, successor in [('0.2.1', '0.2.1', '0.2.2'), ('0.2.2', '0.2.2', '0.2.3'),
+                                       ('0.2', '0.2.0', '0.2.1')]:
+            with self.subTest(base=base):
+                candidate = f'{batch}.post20261127071459+g6d0'
+                self.assertEqual(release_plan(pr(HEAT, 'work-loop'), base, candidate),
+                                 (f'{batch}.20261127071459.6d0', None, 'squash'))
+                self.assertGreater(Version(candidate), Version(base))
+                self.assertLess(Version(candidate), Version(successor))
+        for wrong in ('0.2.1', '0.2.3', '0.3.0'):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(PolicyError, 'base version prefix 0.2.2'):
+                release_plan(pr(HEAT, 'work-loop'), '0.2.2', f'{wrong}.post20261127071459+g6d0')
 
     def test_hot_test_rejects_wrong_version_suffix_or_reuse(self):
         valid = pr(HEAT, 'work-loop', 'chore EVOLIS-33 Govern releases')
-        for version in ('0.1.0', '0.1.dev20261127071458+g6d0', '0.1.dev20261127071459+ga1b'):
+        for version in ('0.1.0', '0.1.dev20261127071459+g6d0', '0.1.0.post20261127071458+g6d0',
+                        '0.1.0.post20261127071459+ga1b'):
             with self.subTest(version=version), self.assertRaisesRegex(PolicyError, 'must match'):
                 release_plan(valid, '0.1.0', version)
         with self.assertRaisesRegex(PolicyError, 'already taken'):
@@ -132,7 +148,7 @@ class PublishPlanTests(unittest.TestCase):
         for subject in ('Update packaging (#33)', 'chore EVOLIS-33 Update packaging'):
             with self.subTest(subject=subject):
                 plan, landed = self.landed_plan(HEAT, HEAT_VERSION, 'work-loop', subject, 1)
-                self.assertEqual(plan, (HEAT, landed, HEAT_VERSION, '0.1.20261127071459.6d0', None))
+                self.assertEqual(plan, (HEAT, landed, HEAT_VERSION, '0.1.0.20261127071459.6d0', None))
 
     def test_publisher_still_rejects_wrong_landed_merge_shape(self):
         self.landed_plan('main', '0.2', 'release-promotion', 'deploy v0.2', 1, 'requires a merge commit')
