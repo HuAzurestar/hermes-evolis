@@ -1,0 +1,73 @@
+import contextlib
+import io
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from evolis.cli import main
+from evolis.lifecycle import Installation, OWNER, inherit_model, lifecycle
+from evolis.updates import REPOSITORY, Release, UpdateError, apply_release, releases
+
+
+class UpdateTests(unittest.TestCase):
+    def test_fixed_tags_numeric_order_and_annotated_tag(self):
+        tags = {'0.2': 'a', '0.10': 'b', '0.10^{}': 'c', '0.10.9': 'd', '0.10.10': 'e',
+                '0.10.20261128013248.4b1': 'f', 'latest': 'a', 'preview': 'a'}
+        listing = '\n'.join(f'{ch*40}\trefs/tags/{tag}' for tag, ch in tags.items())
+        self.assertEqual(releases(listing), {'stable': Release('0.10', 'c'*40),
+                                            'preview': Release('0.10.10', 'e'*40)})
+
+    def test_version_and_check_require_no_hermes_and_do_not_install(self):
+        with patch('evolis.updates.package_version', return_value='9.8.7'), contextlib.redirect_stdout(io.StringIO()) as out:
+            with self.assertRaises(SystemExit) as exc:
+                main(['--version'])
+            self.assertEqual(exc.exception.code, 0)
+            self.assertEqual(out.getvalue().strip(), 'evolis 9.8.7')
+        with patch('evolis.updates.check_releases', return_value={'preview': Release('0.10.10', 'e'*40)}), \
+                patch('evolis.updates.apply_release') as install, contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(main(['update', '--channel', 'preview', '--check']), 0)
+            self.assertIn('0.10.10', out.getvalue())
+            install.assert_not_called()
+
+    def test_reinstall_only_the_active_uv_tool_at_the_pinned_commit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            release = Release('0.10', 'c'*40)
+            with patch('evolis.updates.shutil.which', return_value='uv'), \
+                    patch('evolis.updates.subprocess.run') as command, \
+                    patch('evolis.updates.installed_commit', return_value=release.commit):
+                command.return_value.stdout = str(root)
+                with self.assertRaisesRegex(UpdateError, 'not running from'):
+                    apply_release(release)
+                self.assertEqual(command.call_count, 1)
+                with patch('evolis.updates.sys.prefix', str(root / 'hermes-evolis')):
+                    apply_release(release)
+                self.assertEqual(command.call_args.args[0], ['uv', 'tool', 'install', '--reinstall',
+                                                           f'git+{REPOSITORY}@{release.commit}'])
+
+    def test_model_is_explicit_non_secret_and_does_not_replace_existing_selection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            default = root / 'config.yaml'
+            config = b'model:\n  default: model-x\n  provider: provider-x\n  api_key: fixture-only\n  base_url: fixture-only\n'
+            default.write_bytes(config)
+            target = Installation(root, Path(sys.executable), 'update-test')
+            target.home.mkdir(parents=True)
+            target.marker.write_bytes(OWNER)
+            target.config.write_bytes(b'{}\n')
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(lifecycle('install', target), 0)
+                self.assertNotIn('model', target.read_config()[1])
+                self.assertEqual(inherit_model(target), 0)
+                self.assertEqual(target.read_config()[1]['model'], {'default': 'model-x', 'provider': 'provider-x'})
+                before = target.config.read_bytes()
+                default.write_bytes(config.replace(b'model-x', b'other-model'))
+                self.assertEqual(inherit_model(target), 0)
+                self.assertEqual(target.config.read_bytes(), before)
+                target.marker.unlink()
+                self.assertEqual(inherit_model(target), 1)
+                self.assertEqual(target.config.read_bytes(), before)
+            self.assertNotIn(b'fixture-only', before)
+            self.assertEqual(default.read_bytes(), config.replace(b'model-x', b'other-model'))

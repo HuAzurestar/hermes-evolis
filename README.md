@@ -14,6 +14,15 @@ uv tool install "git+https://github.com/HuAzurestar/hermes-evolis.git@main"
 
 发布后，稳定和开发渠道分别使用 `@latest` 和 `@preview`；也可安装已发布的固定版本或热测快照 tag。`uv` 按原样查找 ref，不会自动补 `v`；如果所选 tag 尚未发布，请使用 `@main` 或一个已存在的提交 SHA。安装或升级 CLI 本身不改变 Profile；要安装或更新 Profile 内的组件，还需运行 `evolis install`。
 
+```sh
+evolis --version
+evolis update --check                 # 查看最新稳定版，不安装
+evolis update                        # 切换到最新稳定版（默认渠道）
+evolis update --channel preview       # 切换到最新已发布预览版
+```
+
+`update` 按正式固定 tag 查找版本（稳定 `x.y`，预览 `x.y.n`），不选热测快照；只更新当前 `uv tool` 管理的 CLI。切换渠道可能回到较旧的版本；运行中的程序要重新打开才会使用新 CLI 代码。
+
 ## 快速开始
 
 在终端运行：
@@ -25,7 +34,7 @@ hermes --profile evolis model
 evolis start
 ```
 
-1. `install` 创建并安装专用的 `evolis` Profile；不需要先手动创建同名 Profile。再次运行可修复缺项或更新受管组件，不覆盖冲突文件。
+1. `install` 创建并安装专用的 `evolis` Profile；不需要先手动创建同名 Profile。再次运行可修复缺项或更新受管组件，不覆盖冲突文件。默认不继承模型；显式使用 `evolis install --inherit-default-model` 时，只为未选模型的目标填入默认 Profile 的模型和提供商，不复制凭据，也不覆盖已有模型。
 2. `doctor` 只检查 Profile 的组件与配置，不检查模型是否能连通，也不启动 TUI。
 3. 首次对话前，用 `hermes --profile evolis model` 为该 Profile 选择模型和提供商，并按 Hermes 的提示完成认证。`start` 随后打开这个 Profile 的 Hermes TUI。
 
@@ -36,6 +45,8 @@ evolis dashboard
 ```
 
 打开命令打印的本机 URL（默认 `http://127.0.0.1:8765`）。通过左上角选择 Profile，查看工作流、运行记录或证据。没有运行记录时会显示空列表。无需先启动 TUI；按 Ctrl+C 只关闭这个 Dashboard。
+
+安装 Profile 或内置资产时不用重启 Dashboard：原服务继续运行，下一次刷新读取新的 Profile 和资产数据。侧栏「版本更新」可检查已发布的稳定版和预览版；网页不会执行安装。
 
 ## 内置工作流
 
