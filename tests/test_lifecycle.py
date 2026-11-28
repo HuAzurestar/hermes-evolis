@@ -182,6 +182,15 @@ class LifecycleTests(unittest.TestCase):
         for name in old:
             self.assertFalse((self.target.plugin / name).exists())
 
+    def test_upgrades_shipped_024_manifest(self):
+        self.managed()
+        self.target.plugin.mkdir(parents=True)
+        installed = self.target.plugin / 'plugin.yaml'
+        installed.write_bytes((Path(__file__).with_name('fixtures') / 'plugin-0.2.4.yaml').read_bytes())
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertEqual(self.target.payload()[0], 'OK')
+        self.assertEqual(installed.read_bytes(), (PAYLOAD / 'plugin.yaml').read_bytes())
+
     def test_recognizes_shipped_pr12_entry_only_at_its_owned_path(self):
         shipped = '7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985'
         self.assertEqual([name for name, digests in LEGACY_PAYLOAD.items() if shipped in digests],

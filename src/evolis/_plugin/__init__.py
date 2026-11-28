@@ -605,6 +605,30 @@ def _register_run_tools(ctx):
             # Hook observation must not veto the host action. Do not log event contents.
             logging.getLogger(__name__).warning('Could not retain a bound Evolis Hook event.')
 
+    if ctx.get_config('trajectory_enabled') is True:
+        if __package__ == 'evolis._plugin':
+            from ..trajectory_business import tags
+            from ..trajectory_hermes import HermesTrajectory
+        else:
+            from .trajectory_business import tags
+            from .trajectory_hermes import HermesTrajectory
+
+        def binding_tags(session_id):
+            try:
+                caller = Caller(*_host_caller(session_id, root))
+                snapshot = service.bound_run(caller)
+            except (PermissionError, ControlDenied):
+                return None
+            active = [name for name, state in snapshot['task_states'].items() if state == 'R']
+            return {'run_id': snapshot['run_id'], **tags(snapshot, active[0] if len(active) == 1 else None)}
+
+        try:
+            trajectory = HermesTrajectory(root, binding_tags=binding_tags)
+        except RuntimeError:
+            LOG.warning('Could not start the Hermes trajectory writer.')
+        else:
+            trajectory.register(ctx)
+
     return persist
 
 

@@ -24,7 +24,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
-         "builtin_pipeline.py", "builtin_collaboration.py", "__init__.py")
+         "builtin_pipeline.py", "builtin_collaboration.py", "trajectory.py",
+         "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
@@ -71,7 +72,10 @@ LEGACY_PAYLOAD = {
                     "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
                     "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc",
                     "d6966a1abc10d81e1d333fdf7f7516e20d517c5e419bf4a24d7006e5d04d7954"},
-    "run_store.py": {"2e3b5cb4fe37dd28e033dcde53f967da2c48fd70376e884b01381b79cabfd8c8",
+    "run_store.py": {"611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c",
+                     "8c12a981d8f95d208e48bbc71f3450e5db9c4ce31fda9a5dcbd8462589323d94",
+                     "67fac4d08ed04a6cf747648e9188b9cba3150d4a82e0c7aa6000016475847f3a",
+                     "2e3b5cb4fe37dd28e033dcde53f967da2c48fd70376e884b01381b79cabfd8c8",
                      "d170819b447b4708940958112a5d4f47e4b671c08db934806e6649eee89f8394",
                      "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
                      "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
@@ -94,7 +98,10 @@ LEGACY_PAYLOAD = {
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
                            "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b",
                            "fe210ad11d4be833249efaaeb2a8417985d223caeaae00ecb0a0d3bd93a0ea8f"},
-    "__init__.py": {"b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
+    "__init__.py": {"9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed",
+                     "4251c740753d03cc62bfaa69b96cc2d323617bab8b866e50fbf0c74a7bb01a44",
+                     "131fddcb4707c0a20dea51cb515e482a0e91cc972799e88844bd377c5cd475ba",
+                     "b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
                          "65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
                     "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
                     "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
@@ -121,7 +128,8 @@ LEGACY_PAYLOAD = {
                     "56737a902cd78036091d65441fedd3ddfa7030b68908d3c5827ec6baa5aa5438",
                     "a8b1252f3462b0020c2fd55441ee0e0216f2a74b9c73d0f9d826b0c29800ee0f",
                     "b96970bd9991ca7435edbc0cc18584b778ba60f918f7c92084d04e7b52eb8b72"},
-    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
+    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474",
+                    "efbcfe20bebebcdd8e9f9c035e3abc1dd03b47de23b8dfb2f6d5bdd4c323cf98"},
 }
 # Exact Windows checkout bytes of the owned blobs in 0.2.20261127134645.eba
 # (340e83597e1c), computed from Git's LF bytes, not from an installed profile.
@@ -306,6 +314,19 @@ PROMOTION_PARENT_PAYLOAD = {
 }
 
 
+# Exact LF and CRLF blobs from 0.2.6 (d620fcb2d0f9) for files changed by trajectory integration.
+PREVIEW_026_TRAJECTORY_PAYLOAD = {
+    'run_store.py': (
+        '8268703a763d8ef2e4f9235b2ed0a41b14b3c6fb82abaf6db57258929a1bf2d9',
+        '144c558342c4cc38c935ed19df6044cff4d345f9a8a9f18573d25eb88e634948',
+    ),
+    '__init__.py': (
+        '72dce3d317d2b571e01585d67a703d5347733fefd6894cc4f194e7e90bad50db',
+        '777962fcb14bc247f259d60fcc4763c294949e3628b987cb9e7a0619c5de49af',
+    ),
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -321,7 +342,8 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
-            or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())):
+            or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
+            or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 
