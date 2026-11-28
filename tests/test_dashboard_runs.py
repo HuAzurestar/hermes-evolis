@@ -56,6 +56,22 @@ class DashboardRunTests(unittest.TestCase):
         run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
         return actor, run
 
+    def test_blocked_run_summary_is_above_filtered_timeline(self):
+        actor, run = self.create(0)
+        self.checkout.submit(actor, 'A', 'claim')
+        result = self.checkout.submit(actor, 'A', 'blocked', metadata={'reason': 'Need <fixture> confirmation'})
+        self.assertTrue(result['accepted'])
+        with serving(self.root, platform_preview=True) as url:
+            path = f'/runs/{run}'
+            result = self.get(url, path + '?source=hermes')
+            summary = result.split('class="run-summary"', 1)[1].split('</section>', 1)[0]
+            self.assertIn(f'href="{path}/tasks/A"', summary)
+            self.assertIn('Need &lt;fixture&gt; confirmation', summary)
+            self.assertIn('A · blocked · R → B · r2', summary)
+            self.assertLess(result.index('class="run-summary"'), result.index('id="timeline"'))
+            self.assertIn(f'href="{path}" aria-current="page"', result)
+            self.assertIn('No matching events recorded.', result)
+
     def test_timeline_pages_filter_and_preserve_records(self):
         actor, run = self.create(0)
         self.checkout.submit(actor, 'A', 'claim')

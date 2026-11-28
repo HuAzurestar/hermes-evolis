@@ -257,6 +257,37 @@ def milestones(model):
     return section('Independent records', facts(**content) + '<p>Receipt, consumption and Checkout do not imply one another.</p>')
 
 
+def run_diagnostics(run, scope):
+    task = run['current_task']
+    state = run['state']
+    current = link(scope + task_path(run['run_id'], task), task) if task is not None else '全部步骤通过'
+    decisions = list(reversed(run['decisions']))
+    latest = next((row for row in decisions if row['kind'] == 'checkout'), None)
+    if latest is None:
+        checkout = '尚未记录 Checkout'
+    else:
+        outcome = ' · 未通过校验' if latest.get('missing') or latest.get('error') else ''
+        checkout = (f"{latest['task_name']} · {latest['action']} · {latest['from']} → {latest['to']}"
+                    f" · r{latest['revision']}{outcome}")
+    if state == 'B':
+        wait = next((row for row in decisions if row.get('task_name') == task and row.get('to') == 'B'
+                     and row['kind'] in ('checkout', 'clarify_wait')), {})
+        reason = (wait.get('external_question') or (wait.get('metadata') or {}).get('reason')
+                  or ('等待人工填写确认表单' if wait.get('kind') == 'clarify_wait' else '等待人工输入；未记录具体原因'))
+    elif state == 'Q':
+        wait = next((row for row in decisions if row.get('task_name') == task
+                     and row['kind'] in ('external_operation_started', 'await_operation')), {})
+        reason = ('等待 Multica 独立评审' if wait.get('provider') == 'multica-review' else
+                  '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因')
+    else:
+        reason = '当前没有等待或阻塞'
+    if run['execution_allowed'] is False and task is not None:
+        reason = '运行无执行许可。' + (reason if state in ('B', 'Q') else '')
+    return ('<section class="run-summary" aria-labelledby="run-summary-title"><h2 id="run-summary-title">运行摘要</h2>'
+            f'<dl><dt>当前任务</dt><dd>{current} · {text(state)}</dd><dt>等待 / 阻塞原因</dt><dd>{text(reason)}</dd>'
+            f'<dt>最近 Checkout</dt><dd>{text(checkout)}</dd></dl></section>')
+
+
 def _decode_preview(data):
     """Decode whole characters inside the limit; validate any split character."""
     decoder = getincrementaldecoder('utf-8')()
@@ -320,9 +351,14 @@ class RunViews:
         # Explicit platform previews (including hand-picked roots) remain read-only.
         return self.profile is not None or not self.platform_preview
 
-    def _page(self, title, body, crumbs='', *, switch_to=None):
+    def _page(self, title, body, crumbs='', *, switch_to=None, run_list=False, selected=None):
         current = self.profile or self.queries.root.name
         if self.platform_preview:
+            if run_list or selected is not None:
+                from .dashboard_preview import HOME, platform_page, run_items
+                return platform_page(title, body, scope=self.scope, profiles=self.preview_profiles,
+                                     current=current, unified=self.integrations_enabled, switch_to=switch_to or HOME,
+                                     items=run_items(self.queries, self.scope, selected), item_title='运行列表', crumbs=crumbs)
             from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
             return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
                         profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME),
@@ -349,7 +385,7 @@ class RunViews:
         if path in ('/', '/runs'):
             if self.profile is not None:
                 return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,
-                                   render_page=lambda *args: self._page(*args, switch_to='/runs'))
+                                   render_page=lambda *args: self._page(*args, switch_to='/runs', run_list=True))
             if self.scope:
                 raise QueryNotFound('Use the scoped preview homepage')
             return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview,
@@ -372,14 +408,15 @@ class RunViews:
         tasks = ''.join(f'<li>{link(self.scope + task_path(run_id, node["id"]), node["id"])} — '
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
         trajectory = self.scope + '/trajectory?' + urlencode({'run_id': run_id})
-        body = '<p>' + link('#timeline', 'Jump to timeline') + ' · ' + link(trajectory, 'Run trajectory') + '</p>'
+        body = run_diagnostics(run, self.scope)
+        body += '<p>' + link('#timeline', 'Jump to timeline') + ' · ' + link(trajectory, 'Run trajectory') + '</p>'
         body += facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
                      Current_Task=run['current_task'], Session=run['session_id'],
                      Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
         body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events)
         body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
-        return self._page('Run details', body)
+        return self._page('Run details', body, selected=run_id)
 
     def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)
@@ -394,7 +431,7 @@ class RunViews:
         body += section('Checkout decisions', dump(checkouts or None))
         body += milestones(events)
         body += section('Task timeline', timeline(events, self.scope + task_path(run_id, name), params), anchor='timeline')
-        return self._page('Task details', body, ' · ' + link(self.scope + run_path(run_id), 'Run details'))
+        return self._page('Task details', body, link(self.scope + run_path(run_id), 'Run details'), selected=run_id)
 
     def evidence(self, run_id, task, evidence, *, recorded=False):
         if not evidence:
@@ -436,4 +473,4 @@ class RunViews:
         except UnicodeDecodeError:
             content = '<p>No UTF-8 text preview. Open the reference locally.</p>'
         return self._page('Evidence: ' + name, f'<p>{text(item["ref"])}</p>' + content,
-                          ' · ' + link(self.scope + task_path(run_id, task), 'Task details'))
+                          link(self.scope + task_path(run_id, task), 'Task details'), selected=run_id)

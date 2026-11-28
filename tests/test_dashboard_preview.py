@@ -140,8 +140,11 @@ class PreviewTests(unittest.TestCase):
             (root / 'task').mkdir()
             (root / 'workflow/flow.yaml').write_text('''schema: evolis.workflow/v1
 id: flow
-tasks: [{id: a, uses: shared, rely: [], prompt: '<em>goal</em>', hint: 'step only'}]
+tasks: [{id: a, uses: shared, rely: [], prompt: '<em>goal</em>', hint: 'step only'},
+        {id: b, uses: shared, rely: [a]}]
 ''', encoding='utf8')
+            (root / 'workflow/another.yaml').write_text(
+                'schema: evolis.workflow/v1\nid: another\ntasks: [{id: a, uses: shared, rely: []}]\n', encoding='utf8')
             fixture = '''title: {title}
 guide: '<script>guide</script>'
 tools: [{{ref: external-tool}}]
@@ -160,6 +163,11 @@ checkout:
             self.assertNotIn('<em>goal</em>', workflow)
             self.assertIn('step only', workflow)
             self.assertIn(CARDS + '/shared', workflow)
+            self.assertIn('依赖步骤：<code>a</code>', preview.render(WORKFLOWS + '/flow').decode())
+            shared = preview.render(CARDS + '/shared').decode()
+            self.assertEqual(shared.count(f'href="{WORKFLOWS}/flow"'), 1)
+            self.assertEqual(shared.count(f'href="{WORKFLOWS}/another"'), 1)
+            self.assertIn(f'href="{CARDS}/shared" aria-current="page"', shared)
             catalog = preview.render(CARDS).decode()
             self.assertIn('Standalone card', catalog)
             self.assertEqual(catalog.count('>Shared card<'), 1)
@@ -170,6 +178,11 @@ checkout:
             self.assertIn('external-tool', card)
             self.assertIn('report: file', card)
             self.assertNotIn('step only', card)
+            self.assertIn('未被使用', card)
             with self.assertRaises(QueryNotFound):
                 preview.render(CARDS + '/%2E%2E%2Fflow')
             self.assertEqual({p: p.read_bytes() for p in root.rglob('*.yaml')}, before)
+            (root / 'workflow/broken.yaml').write_text('id: broken\n', encoding='utf8')
+            partial = preview.render(CARDS + '/standalone').decode()
+            self.assertIn('引用结果可能不完整', partial)
+            self.assertNotIn('未被使用', partial)
