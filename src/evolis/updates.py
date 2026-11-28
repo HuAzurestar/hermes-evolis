@@ -1,5 +1,6 @@
 """Resolve fixed Evolis releases and update the current uv-managed CLI."""
 
+from base64 import b64encode
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, distribution
 import json
@@ -9,11 +10,14 @@ import re
 import shutil
 import subprocess
 import sys
+from tempfile import NamedTemporaryFile
 
 REPOSITORY = 'https://github.com/HuAzurestar/hermes-evolis.git'
 PROJECT = 'hermes-evolis'
 CHANNELS = {'stable': re.compile(r'(\d+)\.(\d+)'), 'preview': re.compile(r'(\d+)\.(\d+)\.(\d+)')}
 OID = re.compile(r'[a-f0-9]{40}')
+DETACHED_PROCESS = 0x00000008
+CREATE_NEW_PROCESS_GROUP = 0x00000200
 
 
 class UpdateError(Exception):
@@ -81,22 +85,68 @@ def installed_commit() -> str | None:
     return None
 
 
-def apply_release(release: Release) -> None:
+def windows_install(uv: str, target: str, tool_home: Path, commit: str) -> Path:
+    """Replace the tool only after its Windows launcher and interpreter have exited."""
+    powershell = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    def literal(value):
+        return "'" + str(value).replace("'", "''") + "'"
+
+    script = f'''
+$ErrorActionPreference = 'Stop'
+try {{
+    $parent = Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue
+    $tool = Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue
+    if ($tool) {{ Wait-Process -InputObject $tool -Timeout 30 }}
+    if ($parent -and $parent.ProcessName -eq 'evolis' -and -not $parent.HasExited) {{
+        Wait-Process -InputObject $parent -Timeout 30
+    }}
+    $homePath = {literal(str(tool_home) + os.sep)}
+    if (Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith($homePath, 'OrdinalIgnoreCase') }}) {{
+        throw 'Close other Evolis processes before updating the CLI. No update was applied.'
+    }}
+    & {literal(uv)} tool install --reinstall {literal(target)}
+    if ($LASTEXITCODE -ne 0) {{ throw "uv exited $LASTEXITCODE" }}
+    $receipts = @(Get-ChildItem -Path (Join-Path $homePath 'Lib/site-packages/hermes_evolis-*.dist-info/direct_url.json'))
+    if ($receipts.Count -ne 1 -or ((Get-Content -Raw $receipts[0].FullName | ConvertFrom-Json).vcs_info.commit_id -ne {literal(commit)})) {{
+        throw 'Could not verify the installed commit.'
+    }}
+    Write-Output 'EVOLIS_UPDATE=PASS'
+}} catch {{
+    Write-Output "EVOLIS_UPDATE=FAIL: $($_.Exception.Message)"
+    exit 1
+}}
+'''
+    with NamedTemporaryFile(prefix='evolis-update-', suffix='.log', delete=False) as stream:
+        log = Path(stream.name)
+    with log.open('wb') as output:
+        subprocess.Popen([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                          b64encode(script.encode('utf-16-le')).decode('ascii')],
+                         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+    return log
+
+
+def apply_release(release: Release) -> Path | None:
     uv = shutil.which('uv')
     if not uv:
         raise UpdateError('uv is not on PATH. Install with uv or update this installation using its package manager.')
     try:
         tool = subprocess.run([uv, 'tool', 'dir'], capture_output=True, text=True, timeout=5, check=True)
         uv_root = Path(tool.stdout.strip())
-        if not uv_root.is_absolute() or Path(sys.prefix).resolve() != (uv_root / PROJECT).resolve():
+        tool_home = (uv_root / PROJECT).resolve()
+        if not uv_root.is_absolute() or Path(sys.prefix).resolve() != tool_home:
             raise UpdateError('This CLI is not running from the current uv tool installation. '
                               'Use its package manager; no files were changed.')
         # Pin the exact commit selected from a fixed tag. Never re-resolve a moving name.
-        subprocess.run([uv, 'tool', 'install', '--reinstall', f'git+{REPOSITORY}@{release.commit}'], check=True)
+        target = f'git+{REPOSITORY}@{release.commit}'
+        if os.name == 'nt':
+            return windows_install(uv, target, tool_home, release.commit)
+        subprocess.run([uv, 'tool', 'install', '--reinstall', target], check=True)
         if installed_commit() != release.commit:
             raise UpdateError('uv exited successfully, but the installed commit could not be verified.')
     except (OSError, subprocess.SubprocessError) as exc:
         raise UpdateError('uv could not update the CLI. Check its output and close any process locking the tool.') from exc
+    return None
 
 
 def update(channel: str, *, check: bool, source_dir: Path | None = None) -> int:
@@ -111,6 +161,9 @@ def update(channel: str, *, check: bool, source_dir: Path | None = None) -> int:
     elif source_dir is not None:
         raise UpdateError('The source checkout is not updated in place. Run the installed evolis command.')
     else:
-        apply_release(release)
-        print('CLI updated. Running processes keep their loaded code; reopen them to use the new version.')
+        log = apply_release(release)
+        if log is None:
+            print('CLI updated. Reopen running processes to use the new version.')
+        else:
+            print(f'Update queued until this CLI exits. Verify completion in: {log}')
     return 0

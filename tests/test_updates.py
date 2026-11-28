@@ -1,5 +1,6 @@
 import contextlib
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -37,15 +38,21 @@ class UpdateTests(unittest.TestCase):
             release = Release('0.10', 'c'*40)
             with patch('evolis.updates.shutil.which', return_value='uv'), \
                     patch('evolis.updates.subprocess.run') as command, \
+                    patch('evolis.updates.windows_install', return_value=root / 'result.log') as windows, \
                     patch('evolis.updates.installed_commit', return_value=release.commit):
                 command.return_value.stdout = str(root)
                 with self.assertRaisesRegex(UpdateError, 'not running from'):
                     apply_release(release)
                 self.assertEqual(command.call_count, 1)
                 with patch('evolis.updates.sys.prefix', str(root / 'hermes-evolis')):
-                    apply_release(release)
-                self.assertEqual(command.call_args.args[0], ['uv', 'tool', 'install', '--reinstall',
-                                                           f'git+{REPOSITORY}@{release.commit}'])
+                    result = apply_release(release)
+                source = f'git+{REPOSITORY}@{release.commit}'
+                if os.name == 'nt':
+                    windows.assert_called_once_with('uv', source, (root / 'hermes-evolis').resolve(), release.commit)
+                    self.assertEqual(result, root / 'result.log')
+                else:
+                    self.assertEqual(command.call_args.args[0], ['uv', 'tool', 'install', '--reinstall', source])
+                    self.assertIsNone(result)
 
     def test_model_is_explicit_non_secret_and_does_not_replace_existing_selection(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -23,6 +23,8 @@ evolis update --channel preview       # 切换到最新已发布预览版
 
 `update` 按正式固定 tag 查找版本（稳定 `x.y`，预览 `x.y.n`），不选热测快照；只更新当前 `uv tool` 管理的 CLI。切换渠道可能回到较旧的版本；运行中的程序要重新打开才会使用新 CLI 代码。
 
+Windows 会在本次 CLI 退出后再替换程序；看到「已排队」不代表已成功，完成状态以命令打印的日志为准。若其他 Evolis 进程仍占用该安装，先关闭它们再更新 CLI；普通的 Profile 安装不需要关闭 Dashboard。
+
 ## 快速开始
 
 在终端运行：
