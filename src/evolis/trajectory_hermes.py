@@ -14,6 +14,8 @@ relay. Observer gaps (missing host IDs/hooks or queue drops) are not backfilled.
 import atexit
 from datetime import datetime, timezone
 from functools import partial
+from hashlib import sha256
+import json
 import logging
 import math
 from queue import Empty, Full, Queue
@@ -90,6 +92,26 @@ def _outcome(hook, facts):
     return None
 
 
+def _served_skill(tool, facts):
+    """Fingerprint the content the host actually returned, not a later disk read."""
+    if tool != 'skill_view' or facts.get('status') != 'ok':
+        return None
+    result = facts.get('result')
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except (ValueError, RecursionError):
+            return None
+    if not isinstance(result, dict) or result.get('success') is not True:
+        return None
+    name, content = _text(result.get('name')), result.get('content')
+    args = facts.get('args')
+    if not name or not isinstance(content, str) or not content or (
+            isinstance(args, dict) and args.get('file_path')):
+        return None
+    return f'{name}@sha256:{sha256(content.encode("utf-8", errors="surrogatepass")).hexdigest()}'
+
+
 def _normalize(hook, facts):
     kind, fields = HOOKS[hook]
     if hook.startswith('subagent_'):
@@ -122,9 +144,10 @@ def _normalize(hook, facts):
         # These tool results can contain free-form user answers or secrets.
         payload.pop('result', None)
         payload.pop('error_message', None)
+    skill = _served_skill(tool, facts) if hook == 'post_tool_call' else None
     return dict(track='agent', kind=kind, trajectory_id=session_id, session_id=session_id,
                 turn_id=turn_id, tool=tool, provider=_text(facts.get('provider')),
-                model=_text(facts.get('model')), agent_runtime='hermes',
+                model=_text(facts.get('model')), agent_runtime='hermes', skill=skill,
                 error_kind=error_kind, outcome=_outcome(hook, facts), usage=usage,
                 duration_ms=_api_ms(facts.get('api_duration')) if hook in ('post_api_request', 'api_request_error')
                 else _count(facts.get('duration_ms')),

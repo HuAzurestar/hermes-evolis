@@ -1,4 +1,6 @@
 from pathlib import Path
+from hashlib import sha256
+import json
 from tempfile import TemporaryDirectory
 from threading import Event
 from types import SimpleNamespace
@@ -96,6 +98,20 @@ class HermesTrajectoryTests(unittest.TestCase):
         self.assertEqual(stats['usage_events'], 1)
         self.assertEqual(stats['tokens'], dict(input_tokens=7, output_tokens=4, cache_read_tokens=30,
                                                cache_write_tokens=0, reasoning_tokens=None))
+
+    def test_skill_version_fingerprints_served_content_only(self):
+        observer = self.adapter()
+        common = dict(session_id='s', turn_id='turn', tool_name='skill_view', status='ok')
+        for content in ('original', 'changed'):
+            observer.observe('post_tool_call', **common, args={'name': 'alias'},
+                             result=json.dumps({'success': True, 'name': 'canonical', 'content': content}))
+        observer.observe('post_tool_call', **common, args={'file_path': 'references/example.md'},
+                         result={'success': True, 'name': 'canonical', 'content': 'not the skill'})
+        observer.observe('post_tool_call', **common, result={'success': True, 'name': 'canonical'})
+        observer.close()
+        observed = [event.get('skill') for event in self.store.events()]
+        self.assertEqual(observed, [f'canonical@sha256:{sha256(item).hexdigest()}'
+                                    for item in (b'original', b'changed')] + [None, None])
 
     def test_failures_and_unknowns_are_not_success(self):
         observer = self.adapter()

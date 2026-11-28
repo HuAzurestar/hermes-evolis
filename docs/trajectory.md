@@ -9,7 +9,7 @@
 
 Evolis 业务轨在 Run 快照成功发布后投影 `run.created`、`task.checkout`、`tool.started`、`tool.finished` 等事件。工作流、任务和已有节点 Prompt 使用冻结定义的内容哈希。发布失败或修订冲突不会生成轨迹。轨迹写入失败不撤销已确认的 Run 决策；诊断日志只记录 Run ID 与修订号。在验证期间，应将真实 Run 采集与单元测试构造的事件明确区分。
 
-Hermes 行为轨默认关闭。通过 `plugins.entries.evolis.settings.trajectory_enabled` 选择启用；它记录宿主 Hook 暴露的观测，不补造缺失 ID 或 Token，也不会保留人机确认答案或保险库工具凭证。队列满时会丢弃观测并告警，不阻塞工作流；因此不能把缺失的观测解释为未发生。现阶段没有 Skill 内容版本的自动采集。
+Hermes 行为轨默认关闭。通过 `plugins.entries.evolis.settings.trajectory_enabled` 选择启用；它记录宿主 Hook 暴露的观测，不补造缺失 ID 或 Token，也不会保留人机确认答案或保险库工具凭证。队列满时会丢弃观测并告警，不阻塞工作流；因此不能把缺失的观测解释为未发生。成功的 `skill_view` 主文档调用记录返回内容的 SHA-256 指纹；预加载、引用文件和宿主未返回正文的调用不推断版本。
 
 ```sh
 evolis trajectory timeline --run-id "$RUN_ID"
