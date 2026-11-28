@@ -169,6 +169,30 @@ DRAFT41_PAYLOAD = {
                   "9709b386c9e523f6a89c50459e506a50f04ffa12ed5d103872ff281bcb0bae14"},
 }
 
+# Exact shipped 0.2.4 payload (0364592), LF and Git checkout CRLF.
+PREVIEW_024_PAYLOAD = {
+    '__init__.py': {'9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed',
+                    '98de7977b9e86f9ecd0f02f2cf3e4e2af1922f8067f6a70e596e481d3939d2ad'},
+    'builtin_pipeline.py': {'76a7cbf6786fa8bf6158717828d4e7460ed907c2d1c2f0b50203fd861964c4da',
+                            '327c73096e584b61e34b7c61e2c47e4902e5bbf4ef36af8e37810f26db06f53e'},
+    'clarify.py': {'068e2f7094e9c85fad14ce64fab391fd42091d8eeb674bf254b9cc3a7a418f14',
+                   '017be4af1c27d8911f8ae90f77d51ff734535385f561ec4251fd93c8e91dfab7'},
+    'session_binding.py': {'5c20ced0394b1b3e0a304b9507eb877bf80ce727600d3766c00f5544a9c00d7c',
+                           '565fe73f2d504fa83040dd5eaa17419ef3305729c34fcfa98e2d7340e5e4ba21'},
+}
+
+
+# Exact LF/CRLF of the first distributed PR #46 preview (30c3149).
+POLA94_PREVIEW_PAYLOAD = {
+    '__init__.py': {'d7bf83fc2ea3e9eb5516a668147aa8d3fc6ed6b93e56225bc68ad4f1a7b7973a',
+                    'a190a92e0924459d8e2860050e79a686682e97b3c4af8da5da20b645f215fe28'},
+    'session_binding.py': {'9bb2fcbc7b52486227f01b30e6f3b17c7d0c0cd0e2c0d9e1ac61119787273e05',
+                           '5c156f909c754608774d0af5a9d1a8fb7d5738bf0e7f5962b6e2ac5475c7776c'},
+    'run_store.py': {'611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
+                     'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725'},
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -182,7 +206,8 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
         return "current"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
-            or digest in DRAFT41_PAYLOAD.get(name, ())):
+            or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
+            or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 

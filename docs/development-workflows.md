@@ -40,6 +40,12 @@ evolis workflow list --profile <profile> --json
 5. **合并。** 默认由已获准的发布者合入，然后独立取回目标分支验证父级和文件树。可选由开发 Run 提交精确 SHA 的 GitHub 合并请求：操作者须在 `evolis/<workflow-id>.json` 明确录入 `repository` 和 `allow_merge: true`，PR 必须已不是 Draft、平台检查正常、基线未变。两种方式都不会自动转 Ready 或放宽规则。GitHub 的服务器 guard 锁定 head；仍需目标分支保护防止同时更新。
 6. **报告。** 在已绑定原单发布/回读交付摘要；直接需求在 Run 和会话报告。不自动关单，不把已写汇报代替真实合入。
 
+## 普通阻塞如何恢复
+
+在受支持的 Hermes 主会话中直接回复文字或图片即可；无需再点确认。只有宿主确认是新的交互式提交、且消息通过宿主策略检查后，任务才会沿用原认领恢复。后台通知、单次非交互任务和工具输出不解锁。
+
+如果旧宿主或当前通道无法确认回复来源，先用 `evolis run show <run-id> --profile <name> --json` 核对阻塞原因和最新 `revision`。确已排除普通阻塞时，本地操作者可用 `evolis run unblock <run-id> <task-name> --profile <name> --expected-revision <revision>` 恢复原认领。该命令也支持等待补充信息的 Checkout，但不接受审批等待或原生澄清表单；批准合并仍须使用绑定到准确 PR 版本的原生表单。
+
 ## Evolis 可选发布路径
 
 - **热测结束**：`work-* → release-*`；验已 Squash 的远端树、固定 tag 和安装结果。

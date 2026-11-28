@@ -19,6 +19,7 @@ PAGE_SIZE = 25
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'clarify_wait': 'Clarify requested', 'clarify_resolved': 'Clarify form ended',
                 'clarify_result': 'Clarify result', 'run_unblock': 'Task unblocked by operator',
+                'human_reply_resumed': 'Task resumed by chat reply',
                 'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
                 'run_resume': 'Run execution permitted',
                 'await_operation': 'Child Await', 'await_late': 'Late Await result',
@@ -123,7 +124,7 @@ def event_row(event):
     state = event.get('status') or event.get('host_status') or decision.get('status')
     if kind == 'checkout':
         state = f"{decision['action']} · {decision['from']} → {decision['to']}"
-    elif kind in ('clarify_wait', 'clarify_result', 'run_unblock'):
+    elif kind in ('clarify_wait', 'clarify_result', 'run_unblock', 'human_reply_resumed'):
         state = f"{decision['from']} → {decision['to']}"
     elif kind == 'clarify_resolved':
         state = decision['outcome']

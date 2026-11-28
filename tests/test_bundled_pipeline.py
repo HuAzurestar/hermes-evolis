@@ -130,6 +130,17 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
                 self.ask(handoff, pipeline.DECLINE, 'declined')
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
+                self.submit('acceptance', 'blocked', {'reason': 'Waiting for explicit merge approval'})
+                before = self.binding.store.read(self.run_id)
+                self.binding.resume_human_reply(self.caller, 'chat', 'test-submission')
+                self.assertEqual(self.binding.store.read(self.run_id), before)
+                with self.assertRaisesRegex(ValueError, 'ordinary'):
+                    self.binding.store.unblock(self.run_id, 'acceptance', expected_revision=before['revision'])
+                self.assertEqual(self.binding.store.read(self.run_id), before)
+                runs = self.binding.list(self.caller, 'workflow_run')['runs']
+                assert isinstance(runs, list)
+                blocker = runs[0]['blocker']
+                self.assertEqual(blocker['arguments'], handoff['clarify'])
                 self.ask(handoff, pipeline.APPROVE, 'approved')
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan)
                 self.submit('landing', 'claim')
