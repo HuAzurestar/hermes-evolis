@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from evolis.cli import main
 from evolis.lifecycle import Installation, OWNER, inherit_model, lifecycle
-from evolis.updates import REPOSITORY, Release, UpdateError, apply_release, releases
+from evolis.updates import REPOSITORY, Release, UpdateError, apply_release, check_releases, releases
 
 
 class UpdateTests(unittest.TestCase):
@@ -19,6 +19,30 @@ class UpdateTests(unittest.TestCase):
         listing = '\n'.join(f'{ch*40}\trefs/tags/{tag}' for tag, ch in tags.items())
         self.assertEqual(releases(listing), {'stable': Release('0.10', 'c'*40),
                                             'preview': Release('0.10.10', 'e'*40)})
+
+    def test_opt_in_requires_actual_newer_develop_comparison_and_pinned_test_version(self):
+        listing = '\n'.join(f'{ch*40}\t{ref}' for ch, ref in (
+            ('a', 'refs/heads/develop'), ('b', 'refs/tags/0.2.20261128013248.4b1'),
+            ('c', 'refs/tags/0.3.20261128013248.4b1'), ('d', 'refs/tags/0.3.20261128013248.4b1^{}'),
+            ('e', 'refs/tags/0.3.20261428013248.4b1'), ('f', 'refs/tags/0.2.2'),
+        ))
+        from packaging.version import Version
+        valid = Release('0.3.20261128013248.4b1', 'd' * 40)
+        with patch('evolis.updates._git', return_value=listing), \
+                patch('evolis.updates.remote_version', side_effect=[Version('0.2.2'), valid.version]) as read:
+            self.assertNotIn('test', check_releases())
+            read.assert_not_called()
+            self.assertEqual(check_releases(include_test=True)['test'], valid)
+            self.assertEqual([call.args[0] for call in read.call_args_list], ['a' * 40, 'd' * 40])
+        self.assertNotIn('test', releases(listing, develop_version=str(valid.version)))
+        self.assertNotIn('test', releases(listing, develop_version='0.3.1'))
+        with patch('evolis.updates._git', return_value=listing), \
+                patch('evolis.updates.remote_version', return_value=Version('0.2.2')):
+            with self.assertRaisesRegex(UpdateError, 'does not match'):
+                check_releases(include_test=True)
+        with patch('evolis.updates._git', return_value=listing.split('\n', 1)[1]):
+            with self.assertRaisesRegex(UpdateError, 'current develop'):
+                check_releases(include_test=True)
 
     def test_version_and_check_require_no_hermes_and_do_not_install(self):
         with patch('evolis.updates.package_version', return_value='9.8.7'), contextlib.redirect_stdout(io.StringIO()) as out:

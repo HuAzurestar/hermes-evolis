@@ -19,9 +19,11 @@ evolis --version
 evolis update --check                 # 查看最新稳定版，不安装
 evolis update                        # 切换到最新稳定版（默认渠道）
 evolis update --channel preview       # 切换到最新已发布预览版
+evolis update --channel test --check   # 查看高于当前 develop 的已发布热测版
+evolis update --channel test           # 更新到符合条件的热测版
 ```
 
-`update` 按正式固定 tag 查找版本（稳定 `x.y`，预览 `x.y.n`），不选热测快照；只更新当前 `uv tool` 管理的 CLI。切换渠道可能回到较旧的版本；运行中的程序要重新打开才会使用新 CLI 代码。
+`update` 按固定 tag 查找版本（稳定 `x.y`，预览 `x.y.n`，热测 `x.y.yyyymmddhhmmss.sha3`）；只更新当前 `uv tool` 管理的 CLI。热测需显式选择，只接受实际包版本严格高于远端 `develop` 的固定 tag。主动在 CLI 切换稳定与预览渠道可能回到较旧的版本；运行中的程序要重新打开才会使用新 CLI 代码。
 
 Windows 会在本次 CLI 退出后再替换程序；看到「已排队」不代表已成功，完成状态以命令打印的日志为准。若其他 Evolis 进程仍占用该安装，先关闭它们再更新 CLI；普通的 Profile 安装不需要关闭 Dashboard。
 
@@ -40,7 +42,7 @@ evolis start
 2. `doctor` 只检查 Profile 的组件与配置，不检查模型是否能连通，也不启动 TUI。
 3. 首次对话前，用 `hermes --profile evolis model` 为该 Profile 选择模型和提供商，并按 Hermes 的提示完成认证。`start` 随后打开这个 Profile 的 Hermes TUI。
 
-在另一个终端启动只读 Dashboard：
+在另一个终端启动本机 Dashboard：
 
 ```sh
 evolis dashboard
@@ -48,7 +50,7 @@ evolis dashboard
 
 打开命令打印的本机 URL（默认 `http://127.0.0.1:8765`）。通过左上角选择 Profile，查看工作流、运行记录或证据。没有运行记录时会显示空列表。无需先启动 TUI；按 Ctrl+C 只关闭这个 Dashboard。
 
-安装 Profile 或内置资产时不用重启 Dashboard：原服务继续运行，下一次刷新读取新的 Profile 和资产数据。侧栏「版本更新」可检查已发布的稳定版和预览版；网页不会执行安装。
+安装 Profile 或内置资产时不用重启 Dashboard：原服务继续运行，下一次刷新读取新的 Profile 和资产数据。侧栏「版本更新」可检查已发布的版本；勾选「包含热测版」才会查热测。点击对应的「更新」按钮才会更新 uv 管理的 CLI，且网页不会降级或修改 Hermes Profile。macOS/Linux 不会自动重启 Dashboard；Windows 的更新按钮会提示并关闭当前 Dashboard，让后台在进程退出后替换程序。重新运行 `evolis dashboard` 才会加载新版本。
 
 ## 内置工作流
 

@@ -213,7 +213,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     parser.add_argument('--version', action='version', version=version)
     commands = parser.add_subparsers(dest="command", required=True)
     updater = commands.add_parser('update', help='Update the uv-managed CLI to a published release')
-    updater.add_argument('--channel', choices=('stable', 'preview'), default='stable',
+    updater.add_argument('--channel', choices=('stable', 'preview', 'test'), default='stable',
                          help='Release channel (default: stable)')
     updater.add_argument('--check', action='store_true', help='Show the channel version without installing')
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
@@ -282,6 +282,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         from .updates import UpdateError, update
         try:
             return update(args.channel, check=args.check, source_dir=source_dir)
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
         except UpdateError as exc:
             print(f'evolis update: {exc}', file=sys.stderr)
             return 1
