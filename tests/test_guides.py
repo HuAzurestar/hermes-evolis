@@ -245,16 +245,16 @@ tasks:
             self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
             self.hook(turn_id='current', user_message=card, parent_session_id='parent')
             self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
-            hint = self.hook(turn_id='current', user_message='完成 ' + card + ' repository=Owner/Repo')
-            self.assertIn('Owner/Repo', hint)
-            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
-            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card, repository='Other/Repo')['error'])
+            self.viewer_reply('current', '开始修复 ' + card + '。使用 Owner/Repo', send=False)
+            self.assertIn('explicitly selected', self.call('evolis_run', issue_url=card, repository='Other/Repo')['error'])
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url='TEST-5')['error'])
             dispatch.return_value = {'turn_id': 'other'}
             self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card, repository='Owner/Repo')['error'])
             run.assert_not_called()
             dispatch.return_value = {'turn_id': 'current'}
-            self.assertEqual(self.call('evolis_run', issue_url=card, repository='Owner/Repo'), {'accepted': True})
+            self.assertEqual(self.call('evolis_run', issue_url=card), {'accepted': True})
             run.assert_called_once()
+            self.assertEqual(run.call_args.args[1], {'issue_url': card, 'repository': 'owner/repo'})
 
     def test_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context

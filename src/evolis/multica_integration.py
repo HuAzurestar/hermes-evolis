@@ -87,8 +87,10 @@ def _cli_path(path):
 
 
 def _effective_cli(configured):
+    if configured is not None:
+        return configured
     override = os.environ.get(_CLI_PATH_ENV)
-    return _cli_path(override) if override is not None else configured
+    return _cli_path(override) if override is not None else 'multica'
 
 
 def _credential(env_var):
@@ -242,7 +244,7 @@ def _command(connection, cfg, *, cli=None):
     private = {_CLI_PATH_ENV, 'MULTICA_TOKEN', 'MULTICA_WORKSPACE_ID', 'MULTICA_SERVER_URL', 'MULTICA_DEBUG'} | {
         c['auth']['env_var'] for c in cfg['connections'].values() if c['auth']['type'] == 'env'}
     env = {k: v for k, v in os.environ.items() if k.upper() not in private}
-    command = [cli if cli is not None else _effective_cli(connection.get('cli_path', 'multica'))]
+    command = [cli if cli is not None else _effective_cli(connection.get('cli_path'))]
     auth = connection['auth']
     if auth['type'] == 'cli_profile':
         if profile := auth.get('cli_profile'):
@@ -262,7 +264,7 @@ def _fingerprint(connection, *, cli=None):
 
 def _bound_fingerprint(cfg, name, *, cli=None):
     connection = cfg['connections'][name]
-    route = _fingerprint(connection, cli=cli if cli is not None else _effective_cli(connection.get('cli_path', 'multica')))
+    route = _fingerprint(connection, cli=cli if cli is not None else _effective_cli(connection.get('cli_path')))
     generation = cfg['_connection_ids'].get(name)
     return hashlib.sha256(f'{generation}:{route}'.encode()).hexdigest() if generation else route
 
@@ -376,7 +378,8 @@ def list_agents(profile_root, connection_name, workspace_id):
 
 def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
     cfg = _load(profile_root) if cfg is None else cfg
-    cli = _effective_cli(command[0])
+    # The legacy settings return the literal 'multica' only when no path was configured.
+    cli = _effective_cli(None if command[0] == 'multica' else command[0])
     if cfg is None:
         return [cli, *command[1:]], None
     cfg = _active(cfg)
@@ -410,7 +413,7 @@ def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, s
     cfg = _active(cfg)
     name = bound_issue.get('connection')
     connection = _named(cfg, name)
-    cli = _effective_cli(connection.get('cli_path', 'multica'))
+    cli = _effective_cli(connection.get('cli_path'))
     if bound_issue.get('connection_fingerprint') != _bound_fingerprint(cfg, name, cli=cli):
         raise WorkspaceError('The bound Multica connection, server, CLI, or authentication reference changed.')
     command, env = _command(connection, cfg, cli=cli)

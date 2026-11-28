@@ -1,13 +1,20 @@
 """Seven-stage built-in delivery gates. External authority is never inferred from issue prose."""
+from datetime import datetime
 import json
 import re
 from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+
+try:
+    from tomllib import loads as load_toml
+except ImportError:  # Python 3.10
+    from tomli import loads as load_toml
 
 from . import github_delivery as gh
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 from .multica_intake import DETAILS, binding
-from .workspace import WorkspaceError, _git, bound_worktree
+from .workspace import WorkspaceError, _git, bound_worktree, repository_merge_allowed
 
 PREPARE = 'evolis_bundled_prepare'
 REVIEW = 'evolis_development_collaborate'
@@ -19,6 +26,8 @@ APPROVE = 'Verified — approve merging this exact head'
 DECLINE = 'Do not merge'
 BRANCH = re.compile(r'work-[A-Za-z0-9][A-Za-z0-9._-]{0,100}')
 RELEASE = re.compile(r'release-\d{14}-[a-f0-9]{3}')
+HEAT_VERSION = re.compile(r'((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.post(\d{14})\+g([a-f0-9]{3})')
+BASE_VERSION = re.compile(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?')
 
 
 def freeze_scope(root, workflow, repository, issue, release_branch):
@@ -66,10 +75,19 @@ def _text(value, limit=4000):
     return isinstance(value, str) and 0 < len(value.strip()) <= limit and len(value) <= limit
 
 
+def _published(snapshot):
+    return next((row['result'] for row in reversed(snapshot['decisions'])
+                 if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == REVIEW
+                 and row.get('status') == 'ok' and row.get('result', {}).get('state') == 'draft_published'
+                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))), None)
+
+
 def release_target(snapshot, prepared=None):
-    """Read the immutable target from creation, an older Prepare, or a Review binding."""
+    """Use the current published round, or a legacy per-Run target binding."""
     if snapshot['definition']['id'] != EVOLIS:
         return None
+    if active := _published(snapshot):
+        return active['policy']['base_branch']
     if target := (snapshot.get('execution_scope') or {}).get('release_branch'):
         return target
     if prepared is None and snapshot['task_states'].get('prepare') == 'S':
@@ -85,7 +103,8 @@ def release_target(snapshot, prepared=None):
 def _spec(root, snapshot, cwd, *, preparing, release_branch=None):
     workflow = snapshot['definition']['id']
     frozen = snapshot.get('execution_scope')
-    repo = frozen['repository'] if frozen else configured_origin(root)[1]
+    repo = frozen['repository'] if frozen else (
+        _ready(snapshot, PREPARE)['policy']['repository'] if not preparing else configured_origin(root)[1])
     url = f'https://github.com/{repo}.git'
     gh._origin(cwd, url)
     gh._require(workflow_for(repo) == workflow, 'The selected workflow does not match the configured repository.')
@@ -94,17 +113,17 @@ def _spec(root, snapshot, cwd, *, preparing, release_branch=None):
     base, target = 'main', 'main'
     if workflow == EVOLIS:
         base = 'develop'
-        if frozen:
-            target = release_target(snapshot)
-            gh._require(release_branch is None or target in (None, release_branch),
-                        'Cannot change this Run’s frozen release target.')
-            if preparing:
-                gh._require(release_branch is None or target == release_branch,
-                            'Bind a new release target in Review, after the work commit exists.')
-            target = target or release_branch
-        else:
-            # Runs created before per-Run scopes retain the old readback path.
-            target = None if preparing else _read(root / 'evolis' / f'{EVOLIS}.json').get('release_branch')
+        target = release_target(snapshot)
+        gh._require(release_branch is None or target in (None, release_branch),
+                    'Cannot change this Run’s frozen release target through legacy binding; use publish to replace it.')
+        if preparing:
+            gh._require(release_branch is None or target == release_branch,
+                        'Bind a new release target in Review, after the work commit exists.')
+        target = target or release_branch
+        if not target and not frozen and not preparing:
+            # Read an already verified legacy PR from this Run, not the Profile singleton.
+            old = _legacy_review(snapshot)
+            target = old['policy']['base_branch'] if old else None
         if target is not None or not preparing:
             gh._require(_matches(RELEASE, target), 'Bind this Run’s authorized Evolis release-* target in Review before opening a PR.')
     return {'repository': repo, 'base_branch': target, 'start_branch': base, 'url': url}
@@ -149,16 +168,33 @@ def configured_reviewer(root, snapshot):
     return resolve_role(root, snapshot, None, {'role': 'reviewer'})['agent_id']
 
 
+def _reviewed_candidate(snapshot, prepared):
+    active = _published(snapshot)
+    if active:
+        return {**prepared, 'base_sha': active['base_sha'], 'policy': active['policy']}
+    return prepared
+
+
+def _legacy_review(snapshot):
+    return next((row['result'] for row in reversed(snapshot['decisions'])
+                 if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == REVIEW
+                 and row.get('status') == 'ok' and 'pr_number' in row['result']
+                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))), None)
+
+
 def _pr(snapshot, cwd, spec, prepared, number, *, open_only):
     head = current_head(snapshot)
+    active = _published(snapshot)
+    prepared = _reviewed_candidate(snapshot, prepared)
     branch, base = prepared['branch'], prepared['base_sha']
     gh._require(all(prepared['policy'][k] == spec[k] for k in ('repository', 'start_branch', 'url'))
                 and prepared['policy'].get('base_branch') in (None, spec['base_branch'])
                 and _branch(cwd, prepared) == head, 'Prepared policy or candidate changed.')
-    prior = next((row['result'] for row in snapshot['decisions'] if row.get('kind') == 'task_tool_finished'
-                 and row.get('tool_name') == REVIEW and row.get('status') == 'ok' and 'pr_number' in row['result']), None)
+    prior = active or _legacy_review(snapshot)
     gh._require(prior is None or prior['pr_number'] == number and prior['policy'] == spec,
                 'Revision must use the existing PR and target branch.')
+    gh._require(active is None or active['head_sha'] == head,
+                'Publish the revised self-tested head to this Run’s Draft before reviewing it.')
     path = f"repos/{spec['repository']}/pulls/{number}"
     pr = gh._gh(cwd, path)
     gh._require(gh._pr(pr, spec, branch, head) == number, 'PR number does not match.')
@@ -169,6 +205,164 @@ def _pr(snapshot, cwd, spec, prepared, number, *, open_only):
                     'PR must be open with the exact tested head and live base.')
     return path, pr, {'pr_number': number, 'pr_url': f"https://github.com/{spec['repository']}/pull/{number}",
                       'head_sha': head, 'base_sha': base, 'branch': branch, 'policy': spec}
+
+
+def _version(cwd, commit):
+    try:
+        value = load_toml(_git(cwd, 'show', f'{commit}:pyproject.toml'))['project']['version']
+    except (ValueError, KeyError, TypeError) as exc:
+        raise WorkspaceError('Expected [project].version in the checked commit.') from exc
+    if not isinstance(value, str):
+        raise WorkspaceError('Expected a string [project].version in the checked commit.')
+    return value
+
+
+def _reserved(snapshot, tool, key):
+    return any(row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == tool
+               and row.get('write_key') == key for row in snapshot['decisions'])
+
+
+def _patch_pr(cwd, path, **fields):
+    return gh._cli(['gh', 'api', '--hostname', 'github.com', '--method', 'PATCH', path, '--input', '-'],
+                   'GitHub PR update', cwd, data=json.dumps(fields))
+
+
+def _publish_draft(snapshot, cwd, prepared, args, authorize):
+    repository = prepared['policy']['repository']
+    gh._require(repository.casefold() == 'huazurestar/hermes-evolis', 'Unexpected Evolis publishing repository.')
+    gh._origin(cwd, prepared['policy']['url'])
+    branch, initial_base = prepared['branch'], prepared['base_sha']
+    head = current_head(snapshot)
+    gh._require(_branch(cwd, prepared) == head and _matches(BRANCH, branch),
+                'Publish only the exact clean self-tested work candidate.')
+    version = _version(cwd, head)
+    heat = HEAT_VERSION.fullmatch(version)
+    if not heat:
+        raise WorkspaceError('Set and commit the hot-test package version before self-testing (see release governance).')
+    batch, stamp, anchor = heat.groups()
+    try:
+        datetime.strptime(stamp, '%Y%m%d%H%M%S')
+    except ValueError as exc:
+        raise WorkspaceError('The committed hot-test version has an invalid UTC timestamp.') from exc
+    target = f'release-{stamp}-{anchor}'
+    prior_target = release_target(snapshot, prepared)
+    prior = _published(snapshot) or _legacy_review(snapshot)
+    if prior and not prior_target:
+        prior_target = prior['policy']['base_branch']
+    old_base = prior['base_sha'] if prior else initial_base
+    requested_base = args.get('base_sha')
+    gh._require('base_sha' not in args or _matches(gh._OID, requested_base), 'Expected a full develop base SHA.')
+    develop = gh._ref(cwd, 'develop')
+    if target == prior_target:
+        base = old_base
+        gh._require(requested_base in (None, base), 'Changing the base requires a new hot-test version and target.')
+    else:
+        base = gh._remote(cwd, develop)
+        gh._require(base and requested_base in (None, base), 'Rebaseline from the live develop SHA and test it first.')
+        if prior_target:
+            gh._require(requested_base == base and base != old_base,
+                        'A new target requires explicit base_sha at a newer develop baseline.')
+    for ancestor, descendant in ((old_base, base), (base, head)):
+        _git(cwd, 'merge-base', '--is-ancestor', ancestor, descendant)
+    old_version = _version(cwd, base)
+    gh._require(BASE_VERSION.fullmatch(old_version) and batch == (old_version if old_version.count('.') == 2
+                                                                 else old_version + '.0'),
+                'The package version must keep the target develop batch prefix.')
+    anchors = [oid for oid in _git(cwd, 'rev-list', f'{base}..{head}').splitlines()
+               if oid != head and oid.startswith(anchor)]
+    gh._require(len(anchors) == 1, 'The target suffix must identify one work commit before the versioned head.')
+
+    policy = {**prepared['policy'], 'base_branch': target}
+    path = f'repos/{repository}/pulls'
+    target_ref, work_ref = gh._ref(cwd, target), gh._ref(cwd, branch)
+    replacing = prior if prior and prior_target != target else None
+    if replacing:
+        old = gh._gh(cwd, f"{path}/{replacing['pr_number']}")
+        live_source = gh._remote(cwd, work_ref)
+        gh._require(live_source in (replacing['head_sha'], head) and
+                    gh._pr(old, replacing['policy'], branch, old.get('head', {}).get('sha')) == replacing['pr_number'] and
+                    old.get('head', {}).get('sha') in (replacing['head_sha'], live_source) and
+                    old.get('merged') is False and old.get('base', {}).get('sha') == old_base and
+                    (old.get('state') == 'closed' or old.get('state') == 'open' and old.get('draft') is True),
+                    'The old candidate is no longer an unmerged Run Draft. Preserve it and use the promotion path.')
+
+    remote_base, remote_head = gh._remote(cwd, target_ref), gh._remote(cwd, work_ref)
+    refs_key = f'publish-refs:{head}'
+    gh._require(remote_head is None or prior is not None or _reserved(snapshot, REVIEW, refs_key),
+                'The existing work ref is not bound to this Run; it was not changed.')
+    gh._require(remote_base is None or remote_base == base and
+                (prior_target == target or _reserved(snapshot, REVIEW, refs_key)),
+                'The release ref is occupied or differs from the verified develop baseline; it was not changed.')
+    if remote_head is not None and remote_head != head:
+        _git(cwd, 'merge-base', '--is-ancestor', remote_head, head)
+    if remote_base is None or remote_head != head:
+        gh._require(not _reserved(snapshot, REVIEW, refs_key), 'Earlier branch write unconfirmed; no repeat.')
+        if prior_target != target:
+            gh._require(gh._remote(cwd, develop) == base, 'Develop advanced before publication; rebaseline and retest.')
+        push = ['push', '--atomic']
+        updates = [f'{head}:{work_ref}'] if remote_head != head else []
+        if updates:
+            # Ancestry already checked. A concurrent change must not widen it.
+            push.append(f'--force-with-lease={work_ref}:{remote_head or ""}')
+        if remote_base is None:
+            # Empty lease is creation-only even if another writer races the read.
+            push.append(f'--force-with-lease={target_ref}:')
+            updates.append(f'{base}:{target_ref}')
+        authorize(reserve=True, write_key=refs_key)
+        _git(cwd, *push, 'origin', *updates)
+    gh._require(gh._remote(cwd, target_ref) == base and gh._remote(cwd, work_ref) == head,
+                'Could not read back the exact target and source refs.')
+
+    issue = binding(snapshot)
+    marker = f'Evolis Run: {snapshot["run_id"]}\nHeat target: {target}\nDevelop base: {base}'
+    if issue:
+        marker += '\nMultica: ' + issue['issue_id']
+    prior_number = prior['pr_number'] if prior and prior_target == target else None
+    if prior_number is None:
+        rows = gh._gh(cwd, path + '?' + urlencode({'head': repository.split('/')[0] + ':' + branch,
+                                                  'base': target, 'state': 'all', 'per_page': 100}))
+        gh._require(isinstance(rows, list) and len(rows) <= 1, 'Ambiguous PR lookup; no new Draft created.')
+        create_key = f'draft:{target}'
+        if rows:
+            gh._require(_reserved(snapshot, REVIEW, create_key) and rows[0].get('body') == marker,
+                        'A PR already exists without this Run’s Draft reservation.')
+            row = rows[0]
+        else:
+            gh._require(not _reserved(snapshot, REVIEW, create_key), 'Earlier Draft write unconfirmed; no repeat.')
+            authorize(reserve=True, write_key=create_key)
+            row = gh._gh(cwd, path, body={'title': f"{issue['identifier'] if issue else 'Evolis'}: hot-test candidate",
+                                          'head': branch, 'base': target, 'draft': True,
+                                          'maintainer_can_modify': False, 'body': marker})
+        number = gh._pr(row, policy, branch, head)
+    else:
+        number = prior_number
+    draft = gh._gh(cwd, f'{path}/{number}')
+    gh._require(gh._pr(draft, policy, branch, head) == number and draft.get('state') == 'open'
+                and draft.get('merged') is False and draft.get('base', {}).get('sha') == base
+                and (prior_number is not None or draft.get('draft') is True and draft.get('body') == marker),
+                'Could not read back the exact open candidate PR.')
+    if replacing:
+        old_path = f"{path}/{replacing['pr_number']}"
+        old = gh._gh(cwd, old_path)
+        expected_old_head = head if old.get('state') == 'open' else old.get('head', {}).get('sha')
+        gh._require(expected_old_head in (head, replacing['head_sha']) and
+                    gh._pr(old, replacing['policy'], branch, expected_old_head) == replacing['pr_number'] and
+                    old.get('merged') is False and old.get('base', {}).get('sha') == old_base,
+                    'Old PR identity changed; it was not closed.')
+        if old.get('state') == 'open':
+            gh._require(old.get('draft') is True, 'Only an unmerged Draft may be retired automatically.')
+            authorize(reserve=True, write_key=f"supersede:{replacing['pr_number']}")
+            _patch_pr(cwd, old_path, state='closed')
+            old = gh._gh(cwd, old_path)
+        gh._require(old.get('state') == 'closed' and old.get('merged') is False and
+                    gh._pr(old, replacing['policy'], branch, expected_old_head) == replacing['pr_number'],
+                    'Old Draft closure unconfirmed.')
+
+    return {'ready': False, 'state': 'draft_published', 'pr_number': number,
+            'pr_url': f'https://github.com/{repository}/pull/{number}', 'head_sha': head, 'base_sha': base,
+            'branch': branch, 'policy': policy, 'package_version': version, 'planned_tag': f'{batch}.{stamp}.{anchor}',
+            'supersedes': {'release_branch': prior_target, 'pr_number': prior['pr_number'] if prior else None,
+                           'base_sha': old_base} if prior_target and prior_target != target else None}
 
 
 def _child_review(snapshot, facts, operation_id):
@@ -204,6 +398,65 @@ def _read_landing(cwd, workflow, pr, facts):
     return {**facts, 'ready': True, 'merge_sha': merged, 'target_sha': tip}
 
 
+def _merge_permission(root, workflow, repository):
+    # A registry is authoritative as soon as it exists, including a missing or
+    # unchecked row. Do not resurrect older authorization in that case.
+    grant = repository_merge_allowed(root, repository)
+    if grant is not None:
+        return grant
+    legacy = root / 'evolis' / f'{workflow}.json'
+    if not legacy.is_file():
+        return False
+    config = _read(legacy)
+    slug = config.get('repository')
+    return isinstance(slug, str) and slug.casefold() == repository.casefold() and config.get('allow_merge') is True
+
+
+def _release_ci(cwd, facts):
+    policy, number = facts['policy'], facts['pr_number']
+    repo, head, base = policy['repository'], facts['head_sha'], facts['base_sha']
+    query = urlencode({'event': 'pull_request', 'head_sha': head, 'per_page': 50})
+    checks = gh._gh(cwd, f'repos/{repo}/actions/workflows/release-ci.yml/runs?{query}')
+    gh._require(isinstance(checks, dict) and isinstance(checks.get('workflow_runs'), list),
+                'GitHub did not return the Release CI Runs.')
+    runs = [run for run in checks['workflow_runs'] if type(run.get('id')) is int and run.get('event') == 'pull_request'
+            and run.get('head_sha') == head and any(pr.get('number') == number
+                and pr.get('head', {}).get('sha') == head
+                and pr.get('base', {}).get('sha') == base
+                and pr.get('base', {}).get('ref') == policy['base_branch']
+                for pr in run.get('pull_requests', []))]
+    return max(runs, key=lambda run: run['id'], default={})
+
+
+def _evolis_checks(cwd, facts, *, ready_after):
+    run = _release_ci(cwd, facts)
+    if (run.get('id', 0) <= ready_after or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
+        return False
+    repo, number, head = facts['policy']['repository'], facts['pr_number'], facts['head_sha']
+    actor = gh._gh(cwd, 'user')
+    login = actor.get('login') if isinstance(actor, dict) else None
+    if not isinstance(login, str) or not login:
+        raise WorkspaceError('Could not verify the authenticated GitHub merge actor.')
+    if login.casefold() != repo.partition('/')[0].casefold():
+        # A platform may not enforce the project's actor-specific rule on all
+        # repository plans. For non-owner merges require a current approval.
+        path = f'repos/{repo}/pulls/{number}'
+        pr = gh._gh(cwd, path)
+        author = pr.get('user', {}).get('login')
+        reviews = gh._gh(cwd, path + '/reviews?per_page=100')
+        gh._require(isinstance(author, str) and author and isinstance(reviews, list) and len(reviews) < 100,
+                    'Could not verify non-author GitHub approval; use authorized manual landing.')
+        decisions = {}
+        for review in reviews:
+            reviewer = (review.get('user') or {}).get('login')
+            if isinstance(reviewer, str) and review.get('state') in ('APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'):
+                decisions[reviewer.casefold()] = review
+        if not any(reviewer != author.casefold() and row.get('state') == 'APPROVED' and row.get('commit_id') == head
+                   for reviewer, row in decisions.items()):
+            return False
+    return True
+
+
 def execute(root, snapshot, cwd, tool, args, authorize):
     gh._require(enabled(snapshot), 'Use the seven-stage bundled workflow.')
     workflow = snapshot['definition']['id']
@@ -222,7 +475,9 @@ def execute(root, snapshot, cwd, tool, args, authorize):
             _git(cwd, 'merge-base', '--is-ancestor', stable, base)
         return facts
     prepared = _ready(snapshot, PREPARE)
-    if tool == REVIEW and args.keys() == {'release_branch'} and workflow == EVOLIS and snapshot.get('execution_scope'):
+    if tool == REVIEW and args.get('publish') is True and args.keys() <= {'publish', 'base_sha'} and workflow == EVOLIS:
+        return _publish_draft(snapshot, cwd, prepared, args, authorize)
+    if tool == REVIEW and args.keys() == {'release_branch'} and workflow == EVOLIS:
         target = args['release_branch']
         gh._require(_matches(RELEASE, target), 'Expected the authorized Evolis release-* target.')
         _spec(root, snapshot, cwd, preparing=False, release_branch=target)
@@ -267,12 +522,33 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         gh._require(not args or args.keys() == {'merge'} and args['merge'] is True,
                     'Use empty args to verify landing or merge=true to request it.')
         if args and pr.get('merged') is not True:
-            config = _read(root / 'evolis' / f'{workflow}.json')
-            gh._require(config.get('allow_merge') is True and config.get('repository') == spec['repository'],
+            gh._require(_merge_permission(root, workflow, spec['repository']),
                         'This Profile is not permitted to merge this repository. Ask the authorized operator.')
             _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
+            ready_key = 'ready:' + facts['head_sha']
+            ready_after = next((row.get('ready_after', 0) for row in snapshot['decisions']
+                                if row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND
+                                and row.get('write_key') == ready_key), 0)
+            if current.get('draft') is True and workflow == EVOLIS:
+                node = current.get('node_id')
+                gh._require(_matches(re.compile(r'[A-Za-z0-9_+/=-]{1,255}'), node),
+                            'GitHub did not identify the exact Draft PR node.')
+                ready_after = _release_ci(cwd, facts).get('id', 0)
+                _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
+                gh._require(current.get('draft') is True and current.get('node_id') == node
+                            and _merge_permission(root, workflow, spec['repository']),
+                            'Draft or merge authorization changed before Ready; no write.')
+                authorize(reserve=True, write_key=ready_key, ready_after=ready_after)
+                gh._ready_for_review(cwd, node)
+                _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
+            if (current.get('draft') is not False or current.get('mergeable') is not True
+                    or current.get('mergeable_state') != 'clean'
+                    or workflow == EVOLIS and not _evolis_checks(cwd, facts, ready_after=ready_after)):
+                return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked'}
+            _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
             gh._require(current.get('draft') is False and current.get('mergeable') is True
-                        and current.get('mergeable_state') == 'clean', 'PR is Draft or GitHub merge checks are not ready.')
+                        and current.get('mergeable_state') == 'clean' and _merge_permission(root, workflow, spec['repository']),
+                        'PR or merge authorization changed; no merge requested.')
             authorize(reserve=True, write_key='merge:' + facts['head_sha'])
             result = gh._cli(['gh', 'api', '--hostname', 'github.com', '--method', 'PUT', path + '/merge', '--input', '-'],
                              'Exact-head merge', cwd, data=json.dumps({

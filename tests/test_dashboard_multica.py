@@ -2,15 +2,17 @@
 
 from contextlib import ExitStack
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import re
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
-from evolis import multica_integration
+from evolis import development_entry, multica_intake, multica_integration, workspace
 import test_dashboard_runs
 
 
@@ -19,6 +21,8 @@ OTHER_WORKSPACE = '22222222-2222-4222-8222-222222222222'
 AGENT = '33333333-3333-4333-8333-333333333333'
 RUNTIME = '44444444-4444-4444-8444-444444444444'
 UNKNOWN_AGENT = '55555555-5555-4555-8555-555555555555'
+PROJECT = '66666666-6666-4666-8666-666666666666'
+ISSUE = '77777777-7777-4777-8777-777777777777'
 SYNTHETIC_TOKEN = 'local-ui-fixture-token'
 UNRELATED_COOKIE = 'other_local_app=dashboard-test'
 OPAQUE_DEVICE = 'linux-hostname-should-not-be-interpreted-or-printed'
@@ -75,6 +79,14 @@ class IntegrationFixture(unittest.TestCase):
 
     def config(self):
         return multica_integration.load_config(self.root)
+
+    def repo(self, slug):
+        path = self.base / slug.replace('/', ' ')
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
+        subprocess.run(['git', 'init', '-q', str(path)], env=env, check=True)
+        subprocess.run(['git', 'remote', 'add', 'origin', f'https://github.com/{slug}.git'],
+                       cwd=path, env=env, check=True)
+        return path
 
     def seed(self, *, enabled=True):
         multica_integration.save_config(self.root, {
@@ -179,12 +191,12 @@ class IntegrationHTTPTests(IntegrationFixture):
     def test_default_cli_login_and_credential_availability_without_value_echo(self):
         token = self.token()
         fields = dict(connection='qa', label='QA', server_url='https://multica.example.test',
-                      cli_profile='', env_var='', workspace_policy='all', allowed_workspace_ids='')
+                      cli_profile='', cli_path='', env_var='', workspace_policy='all', allowed_workspace_ids='')
         status, html = self.post(token, 'create', auth_type='cli_profile', **fields)
         self.assertEqual(status, 200)
         self.assertEqual(self.config()['connections']['qa']['auth'], {'type': 'cli_profile'})
         self.assertIn('留空使用 CLI 默认登录', html)
-        self.assertNotIn('name="cli_path"', html)
+        self.assertIn('name="cli_path" value=""', html)
         self.assertNotIn('当前凭据状态', html)
         fields['env_var'] = 'UI_FIXTURE_TOKEN'
         status, html = self.post(token, 'update', auth_type='env', **fields)
@@ -199,7 +211,7 @@ class IntegrationHTTPTests(IntegrationFixture):
                 self.assertNotIn(SYNTHETIC_TOKEN, html)
         self.assertFalse(self.calls)
 
-    def test_edit_preserves_operator_only_fields_and_role_bindings(self):
+    def test_connection_edit_preserves_defaults_and_role_bindings(self):
         self.seed()
         token = self.token()
         status, html = self.post(token, 'bind', connection='qa', workspace=WORKSPACE, agent=AGENT,
@@ -212,7 +224,8 @@ class IntegrationHTTPTests(IntegrationFixture):
         self.assertEqual(original['roles'][WORKSPACE]['reviewer'],
                          {'agent_id': AGENT, 'platform': 'macos', 'label': AGENT_NAME})
         fields = dict(connection='qa', label='Updated QA', server_url=original['server_url'],
-                      auth_type='env', cli_profile='', env_var='UI_FIXTURE_TOKEN', workspace_policy='all',
+                      auth_type='env', cli_profile='', cli_path=original['cli_path'],
+                      env_var='UI_FIXTURE_TOKEN', workspace_policy='all',
                       allowed_workspace_ids='')
         self.assertEqual(200, self.post(token, 'update', **fields)[0])
         saved = self.config()['connections']['qa']
@@ -220,6 +233,89 @@ class IntegrationHTTPTests(IntegrationFixture):
         for key in ('cli_path', 'defaults', 'roles'):
             self.assertEqual(saved[key], original[key])
         self.assertNotIn(SYNTHETIC_TOKEN, (self.root / multica_integration.CONFIG).read_text())
+
+    def test_cli_path_update_rejects_relative_and_batch_then_clears_explicit_path(self):
+        self.seed()
+        token = self.token()
+        fields = dict(connection='qa', label='QA', server_url='https://multica.example.test', auth_type='cli_profile',
+                      cli_profile='qa-cli', env_var='', workspace_policy='all', allowed_workspace_ids='')
+        path = self.root / multica_integration.CONFIG
+        original = path.read_bytes()
+        for rejected in (SYNTHETIC_TOKEN, str(self.base / (SYNTHETIC_TOKEN + '.cmd'))):
+            status, html = self.post(token, 'update', cli_path=rejected, **fields)
+            self.assertEqual(status, 400)
+            self.assertNotIn(SYNTHETIC_TOKEN, html)
+            self.assertEqual(path.read_bytes(), original)
+        explicit = str(self.base / 'CLI directory' / 'multica.exe')
+        self.assertEqual(self.post(token, 'update', cli_path=explicit, **fields)[0], 200)
+        self.assertEqual(self.config()['connections']['qa']['cli_path'], explicit)
+        with patch.dict(os.environ, {'MULTICA_CLI_PATH': str(self.base / 'unused')}):
+            with patch.object(multica_integration, '_read_json', return_value=[]) as cli:
+                self.assertEqual(self.post(token, 'test', connection='qa')[0], 200)
+                self.assertEqual(cli.call_args.args[0][0], explicit)
+        self.assertEqual(self.post(token, 'update', cli_path='', **fields)[0], 200)
+        self.assertNotIn('cli_path', self.config()['connections']['qa'])
+        self.assertEqual(self.config()['connections']['qa']['defaults'], {WORKSPACE: {'repository': 'qa/test'}})
+        self.assertFalse(self.calls)
+
+    def test_invalid_defaults_and_repository_forms_do_not_write_or_echo(self):
+        self.seed()
+        token = self.token()
+        multica = self.root / multica_integration.CONFIG
+        before = multica.read_bytes()
+        path = self.repo('qa/actual')
+        repository = dict(repository='qa/actual', repo_dir=str(path), workspace_root=str(self.base / 'trees'),
+                          default_workflow='')
+        for fields, expected in ((repository | {'repository': 'qa/wrong'}, 400),
+                                 (repository | {'workspace_root': str(path / 'trees')}, 400),
+                                 (repository | {'repo_dir': str(path / SYNTHETIC_TOKEN)}, 400),
+                                 (repository | {'allow_merge': 'true'}, 400),
+                                 (repository | {'password': SYNTHETIC_TOKEN}, 400)):
+            with self.subTest(fields=fields):
+                status, html = self.post(token, 'repository-create', **fields)
+                self.assertEqual(expected, status)
+                self.assertNotIn(SYNTHETIC_TOKEN, html)
+        for request_body, headers in (
+                (urlencode(dict(token='wrong', action='repository-create', **repository)), self.form_headers()),
+                (urlencode(dict(token=token, action='repository-create', **repository)),
+                 self.form_headers() | {'Origin': 'http://127.0.0.1:1'})):
+            self.assertEqual(403, self.request(body=request_body, headers=headers)[0])
+        for fields in (dict(workspace=WORKSPACE, project_id=SYNTHETIC_TOKEN, repository='qa/actual'),
+                       dict(workspace=OTHER_WORKSPACE, project_id='', repository='qa/actual'),
+                       dict(workspace=WORKSPACE, project_id='', repository=f'https://{SYNTHETIC_TOKEN}@github.com/x/y')):
+            status, html = self.post(token, 'default-save', connection='qa', **fields)
+            self.assertEqual(400, status)
+            self.assertNotIn(SYNTHETIC_TOKEN, html)
+        self.assertFalse((self.root / workspace.REPOSITORIES).exists())
+        self.assertEqual(multica.read_bytes(), before)
+        self.assertFalse(self.calls)
+
+    def test_repository_merge_policy_is_per_slug_and_only_missing_file_allows_fallback(self):
+        registry = self.root / 'evolis/repositories.json'
+        reserved = 'qa/First'
+        self.assertIsNone(workspace.repository_merge_allowed(self.root, reserved))
+        token = self.token()
+        source = self.repo(reserved)
+        fields = dict(repository=reserved, repo_dir=str(source), workspace_root=str(self.base / 'trees'),
+                      default_workflow='')
+        self.assertEqual(self.post(token, 'repository-create', **fields, allow_merge='1')[0], 200)
+        self.assertTrue(workspace.repository_merge_allowed(self.root, 'QA/first'))
+        self.assertFalse(workspace.repository_merge_allowed(self.root, 'qa/second'))
+        before = registry.read_bytes()
+        self.assertEqual(self.post(token, 'repository-create', **(fields | {'repository': 'QA/FIRST'}))[0], 400)
+        self.assertEqual(registry.read_bytes(), before)
+        self.assertEqual(self.post(token, 'repository-update', **fields, original='qa/first')[0], 200)
+        self.assertFalse(workspace.repository_merge_allowed(self.root, reserved))
+        self.assertEqual(self.post(token, 'repository-delete', original='qa/first')[0], 200)
+        self.assertFalse(workspace.repository_merge_allowed(self.root, reserved))
+        self.assertEqual(workspace.repository_registry(self.root), {})
+        without_flag = json.loads(before)
+        del without_flag['repositories'][0]['allow_merge']
+        registry.write_text(json.dumps(without_flag), encoding='utf-8')
+        self.assertFalse(workspace.repository_merge_allowed(self.root, reserved))
+        registry.write_bytes(before.replace(b'"allow_merge": true', b'"allow_merge": "true"'))
+        with self.assertRaises(workspace.WorkspaceError):
+            workspace.repository_merge_allowed(self.root, reserved)
 
     def test_platform_choice_requires_current_agent_and_cannot_override_known_platform(self):
         self.seed()
@@ -342,6 +438,8 @@ class IntegrationBrowserTests(IntegrationFixture):
         self.expect(new.get_by_label('显示名称')).to_have_attribute('required', '')
         new.get_by_label('显示名称').fill('QA Connection')
         new.get_by_label('服务 URL').fill('https://multica.example.test')
+        cli_path = str(self.base / 'Non PATH directory' / 'multica.exe')
+        new.get_by_label('Multica CLI 绝对路径').fill(cli_path)
         new.get_by_label('认证方式').select_option('env')
         new.get_by_label('凭据环境变量名称').fill('UI_FIXTURE_TOKEN')
         new.get_by_label('Workspace 范围').select_option('allowlist')
@@ -361,6 +459,8 @@ class IntegrationBrowserTests(IntegrationFixture):
         self.submit(article, '保存连接')
         self.open(ROUTE)
         self.expect(article.get_by_label('显示名称')).to_have_value('Edited QA')
+        self.expect(article.get_by_label('Multica CLI 绝对路径')).to_have_value(cli_path)
+        self.assertEqual(self.config()['connections']['qa']['cli_path'], cli_path)
         self.expect(article.get_by_label('凭据环境变量名称')).to_have_value('UI_FIXTURE_TOKEN')
         self.assertLessEqual(self.page.locator('html').evaluate('(el) => el.scrollWidth'), 390)
         self.page.locator('summary').filter(has_text='evolis').click()
@@ -374,6 +474,73 @@ class IntegrationBrowserTests(IntegrationFixture):
         self.assertIsNone(self.config()['default_connection'])
         self.assertEqual(self.config()['connections'], {})
         self.assertEqual(self.calls, [('workspace', 'list')])
+        self.assert_clean()
+
+    def test_edit_defaults_and_manage_two_repositories_in_browser(self):
+        self.seed()
+        first = self.repo('qa/first')
+        second = self.repo('qa/second')
+        self.open(ROUTE)
+        new = self.page.get_by_role('article', name='新建仓库登记')
+        for directory, slug in ((first, 'qa/first'), (second, 'qa/second')):
+            new.get_by_label('GitHub 仓库').fill(slug)
+            new.get_by_label('本地 Git 仓库根目录').fill(str(directory))
+            new.get_by_label('Run 工作区根目录').fill(str(self.base / 'Run trees'))
+            self.expect(new.get_by_label('允许此仓库请求合并')).not_to_be_checked()
+            if directory == first:
+                new.get_by_label('允许此仓库请求合并').check()
+                new.get_by_label('默认 Workflow ID').fill('custom-development')
+            self.submit(new, '登记仓库', '已保存仓库注册表。')
+        self.assertTrue(workspace.repository_merge_allowed(self.root, 'qa/first'))
+        self.assertFalse(workspace.repository_merge_allowed(self.root, 'qa/second'))
+
+        connection = self.page.get_by_role('article', name='连接 qa')
+        self.submit(connection, '移除默认映射')
+        mapping_form = connection.locator('form').filter(
+            has=self.page.get_by_role('button', name='保存 Workspace 默认仓库', exact=True))
+        mapping_form.get_by_label('Workspace ID', exact=True).fill(WORKSPACE)
+        mapping_form.get_by_label('默认仓库').fill('qa/first')
+        self.submit(mapping_form, '保存 Workspace 默认仓库')
+        self.assertEqual(self.config()['connections']['qa']['defaults'], {WORKSPACE: {'repository': 'qa/first'}})
+        mapping = connection.locator(f'div[aria-label="Workspace 默认仓库 {WORKSPACE}"]')
+        mapping.get_by_label('Project ID').fill(PROJECT)
+        self.submit(mapping, '更新默认仓库')
+        self.open(ROUTE)
+        self.expect(mapping.get_by_label('Project ID')).to_have_value(PROJECT)
+        self.expect(mapping.get_by_label('默认仓库')).to_have_value('qa/first')
+        self.assertEqual(self.config()['connections']['qa']['defaults'],
+                         {WORKSPACE: {'repository': 'qa/first', 'project_id': PROJECT}})
+
+        def read_issue(command, env):
+            self.assertEqual(command[-5:], ['issue', 'get', 'QA-42', '--output', 'json'])
+            self.assertEqual(command[command.index('--workspace-id') + 1], WORKSPACE)
+            return {'id': ISSUE, 'identifier': 'QA-42', 'status': 'todo', 'project_id': PROJECT,
+                    'workspace_id': WORKSPACE}
+
+        with patch.object(multica_intake, '_read_json', side_effect=read_issue):
+            workflow, repository, (repo_dir, _), binding = development_entry.development_selection(
+                self.root, issue_url='QA-42')
+        self.assertEqual((workflow, repository, repo_dir, binding['issue_id']),
+                         ('custom-development', 'qa/first', first, ISSUE))
+
+        article = self.page.get_by_role('article', name='仓库 qa/first')
+        self.expect(article.get_by_label('允许此仓库请求合并')).to_be_checked()
+        article.get_by_label('允许此仓库请求合并').uncheck()
+        article.get_by_label('默认 Workflow ID').fill('')
+        self.submit(article, '保存仓库', '已保存仓库注册表。')
+        self.assertFalse(workspace.repository_merge_allowed(self.root, 'qa/first'))
+        self.assertIsNone(workspace.repository_registry(self.root)['qa/first'][2])
+        self.submit(mapping, '移除默认映射')
+        self.assertNotIn('defaults', self.config()['connections']['qa'])
+        self.submit(article, '删除仓库登记', '已保存仓库注册表。')
+        self.expect(article).to_have_count(0)
+        self.assertEqual(set(workspace.repository_registry(self.root)), {'qa/second'})
+        self.assertTrue(first.is_dir())
+        self.assertFalse((self.base / 'Run trees').exists())
+        self.assertFalse((self.other / workspace.REPOSITORIES).exists())
+        self.assertFalse((self.other / multica_integration.CONFIG).exists())
+        self.assertEqual(self.calls, [('workspace', 'list')])
+        self.assertLessEqual(self.page.locator('html').evaluate('(el) => el.scrollWidth'), 390)
         self.assert_clean()
 
     def test_discover_allowed_workspace_and_agent_then_save_and_remove_role(self):
