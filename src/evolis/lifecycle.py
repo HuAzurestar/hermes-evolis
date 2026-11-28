@@ -24,7 +24,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
-         "builtin_pipeline.py", "builtin_collaboration.py", "trajectory.py",
+         "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
+         "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
@@ -332,6 +333,27 @@ def payload_bytes(name):
     return (directory / name).read_bytes()
 
 
+# Exact LF/CRLF forms of the 0.2.7 preview and POLA-92 heat payloads.
+MATH_PAPER_PARENT_PAYLOAD = {
+    'builtin_collaboration.py': (
+        '862f93e24071b5f0d5eb06beb888f8d38c1c067024ca653b9ac633f8e5d1f26a',
+        'cf6740ee144275e02475343b3f59ea6c59ba8f49ed64b78235025f60e9c0f0e6',
+    ),
+    'checkout.py': (
+        'a0f15ee3dc1236475213cf29d37c084cd73c74ea23d11a0f1742d65c6a497519',
+        '2acb9c4976fdc4b5183e7aaf143a273eb11893219d2f7ebedc7461591ca4483e',
+        'fce261f18f9f588dbe243b41a43aea730636f983e26a5e86432e1713c78b99fa',
+        '2d6368e854b2aff408f08af1228a9cf8aca9aca86fe1250375e0030f1fe8ea15',
+    ),
+    'task_tools.py': (
+        '27f8243a06b80c5a4cdfddade538437e7e52e2d8972049b219f3d9d861ec6f31',
+        'fb7e251ed68c23d115a164fab1769bd1df208ebf6efa39f59f16cbb9a9e30a65',
+        '75014828d70004e43b5b95085f3d9b2a251cacf694531aad18c3d61e725f0060',
+        '2f239679a0d7df22b9dcbc3440f9c3b43b637842b6b88c8c7e0a76043fa7b718',
+    ),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -343,6 +365,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
+            or digest in MATH_PAPER_PARENT_PAYLOAD.get(name, ())
             or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"

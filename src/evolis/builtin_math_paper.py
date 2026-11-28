@@ -1,6 +1,7 @@
 """Preflight and human PDF review rules; no dispatch or merge authority."""
 
-from pathlib import PurePosixPath, PureWindowsPath
+from datetime import datetime
+from pathlib import PurePosixPath
 import json
 import re
 
@@ -15,6 +16,8 @@ WORKFLOW = 'math-paper'
 PLAN = 'evolis_math_paper_plan'
 ROLE_ORDER = ('lean', 'writer', 'pdf-builder')
 _HEAD = re.compile(r'[0-9a-f]{40}')
+_WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
+REVISION_REASON_MAX = 4000
 _REVISIONS = {'proof': ROLE_ORDER, 'writing': ROLE_ORDER[1:],
               'layout': ROLE_ORDER[1:], 'latex': ROLE_ORDER[1:]}
 
@@ -25,7 +28,7 @@ def _portable_path(value):
     forbidden = '<>:"\\|?*'
     parts = value.split('/')
     return (all(part not in ('', '.', '..') and not part.endswith((' ', '.'))
-                and not PureWindowsPath(part).is_reserved() for part in parts)
+                and not _WINDOWS_DEVICE.fullmatch(part.split('.')[0].rstrip()) for part in parts)
             and all(c not in forbidden and c.isprintable() for c in value)
             and not PurePosixPath(value).is_absolute())
 
@@ -124,7 +127,7 @@ def review_outcome(candidate, decision, *, reviewer_id):
     reason, category = decision.get('reason'), decision.get('category')
     if (verdict != 'revise' or decision.keys() != common | {'reason', 'category'}
             or not isinstance(category, str) or category not in _REVISIONS
-            or not isinstance(reason, str) or not reason.strip() or len(reason) > 4000):
+            or not isinstance(reason, str) or not reason.strip() or len(reason) > REVISION_REASON_MAX):
         raise WorkspaceError('Revision requires a supported category and a reason.')
     return {'state': 'revision_required', 'identity': identity, 'restart_roles': list(_REVISIONS[category]),
             'reason': reason.strip()}
@@ -137,12 +140,24 @@ def _unique_json_object(pairs):
     return obj
 
 
+def _decision_order(row):
+    try:
+        stamp = row['created_at']
+        time = datetime.fromisoformat(stamp.removesuffix('Z') + '+00:00' if stamp.endswith('Z') else stamp)
+        if time.utcoffset() is not None:
+            return time
+    except (KeyError, ValueError, TypeError, AttributeError):
+        pass
+    raise WorkspaceError('Cannot identify the latest human reply; a fresh, unambiguous decision is required.')
+
+
 def read_review(root, snapshot, cwd, candidate, *, reviewer_id, decision_comment_id=None):
     """Read one explicit human decision; never infer approval from a thread.
 
     The caller supplies an independently verified live PR/PDF candidate and
     the designated reviewer from operator-owned configuration. This adapter
-    only authenticates the selected decision via the bound Multica thread.
+    authenticates the selected decision via the bound Multica thread and
+    refuses a reply that the designated reviewer has since superseded.
     """
     if snapshot['definition']['id'] != WORKFLOW or cwd is None:
         raise WorkspaceError('PDF review requires a Git-backed math-paper Run.')
@@ -166,9 +181,17 @@ def read_review(root, snapshot, cwd, candidate, *, reviewer_id, decision_comment
             or matches[0].get('parent_id') != pdf_comment):
         raise WorkspaceError('Decision must be a unique direct reply to the current PDF comment.')
     row = matches[0]
-    if (row.get('author_type') != 'member' or row.get('author_id') != reviewer_id
-            or row.get('source_task_id') is not None):
+    def is_human_reply(entry):
+        return (entry.get('parent_id') == pdf_comment and entry.get('author_type') == 'member'
+                and entry.get('author_id') == reviewer_id and entry.get('source_task_id') is None)
+
+    if not is_human_reply(row):
         raise WorkspaceError('Only the designated human reviewer can decide.')
+    replies = [entry for entry in thread if is_human_reply(entry)]
+    if len(replies) > 1:
+        selected_time = _decision_order(row)
+        if any(_decision_order(entry) >= selected_time for entry in replies if entry is not row):
+            raise WorkspaceError('Select the latest unambiguous direct reply from the designated human reviewer.')
     try:
         text = row.get('content')
         if not isinstance(text, str) or not 0 < len(text) <= 12000:

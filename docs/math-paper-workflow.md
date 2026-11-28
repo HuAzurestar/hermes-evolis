@@ -13,14 +13,14 @@
 | 阶段 | 角色 | 可推进下一阶段的证据 |
 | --- | --- | --- |
 | 1 | Lean（GPT／Codex，优先 Windows） | 工作分支和提交；`lake build` 退出码为零，形式化对象无 `sorry`；定理、关键引理、证明思路和假设的交接摘要 |
-| 2 | Writer（Gemini） | 消费已接受的证明交接；只修改论文，维护术语／符号对应；返回原 PR 和精确 `head` |
+| 2 | Writer（Gemini） | 消费已接受的证明交接；只修改论文，维护术语／符号对应；返回原 PR 和精确 `head`，GitHub 必须证实该 `head` 包含当轮已接受的 Lean 提交 |
 | 3 | PDF Builder（专用，优先 Windows） | 在该 `head` 编译，不改源；回读退出码、缺失引用、严重告警、页数及审批线程的 PDF 附件 |
 
 每个角色单独绑定 staged 子卡。先验证实时父卡、scope 和角色；派发时保存写入意图和子卡身份，遇到不确定结果按原请求回读，不再开一张重复卡。不要在上一阶段交付尚未核验时启动下一角色。
 
 PDF 附件回读后父卡进入 `in_review`。人工决定须绑定同一 PR、完整 `head` 与当前附件；同提交重编生成的新附件也须重新审阅。合并权限不交给角色 Agent。证明问题回 Lean，依次重新交接给 Writer 和 Builder；表述、排版及 TeX 编译错误回 Writer，再让 Builder 重编。旧 PDF、旧批准或任一 Agent 的状态都不能替代当前人工审阅。
 
-审阅节点先回读待审 `identity`。指定成员直接回复当前 PDF 评论，以 JSON 对象给出原 `identity` 与 `verdict`（`approve` 或 `revise`）；打回加 `category`（`proof`、`writing`、`layout` 或 `latex`）及 `reason`。该节点不关闭工单或合并 PR。Lean 构建和 PDF 编译指标来自原角色 Run 的已验证评论；GitHub 提交及 Multica 附件元数据独立回读，不把元数据核验当作重跑编译或核验 PDF 字节。
+审阅节点先回读待审 `identity`。指定成员直接回复当前 PDF 评论，以 JSON 对象给出原 `identity` 与 `verdict`（`approve` 或 `revise`）；打回加 `category`（`proof`、`writing`、`layout` 或 `latex`）及不超过 4000 字符的 `reason`。只接受这位成员最新且顺序明确的直接回复，提交 Checkout 时再次回读；如需补充说明，请用新的完整裁决回复，不沿用旧批准。该节点不关闭工单或合并 PR。Lean 构建和 PDF 编译指标来自原角色 Run 的已验证评论；GitHub 提交及 Multica 附件元数据独立回读，不把元数据核验当作重跑编译或核验 PDF 字节。
 
 ## 实机验收资料
 

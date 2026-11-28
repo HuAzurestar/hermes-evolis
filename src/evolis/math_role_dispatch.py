@@ -12,13 +12,16 @@ import re
 from urllib.parse import urlsplit
 
 from .builtin_collaboration import _context, _report_text
-from .builtin_math_paper import ROLE_ORDER, preflight
+from .builtin_math_paper import REVISION_REASON_MAX, ROLE_ORDER, preflight
 from .development_delivery import _issue_row
 from .github_delivery import _MulticaCommand, _multica_cli, _require
 from .multica_intake import _SLUG, _issue_ref, _settings, _uuid, binding
 
 _RUN = re.compile(r'[0-9a-f]{32}')
 _POLICY = ('repository', 'lean_dir', 'tex_entry')
+# A handoff is a JSON envelope, not one report field: allow six characters
+# per escaped reason code point plus the prior role report and PDF identity.
+_HANDOFF_MAX = 6 * REVISION_REASON_MAX + 8192
 _BRIEF = {
     'lean': 'Work only on the Lean proof. Post one plain JSON report on this child: '
             'head_sha (full commit), branch (work- prefix), lake_exit_code and sorry_count (integers), '
@@ -52,7 +55,7 @@ def _request(root, snapshot, cwd, plan, role, round_number, handoff):
     _require('project_id' in parent and (parent['project_id'] is None or _uuid(parent['project_id']))
              and all(_uuid(parent.get(k)) for k in ('workspace_id', 'issue_id')),
              'Expected the verified Multica parent scope.')
-    text = _report_text(handoff)
+    text = _report_text(handoff, max_chars=_HANDOFF_MAX)
     _, routed = _context(root, snapshot, cwd, live['repository'])
     prefix = _MulticaCommand(routed[:-2], getattr(routed, 'env', None))
     _require('--server-url' in prefix, 'The paper scope requires a configured Multica server.')

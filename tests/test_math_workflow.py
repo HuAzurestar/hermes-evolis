@@ -37,7 +37,9 @@ class MathWorkflowTests(unittest.TestCase):
                 'status': 'ok', 'binding_id': bid, 'claim_id': claim, 'call_id': 'human-revision',
                 'result': {'state': 'revision_required', 'restart_roles': ['writer', 'pdf-builder'],
                            'reason': 'Clarify notation.', 'identity': {'pr_number': 42}}})
-            self.assertTrue(checkout.submit(caller, 'review', 'revise', {'call_id': 'human-revision'})['accepted'])
+            with patch.object(math, 'confirm_review') as confirm:
+                self.assertTrue(checkout.submit(caller, 'review', 'revise', {'call_id': 'human-revision'})['accepted'])
+            self.assertEqual(confirm.call_args.args[-1], 'revision_required')
             revised = store.read(run_id)
             self.assertEqual([revised['task_states'][k] for k in ('lean', 'writer', 'pdf-builder', 'review')],
                              ['S', 'P', 'C', 'C'])

@@ -31,6 +31,22 @@ def _read_exact_head(cwd, identity):
         raise WorkspaceError('GitHub did not verify an open PR at the exact head in the bound paper repository.')
 
 
+def require_proof_ancestor(cwd, repository, proof_head, writer_head):
+    """Verify ancestry using immutable commit IDs in the bound repository."""
+    from .builtin_math_paper import _HEAD
+
+    if not _repo(repository) or not all(isinstance(sha, str) and _HEAD.fullmatch(sha)
+                                        for sha in (proof_head, writer_head)):
+        raise WorkspaceError('Expected exact Lean and Writer commits in the bound paper repository.')
+    if proof_head == writer_head:
+        return  # The caller already verified this PR head in the bound repo.
+    result = gh._gh(cwd, f'repos/{repository}/compare/{proof_head}...{writer_head}')
+    if (not isinstance(result, dict) or result.get('status') != 'ahead'
+            or not isinstance(result.get('merge_base_commit'), dict)
+            or result['merge_base_commit'].get('sha') != proof_head):
+        raise WorkspaceError('The Writer PR head must contain the accepted Lean commit.')
+
+
 def _read_pdf(command, cwd, issue, identity, builder_id, builder_run_id):
     from .builtin_math_paper import _portable_path
 

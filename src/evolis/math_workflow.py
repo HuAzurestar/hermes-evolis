@@ -5,10 +5,10 @@ from . import builtin_math_paper as paper, github_delivery as gh
 from .builtin_collaboration import _context
 from .builtin_pipeline import _current_receipt, _text
 from .development_delivery import _issue_row
-from .math_pdf_candidate import read_candidate, _read_exact_head
+from .math_pdf_candidate import read_candidate, _read_exact_head, require_proof_ancestor
 from .math_role_dispatch import dispatch, verify_completed
 from .multica_intake import _uuid
-from .workspace import WorkspaceError
+from .workspace import WorkspaceError, bound_worktree
 
 ROLES = {f'evolis_math_{role.replace("-", "_")}': role for role in paper.ROLE_ORDER}
 REVIEW = 'evolis_math_pdf_review'
@@ -46,7 +46,8 @@ def _handoff(snapshot, role):
     if revisions:
         revision = revisions[-1]['metadata']
         handoff = {'previous': handoff, 'revision_reason': revision['reason'], 'prior_pdf': revision['identity']}
-    return json.dumps(handoff, ensure_ascii=False, sort_keys=True)
+    data = json.dumps(handoff, ensure_ascii=False, sort_keys=True)
+    return ''.join(c if c.isprintable() else json.dumps(c)[1:-1] for c in data)
 
 
 def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
@@ -76,10 +77,13 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
         pr = report.get('pr_number')
         gh._require(report.keys() == {'head_sha', 'pr_number'} and type(pr) is int and pr > 0,
                     'Writer must report an exact PR and head.')
-        _read_exact_head(cwd, {**report, 'repository': plan['repository'].casefold()})
+        repository = plan['repository'].casefold()
+        _read_exact_head(cwd, {**report, 'repository': repository})
         revisions = _revisions(snapshot)
         gh._require(not revisions or revisions[-1]['metadata']['identity']['pr_number'] == pr,
                     'Revision must reuse the same PR.')
+        lean = _accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']
+        require_proof_ancestor(cwd, repository, lean['head_sha'], head)
     else:
         writer_tool = next(t for t, stage in ROLES.items() if stage == 'writer')
         writer = _accepted(snapshot, 'writer', writer_tool)['deliverable']
@@ -100,22 +104,46 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
     return report
 
 
-def execute(root, snapshot, cwd, tool, args, authorize):
-    gh._require(snapshot['definition']['id'] == paper.WORKFLOW and tool in STAGES,
-                'Use the bundled math-paper workflow.')
+def _verified_plan(root, snapshot, cwd):
     plan = _accepted(snapshot, 'plan', paper.PLAN)
     live = paper.configured_plan(root, snapshot, cwd)
     gh._require(all(plan.get(k) == v for k, v in live.items()), 'The paper plan changed after acceptance.')
+    return plan
+
+
+def _current_pdf(root, snapshot, cwd, plan):
+    pdf = _accepted(snapshot, 'pdf-builder', 'evolis_math_pdf_builder')
+    return read_candidate(root, snapshot, cwd, pdf['deliverable'],
+                          builder_id=plan['roles']['pdf-builder']['agent_id'],
+                          builder_run_id=pdf['role_run_id'])
+
+
+def confirm_review(root, snapshot, task, claim, metadata, expected_state):
+    """A provider reply may be edited or superseded between read and Checkout."""
+    gh._require(snapshot['definition']['id'] == paper.WORKFLOW and task == 'review',
+                'Only the math-paper review task can confirm a PDF decision.')
+    got = _current_receipt(snapshot, REVIEW, task, claim, metadata.get('call_id'))
+    if not got or got.get('state') != expected_state or not _uuid(got.get('decision_comment_id')):
+        raise WorkspaceError('Use the current verified human PDF decision receipt.')
+    cwd = bound_worktree(snapshot.get('workspace'), None)
+    plan = _verified_plan(root, snapshot, cwd)
+    identity = _current_pdf(root, snapshot, cwd, plan)
+    live = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
+                             decision_comment_id=got['decision_comment_id'])
+    gh._require(got == {**live, 'ready': live['state'] == 'approved'},
+                'The human PDF decision changed; read the current reply again.')
+
+
+def execute(root, snapshot, cwd, tool, args, authorize):
+    gh._require(snapshot['definition']['id'] == paper.WORKFLOW and tool in STAGES,
+                'Use the bundled math-paper workflow.')
+    plan = _verified_plan(root, snapshot, cwd)
     stage = STAGES[tool]
     if stage == 'review':
         decision_id = args.get('decision_comment_id')
         gh._require(not args or args.keys() == {'decision_comment_id'} and _uuid(decision_id),
                     'Use empty arguments or one exact human decision comment ID.')
-        pdf_tool = next(t for t, role in ROLES.items() if role == 'pdf-builder')
-        pdf = _accepted(snapshot, 'pdf-builder', pdf_tool)
-        identity = read_candidate(root, snapshot, cwd, pdf['deliverable'],
-                                  builder_id=plan['roles']['pdf-builder']['agent_id'],
-                                  builder_run_id=pdf['role_run_id'])
+        identity = _current_pdf(root, snapshot, cwd, plan)
         _enter_review(root, snapshot, cwd, plan, authorize)
         result = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
                                    decision_comment_id=decision_id)
