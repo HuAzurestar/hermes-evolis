@@ -44,9 +44,9 @@ evolis workflow list --profile <profile> --json
 
 1. **入单。** 原工单先声明并持久化目标，再原生绑定、读详情，Checkout 必须有当前认领的详情回执；直接需求只需记录工作内容。不会因题目过短另建 Multica 工单。
 2. **准备 / 开发。** 创建独立 Git 工作树，从核验的实时起点建分支。Evolis 从同步的 `develop` 开工，准备阶段不依赖尚未产出的热测分支。先产出工作锚点，再按发布治理确定热测分支名和包版本；只有实际 commit 和同 SHA 自测证据才能完成 develop。
-3. **评审。** Evolis 在开 Draft PR 前用 `evolis_development_collaborate` 单独传 `release_branch`，核对目标从本 Run 的 `develop` 起点创建并冻结一次；这次回执只确认目标，不是评审通过。已在创建时明确绑定的目标不能替换，不为并行 Run 改全局配置。随后回读开放 PR 的仓库、分支、head 和基线。Multica 在原单派审，按触发评论、Agent、Run、直接回复和 SHA 核验；仍在执行时可订阅原请求。无工单用 Hermes Await，并要求独立评审对象和依据。修改意见用 `revise` 回到 develop，保留同一 Run/工作树/PR；旧候选证据不放行新候选。
+3. **评审。** Evolis 用 `evolis_development_collaborate(publish: true)` 发布已经自测的 head：从核实的 `develop` SHA 创建新 `release-*`（不覆盖既有分支），快进本 Run 的 `work-*`，打开并回读 Draft PR。`draft_published` 只确认发布；用返回的 `pr_number` 触发或回读独立评审。Multica 在原单按触发评论、Agent、Run、直接回复和 SHA 核验；仍在执行时可订阅原请求。无工单用 Hermes Await。收到与当前 head 匹配的修改意见后立即 `revise`，认领 `develop` 后修订、重测并更新原 PR。若须换目标，在同一个 Run 纳入最新 `develop`、重新确定热测包版本并自测，再用 `publish: true` 加完整 `base_sha` 切换；回读新 Draft 后关闭原未合并 Draft，保留旧分支及审计记录，不继承旧候选的评审或批准。若已落地热测，可按下节在晋级 PR 上整合最新 `develop`，无需重开或改写热测。
 4. **需求者验收。** 给出 PR、完整 head、功能和方法、隔离 uv 环境或复现方法；Evolis 另需针对改动的实机测试证据（隔离 Profile、独立端口、可达性）。合并授权要求对 PR、head、目标、base 绑定的原生确认，不能从聊天摘要、CI 或评审推断。当前支持以 Hermes 原生澄清表单确认；邮件或普通聊天文本不会产生此回执。
-5. **合并。** 默认由已获准的发布者合入，然后独立取回目标分支验证父级和文件树。可选由开发 Run 提交精确 SHA 的 GitHub 合并请求：操作者须在 `evolis/<workflow-id>.json` 明确录入 `repository` 和 `allow_merge: true`，PR 必须已不是 Draft、平台检查正常、基线未变。两种方式都不会自动转 Ready 或放宽规则。GitHub 的服务器 guard 锁定 head；仍需目标分支保护防止同时更新。
+5. **合并。** 可由已获准的发布者合入，或在需求者通过原生表单批准精确候选后，由开发 Run 使用 `evolis_development_confirm_landing(merge: true)` 请求合并。后者要求该仓库启用 `allow_merge: true`；只有未设置仓库注册表时才兼容旧 `evolis/<workflow-id>.json`。在 Evolis 热测流中，工具自动把已批准的 Draft 转为 Ready，等待该次 Ready 后的 Release CI，重核精确 head、实时目标、检查及平台要求，再请求带 SHA 的 Squash。GitHub 的 SHA guard 不锁定 base；由平台分支保护和独立落地回读防止并发目标更新被算成通过。通用仓库保留手工转 Ready。待确认或失败的远端写入不盲目重试。
 6. **报告。** 在已绑定原单发布/回读交付摘要；直接需求在 Run 和会话报告。不自动关单，不把已写汇报代替真实合入。
 
 ## 普通阻塞如何恢复
@@ -61,4 +61,4 @@ evolis workflow list --profile <profile> --json
 - **快速晋级**：`work-* → release-* → develop`；从验证的热测结果准备符合门禁的晋级 PR，再验证 preview 固定版本。
 - **整合发布**：`develop → main → develop`；从已审 `develop` 准备稳定晋级源 PR，再从实际稳定提交走回流 PR，验固定 tag 与回流祖先关系。
 
-这些是独立发布操作，按 [发布治理](release-governance.md) 由获准发布者执行和记录；内置开发 Run 只自动识别和核验本次热测 PR，不自动晋级、打 tag、移动别名或改分支保护。
+这些是独立发布操作，按 [发布治理](release-governance.md) 由获准发布者执行和记录；内置开发 Run 可发布并经批准合并本次热测 PR，不自动晋级、打 tag、移动别名或改分支保护。

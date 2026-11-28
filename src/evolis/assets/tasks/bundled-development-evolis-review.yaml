@@ -1,0 +1,11 @@
+title: 同一候选评审
+guide: |
+  先调用 evolis_development_collaborate(publish: true)，回读本 Run 已自测候选的 Draft、编号和完整 head；替换旧热测目标时另传已自测的最新 develop 完整 base_sha。draft_published 不代表评审通过。
+  以 pr_number 调用 evolis_development_collaborate。Multica 工单按同 workspace 的 reviewer 角色在原单派审；若状态仍在等待，用 evolis_multica_review_await 携本次 request_call_id 订阅；被唤醒后用原 PR 回读，未确认不得重复发起。
+  非工单会得到 hermes_review_required：调用 evolis_await_tool 请求独立 Hermes 审阅，把精确 PR/head 与最小只读候选材料交给审阅者（不要包含秘密），要求 PASS <完整 head> 和 Evidence: <实际依据> 或 FAIL/BLOCKED。按原 operation_id 复查，并将它和 pr_number 交给协作工具核验。
+  读到与当前候选匹配的 CHANGES_REQUESTED / FAIL，或需求者明确指出需处理的评审评论时，在同一轮立即用 evolis_checkout(action=revise, metadata={reason: ...}) 退回 develop，再 claim develop、修改、重测并更新原 PR。只有明确切换热测目标时才替换 Draft。BLOCKED 或仍在等待不是失败，也不是通过。成功 Checkout 引用 ready 回执 call_id。
+tools: [{ref: evolis_development_collaborate}, {ref: evolis_await_tool}, {ref: evolis_multica_review_await}]
+acceptance: [{method: evolis.development_stage_review}]
+checkout:
+  success:
+    metadata: {call_id: string}
