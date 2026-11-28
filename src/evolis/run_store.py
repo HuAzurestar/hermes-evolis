@@ -237,7 +237,9 @@ class RunStore:
                 'operation_id': operation_id, 'outcome': 'unknown'}
 
     def unblock(self, run_id, task_name, *, expected_revision):
-        """Local operator recovery of a reason-only Checkout, not a Clarify answer."""
+        """Local operator recovery of an ordinary Checkout, never an approval or Clarify answer."""
+        from .session_binding import active_block, ordinary_block
+
         with self.binding_lock():
             snapshot = self.read(run_id)
             if snapshot['revision'] != expected_revision:
@@ -245,13 +247,11 @@ class RunStore:
             control = snapshot.get('control') or {}
             binding = control.get('binding') or {}
             claim = (control.get('claims') or {}).get(task_name) or {}
-            last = next((d for d in reversed(snapshot['decisions'])
-                         if d.get('task_name') == task_name and d.get('from') != d.get('to')), None)
             if (snapshot['task_states'].get(task_name) != 'B' or control.get('execution_allowed') is not True
                     or not claim.get('claim_id') or claim.get('binding_id') != binding.get('binding_id')
-                    or not last or last.get('kind') != 'checkout' or last.get('action') != 'blocked'
-                    or last.get('to') != 'B' or last.get('claim_id') != claim['claim_id']):
-                raise ValueError('Unblock requires the current reason-only Blocked Checkout and its original claim.')
+                    or not (wait := active_block(snapshot, task_name, claim['claim_id'], binding['binding_id']))
+                    or not ordinary_block(snapshot, wait)):
+                raise ValueError('Unblock requires the current ordinary Blocked Checkout and its original claim.')
             # Reuse the execution fence for old delivery tokens without discarding claim-bound work.
             control['stop_revision'] = expected_revision + 1
             result = self.commit(run_id, expected_revision=expected_revision, task_states={task_name: 'R'},
