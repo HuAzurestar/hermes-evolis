@@ -11,6 +11,7 @@ from unittest.mock import patch
 from evolis.cli import main
 from evolis import run_store
 from evolis.run_store import RunConflictError, RunStore
+from evolis.trajectory import TrajectoryStore
 from evolis.workflow import CapabilityRegistry, WorkflowLoadError
 
 
@@ -91,6 +92,25 @@ class RunStoreTests(unittest.TestCase):
         with self.assertRaises(WorkflowLoadError):
             self.create()
         self.assertFalse((self.profile / 'evolis').exists())
+
+    def test_business_track_projects_only_committed_revisions_and_redacts(self):
+        run_id = self.create()
+        self.store.commit(run_id, expected_revision=0, task_states={'A': 'R'}, decision={
+            'kind': 'checkout', 'task_name': 'A', 'action': 'claim', 'from': 'P', 'to': 'R'})
+        decision = {'kind': 'checkout', 'task_name': 'A', 'action': 'success', 'from': 'R', 'to': 'E',
+                    'metadata': {'password': 'never-write-this', 'reason': '原始失败原因'}}
+        with self.assertRaises(RunConflictError):
+            self.store.commit(run_id, expected_revision=0, task_states={'A': 'F'}, decision=decision)
+        self.store.commit(run_id, expected_revision=1, task_states={'A': 'E'}, decision=decision)
+        log = TrajectoryStore(self.profile)
+        events = list(log.events(run_id=run_id, track='evolis'))
+        self.assertEqual([event['kind'] for event in events], ['run.created', 'task.checkout', 'task.checkout'])
+        self.assertEqual([event.get('outcome') for event in events], [None, None, 'error'])
+        self.assertRegex(events[-1]['workflow'], r'^example@sha256:[a-f0-9]{64}$')
+        self.assertEqual(events[-1]['task'], events[1]['task'])
+        self.assertEqual(log.resolve_payload(events[-1])['decision']['metadata'], {
+            'password': '[REDACTED]', 'reason': '原始失败原因'})
+        self.assertNotIn(b'never-write-this', log.log.read_bytes())
 
     def test_partial_state_update_and_stale_revision_are_rejected(self):
         run_id = self.create()

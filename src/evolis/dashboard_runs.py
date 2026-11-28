@@ -71,9 +71,10 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             '.controls :is(input,select,button){box-sizing:border-box;min-width:0;max-width:100%;font:inherit;padding:.35rem}'
             '.timeline{padding:0;list-style:none}.timeline li{border-top:1px solid gray;margin:0}'
             '.timeline summary{padding:.45rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}'
+            '.trajectory-row{padding:.65rem 0}.trajectory-row p{margin:.3rem 0}.trajectory-summary{white-space:pre-wrap}'
             '.pager a,.jump{padding:.4rem 0}.run-row{padding:.65rem 0}.run-row p{margin:.25rem 0}'
             f'{picker_css}</style></head><body>{profile_picker}'
-            f'<nav aria-label="Dashboard">{link(runs, label)} · {link("/requests", "Hook requests")} · '
+            f'<nav aria-label="Dashboard">{link(runs, label)} · {link(scope + "/trajectory", "Trajectory")} · {link("/requests", "Hook requests")} · '
             f'{link("/updates", "版本更新")}'
             + (' · ' + link(scope + INTEGRATIONS, '集成配置') if integrations else '') +
             f'{crumbs}</nav>'
@@ -338,6 +339,9 @@ class RunViews:
             scoped.preview_profiles = self.preview_profiles
             return scoped.render('/' + tail, query)
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        if path == '/trajectory' or path.startswith('/trajectory/'):
+            from .dashboard_trajectory import render_trajectory
+            return render_trajectory(self.queries.root, self.scope + '/trajectory', path, params, self._page)
         if self.platform_preview and path.startswith('/platform-preview'):
             from .dashboard_preview import render_preview
             return render_preview(self.queries, path, scope=self.scope, profiles=self.preview_profiles,
@@ -367,7 +371,8 @@ class RunViews:
         run, events = self.queries.run_detail(run_id)
         tasks = ''.join(f'<li>{link(self.scope + task_path(run_id, node["id"]), node["id"])} — '
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
-        body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
+        trajectory = self.scope + '/trajectory?' + urlencode({'run_id': run_id})
+        body = '<p>' + link('#timeline', 'Jump to timeline') + ' · ' + link(trajectory, 'Run trajectory') + '</p>'
         body += facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
                      Current_Task=run['current_task'], Session=run['session_id'],
                      Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
