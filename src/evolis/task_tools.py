@@ -4,7 +4,7 @@ from contextlib import nullcontext
 import re
 from uuid import uuid4
 
-from . import builtin_development as builtin
+from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
@@ -20,7 +20,8 @@ TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
                       **dict.fromkeys(MULTICA_TOOLS, execute_multica),
                       **dict.fromkeys(development.TOOLS, development.execute),
                       **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
-                      **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role}
+                      **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role,
+                      **dict.fromkeys(pipeline.STAGES, pipeline.execute)}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -40,8 +41,8 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
             return 'Tool is scoped to its development delivery Task.'
     if tool_name == builtin.ROLE:
         return None  # Reusable on any frozen Task, with a verified issue binding.
-    if tool_name in builtin.STAGES and (workflow_id not in (builtin.GENERIC, builtin.EVOLIS)
-                                        or task_name != builtin.STAGES[tool_name]):
+    stages = {**builtin.STAGES, **pipeline.STAGES}
+    if tool_name in stages and (workflow_id not in pipeline.WORKFLOWS or task_name != stages[tool_name]):
         return 'Tool is scoped to its bundled development stage.'
     if tool_name in TASK_TOOL_REGISTRY:
         if workspace != 'git':
@@ -71,7 +72,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     multica = tool_name in MULTICA_TOOLS
     read_gate = tool_name in builtin.STAGES or tool_name == builtin.ROLE
     full = snapshot['definition']['id'] == development.WORKFLOW and tool_name in development.TASKS
-    delivery = tool_name in DELIVERY_TOOLS or full
+    bundled = tool_name in pipeline.STAGES
+    delivery = tool_name in DELIVERY_TOOLS or full or bundled
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
@@ -107,7 +109,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not full or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts['write_key'] = write_key
             if push_scope is not None:
@@ -139,7 +141,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
                       else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
-            handler = development.execute if full else execute_delivery
+            handler = pipeline.execute if bundled else development.execute if full else execute_delivery
             result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)

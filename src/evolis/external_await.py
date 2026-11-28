@@ -37,7 +37,8 @@ def external_candidate(snapshot, task):
         if (row['kind'] == 'await_operation' and row.get('task_name') == task and row.get('delivery_id')
                 and row.get('status') == 'finished' and _owns(snapshot, row, 'R')):
             return row
-        if row['kind'] == 'task_tool_finished' and row.get('task_name') == task and row.get('tool_name') == 'evolis_multica_review_read' and row.get('status') == 'ok':
+        if (row['kind'] == 'task_tool_finished' and row.get('task_name') == task and row.get('status') == 'ok'
+                and row.get('tool_name') in ('evolis_multica_review_read', 'evolis_development_collaborate')):
             return None  # A later native read already collected this completion.
         if row['kind'] == 'external_operation_finished' and row['task_name'] == task and _owns(snapshot, row, 'R'):
             return row

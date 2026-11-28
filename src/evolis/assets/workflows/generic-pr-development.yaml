@@ -2,8 +2,26 @@ schema: evolis.workflow/v1
 id: generic-pr-development
 workspace: git
 tasks:
-  - {id: prepare, uses: prepare-development, rely: [], prompt: '以普通仓库的远端 main 为起点。'}
-  - {id: develop, uses: develop-change, rely: [prepare]}
-  - {id: verify, uses: verify-change, rely: [develop], prompt: '在 JSON 验证报告中同时写入 develop 已登记的完整 head_sha。'}
-  - {id: review, uses: verify-pr-review, rely: [verify], prompt: '目标固定为 main；无需 Evolis 发版分支或 Multica。'}
-  - {id: landing, uses: verify-pr-landing, rely: [review]}
+  - id: intake
+    uses: bundled-development-intake
+    rely: []
+  - id: prepare
+    uses: bundled-development-prepare
+    rely: [intake]
+    prompt: '从远端 main 切工作分支，PR 目标为 main。'
+  - id: develop
+    uses: bundled-development-self-test
+    rely: [prepare]
+  - id: review
+    uses: bundled-development-collaborative-review
+    rely: [develop]
+  - id: acceptance
+    uses: bundled-development-user-handoff
+    rely: [review]
+  - id: landing
+    uses: bundled-development-verified-landing
+    rely: [acceptance]
+    prompt: '只经正常 PR 合入 main，遵守仓库检查和审查规则。'
+  - id: report
+    uses: bundled-development-delivery-report
+    rely: [landing]

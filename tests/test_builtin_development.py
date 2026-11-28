@@ -14,6 +14,8 @@ from evolis.task_tools import dispatch_task_tool
 from evolis.workspace import WorkspaceError
 
 
+LEGACY_WORKFLOWS = {'evolis-development': "schema: evolis.workflow/v1\nid: evolis-development\nworkspace: git\ntasks:\n  - {id: prepare, uses: prepare-development, rely: [], prompt: '从已同步的远端 develop 开始。由获准发布者从同一基线登记一个新的 release-* 热测目标。'}\n  - {id: develop, uses: develop-change, rely: [prepare], prompt: '遵循仓库设计模式，并在同一候选内按热测目标调整包版本。'}\n  - {id: verify, uses: verify-change, rely: [develop], prompt: '在 JSON 验证报告中同时写入 develop 已登记的完整 head_sha。'}\n  - {id: acceptance, uses: targeted-environment-test, rely: [verify]}\n  - {id: review, uses: verify-pr-review, rely: [acceptance], prompt: '只向已登记的 release-* 提 PR；不直推或向 develop/main 提 PR。'}\n  - {id: landing, uses: verify-pr-landing, rely: [review], prompt: '由获准发布者执行 Squash。晋级及发布验装是独立动作。'}\n", 'generic-pr-development': "schema: evolis.workflow/v1\nid: generic-pr-development\nworkspace: git\ntasks:\n  - {id: prepare, uses: prepare-development, rely: [], prompt: '以普通仓库的远端 main 为起点。'}\n  - {id: develop, uses: develop-change, rely: [prepare]}\n  - {id: verify, uses: verify-change, rely: [develop], prompt: '在 JSON 验证报告中同时写入 develop 已登记的完整 head_sha。'}\n  - {id: review, uses: verify-pr-review, rely: [verify], prompt: '目标固定为 main；无需 Evolis 发版分支或 Multica。'}\n  - {id: landing, uses: verify-pr-landing, rely: [review]}\n"}
+
 def git(cwd, *args):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
@@ -39,6 +41,7 @@ class BundledDevelopmentTests(unittest.TestCase):
         self.profile.mkdir()
         (self.profile / '.env').write_text('TEST_REPO_DIR=../repo\nWORKSPACE_ROOT=../trees\n', encoding='utf-8')
         self.manager = AssetManager(self.profile, package_version='fixture')
+        self.manager.catalog['workflow'].update({k: v.encode() for k, v in LEGACY_WORKFLOWS.items()})
         self.caller = Caller('fixture-session', 'fixture-route')
         self.binding = SessionBinding(self.profile)
         self.checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)

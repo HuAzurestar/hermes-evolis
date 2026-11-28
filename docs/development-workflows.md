@@ -1,36 +1,49 @@
-# 内置开发 Workflow
+# 两条内置开发 Workflow（POLA-87）
 
-两条 Workflow 随 wheel 分发，按需选装。先用临时 Profile 验证，勿改生产 Profile。
+| Workflow | 何时进入 | 起点与交付目标 |
+|---|---|---|
+| `evolis-development` | 明确要求修改 Evolis，或 Multica 工单的授权仓库是 `HuAzurestar/hermes-evolis` | `develop` → Run 工作分支 → Draft PR → `release-*`（Squash） |
+| `generic-pr-development` | 普通 GitHub 仓库上的直接开发要求或 Multica 工单 | `main` → Run 工作分支 → PR → `main` |
+
+两者走 **入单 → 准备 → 开发与自测 → 评审 → 需求者验收 → 合并与回读 → 报告**。不是所有工作都需要 Multica、预建 uv 环境或额外发布。现有 Run 冻结定义，升级不会迁移它们；请用新会话试新版。
+
+## 安装、配置与开始
 
 ```sh
-evolis install --profile qa-workflows --preview-asset generic-pr-development
-evolis install --profile qa-workflows --add-asset generic-pr-development
-evolis install --profile qa-workflows --add-asset evolis-development
+evolis install --profile <profile> --add-asset generic-pr-development
+evolis install --profile <profile> --add-asset evolis-development
+evolis workflow list --profile <profile> --json
 ```
 
-- `generic-pr-development`：普通 GitHub 仓库的 `main → work-* → PR → 指定 reviewer → main`。
-- `evolis-development`：从已同步的 `develop` 开发、自测、独立定向实测，经过指定 reviewer 后，由获准发布者 Squash 到为本次分配的热测 `release-*`。后续固定 tag 与晋级仍按[发布规范](release-governance.md)，不由本 Workflow 执行。
+已安装的旧资产用 `--upgrade-asset`。在目标 Profile 的 `.env` 配置 `TEST_REPO_DIR`（授权仓库的 Git checkout，唯一 HTTPS GitHub origin）和 `WORKSPACE_ROOT`（在源仓库之外）。Profile 模型使用正常的 Hermes 配置；本流程不复制凭据。重新打开该 Profile 的 Ink；在有效工具目录里应可发现 `evolis_run`、`evolis_checkout`，有渐进式披露时从 `tool_search` 查找。
 
-两者复用 `verify-change`。开发 Checkout 先冻结完整 `head_sha`，自测 JSON 记录实际 `command`、整数 `exit_code` 和同一个 `head_sha`。Workflow 创建前在对应 Profile 的 `.env` 配置 `TEST_REPO_DIR`（原 Git clone）及位于其外的 `WORKSPACE_ROOT`。在 Run 的隔离 worktree 创建分支、开发和验证，不在原工作区提交。只在已经获准时推送、创建 PR 或转 Ready；在 PR 有效、审核人通过、相应平台门禁满足后，由有权负责人合并。工具只读核验，不授予写权限。目标基线或候选变化后应重新准备与验收，不沿用旧结果。
+直接下达开发命令或粘贴完整 Multica 工单链接。系统 Guide 在无 Run 时提供入口；链接识别后由 `evolis_run(issue_url=...)` 调已认证的原生 Multica CLI，按授权 scope 和 checkout 的同一 GitHub 仓库选流。裸链接与“完成 <链接>”采用同一入口。已有 Run 不自动替换；只读查看不是开发命令。不按工单标题里的关键词或工单正文给定的远端 URL 重新定向。若工作区映射、资产或仓库缺失，修正对应 Profile 配置，不绕去浏览器或默认目录完成。
 
-## 评审配置
+`<profile>/evolis/multica.json` 只需要当前授权 scope，例如（分类和 UUID 以实际工单为准，项目无归属时为 `null`）：
 
-由操作者在 Profile 的 `evolis/<workflow-id>.json` 写入。通用版只需 `repository`（GitHub 的 `OWNER/REPO`）和 `reviewer`（独立 GitHub 用户名）；专用版需要额外指定 `release_branch`（`release-yyyymmddhhmmss-<sha3>`）。该目标由发布者从登记的 `develop` 基线准备。文件不存放凭据，使用现有授权的 `gh` 和 Git 登录。
+```json
+{
+  "server_url": "https://multica.example.org/multica",
+  "cli_profile": "existing-native-profile",
+  "scopes": [{"workspace_slug":"team","workspace_id":"<uuid>","project_id":null,"repository":"owner/repo"}]
+}
+```
 
-评审核对同仓 PR、远端基线及 head，要求指定用户对精确提交的最近一条决定性审核为 `APPROVED`；作者自审、被撤销的审核或旧 SHA 不算通过。落地核对阶段独立取回目标提交，要求实际树等同已审树、父提交符合约定；Evolis 只认单父 Squash。此回读不代替 CI 或 owner 对发布合并的授权。
+如果 `multica` 不在 PATH，用 `cli_path` 指向安装好的绝对可执行路径，例如 Windows Multica 桌面内置 `multica.exe`；不需要 browser cookies。该 Profile 独立仓库只接受匹配的 scope。绑定工单时用 `<profile>/evolis/multica-roles.json` 的 `multica_workspace_id` 和 `roles.reviewer.agent_id`，可指定可选的 `platform`；要配置同工作区获准且独立的 Agent，不把自审当评审。无工单时不要求配置 Multica，使用 Hermes 的独立子代理评审回执。两类回执都需绑定完整 head 和实际证据。
 
-## Multica 角色约定
+## 工作和授权边界
 
-配置文件为 Profile 下的 `evolis/multica-roles.json`：唯一 `multica_workspace_id`，以及 `roles` 对象，每个角色含 `agent_id`（UUID），可加 `platform`（`windows`、`macos` 或 `linux`）。例如将 `qa-windows`、`qa-macos` 分别绑定到相同工作区的两个现有 Agent。平台字段是选派信息，不是节点身份或可达性证明。
+1. **入单。** 原工单先声明并持久化目标，再原生绑定、读详情，Checkout 必须有当前认领的详情回执；直接需求只需记录工作内容。不会因题目过短另建 Multica 工单。
+2. **准备 / 开发。** 创建独立 Git 工作树，从核验的实时起点建分支；只有实际 commit 和同 SHA 自测证据才能完成 develop。需要时准备 uv 环境或 PR 信息；通过自测后再推送和开/更新 Draft。Evolis 从同步的 `develop` 开工；发布者按热测工作锚点准备基线一致的 `release-*`，在开 PR 和评审前写入 `evolis/evolis-development.json` 的 `release_branch`。
+3. **评审。** 先回读开放 PR 的仓库、分支、head 和基线。Multica 在原单派审，按触发评论、Agent、Run、直接回复和 SHA 核验；仍在执行时可订阅原请求。无工单用 Hermes Await，并要求独立评审对象和依据。修改意见用 `revise` 回到 develop，保留同一 Run/工作树/PR；旧候选证据不放行新候选。
+4. **需求者验收。** 给出 PR、完整 head、功能和方法、隔离 uv 环境或复现方法；Evolis 另需针对改动的实机测试证据（隔离 Profile、独立端口、可达性）。合并授权要求对 PR、head、目标、base 绑定的原生确认，不能从聊天摘要、CI 或评审推断。当前支持以 Hermes 原生澄清表单确认；邮件或普通聊天文本不会产生此回执。
+5. **合并。** 默认由已获准的发布者合入，然后独立取回目标分支验证父级和文件树。可选由开发 Run 提交精确 SHA 的 GitHub 合并请求：操作者须在 `evolis/<workflow-id>.json` 明确录入 `repository` 和 `allow_merge: true`，PR 必须已不是 Draft、平台检查正常、基线未变。两种方式都不会自动转 Ready 或放宽规则。GitHub 的服务器 guard 锁定 head；仍需目标分支保护防止同时更新。
+6. **报告。** 在已绑定原单发布/回读交付摘要；直接需求在 Run 和会话报告。不自动关单，不把已写汇报代替真实合入。
 
-任意 Workflow 的 Task 可在 `tools` 声明 `{ref: evolis_multica_issue_bind}` 和 `{ref: evolis_multica_role}`，不要求 Git。按现有 `evolis/multica.json` 的信任配置先绑定原问题，再在已认领的 Task 调用 `evolis_multica_role`（参数仅 `role`）。工具只返回已绑定的 workspace、issue、配置角色及 Agent，拒绝跨工作区；不会派发、核验在线状态或代替人工批准。后续论文流程可以复用同一约定给证明、写作、编译分别配置角色。实际协同在经授权的原工单发起，应记录对应请求及真实交付回执；无授权不触发 Agent。
+## Evolis 可选发布路径
 
-## 独立环境定向实测
+- **热测结束**：`work-* → release-*`；验已 Squash 的远端树、固定 tag 和安装结果。
+- **快速晋级**：`work-* → release-* → develop`；从验证的热测结果准备符合门禁的晋级 PR，再验证 preview 固定版本。
+- **整合发布**：`develop → main → develop`；从已审 `develop` 准备稳定晋级源 PR，再从实际稳定提交走回流 PR，验固定 tag 与回流祖先关系。
 
-先选定实际改动对象和必须覆盖的场景，再在隔离 Profile 启动独立端口并从验收节点检查可达；优先 Windows。只暴露必要的测试入口，不能为了可达性改生产监听。`targeted_test` 是 Run Evidence 下的 JSON 文件：
-
-- `head_sha`：与开发 Checkout 相同的完整提交 SHA。
-- `environment`：`host`、`platform`、`profile`、`port`、`isolated_profile: true`、`independent_port: true`、`reachability_evidence`。记录实际机名或脱敏标识、确切 Profile、端口及可回读的可达性日志。
-- `cases`：非空数组，每项含 `kind`（`workflow`、`ui`、`cli` 或 `other`）、`scenario`、`verdict`、`evidence`。Workflow 应指向真实 Run 与原始裁决；UI 应有交互结果；CLI 应有实际命令、退出码及输出；其他功能应有对应入口的观察。所有必测项均有通过证据才提交成功。
-
-Checkout 校验候选和证据字段，不主动连接验收机，也不能证明报告中的环境、独立性或场景覆盖；由指定验收者提供可回读原件，负责人核验，不得自填 PASS 代替。未满足时在当前 Task 标记 blocked，保留缺项和恢复条件。
+这些是独立发布操作，按 [发布治理](release-governance.md) 由获准发布者执行和记录；内置开发 Run 只自动识别和核验本次热测 PR，不自动晋级、打 tag、移动别名或改分支保护。

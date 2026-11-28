@@ -1,0 +1,10 @@
+title: 合并与远端核验
+guide: |
+  有验收通过和明确授权后，由具有权限的发布者或需求者通过平台合并同一 head。合并前核对实时目标、head、必需检查与分支保护；漂移不得继续，重新验证并审批。
+  如果操作者配置显式允许此仓库合并，且 PR 已非 Draft、平台显示可合并，可调用 evolis_development_confirm_landing 参数 merge: true，服务器将核对 SHA。否则只用空参数回读获准发布者的合并，不绕过门禁。
+  核验 PR、远端树及合并父级后以 ready 回执 call_id Checkout。队列、合并命令成功或旧证据不算落地。
+tools: [{ref: evolis_development_confirm_landing}]
+acceptance: [{method: evolis.development_stage_landing}]
+checkout:
+  success:
+    metadata: {call_id: string}
