@@ -49,9 +49,8 @@ def legacy_roles(root, workspace):
     return roles
 
 
-def resolve_role(root, snapshot, _cwd, args):
-    role = args.get('role')
-    gh._require(args.keys() == {'role'} and valid_role_name(role), 'Expected one configured Multica role name.')
+def configured_roles(root, snapshot):
+    """Resolve roles from the Run’s frozen route, with legacy compatibility."""
     bound = binding(snapshot)
     if not bound:
         raise WorkspaceError('Role workspace must match the verified Run issue binding.')
@@ -62,6 +61,13 @@ def resolve_role(root, snapshot, _cwd, args):
         roles = original.get('roles') or {}
     else:
         roles = legacy_roles(root, bound['workspace_id'])
+    return bound, roles
+
+
+def resolve_role(root, snapshot, _cwd, args):
+    role = args.get('role')
+    gh._require(args.keys() == {'role'} and valid_role_name(role), 'Expected one configured Multica role name.')
+    bound, roles = configured_roles(root, snapshot)
     gh._require(role in roles, 'Role was not configured for this Run’s workspace at creation.')
     return {'workspace_id': bound['workspace_id'], 'issue_id': bound['issue_id'], 'role': role, **roles[role]}
 

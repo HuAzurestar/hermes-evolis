@@ -6,6 +6,8 @@ from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
+from . import builtin_math_paper as math_paper
+from . import math_workflow
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
                               execute as execute_delivery, push_retry_of)
@@ -21,7 +23,8 @@ TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
                       **dict.fromkeys(development.TOOLS, development.execute),
                       **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
                       **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role,
-                      **dict.fromkeys(pipeline.STAGES, pipeline.execute)}
+                      **dict.fromkeys(pipeline.STAGES, pipeline.execute), math_paper.PLAN: math_paper.execute_plan,
+                      **dict.fromkeys(math_workflow.STAGES, math_workflow.execute)}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -41,6 +44,11 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
             return 'Tool is scoped to its development delivery Task.'
     if tool_name == builtin.ROLE:
         return None  # Reusable on any frozen Task, with a verified issue binding.
+    if tool_name == math_paper.PLAN and (workflow_id != math_paper.WORKFLOW or task_name != 'plan'):
+        return 'Tool is scoped to the math-paper plan Task.'
+    if tool_name in math_workflow.STAGES and (workflow_id != math_paper.WORKFLOW
+                                             or task_name != math_workflow.STAGES[tool_name]):
+        return 'Tool is scoped to its math-paper stage.'
     stages = {**builtin.STAGES, **pipeline.STAGES}
     if tool_name in stages and (workflow_id not in pipeline.WORKFLOWS or task_name != stages[tool_name]):
         return 'Tool is scoped to its bundled development stage.'
@@ -70,10 +78,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
     multica = tool_name in MULTICA_TOOLS
-    read_gate = tool_name in builtin.STAGES or tool_name == builtin.ROLE
+    read_gate = tool_name in builtin.STAGES or tool_name in (builtin.ROLE, math_paper.PLAN)
     full = snapshot['definition']['id'] == development.WORKFLOW and tool_name in development.TASKS
     bundled = tool_name in pipeline.STAGES
-    delivery = tool_name in DELIVERY_TOOLS or full or bundled
+    math_stage = tool_name in math_workflow.STAGES
+    delivery = tool_name in DELIVERY_TOOLS or full or bundled or math_stage
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
@@ -109,7 +118,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not (full or bundled) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled or math_stage) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts['write_key'] = write_key
             if push_scope is not None:
@@ -137,11 +146,14 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             result = execute(tool_name, snapshot, cwd, args)
         elif multica:
             result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
+        elif tool_name == math_paper.PLAN:
+            result = math_paper.execute_plan(service.profile_root, snapshot, cwd, args)
         elif read_gate:
             result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
                       else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
-            handler = pipeline.execute if bundled else development.execute if full else execute_delivery
+            handler = (math_workflow.execute if math_stage else pipeline.execute if bundled
+                       else development.execute if full else execute_delivery)
             result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)

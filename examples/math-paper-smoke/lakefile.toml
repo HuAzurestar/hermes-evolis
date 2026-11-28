@@ -1,0 +1,7 @@
+name = "math-paper-smoke"
+
+defaultTargets = ["Smoke"]
+
+[[lean_lib]]
+name = "Smoke"
+roots = ["Main"]
