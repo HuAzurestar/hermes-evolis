@@ -41,8 +41,8 @@ def _comment_once(snapshot, tool, key, command, cwd, issue, body, authorize):
     if found:
         require(_journal(snapshot, tool, key), 'An unowned Multica comment already uses the Run marker.')
         return found[0]
-    written = _once(snapshot, tool, key, authorize, lambda: gh._cli(
-        [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+    written = _once(snapshot, tool, key, authorize, lambda: gh._multica_cli(
+        command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
         'Multica comment write', cwd, data=body))
     require(isinstance(written, dict) and _uuid(written.get('id')), 'Multica comment returned no ID.')
     trigger = written['id']
@@ -90,7 +90,8 @@ def _context(root, snapshot, cwd, *, pin=True):
 
 
 def _issue_row(command, cwd, issue):
-    row = gh._cli([*command[:-1], 'get', issue['issue_id'], '--output', 'json'], 'Multica issue read', cwd)
+    row = gh._multica_cli(command, [*command[:-1], 'get', issue['issue_id'], '--output', 'json'],
+                          'Multica issue read', cwd)
     if isinstance(row, dict) and 'issue' in row:
         row = row['issue']
     require(isinstance(row, dict) and row.get('id') == issue['issue_id'] and
@@ -103,8 +104,8 @@ def _update_issue(snapshot, tool, key, command, cwd, issue, expect, flags, allow
     row = _issue_row(command, cwd, issue)
     if not all(row.get(k) == v for k, v in expect.items()):
         require(allowed(row), 'Multica issue has a conflicting status or owner. No update.')
-        _once(snapshot, tool, key, authorize, lambda: gh._cli(
-            [*command[:-1], 'update', issue['issue_id'], *flags, '--no-start', '--output', 'json'],
+        _once(snapshot, tool, key, authorize, lambda: gh._multica_cli(
+            command, [*command[:-1], 'update', issue['issue_id'], *flags, '--no-start', '--output', 'json'],
             'Multica issue update', cwd))
         row = _issue_row(command, cwd, issue)
     require(all(row.get(k) == v for k, v in expect.items()), 'Multica update could not be read back.')
@@ -248,8 +249,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     if tool == ACCEPT:
         require(gh._remote(cwd, base_ref) is not None, 'The explicitly configured GitHub target does not exist.')
         if not _journal(snapshot, tool, 'assign') and not _journal(snapshot, tool, 'start-comment'):
-            agent = gh._cli([*command[:-2], 'agent', 'get', policy['reviewer_id'], '--output', 'json'],
-                            'Multica reviewer identity read', cwd)
+            agent = gh._multica_cli(command, [*command[:-2], 'agent', 'get', policy['reviewer_id'], '--output', 'json'],
+                                    'Multica reviewer identity read', cwd)
             if isinstance(agent, dict) and 'agent' in agent:
                 agent = agent['agent']
             require(isinstance(agent, dict) and agent.get('id') == policy['reviewer_id'] and

@@ -7,6 +7,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
 import sqlite3
+from secrets import token_urlsafe
 
 from typing import cast
 from urllib.parse import parse_qs
@@ -16,6 +17,11 @@ HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 64 * 1024
 MAX_EVENTS = 100
+INTEGRATIONS = '/integrations'
+
+
+def _integration_path(path):
+    return path == INTEGRATIONS or (path.startswith('/p/') and path.endswith(INTEGRATIONS))
 
 
 @dataclass(frozen=True)
@@ -69,6 +75,7 @@ class DashboardServer(HTTPServer):
             from .dashboard_runs import RunViews
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
+        self.integration_token = token_urlsafe(32)
         from .updates import package_version
         from .dashboard_updates import ReleaseCheck
         self.running_version = package_version()
@@ -115,6 +122,31 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if finished:
             self.dashboard.update_check.close_if_queued()
 
+    def _integrations(self, path, query, data=None):
+        from .dashboard_runs import ProfileViews, page
+        from .query import QueryNotFound
+
+        views = self.dashboard.run_views
+        try:
+            if isinstance(views, ProfileViews):
+                if data is not None and path == INTEGRATIONS:
+                    raise QueryNotFound('Use an explicit Profile for integration changes')
+                views, path = views.resolve(path)
+            if views is None or path != INTEGRATIONS or not views.integrations_enabled:
+                raise QueryNotFound('Page not found')
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        except (OSError, ValueError):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
+                        page('集成配置不可用', '<p>请在本机检查此 Profile。</p>'), html=True)
+            return
+
+        from .dashboard_multica import integration_request
+        status, body = integration_request(views, token=self.dashboard.integration_token, headers=self.headers,
+                                           origin=self.dashboard.url, query=query, data=data)
+        self._reply(status, body, html=bool(body))
+
     def do_GET(self):
         if not self._local_request():
             return
@@ -131,6 +163,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         from .dashboard_runs import page
         from .query import QueryNotFound
+        if _integration_path(path):
+            self._integrations(path, query)
+            return
         if path == '/updates':
             if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
                 self._reply(HTTPStatus.FORBIDDEN)
@@ -178,6 +213,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         path, _, query = self.path.partition("?")
+        if _integration_path(path):
+            self._integrations(path, query, data)
+            return
         if path == '/updates/install' and self.dashboard.run_views is not None:
             from .dashboard_updates import install_request
             status = install_request(self.dashboard.update_check, headers=self.headers,
