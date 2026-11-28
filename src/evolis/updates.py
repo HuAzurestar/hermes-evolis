@@ -16,8 +16,7 @@ REPOSITORY = 'https://github.com/HuAzurestar/hermes-evolis.git'
 PROJECT = 'hermes-evolis'
 CHANNELS = {'stable': re.compile(r'(\d+)\.(\d+)'), 'preview': re.compile(r'(\d+)\.(\d+)\.(\d+)')}
 OID = re.compile(r'[a-f0-9]{40}')
-DETACHED_PROCESS = 0x00000008
-CREATE_NEW_PROCESS_GROUP = 0x00000200
+CREATE_NO_WINDOW = 0x08000000
 
 
 class UpdateError(Exception):
@@ -118,11 +117,13 @@ try {{
 '''
     with NamedTemporaryFile(prefix='evolis-update-', suffix='.log', delete=False) as stream:
         log = Path(stream.name)
-    with log.open('wb') as output:
-        subprocess.Popen([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
-                          b64encode(script.encode('utf-16-le')).decode('ascii')],
-                         stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
-                         creationflags=DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
+    # Write inside the helper. A detached Windows PowerShell host can have no
+    # usable inherited console stream (e.g. when started through OpenSSH).
+    script = f"& {{\n{script}\n}} *>&1 | Out-File -Encoding utf8 -FilePath {literal(log)}\n"
+    subprocess.Popen([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
+                      b64encode(script.encode('utf-16-le')).decode('ascii')],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     creationflags=CREATE_NO_WINDOW)
     return log
 
 
