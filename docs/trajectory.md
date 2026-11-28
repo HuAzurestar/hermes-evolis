@@ -8,3 +8,13 @@
 - 只对 `agent` 轨的 `llm.usage` 事件累计 Token 和估算费用。Adapter 必须将宿主上报规范化为互斥计价桶：未缓存输入、输出、缓存读、缓存写。Reasoning 是观测指标，不与输出重复计价。缺单价或缺任何非零费率桶的数量视为未计价，而不是估算成零。成本字段是已计价子集，附带计价覆盖数。
 
 Evolis 业务轨在 Run 快照成功发布后投影 `run.created`、`task.checkout`、`tool.started`、`tool.finished` 等事件。工作流、任务和已有节点 Prompt 使用冻结定义的内容哈希。发布失败或修订冲突不会生成轨迹。轨迹写入失败不撤销已确认的 Run 决策；诊断日志只记录 Run ID 与修订号。在验证期间，应将真实 Run 采集与单元测试构造的事件明确区分。
+
+Hermes 行为轨默认关闭。通过 `plugins.entries.evolis.settings.trajectory_enabled` 选择启用；它记录宿主 Hook 暴露的观测，不补造缺失 ID 或 Token，也不会保留人机确认答案或保险库工具凭证。队列满时会丢弃观测并告警，不阻塞工作流；因此不能把缺失的观测解释为未发生。现阶段没有 Skill 内容版本的自动采集。
+
+```sh
+evolis trajectory timeline --run-id "$RUN_ID"
+evolis trajectory timeline --event-id "$EVENT_ID" --raw --json
+evolis trajectory stats --outcome-kind task.checkout --group-by run_id --pricing ./pricing.json
+```
+
+Dashboard 的 Trajectory 默认展示摘要和关键标签；需要核对时可显式打开原文详情。含原文的 Profile 目录仅用于本地受控查看，不应共享给未经授权的读者。`test_trajectory_run_smoke.py` 在临时 Profile 中使用真实 Evolis Checkout 验证成功和失败两种路径，但 Hermes Hook 使用回放，不代表已完成真实模型调用的端到端验收。
