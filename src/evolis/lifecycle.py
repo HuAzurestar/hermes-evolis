@@ -22,7 +22,7 @@ PERMISSION = "allow_gateway_injection"
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
+         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
@@ -169,6 +169,35 @@ DRAFT41_PAYLOAD = {
                   "9709b386c9e523f6a89c50459e506a50f04ffa12ed5d103872ff281bcb0bae14"},
 }
 
+# Exact LF and CRLF bytes of the changed modules in the fixed 0.2.4 release.
+PREVIEW_024_PAYLOAD = {
+    'task_tools.py': ('b00eff0a024aecad31f47c8dfdd236d9e99aa9c7f2628a659ae33e010d18c0fc',
+                      '334dcbbd8bf2a14f2661eea6c8679d1573a437e02644a4b4c1581a7f4fb69f45'),
+    'workspace.py': ('4f4c6b1a5ddecfc1c28df60018db75dd4a2a95278051d17e3cb6bfb634e91676',
+                     '391bf3ab50b400e1e793c312b4e81b1b760937ec02f846edebeac1ab4283f719'),
+    'run_store.py': ('611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c',
+                     'a7cfb002319a9b2824d4a91ee1ad24387a1a197213263bf7cdff691897405725'),
+    'session_binding.py': ('5c20ced0394b1b3e0a304b9507eb877bf80ce727600d3766c00f5544a9c00d7c',
+                           '565fe73f2d504fa83040dd5eaa17419ef3305729c34fcfa98e2d7340e5e4ba21'),
+    'multica_intake.py': ('972a6ff0b8126fb275eb5ca501c0bcc8069c9ae9c56f98d2e623ad0266687c48',
+                          '3af35329f5dd85db5fef19abfd5ee216e2845a92afb7fc5fd4715f1b1be0e171'),
+    'github_delivery.py': ('0781f8c69cecd6dd1f84348ca0c37c7ffc95aae8e4d3ffc6213ac0c9fec68117',
+                           'ad44e77ca5b2173ccd360be1527ed3d561d600371a27fe6e50836e5064e3ec88'),
+    'development_delivery.py': ('c23ccf045d7daff3f90089d49f0d32b466e2177b6ae35dd1fec97896b25e0f1f',
+                                '9aad37953d8b07f073f4aa25f757cf278c2348d3be81c9b7a2a448551dba49b5'),
+    'builtin_development.py': ('e46a53d823721a45dfc836196d7bcbbf982fa3c2c67a3375905ede196c9c4706',
+                              'e6420b46050ad976e6130c2e8cee632d719d436c028ac5f0d83b795cb5b3cab3'),
+    'development_entry.py': ('a2ee2e02fc681c6b94ca0395d1302c819df88488a7fe702361264aebf7efb3b8',
+                             'b95dc9ffc458382145cf37d345a3a7ff866302500f46eddd01f7a0ebd7c527b0'),
+    'builtin_pipeline.py': ('76a7cbf6786fa8bf6158717828d4e7460ed907c2d1c2f0b50203fd861964c4da',
+                            '327c73096e584b61e34b7c61e2c47e4902e5bbf4ef36af8e37810f26db06f53e'),
+    'builtin_collaboration.py': ('d0b1d99c7abfd07d7a7bd21fda41dfec68e5cd97898274077e3fdbecbdad7233',
+                                 'b494f1cbab108275ff914988c18f847453f8bc57e87d82a4955e17b86971bbcc'),
+    '__init__.py': ('9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed',
+                    '98de7977b9e86f9ecd0f02f2cf3e4e2af1922f8067f6a70e596e481d3939d2ad'),
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -182,7 +211,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
         return "current"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
-            or digest in DRAFT41_PAYLOAD.get(name, ())):
+            or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 

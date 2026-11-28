@@ -12,6 +12,26 @@ class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
 
 
+_GITHUB_REPO = re.compile(r'[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)', re.ASCII)
+_WINDOWS_RESERVED = re.compile(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', re.I | re.ASCII)
+
+
+def github_repository(value):
+    """Validate a GitHub slug that can also name a portable worktree directory."""
+    match = _GITHUB_REPO.fullmatch(value) if isinstance(value, str) else None
+    return bool(match and not match[1].endswith('.') and not _WINDOWS_RESERVED.fullmatch(match[1].split('.')[0]))
+
+
+def github_origin(repo):
+    """Return the literal canonical HTTPS origin and slug; do not query the remote."""
+    urls = _git(repo, 'config', '--null', '--get-all', 'remote.origin.url').split('\0')
+    url = urls[0] if len(urls) == 2 else ''
+    prefix = 'https://github.com/'
+    if not url.startswith(prefix) or not url.endswith('.git') or not github_repository(url[len(prefix):-4]):
+        raise WorkspaceError('Development requires a unique HTTPS GitHub origin with a portable repository name.')
+    return url, url[len(prefix):-4]
+
+
 class GitCommandFailure(WorkspaceError):
     """Safe diagnostics; never publish argv, stdout, stderr or credentials."""
 
@@ -69,24 +89,22 @@ def _settings(profile_root):
     raise WorkspaceError('Git workflows require TEST_REPO_DIR and WORKSPACE_ROOT in the same .env.')
 
 
-def create_workspace(profile_root, run_id, *, nested=False):
-    repo, root = _settings(profile_root)
+def create_workspace(profile_root, run_id, *, nested=False, selection=None):
+    """Provision a Run from a trusted pre-resolved pair, or legacy Profile settings."""
+    repo, root = _settings(profile_root) if selection is None else selection
     if root.is_relative_to(repo):
         raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
     common, _ = _identity(repo)
     base_sha = _git(repo, 'rev-parse', '--verify', 'HEAD^{commit}')
     if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base_sha):
         raise WorkspaceError('Git did not return a full commit SHA for HEAD.')
+    name = github_origin(repo)[1].split('/')[1] if nested else None
     root.mkdir(parents=True, exist_ok=True)
     path = root / run_id
     container = None
-    if nested:
-        origin = _git(repo, 'config', '--get-all', 'remote.origin.url')
-        match = re.fullmatch(r'https://github\.com/[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)\.git', origin)
-        if not match or match[1].endswith('.') or re.fullmatch(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', match[1].split('.')[0], re.I):
-            raise WorkspaceError('The development workflow requires a portable GitHub repository name.')
+    if name is not None:
         path.mkdir()
-        container, path = path, path / match[1]
+        container, path = path, path / name
     # Reserve a new empty directory; never adopt, replace or force-remove one.
     added = False
     reserved = False

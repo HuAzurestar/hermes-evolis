@@ -9,7 +9,7 @@ from . import development_delivery as development
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
                               execute as execute_delivery, push_retry_of)
-from .multica_intake import (BIND, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
+from .multica_intake import (BIND, BINDING_FIELDS, BINDING_IDENTITY, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_current_turn, require_execution
@@ -188,10 +188,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                     if tool_name == BIND:
                         bound = multica_binding(latest)
                         if bound is None:
-                            finished['multica_binding'] = {key: result[key] for key in (
-                                'workspace_id', 'project_id', 'issue_id', 'identifier', 'repository') if key in result}
-                        elif any(bound.get(key) != result.get(key) for key in (
-                                'workspace_id', 'project_id', 'issue_id', 'repository')):
+                            finished['multica_binding'] = {key: result[key] for key in BINDING_FIELDS if key in result}
+                        elif any(bound.get(key) != result.get(key) for key in BINDING_IDENTITY):
                             raise ControlDenied('This Run was bound to a different Multica issue.')
                 except ControlDenied as exc:
                     finished.pop('result', None)

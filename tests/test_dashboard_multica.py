@@ -1,0 +1,349 @@
+"""HTTP UI integration tests; set EVOLIS_TEST_BROWSER=1 for Playwright Chromium."""
+
+from contextlib import ExitStack
+from http.client import HTTPConnection
+import os
+from pathlib import Path
+import re
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode, urlsplit
+
+from evolis import multica_integration
+import test_dashboard_runs
+
+
+WORKSPACE = '11111111-1111-4111-8111-111111111111'
+OTHER_WORKSPACE = '22222222-2222-4222-8222-222222222222'
+AGENT = '33333333-3333-4333-8333-333333333333'
+RUNTIME = '44444444-4444-4444-8444-444444444444'
+UNKNOWN_AGENT = '55555555-5555-4555-8555-555555555555'
+SYNTHETIC_TOKEN = 'local-ui-fixture-token'
+OPAQUE_DEVICE = 'linux-hostname-should-not-be-interpreted-or-printed'
+AGENT_NAME = '<QA & Test>'
+ROUTE = '/p/evolis/integrations'
+
+
+class IntegrationFixture(unittest.TestCase):
+    def setUp(self):
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        self.base = Path(stack.enter_context(TemporaryDirectory())).resolve()
+        self.root = self.base / 'profiles/evolis'
+        self.other = self.base / 'profiles/delivery'
+        for root in (self.root, self.other):
+            root.mkdir(parents=True)
+            (root / 'config.yaml').touch()
+        self.calls = []
+        stack.enter_context(patch.dict(os.environ, {'UI_FIXTURE_TOKEN': SYNTHETIC_TOKEN}))
+        stack.enter_context(patch.object(multica_integration, '_read_json', side_effect=self.read_cli))
+        self.url = stack.enter_context(test_dashboard_runs.serving(data_root=self.base, initial_profile='evolis'))
+
+    def read_cli(self, command, env):
+        # Only the external CLI transport is replaced; persistence, validation,
+        # allowlisting and Workspace/Agent/runtime projection run in production code.
+        operation = tuple(command[-4:-2])
+        self.calls.append(operation)
+        self.assertEqual(command[-2:], ['--output', 'json'])
+        if '--profile' in command:
+            self.assertEqual(command[command.index('--profile') + 1], 'qa-cli')
+            self.assertNotIn('MULTICA_TOKEN', env)
+        else:
+            self.assertEqual(env.get('MULTICA_TOKEN'), SYNTHETIC_TOKEN)
+            self.assertNotIn('UI_FIXTURE_TOKEN', env)
+        self.assertNotIn(SYNTHETIC_TOKEN, command)
+        self.assertEqual(command[command.index('--server-url') + 1], 'https://multica.example.test')
+        if operation == ('workspace', 'list'):
+            return {'workspaces': [
+                {'id': WORKSPACE, 'slug': 'qa', 'name': 'QA Team', 'api_token': SYNTHETIC_TOKEN},
+                {'id': OTHER_WORKSPACE, 'slug': 'excluded', 'name': 'Excluded Team'},
+            ]}
+        self.assertEqual(command[command.index('--workspace-id') + 1], WORKSPACE)
+        if operation == ('agent', 'list'):
+            return {'agents': [
+                {'id': AGENT, 'name': AGENT_NAME, 'workspace_id': WORKSPACE,
+                 'runtime_id': RUNTIME, 'status': 'idle', 'token': SYNTHETIC_TOKEN},
+                {'id': UNKNOWN_AGENT, 'name': 'Unknown platform', 'workspace_id': WORKSPACE,
+                 'device_info': OPAQUE_DEVICE, 'metadata': {'hostname': OPAQUE_DEVICE}},
+            ]}
+        if operation == ('runtime', 'list'):
+            return {'runtimes': [{'id': RUNTIME, 'workspace_id': WORKSPACE, 'status': 'online', 'os': 'darwin'}]}
+        self.fail('Dashboard sent an unexpected CLI operation')
+
+    def config(self):
+        return multica_integration.load_config(self.root)
+
+    def seed(self, *, enabled=True):
+        multica_integration.save_config(self.root, {
+            'enabled': enabled, 'default_connection': 'qa',
+            'connections': {'qa': {
+                'label': 'QA', 'server_url': 'https://multica.example.test',
+                'auth': {'type': 'cli_profile', 'cli_profile': 'qa-cli'},
+                'workspace_policy': 'allowlist', 'allowed_workspace_ids': [WORKSPACE], 'roles': {},
+                'defaults': {WORKSPACE: {'repository': 'qa/test'}},
+                'cli_path': str(self.root / 'fixture-cli'),
+            }},
+        })
+
+
+class IntegrationHTTPTests(IntegrationFixture):
+    def request(self, path=ROUTE, body=None, headers=None, *, url=None):
+        target = urlsplit(url or self.url)
+        assert target.hostname is not None
+        conn = HTTPConnection(target.hostname, target.port, timeout=5)
+        try:
+            conn.request('GET' if body is None else 'POST', path, body, headers or {})
+            response = conn.getresponse()
+            return response.status, response.read().decode('utf-8')
+        finally:
+            conn.close()
+
+    def form_headers(self):
+        return {'Origin': self.url, 'Content-Type': 'application/x-www-form-urlencoded',
+                'Sec-Fetch-Site': 'same-origin'}
+
+    def token(self):
+        status, html = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn('集成配置', html)
+        match = re.search(r'name="token" value="([^"]+)"', html)
+        assert match is not None
+        return match[1]
+
+    def post(self, token, action, **fields):
+        return self.request(body=urlencode(dict(token=token, action=action, **fields)), headers=self.form_headers())
+
+    def test_profile_routes_and_read_only_modes(self):
+        self.assertIn(f'href="{ROUTE}"', self.request('/')[1])
+        self.assertIn('尚未配置连接', self.request('/p/delivery/integrations')[1])
+        self.assertEqual(404, self.request('/p/unknown/integrations')[0])
+        for args, kwargs in (((), {}), ((self.root,), {'platform_preview': True})):
+            with self.subTest(args=args), test_dashboard_runs.serving(*args, **kwargs) as url:
+                self.assertEqual(404, self.request('/integrations', url=url)[0])
+        self.assertFalse((self.root / multica_integration.CONFIG).exists())
+        self.assertFalse(self.calls)
+
+    def test_writes_require_loopback_host_exact_origin_token_and_form_schema(self):
+        token = self.token()
+        fields = urlencode({'token': token, 'action': 'settings', 'enabled': '1', 'default_connection': ''})
+        for headers, payload, status in (
+            ({'Host': 'different.example.test'}, fields, 403),
+            ({'Origin': 'https://different.example.test'}, fields, 403),
+            ({'Sec-Fetch-Site': 'same-site'}, fields, 403),
+            ({'Content-Type': 'application/json'}, fields, 400),
+            ({}, fields.replace(token, 'invalid'), 403),
+            ({}, fields + '&enabled=1', 400),
+            ({}, fields + '&token_value=' + SYNTHETIC_TOKEN, 400),
+        ):
+            with self.subTest(headers=headers, expected=status):
+                actual, content = self.request(body=payload, headers=self.form_headers() | headers)
+                self.assertEqual(status, actual)
+                self.assertNotIn(SYNTHETIC_TOKEN, content)
+        only_content_type = {'Content-Type': self.form_headers()['Content-Type']}
+        self.assertEqual((403, ''), self.request(body=fields, headers=only_content_type))
+        self.assertEqual((404, ''), self.request('/integrations', body=fields, headers=self.form_headers()))
+        self.assertFalse((self.root / multica_integration.CONFIG).exists())
+        self.assertFalse(self.calls)
+        self.assertIn('Events (0)', self.request('/requests')[1])
+
+    def test_edit_preserves_operator_only_fields_and_role_bindings(self):
+        self.seed()
+        token = self.token()
+        status, html = self.post(token, 'bind', connection='qa', workspace=WORKSPACE, agent=AGENT,
+                                 role='reviewer', platform='')
+        self.assertEqual(200, status)
+        self.assertIn('已保存本机配置', html)
+        self.assertIn('&lt;QA &amp; Test&gt;', html)
+        self.assertNotIn(SYNTHETIC_TOKEN, html)
+        original = self.config()['connections']['qa']
+        self.assertEqual(original['roles'][WORKSPACE]['reviewer'],
+                         {'agent_id': AGENT, 'platform': 'macos', 'label': AGENT_NAME})
+        fields = dict(connection='qa', label='Updated QA', server_url=original['server_url'],
+                      auth_type='env', cli_profile='', env_var='UI_FIXTURE_TOKEN', workspace_policy='all',
+                      allowed_workspace_ids='')
+        self.assertEqual(200, self.post(token, 'update', **fields)[0])
+        saved = self.config()['connections']['qa']
+        self.assertEqual(saved['auth'], {'type': 'env', 'env_var': 'UI_FIXTURE_TOKEN'})
+        for key in ('cli_path', 'defaults', 'roles'):
+            self.assertEqual(saved[key], original[key])
+        self.assertNotIn(SYNTHETIC_TOKEN, (self.root / multica_integration.CONFIG).read_text())
+
+    def test_platform_choice_requires_current_agent_and_cannot_override_known_platform(self):
+        self.seed()
+        token = self.token()
+        fields = dict(connection='qa', workspace=WORKSPACE, role='reviewer')
+        for agent, platform in ((UNKNOWN_AGENT, ''), (UNKNOWN_AGENT, 'invalid'), (AGENT, 'windows'),
+                                ('missing', 'windows')):
+            with self.subTest(agent=agent, platform=platform):
+                status, html = self.post(token, 'bind', agent=agent, platform=platform, **fields)
+                self.assertEqual(400, status)
+                self.assertNotIn(OPAQUE_DEVICE, html)
+                self.assertEqual({}, self.config()['connections']['qa']['roles'])
+
+    def test_write_locks_before_loading_and_refuses_config_change_during_remote_read(self):
+        self.seed()
+        token = self.token()
+        from evolis import dashboard_multica
+
+        writer_lock = dashboard_multica._writer_lock
+
+        def lock_after_other_writer(path):
+            self.assertEqual(path, (self.root / multica_integration.CONFIG).with_suffix('.lock'))
+            latest = self.config()
+            latest['connections']['qa']['label'] = 'Latest saved by another writer'
+            multica_integration.save_config(self.root, latest)
+            return writer_lock(path)
+
+        with patch.object(dashboard_multica, '_writer_lock', side_effect=lock_after_other_writer):
+            status, _ = self.post(token, 'settings', enabled='1', default_connection='qa')
+        self.assertEqual(status, 200)
+        self.assertEqual(self.config()['connections']['qa']['label'], 'Latest saved by another writer')
+
+        def read_while_other_writer_changes_config(command, env):
+            if tuple(command[-4:-2]) == ('agent', 'list'):
+                latest = self.config()
+                latest['connections']['qa']['label'] = 'Edited during discovery'
+                multica_integration.save_config(self.root, latest)
+            return self.read_cli(command, env)
+
+        with patch.object(multica_integration, '_read_json', side_effect=read_while_other_writer_changes_config):
+            status, html = self.post(token, 'bind', connection='qa', workspace=WORKSPACE, agent=AGENT,
+                                     role='reviewer', platform='')
+        self.assertEqual(status, 409)
+        self.assertIn('配置已变化', html)
+        current = self.config()['connections']['qa']
+        self.assertEqual(current['label'], 'Edited during discovery')
+        self.assertEqual(current['roles'], {})
+
+    def test_read_and_validation_failures_do_not_echo_details_or_save(self):
+        self.seed()
+        token = self.token()
+        path = self.root / multica_integration.CONFIG
+        before = path.read_bytes()
+        with patch.object(multica_integration, '_read_json', side_effect=ValueError(SYNTHETIC_TOKEN)):
+            status, html = self.post(token, 'test', connection='qa')
+        self.assertEqual(400, status)
+        self.assertIn('无法读取 Multica', html)
+        self.assertNotIn(SYNTHETIC_TOKEN, html)
+        self.assertEqual(400, self.post(token, 'agents', connection='qa', workspace=OTHER_WORKSPACE)[0])
+        self.assertFalse(self.calls)
+        self.assertEqual(400, self.post(token, 'settings', enabled='1', default_connection='missing')[0])
+        self.assertEqual(before, path.read_bytes())
+        self.assertIn('Events (0)', self.request('/requests')[1])
+
+
+@unittest.skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1 for browser tests')
+class IntegrationBrowserTests(IntegrationFixture):
+    @classmethod
+    def setUpClass(cls):
+        from playwright.sync_api import expect, sync_playwright
+
+        cls.expect = staticmethod(expect)
+        stack = ExitStack()
+        cls.addClassCleanup(stack.close)
+        playwright = stack.enter_context(sync_playwright())
+        cls.browser = playwright.chromium.launch()
+        cls.addClassCleanup(cls.browser.close)
+
+    def setUp(self):
+        super().setUp()
+        self.page = self.browser.new_page(viewport={'width': 390, 'height': 844})
+        self.addCleanup(self.page.context.close)
+        self.page.set_default_timeout(5000)
+        self.console_errors, self.http_errors = [], []
+        self.page.on('pageerror', lambda error: self.console_errors.append(str(error)))
+        self.page.on('console', lambda message: self.console_errors.append(message.type) if message.type == 'error' else None)
+        self.page.on('requestfailed', lambda request: self.http_errors.append(request.failure))
+        self.page.on('response', lambda response: self.http_errors.append(response.status) if response.status >= 400 else None)
+
+    def open(self, path):
+        response = self.page.goto(self.url + path)
+        self.assertEqual(response.status, 200)
+
+    def submit(self, parent, button, receipt='已保存本机配置。'):
+        with self.page.expect_response(lambda response: response.url == self.url + ROUTE
+                                       and response.request.method == 'POST') as pending:
+            parent.get_by_role('button', name=button, exact=True).click()
+        self.assertEqual(pending.value.status, 200)
+        self.expect(self.page.get_by_role('status')).to_have_text(receipt)
+        self.expect(self.page.get_by_role('alert')).to_have_count(0)
+
+    def assert_clean(self):
+        self.assertEqual(self.console_errors, [])
+        self.assertEqual(self.http_errors, [])
+        self.assertNotIn(SYNTHETIC_TOKEN, self.page.content())
+        self.assertNotIn(OPAQUE_DEVICE, self.page.content())
+
+    def test_save_profile_specific_settings_create_edit_and_delete_connection(self):
+        self.open('/')
+        self.page.get_by_role('link', name='集成配置').click()
+        self.expect(self.page).to_have_url(self.url + ROUTE)
+        self.expect(self.page.get_by_role('heading', name='集成配置')).to_be_visible()
+        new = self.page.locator('section').filter(has=self.page.get_by_role('heading', name='新建连接'))
+        new.get_by_label('连接 ID').fill('qa')
+        new.get_by_label('显示名称').fill('QA Connection')
+        new.get_by_label('服务 URL').fill('https://multica.example.test')
+        new.get_by_label('认证方式').select_option('env')
+        new.get_by_label('凭据环境变量名称').fill('UI_FIXTURE_TOKEN')
+        new.get_by_label('Workspace 范围').select_option('allowlist')
+        new.get_by_label('允许的 Workspace ID', exact=False).fill(WORKSPACE)
+        self.submit(new, '创建连接')
+        self.page.get_by_label('启用 Multica').check()
+        self.page.get_by_label('默认连接').select_option('qa')
+        self.submit(self.page, '保存设置')
+        self.assertEqual(self.config()['default_connection'], 'qa')
+        self.assertTrue(self.config()['enabled'])
+        self.assertFalse((self.other / multica_integration.CONFIG).exists())
+        article = self.page.get_by_role('article', name='连接 qa')
+        self.submit(article, '测试连接', '连接测试成功。')
+        article.get_by_label('显示名称').fill('Edited QA')
+        self.submit(article, '保存连接')
+        self.open(ROUTE)
+        self.expect(article.get_by_label('显示名称')).to_have_value('Edited QA')
+        self.expect(article.get_by_label('凭据环境变量名称')).to_have_value('UI_FIXTURE_TOKEN')
+        self.assertLessEqual(self.page.locator('html').evaluate('(el) => el.scrollWidth'), 390)
+        self.page.locator('summary').filter(has_text='evolis').click()
+        self.page.get_by_role('link', name='delivery', exact=True).click()
+        self.expect(self.page).to_have_url(self.url + '/p/delivery/integrations')
+        self.expect(self.page.get_by_text('尚未配置连接。')).to_be_visible()
+        self.expect(self.page.get_by_label('启用 Multica')).not_to_be_checked()
+        self.open(ROUTE)
+        self.submit(article, '删除连接及角色绑定')
+        self.expect(self.page.get_by_text('尚未配置连接。')).to_be_visible()
+        self.assertIsNone(self.config()['default_connection'])
+        self.assertEqual(self.config()['connections'], {})
+        self.assertEqual(self.calls, [('workspace', 'list')])
+        self.assert_clean()
+
+    def test_discover_allowed_workspace_and_agent_then_save_and_remove_role(self):
+        self.seed()
+        self.page.set_viewport_size({'width': 1280, 'height': 900})
+        self.open(ROUTE)
+        article = self.page.get_by_role('article', name='连接 qa')
+        self.submit(article, '查询 Workspace', '已查询 Workspace。')
+        workspaces = article.locator('select[name="workspace"]')
+        self.expect(workspaces.locator('option')).to_have_count(2)
+        workspaces.select_option(WORKSPACE)
+        self.submit(article, '查询 Agent', '已查询 Agent。')
+        self.expect(article.get_by_text('在线状态：在线 · Agent 状态：idle · 平台：macos', exact=False)).to_be_visible()
+        self.expect(article.get_by_text('在线状态：未知', exact=False)).to_be_visible()
+        self.assertNotIn(OPAQUE_DEVICE, self.page.content())
+        self.expect(article.locator('qa')).to_have_count(0)
+        agents = article.locator('select[name="agent"]')
+        self.expect(agents.locator('option')).to_have_count(3)
+        agents.select_option(UNKNOWN_AGENT)
+        article.locator('select[name="platform"]').select_option('windows')
+        article.get_by_label('角色名称').fill('reviewer')
+        self.submit(article, '保存角色绑定')
+        self.open(ROUTE)
+        self.expect(article.get_by_text('reviewer', exact=True)).to_be_visible()
+        self.expect(article.get_by_text(UNKNOWN_AGENT, exact=True)).to_be_visible()
+        self.assertEqual(self.config()['connections']['qa']['roles'][WORKSPACE]['reviewer'],
+                         {'agent_id': UNKNOWN_AGENT, 'platform': 'windows', 'label': 'Unknown platform'})
+        self.submit(article, '移除角色绑定')
+        self.expect(article.get_by_text('尚未绑定角色。')).to_be_visible()
+        self.assertEqual(self.config()['connections']['qa']['roles'], {})
+        self.assertEqual(self.calls, [('workspace', 'list')]
+                         + [('workspace', 'list'), ('agent', 'list'), ('runtime', 'list')] * 2)
+        self.assert_clean()

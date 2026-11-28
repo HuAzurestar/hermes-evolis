@@ -90,7 +90,8 @@ def _context(root, snapshot, cwd, *, pin=True):
 
 
 def _issue_row(command, cwd, issue):
-    row = gh._cli([*command[:-1], 'get', issue['issue_id'], '--output', 'json'], 'Multica issue read', cwd)
+    row = gh._multica_cli(command, [*command[:-1], 'get', issue['issue_id'], '--output', 'json'],
+                          'Multica issue read', cwd)
     if isinstance(row, dict) and 'issue' in row:
         row = row['issue']
     require(isinstance(row, dict) and row.get('id') == issue['issue_id'] and

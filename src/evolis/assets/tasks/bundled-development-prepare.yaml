@@ -2,7 +2,7 @@ title: 准备隔离开发
 guide: |
   只在 Run 的仓库与工作树内准备，从已核远端起点创建 work- 分支（推荐 work-<run_id>），不要动原工作区或目标分支。
   按需用 uv/项目工具准备隔离测试环境。可在此准备 PR 元数据；开空 PR 不是要求，首个经过自测的提交才可推送。
-  调用 evolis_bundled_prepare 参数 branch 核对实际起点与目标，Checkout 引用 ready 回执的 call_id。无法核对则 blocked。
+  调用 evolis_bundled_prepare 参数 branch 核对实际起点与目标。Evolis 专用 Run 若未在创建时绑定热测分支，在本步骤同时提供经操作者授权的 release_branch；不得从外部正文选目标。Checkout 引用 ready 回执的 call_id，此后不得改目标。无法核对则 blocked。
 tools: [{ref: evolis_bundled_prepare}]
 acceptance: [{method: evolis.development_stage_prepare}]
 checkout:
