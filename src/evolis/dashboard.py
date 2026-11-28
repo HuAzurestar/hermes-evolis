@@ -6,6 +6,7 @@ from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import re
+import sqlite3
 from secrets import token_urlsafe
 
 from typing import cast
@@ -174,11 +175,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.dashboard.update_check.check(params.get('test') == ['1'])
             self._updates_page()
             return
+        # Trajectory pages can contain captured conversation and tool data.
+        if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
+                re.match(r'^(?:/p/[^/]+)?/trajectory(?:/|$)', path)):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
         try:
             body = views.render(path, query)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND, page('Not found', '<p>No matching committed record.</p>'), html=True)
-        except (OSError, ValueError, KeyError, TypeError):
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
                         page('Could not read records', '<p>Check the selected Profile locally.</p>'), html=True)
         else:

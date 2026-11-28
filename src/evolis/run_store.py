@@ -173,6 +173,8 @@ class RunStore:
                 with suppress(OSError):
                     path.parent.rmdir()  # Only this attempt's empty reservation.
             raise
+        from .trajectory_business import record_revision
+        record_revision(self._profile, snapshot)
         return snapshot
 
     def read(self, run_id: str) -> dict:
@@ -327,4 +329,6 @@ class RunStore:
             if control is not None:
                 snapshot['control'] = control
             _publish(path, snapshot)
+            from .trajectory_business import record_revision
+            record_revision(self._profile, snapshot, record)
         return snapshot
