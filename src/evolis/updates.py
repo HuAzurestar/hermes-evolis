@@ -90,8 +90,12 @@ def windows_install(uv: str, target: str, tool_home: Path, commit: str) -> Path:
     def literal(value):
         return "'" + str(value).replace("'", "''") + "'"
 
+    with NamedTemporaryFile(prefix='evolis-update-', suffix='.log', delete=False) as stream:
+        log = Path(stream.name)
     script = f'''
 $ErrorActionPreference = 'Stop'
+$out = {literal(str(log) + '.stdout')}
+$err = {literal(str(log) + '.stderr')}
 try {{
     $parent = Get-Process -Id {os.getppid()} -ErrorAction SilentlyContinue
     $tool = Get-Process -Id {os.getpid()} -ErrorAction SilentlyContinue
@@ -103,8 +107,12 @@ try {{
     if (Get-Process | Where-Object {{ $_.Path -and $_.Path.StartsWith($homePath, 'OrdinalIgnoreCase') }}) {{
         throw 'Close other Evolis processes before updating the CLI. No update was applied.'
     }}
-    & {literal(uv)} tool install --reinstall {literal(target)}
-    if ($LASTEXITCODE -ne 0) {{ throw "uv exited $LASTEXITCODE" }}
+    # uv writes progress to stderr even on success. Do not let PowerShell
+    # translate that stream into terminating errors when capturing the log.
+    $install = Start-Process -FilePath {literal(uv)} -ArgumentList @('tool','install','--reinstall',{literal(target)}) `
+        -RedirectStandardOutput $out -RedirectStandardError $err -NoNewWindow -Wait -PassThru
+    Get-Content -LiteralPath $out, $err
+    if ($install.ExitCode -ne 0) {{ throw "uv exited $($install.ExitCode)" }}
     $receipts = @(Get-ChildItem -Path (Join-Path $homePath 'Lib/site-packages/hermes_evolis-*.dist-info/direct_url.json'))
     if ($receipts.Count -ne 1 -or ((Get-Content -Raw $receipts[0].FullName | ConvertFrom-Json).vcs_info.commit_id -ne {literal(commit)})) {{
         throw 'Could not verify the installed commit.'
@@ -113,10 +121,10 @@ try {{
 }} catch {{
     Write-Output "EVOLIS_UPDATE=FAIL: $($_.Exception.Message)"
     exit 1
+}} finally {{
+    Remove-Item -LiteralPath $out, $err -ErrorAction SilentlyContinue
 }}
 '''
-    with NamedTemporaryFile(prefix='evolis-update-', suffix='.log', delete=False) as stream:
-        log = Path(stream.name)
     # Write inside the helper. A detached Windows PowerShell host can have no
     # usable inherited console stream (e.g. when started through OpenSSH).
     script = f"& {{\n{script}\n}} *>&1 | Out-File -Encoding utf8 -FilePath {literal(log)}\n"
