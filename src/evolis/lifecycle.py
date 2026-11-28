@@ -24,7 +24,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
-         "builtin_pipeline.py", "builtin_collaboration.py", "__init__.py")
+         "builtin_pipeline.py", "builtin_collaboration.py", "trajectory.py",
+         "trajectory_business.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
@@ -71,7 +72,8 @@ LEGACY_PAYLOAD = {
                     "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
                     "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc",
                     "d6966a1abc10d81e1d333fdf7f7516e20d517c5e419bf4a24d7006e5d04d7954"},
-    "run_store.py": {"2e3b5cb4fe37dd28e033dcde53f967da2c48fd70376e884b01381b79cabfd8c8",
+    "run_store.py": {"611d27a80268d9e93a217d6f211725e7f3bff930981fca3cab27967df4999e3c",
+                     "2e3b5cb4fe37dd28e033dcde53f967da2c48fd70376e884b01381b79cabfd8c8",
                      "d170819b447b4708940958112a5d4f47e4b671c08db934806e6649eee89f8394",
                      "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
                      "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
