@@ -339,6 +339,10 @@ MATH_PAPER_PARENT_PAYLOAD = {
         '862f93e24071b5f0d5eb06beb888f8d38c1c067024ca653b9ac633f8e5d1f26a',
         'cf6740ee144275e02475343b3f59ea6c59ba8f49ed64b78235025f60e9c0f0e6',
     ),
+    'builtin_development.py': (
+        'b726eaa4db6d8485366a381b749e332684ee097ad8cac04a2f7f3142ea1ba648',
+        '3feff1c1caffd65cec4d7f3efe260a4c91d94fc751e1e19eae2cea87941c2ea1',
+    ),
     'checkout.py': (
         'a0f15ee3dc1236475213cf29d37c084cd73c74ea23d11a0f1742d65c6a497519',
         '2acb9c4976fdc4b5183e7aaf143a273eb11893219d2f7ebedc7461591ca4483e',
