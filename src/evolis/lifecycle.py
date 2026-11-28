@@ -25,9 +25,10 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "trajectory.py",
-         "trajectory_business.py", "__init__.py")
+         "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
+    "plugin.yaml": {"efbcfe20bebebcdd8e9f9c035e3abc1dd03b47de23b8dfb2f6d5bdd4c323cf98"},
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"8aa05af0a68984bf6451e40b82dda0326476ce59dd3bffcd1658505b8ede156a",
@@ -96,7 +97,8 @@ LEGACY_PAYLOAD = {
                            "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
                            "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b",
                            "fe210ad11d4be833249efaaeb2a8417985d223caeaae00ecb0a0d3bd93a0ea8f"},
-    "__init__.py": {"b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
+    "__init__.py": {"9567d24f2f1d8d2c1b1ec3b1d58226df8d2ccd95fe76edd0e748148e00e146ed",
+                     "b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
                          "65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
                     "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
                     "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",

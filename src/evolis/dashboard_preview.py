@@ -141,7 +141,7 @@ def _page(title, body, *, scope, profiles, current, unified, active='runs', swit
 <body><div class="frame"><aside class="rail"><div class="brand"><span class="mark" aria-hidden="true">E</span>Evolis</div>
 {profile_switcher(current, profiles, switch_to)}
 <nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}</nav>
-<nav aria-label="辅助入口" class="secondary"><a href="/requests">诊断（服务级）</a><a href="/updates">版本更新</a></nav></aside>
+<nav aria-label="辅助入口" class="secondary">{link(scope + '/trajectory', '轨迹')}<a href="/requests">诊断（服务级）</a><a href="/updates">版本更新</a></nav></aside>
 <main class="main"><div class="top">
 <span class="tag">{mode}{demo}</span></div><header><h1>{title}</h1></header>{body}</main></div></body></html>'''.encode('utf-8')
 

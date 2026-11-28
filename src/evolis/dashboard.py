@@ -139,6 +139,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.dashboard.update_check.check(params.get('test') == ['1'])
             self._updates_page()
             return
+        # Trajectory pages can contain captured conversation and tool data.
+        if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
+                re.match(r'^(?:/p/[^/]+)?/trajectory(?:/|$)', path)):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
         try:
             body = views.render(path, query)
         except QueryNotFound:

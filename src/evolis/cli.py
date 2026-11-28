@@ -177,6 +177,106 @@ def _offline_query(args, parser, source_dir, argv):
     return 0
 
 
+def _trajectory_options(commands, query_options):
+    group = commands.add_parser('trajectory', help='Query recorded Profile trajectories offline')
+    sub = group.add_subparsers(dest='trajectory_action', required=True)
+    timeline = sub.add_parser('timeline', parents=[query_options], help='Show events in chronological order')
+    stats = sub.add_parser('stats', parents=[query_options], help='Summarize outcomes and model usage')
+    for leaf in (timeline, stats):
+        _profile_options(leaf)
+        leaf.set_defaults(profile_parser=leaf)
+        leaf.add_argument('--start', help='Inclusive ISO 8601 timestamp with timezone')
+        leaf.add_argument('--end', help='Exclusive ISO 8601 timestamp with timezone')
+        for field in ('event_id', 'trajectory_id', 'run_id', 'session_id', 'turn_id', 'track', 'kind',
+                      'workflow', 'task', 'prompt', 'skill', 'tool', 'outcome', 'error_kind',
+                      'provider', 'model', 'agent_runtime'):
+            leaf.add_argument('--' + field.replace('_', '-'), help=f'Filter by exact {field}')
+    timeline.add_argument('--raw', action='store_true',
+                          help='Include stored redacted payloads in JSON (may contain sensitive text)')
+    stats.add_argument('--outcome-kind', required=True, help='Single terminal event kind for outcome rates')
+    stats.add_argument('--group-by', action='append', default=[], metavar='DIMENSION',
+                       help='Group by an event dimension such as run_id or model (repeatable)')
+    stats.add_argument('--pricing', type=Path, metavar='FILE',
+                       help='Local JSON with a rates array (provider, model, and four billable token rates '
+                            'in USD per million) and optional usd_to_cny')
+
+
+def _trajectory_pricing(path, pricing_class):
+    from decimal import Decimal
+    spec = json.loads(path.expanduser().read_text(encoding='utf-8'), parse_float=Decimal)
+    if (not isinstance(spec, dict) or set(spec) - {'rates', 'usd_to_cny'} or
+            not isinstance(spec.get('rates'), list)):
+        raise ValueError('pricing needs a rates array and optional usd_to_cny')
+    rates = {}
+    for row in spec['rates']:
+        if not isinstance(row, dict) or not all(isinstance(row.get(key), str) and row[key].strip()
+                                                for key in ('provider', 'model')):
+            raise ValueError('each pricing row needs a provider and model')
+        pair = (row['provider'], row['model'])
+        if pair in rates:
+            raise ValueError('duplicate provider/model in pricing rates')
+        rates[pair] = {key: value for key, value in row.items() if key not in ('provider', 'model')}
+    return pricing_class(rates, usd_to_cny=spec.get('usd_to_cny'))
+
+
+def _trajectory_query(args, parser, source_dir, argv):
+    import sqlite3
+    from decimal import DecimalException
+    try:
+        from .trajectory import DIMENSIONS, OUTCOMES, TRACKS, TrajectoryStore, _time
+        from .trajectory_stats import Pricing, summarize
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+
+    leaf: argparse.ArgumentParser = args.profile_parser
+    filters = {key: getattr(args, key) for key in (*DIMENSIONS, 'event_id') if getattr(args, key) is not None}
+    for key, choices in (('track', TRACKS), ('outcome', OUTCOMES)):
+        if key in filters and filters[key] not in choices:
+            leaf.error(f'--{key} must be one of: {", ".join(sorted(choices))}')
+    try:
+        start, end = (_time(value) if value is not None else None for value in (args.start, args.end))
+    except (ValueError, OverflowError) as exc:
+        leaf.error(f'invalid --start/--end: {exc}')
+    if start is not None and end is not None and start > end:
+        leaf.error('--start must not be after --end')
+    action = args.trajectory_action
+    if action == 'stats':
+        if not args.outcome_kind.strip():
+            leaf.error('--outcome-kind must not be empty')
+        if set(args.group_by) - set(DIMENSIONS) or len(set(args.group_by)) != len(args.group_by):
+            leaf.error(f'--group-by requires unique dimensions: {", ".join(DIMENSIONS)}')
+
+    store = TrajectoryStore(_profile_root(args, leaf))
+    try:
+        events = store.events(start=start, end=end, **filters)
+        if action == 'stats':
+            pricing = _trajectory_pricing(args.pricing, Pricing) if args.pricing is not None else None
+            result = summarize(events, outcome_kind=args.outcome_kind, group_by=args.group_by, pricing=pricing)
+        else:
+            rows = []
+            for event in events:
+                row = {key: value for key, value in event.items() if key not in ('payload', 'payload_ref')}
+                if args.raw:
+                    row['payload'] = store.resolve_payload(event)
+                rows.append(row)
+            if not (args.json or args.raw):
+                if not rows:
+                    print('No trajectory events matched.')
+                for event in rows:
+                    fields = (event.get(key) for key in ('observed_at', 'track', 'kind', 'outcome',
+                                                        'event_id', 'summary'))
+                    print('\t'.join('-' if value is None else value if value.isprintable() else json.dumps(value)
+                                    for value in fields))
+                return 0
+            result = {'events': rows}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, DecimalException) as exc:
+        print(f'evolis trajectory {action}: could not read records: {exc}', file=sys.stderr)
+        return 1
+    print(json.dumps({'schema': f'evolis.query.trajectory_{action}/v1', **result},
+                     indent=None if args.json else 2))
+    return 0
+
+
 def _execution_command(args, parser, source_dir, argv):
     action = args.query_action
     try:
@@ -276,6 +376,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.set_defaults(profile_parser=events)
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
+    _trajectory_options(commands, query_options)
     args = parser.parse_args(argv)
 
     if args.command == 'update':
@@ -298,6 +399,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
             management['install'].error('--definition and --configure-asset must be supplied together')
         if asset_action is not None and args.inherit_default_model:
             management['install'].error('--inherit-default-model is for Profile install, not asset operations')
+
+    if args.command == 'trajectory':
+        return _trajectory_query(args, parser, source_dir, argv)
 
     if args.command in {"workflow", "run", "task", "events"}:
         args.profile_root = _profile_root(args, args.profile_parser)
