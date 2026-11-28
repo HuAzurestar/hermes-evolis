@@ -35,22 +35,29 @@ def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def resolve_role(root, snapshot, _cwd, args):
-    role = args.get('role')
-    gh._require(args.keys() == {'role'} and _matches(_ROLE, role), 'Expected one configured Multica role name.')
+def configured_roles(root, snapshot):
+    """Read role bindings in the scope of the immutable Run issue."""
     config = _read(root / 'evolis' / 'multica-roles.json')
     workspace, roles = config.get('multica_workspace_id'), config.get('roles')
-    gh._require(config.keys() == {'multica_workspace_id', 'roles'} and _uuid(workspace)
-                and isinstance(roles, dict) and bool(roles) and all(
-                    _matches(_ROLE, name) and isinstance(row, dict)
-                    and {'agent_id'} <= row.keys() <= {'agent_id', 'platform'} and _uuid(row['agent_id'])
-                    and ('platform' not in row or row['platform'] in _PLATFORMS)
-                    for name, row in roles.items()), 'Invalid Multica role configuration.')
+    if (config.keys() != {'multica_workspace_id', 'roles'} or not _uuid(workspace)
+            or not isinstance(roles, dict) or not roles or any(
+                not _matches(_ROLE, name) or not isinstance(row, dict)
+                or not {'agent_id'} <= row.keys() <= {'agent_id', 'platform'} or not _uuid(row['agent_id'])
+                or ('platform' in row and row['platform'] not in _PLATFORMS)
+                for name, row in roles.items())):
+        raise WorkspaceError('Invalid Multica role configuration.')
     bound = binding(snapshot)
     if not bound or bound['workspace_id'] != workspace:
         raise WorkspaceError('Role workspace must match the verified Run issue binding.')
+    return {**bound}, dict(roles or {})
+
+
+def resolve_role(root, snapshot, _cwd, args):
+    role = args.get('role')
+    gh._require(args.keys() == {'role'} and _matches(_ROLE, role), 'Expected one configured Multica role name.')
+    bound, roles = configured_roles(root, snapshot)
     gh._require(role in roles, 'Role is not configured for this Profile.')
-    return {'workspace_id': workspace, 'issue_id': bound['issue_id'], 'role': role, **roles[role]}
+    return {'workspace_id': bound['workspace_id'], 'issue_id': bound['issue_id'], 'role': role, **roles[role]}
 
 
 def _policy(root, workflow):
