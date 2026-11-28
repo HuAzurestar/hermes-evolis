@@ -266,17 +266,24 @@ class Checkout:
         if action == 'revise':
             # Retain the same Run, issue, worktree and branch. Old claims remain
             # auditable but can never qualify for a later candidate's gates.
-            require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
-            if not claim.get('claim_id'):
-                raise ControlDenied('Claim the current Task before requesting revision.')
             if snapshot['definition']['id'] == math_workflow.paper.WORKFLOW and not evidence:
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim the current Task before requesting revision.')
                 math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim['claim_id'],
                                              metadata, 'revision_required')
                 revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
-            elif (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance')
-                    or set(metadata) != {'reason'} or evidence
-                    or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
-                raise ControlDenied('Revision requires a current review or acceptance claim and a reason only.')
+            else:
+                if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
+                        or set(metadata) != {'reason'} or evidence
+                        or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim the current Task before requesting revision.')
+                if task_name == 'landing' and pipeline._reserved(snapshot, pipeline.LAND,
+                                                                 'merge:' + pipeline.current_head(snapshot)):
+                    raise ControlDenied('Read back the outstanding merge before revising this Run.')
             after = 'C'
             del control['claims'][task_name]
         elif action == 'claim':

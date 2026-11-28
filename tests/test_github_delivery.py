@@ -45,6 +45,10 @@ class DeliveryTests(unittest.TestCase):
         return _git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args)
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         self.host = test_guides.GuideTests()
         self.addCleanup(self.host.doCleanups)
         self.host.setUp()

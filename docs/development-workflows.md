@@ -24,19 +24,19 @@ evolis workflow list --profile <profile> --json
 ```json
 {
   "repositories": [
-    {"repository":"owner/repo-a","repo_dir":"/path/to/repo-a","workspace_root":"worktrees","default_workflow":"generic-pr-development"},
+    {"repository":"owner/repo-a","repo_dir":"/path/to/repo-a","workspace_root":"worktrees","default_workflow":"generic-pr-development","allow_merge":false},
     {"repository":"owner/repo-b","repo_dir":"/path/to/repo-b","workspace_root":"worktrees"}
   ]
 }
 ```
 
-所有 `workspace: git` 的 Workflow（包括 `verify-only` 和自定义流）都优先读注册表；只有无注册表时才读旧 `.env` 的 `TEST_REPO_DIR` 和 `WORKSPACE_ROOT`。多仓库时用 `repository="owner/name"` 选择；选择与工作树在 Run 建立时固定。仓库改变应新建 Run，不编辑现有 Run。
+在本机 Dashboard 的目标 Profile「Multica 集成」可登记、编辑和移除仓库，并显式开启对应仓库的 `allow_merge`（默认关闭）。所有 `workspace: git` 的 Workflow 都优先读注册表；只有注册表不存在时才读旧 `.env` 的 `TEST_REPO_DIR` 和 `WORKSPACE_ROOT`。仓库选择与工作树在 Run 建立时固定。更换仓库需新建 Run，不编辑现有 Run。
 
 ### 可选 Multica 集成
 
-打开本机 Dashboard、选择目标 Profile，再进「Multica 集成」。配置连接 URL、认证方式和默认连接。选 CLI 认证时，Profile 名称留空可使用原生默认登录态；若 `multica` 不在 `PATH`，在启动 Dashboard/Hermes 的环境中设置 `MULTICA_CLI_PATH` 为本机可执行文件的绝对路径（不支持 `.cmd` 或 `.bat`），不要在网页指定可执行文件。选专用凭据时只登记环境变量名，不填入令牌值；页面显示当前 Dashboard 进程是否检测到凭据引用，不显示值，也不能替代 Hermes 进程的连通测试。通过已认证连接查询 Workspace 和 Agent，按工作区绑定 `reviewer` 等角色名（小写字母开头，只用小写字母、数字和连字符，最多 64 字符）。不关联工单的 Run 不要求 Multica，走 Hermes 独立评审。两种评审都须对应完整 head 和证据。
+打开本机 Dashboard、选择目标 Profile，再进「Multica 集成」。配置连接 URL、认证方式、默认连接和可选的绝对 `cli_path`（支持 Windows 的 `multica.exe`，不支持 `.cmd` 或 `.bat`）。CLI 按连接的 `cli_path`、环境变量 `MULTICA_CLI_PATH`、`PATH` 的顺序解析。CLI Profile 名称留空可使用原生默认登录态。专用凭据只登记环境变量名，不填写令牌值；页面显示凭据是否可用，不显示值，也不能替代 Hermes 进程的连通测试。通过已认证连接查询工作区和 Agent，按工作区登记默认仓库和可选项目，绑定 `reviewer` 等角色。不关联工单的 Run 走 Hermes 独立评审。两种评审都须对应完整 head 和证据。
 
-直接发送完整任务卡 URL，或在可唯一解析的默认连接内发送工单短号。只有本轮原始主会话输入可选工单；引用、工具输出和工单正文不授权换目标。可发送 `<任务卡> repository=owner/name`，显式选择已登记仓库并覆盖该工作区的快捷默认值。默认工作区策略 `all` 仅涵盖该连接账号有权访问的空间；需要限制时改用 `allowlist`。连接使用的工作区、工单和角色绑定会冻结在对应 Run；更换或停用连接后，原 Run 不会自动改走其他连接。
+可在自然语言中发送完整任务卡 URL、工单短号或 UUID。只有宿主确认的原始主会话输入或原生确认表单可选工单；工具输出和工单正文不授权换目标。只给标题时，`evolis_issue_search` 可只读查找候选，确认准确工单后才启动。未指定仓库时自动采用工作区默认项；有多个注册仓库且无默认项时，回复确切仓库名称或从原生表单选取，随后继续同一已核实工单，无须复输链接或键入 `repository=...`。默认工作区策略 `all` 仅涵盖该连接账号有权访问的空间；需要限制时改用 `allowlist`。连接使用的工作区、工单和角色绑定会冻结在对应 Run；更换或停用连接后原 Run 不自动改走其他连接。
 
 旧单连接 `evolis/multica.json` / `evolis/multica-roles.json` 保持兼容入口。迁移时在 Dashboard 为每个连接重填 URL 和认证引用，再按 workspace 重新绑定角色；先用新 Run 验证，保留旧文件供需要旧配置的已存在 Run 回读。无需迁移或复制任何 Token。
 
@@ -44,9 +44,9 @@ evolis workflow list --profile <profile> --json
 
 1. **入单。** 原工单先声明并持久化目标，再原生绑定、读详情，Checkout 必须有当前认领的详情回执；直接需求只需记录工作内容。不会因题目过短另建 Multica 工单。
 2. **准备 / 开发。** 创建独立 Git 工作树，从核验的实时起点建分支。Evolis 从同步的 `develop` 开工，准备阶段不依赖尚未产出的热测分支。先产出工作锚点，再按发布治理确定热测分支名和包版本；只有实际 commit 和同 SHA 自测证据才能完成 develop。
-3. **评审。** Evolis 在开 Draft PR 前用 `evolis_development_collaborate` 单独传 `release_branch`，核对目标从本 Run 的 `develop` 起点创建并冻结一次；这次回执只确认目标，不是评审通过。已在创建时明确绑定的目标不能替换，不为并行 Run 改全局配置。随后回读开放 PR 的仓库、分支、head 和基线。Multica 在原单派审，按触发评论、Agent、Run、直接回复和 SHA 核验；仍在执行时可订阅原请求。无工单用 Hermes Await，并要求独立评审对象和依据。修改意见用 `revise` 回到 develop，保留同一 Run/工作树/PR；旧候选证据不放行新候选。
+3. **评审。** Evolis 用 `evolis_development_collaborate(publish: true)` 发布已经自测的 head：从核实的 `develop` SHA 创建新 `release-*`（不覆盖既有分支），快进本 Run 的 `work-*`，打开并回读 Draft PR。`draft_published` 只确认发布；用返回的 `pr_number` 触发或回读独立评审。Multica 在原单按触发评论、Agent、Run、直接回复和 SHA 核验；仍在执行时可订阅原请求。无工单用 Hermes Await。收到与当前 head 匹配的修改意见后立即 `revise`，认领 `develop` 后修订、重测并更新原 PR。若须换目标，在同一个 Run 纳入最新 `develop`、重新确定热测包版本并自测，再用 `publish: true` 加完整 `base_sha` 切换；回读新 Draft 后关闭原未合并 Draft，保留旧分支及审计记录，不继承旧候选的评审或批准。若已落地热测，可按下节在晋级 PR 上整合最新 `develop`，无需重开或改写热测。
 4. **需求者验收。** 给出 PR、完整 head、功能和方法、隔离 uv 环境或复现方法；Evolis 另需针对改动的实机测试证据（隔离 Profile、独立端口、可达性）。合并授权要求对 PR、head、目标、base 绑定的原生确认，不能从聊天摘要、CI 或评审推断。当前支持以 Hermes 原生澄清表单确认；邮件或普通聊天文本不会产生此回执。
-5. **合并。** 默认由已获准的发布者合入，然后独立取回目标分支验证父级和文件树。可选由开发 Run 提交精确 SHA 的 GitHub 合并请求：操作者须在 `evolis/<workflow-id>.json` 明确录入 `repository` 和 `allow_merge: true`，PR 必须已不是 Draft、平台检查正常、基线未变。两种方式都不会自动转 Ready 或放宽规则。GitHub 的服务器 guard 锁定 head；仍需目标分支保护防止同时更新。
+5. **合并。** 可由已获准的发布者合入，或在需求者通过原生表单批准精确候选后，由开发 Run 使用 `evolis_development_confirm_landing(merge: true)` 请求合并。后者要求该仓库启用 `allow_merge: true`；只有未设置仓库注册表时才兼容旧 `evolis/<workflow-id>.json`。在 Evolis 热测流中，工具自动把已批准的 Draft 转为 Ready，等待该次 Ready 后的 Release CI，重核精确 head、实时目标、检查及平台要求，再请求带 SHA 的 Squash。GitHub 的 SHA guard 不锁定 base；由平台分支保护和独立落地回读防止并发目标更新被算成通过。通用仓库保留手工转 Ready。待确认或失败的远端写入不盲目重试。
 6. **报告。** 在已绑定原单发布/回读交付摘要；直接需求在 Run 和会话报告。不自动关单，不把已写汇报代替真实合入。
 
 ## 普通阻塞如何恢复
@@ -61,4 +61,4 @@ evolis workflow list --profile <profile> --json
 - **快速晋级**：`work-* → release-* → develop`；从验证的热测结果准备符合门禁的晋级 PR，再验证 preview 固定版本。
 - **整合发布**：`develop → main → develop`；从已审 `develop` 准备稳定晋级源 PR，再从实际稳定提交走回流 PR，验固定 tag 与回流祖先关系。
 
-这些是独立发布操作，按 [发布治理](release-governance.md) 由获准发布者执行和记录；内置开发 Run 只自动识别和核验本次热测 PR，不自动晋级、打 tag、移动别名或改分支保护。
+这些是独立发布操作，按 [发布治理](release-governance.md) 由获准发布者执行和记录；内置开发 Run 可发布并经批准合并本次热测 PR，不自动晋级、打 tag、移动别名或改分支保护。

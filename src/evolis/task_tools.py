@@ -101,7 +101,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
 
-    def reserve_live(*, reserve=False, push_scope=None, write_key=None):
+    def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None):
         live = store.read(run_id)
         require_execution(live, caller, task_id=task_name, claim_id=claim)
         require_current_turn(store, live, turn_id)
@@ -121,6 +121,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 if not (full or bundled or math_stage) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts['write_key'] = write_key
+            if ready_after is not None:
+                if (tool_name != pipeline.LAND or not write_key or not write_key.startswith('ready:')
+                        or type(ready_after) is not int or ready_after < 0):
+                    raise ControlDenied('Invalid Ready CI checkpoint.')
+                facts['ready_after'] = ready_after
             if push_scope is not None:
                 facts['push_scope'] = push_scope
             if any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool_name and d.get('write_key') == write_key
@@ -136,10 +141,10 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             except RunConflictError as exc:
                 raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
 
-    def require_live(*, reserve=False, push_scope=None, write_key=None):
+    def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None):
         lock = store.binding_lock() if reserve and full and tool_name == development.ACCEPT else nullcontext()
         with lock:
-            reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key)
+            reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after)
 
     try:
         if experiment:
@@ -209,6 +214,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                             finished['release_target'] = result['release_branch']
                         elif target != result['release_branch']:
                             raise ControlDenied('This Run was bound to a different release target.')
+                    if tool_name == pipeline.REVIEW and result.get('state') == 'draft_published':
+                        before = pipeline._published(snapshot)
+                        current = pipeline._published(latest)
+                        if current not in (before, result):
+                            raise ControlDenied('Another call committed a different Draft; read back the active target.')
                 except ControlDenied as exc:
                     finished.pop('result', None)
                     finished['status'] = 'error'

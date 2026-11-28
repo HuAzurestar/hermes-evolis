@@ -267,7 +267,7 @@ class SessionBinding:
             return {'runs': [_view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')
 
-    def run(self, caller, args, registry):
+    def run(self, caller, args, registry, *, expected_issue=None):
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
         if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch'}
                 or 'run_id' in entry and len(args) != 1):
@@ -303,7 +303,7 @@ class SessionBinding:
             if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
                 workflow, repo, selection, issue = development_selection(
                     self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                    repository=args.get('repository'))
+                    repository=args.get('repository'), expected_issue=expected_issue)
                 scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
                 if issue:
                     # Retain the old route for existing intake/Checkout readers. The authoritative copy

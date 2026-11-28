@@ -192,31 +192,40 @@ class MulticaIntegrationTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][0], configured)
         with patch.dict(os.environ, {'MULTICA_CLI_PATH': override}):
             self.calls.clear()
-            with self.assertRaisesRegex(WorkspaceError, 'changed'):
-                self.api.command_for_bound(self.root, configured_binding)
-            self.assertEqual(self.calls, [])
-            overridden_binding = self.resolve(issue_id='TEST-1', workspace_id=A)
-            self.assertEqual([cmd[0] for cmd in self.calls], [override, override])
-            bound_command, env = self.api.command_for_bound(self.root, overridden_binding)
-            self.assertEqual(bound_command[0], override)
+            same_binding = self.resolve(issue_id='TEST-1', workspace_id=A)
+            self.assertEqual(same_binding['connection_fingerprint'], configured_binding['connection_fingerprint'])
+            self.assertEqual([cmd[0] for cmd in self.calls], [configured, configured])
+            bound_command, env = self.api.command_for_bound(self.root, configured_binding)
+            self.assertEqual(bound_command[0], configured)
             self.assertFalse('MULTICA_CLI_PATH' in env)
             before = path.read_bytes()
             self.api.save_config(self.root, self.cfg)
             self.assertEqual(path.read_bytes(), before)
+        del self.cfg['connections']['west']['cli_path']
+        self.api.save_config(self.root, self.cfg)
+        with patch.dict(os.environ, {'MULTICA_CLI_PATH': override}):
+            self.calls.clear()
+            overridden_binding = self.resolve(issue_id='TEST-1', workspace_id=A)
+            self.assertEqual([cmd[0] for cmd in self.calls], [override, override])
+            self.assertEqual(self.api.command_for_bound(self.root, overridden_binding)[0][0], override)
+            self.assertNotIn('cli_path', json.loads(path.read_bytes())['connections']['west'])
         self.calls.clear()
         with self.assertRaisesRegex(WorkspaceError, 'changed'):
             self.api.command_for_bound(self.root, overridden_binding)
         self.assertEqual(self.calls, [])
-        self.assertEqual(self.api.command_for_bound(self.root, configured_binding)[0][0], configured)
 
-    def test_invalid_cli_override_never_falls_back_to_config_or_path(self):
-        self.cfg['connections']['west']['cli_path'] = str(self.root / 'configured-cli.exe')
+    def test_invalid_env_cli_is_ignored_only_when_explicitly_configured(self):
+        configured = str(self.root / 'configured-cli.exe')
+        self.cfg['connections']['west']['cli_path'] = configured
         self.api.save_config(self.root, self.cfg)
         for invalid in ('', 'relative.exe', str(self.root / 'bad.CMD'), str(self.root / 'bad.BAT')):
             with self.subTest(invalid=invalid), patch.dict(os.environ, {'MULTICA_CLI_PATH': invalid}):
-                with self.assertRaises(WorkspaceError):
-                    self.api.list_workspaces(self.root, 'west')
-        self.assertEqual(self.calls, [])
+                self.calls.clear()
+                self.api.list_workspaces(self.root, 'west')
+                self.assertEqual([command[0] for command in self.calls], [configured])
+                with self.assertRaisesRegex(WorkspaceError, 'absolute executable path'):
+                    self.api.list_workspaces(self.root, 'east')
+                self.assertEqual([command[0] for command in self.calls], [configured])
 
     def test_default_cli_login_omits_profile_and_unsets_other_connection_credentials(self):
         self.expected_profile = []

@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,6 +21,10 @@ class MulticaIntakeTests(unittest.TestCase):
     other = 'd4444444-4444-4444-4444-444444444444'
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         self.host = test_guides.GuideTests()
         self.addCleanup(self.host.doCleanups)
         self.host.setUp()

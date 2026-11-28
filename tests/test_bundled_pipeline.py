@@ -1,12 +1,15 @@
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from threading import Event
 from unittest.mock import patch
+from urllib.parse import parse_qs
 
 from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.clarify import Clarify, question_contract
 from evolis.multica_intake import BIND, DETAILS
+from evolis.session_binding import ControlDenied
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
 
@@ -21,6 +24,10 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
     test_shared_verification_survives_removing_one_asset = None
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         super().setUp()
         self.manager = AssetManager(self.profile, package_version='current')
         self.manager.mutate('add', entry.GENERIC)
@@ -32,10 +39,9 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         other = '00000000-0000-4000-8000-000000000003'
         base_url = 'https://multica.example.test/multica'
         link = base_url + '/somewhere/issues/TEST-4'
-        self.assertEqual(entry.issue_input('完成 ' + link), link)
-        self.assertEqual(entry.issue_input(link), link)
-        self.assertIsNone(entry.issue_input('检查一下 ' + link))
-        self.assertIsNone(entry.issue_input('`' + link + '`'))
+        self.assertEqual(entry.issue_entities('完成 ' + link + '。')[0], (link,))
+        self.assertEqual(entry.issue_entities(link)[0], (link,))
+        self.assertEqual(entry.issue_entities('`' + link + '`')[0], ())
         for repo, workflow in (('Org/repo', entry.GENERIC), (entry.EVOLIS_REPO, entry.EVOLIS)):
             git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{repo}.git')
             (self.profile / 'evolis' / 'multica.json').write_text(json.dumps({'server_url': base_url,
@@ -177,6 +183,191 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         self.assertEqual(pipeline.release_target(final), target)
         self.assertEqual([row['release_target'] for row in final['decisions'] if 'release_target' in row], [target])
         self.assertEqual(self.binding.list(self.caller, 'workflow_run')['runs'][0]['execution_scope']['release_branch'], target)
+
+    def test_evolis_draft_revision_rebaseline_and_exact_landing_on_one_legacy_run(self):
+        repo = entry.EVOLIS_REPO
+        version_file = self.repo / 'pyproject.toml'
+
+        def version(cwd, value):
+            (cwd / version_file.name).write_text(f'[project]\nversion = "{value}"\n', encoding='utf-8')
+            git(cwd, 'add', version_file.name)
+            git(cwd, 'commit', '-qm', 'Fixture package version')
+
+        version(self.repo, '0.2.7')
+        old_base = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'push', '-q', 'origin', 'HEAD:develop')
+        git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{repo}.git')
+        with patch.object(pipeline, 'freeze_scope', return_value=None):
+            self.run_id = self.binding.run(self.caller, {'workflow_name': entry.EVOLIS}, CAPABILITIES)['run_id']
+        self.assertFalse(self.binding.store.read(self.run_id).get('execution_scope'))
+        self.cwd = self.root / 'trees' / self.run_id
+        branch = 'work-fixture'
+        git(self.cwd, 'switch', '-qc', branch)
+        git(self.cwd, 'remote', 'set-url', 'origin', str(self.remote))
+        original_git = pipeline._git
+        prs, operations = {}, []
+        ci_pass = False
+
+        def local_git(cwd, *args):
+            if args[:3] == ('remote', 'add', 'origin'):
+                args = (*args[:3], str(self.remote))
+            return original_git(cwd, *args)
+
+        def get(number):
+            row = prs[number]
+            if row['state'] == 'open':
+                row['head']['sha'] = git(self.remote, 'rev-parse', branch)
+            return row
+
+        def github(_cwd, path, *, body=None):
+            path, _, query = path.partition('?')
+            if body:
+                self.assertTrue(body['draft'])
+                self.assertEqual(body['head'], branch)
+                number = len(prs) + 1
+                prs[number] = {'number': number, 'state': 'open', 'merged': False, 'draft': True,
+                               'node_id': f'fixture{number}', 'body': body['body'], 'mergeable': True,
+                               'mergeable_state': 'clean',
+                               'head': {'ref': branch, 'repo': {'full_name': repo}},
+                               'base': {'ref': body['base'], 'sha': git(self.remote, 'rev-parse', body['base']),
+                                        'repo': {'full_name': repo}}}
+                operations.append(('draft', number))
+                return get(number)
+            if '/actions/' in path:
+                row = get(2)
+                return {'workflow_runs': [{'event': 'pull_request', 'head_sha': row['head']['sha'],
+                    'pull_requests': [row], 'id': 200 if ci_pass else 100,
+                    'status': 'completed', 'conclusion': 'success'}]}
+            if path == 'user':
+                return {'login': repo.split('/')[0]}
+            if query:
+                return [get(n) for n, row in prs.items() if row['base']['ref'] == parse_qs(query)['base'][0]]
+            return get(int(path.rsplit('/', 1)[1]))
+
+        def close(_cwd, path, **data):
+            self.assertEqual(data, {'state': 'closed'})
+            number = int(path.rsplit('/', 1)[1]); get(number).update(state='closed')
+            operations.append(('close', number))
+
+        def ready(_cwd, node):
+            self.assertEqual(node, 'fixture2')
+            get(2)['draft'] = False
+            operations.append(('ready', 2))
+
+        def merge(argv, _label, _cwd, data):
+            self.assertEqual(argv[-3], f'repos/{repo}/pulls/2/merge')
+            pr = get(2)
+            head, base = pr['head']['sha'], pr['base']['sha']
+            self.assertEqual(json.loads(data), {'sha': head, 'merge_method': 'squash'})
+            self.assertTrue(ci_pass)
+            self.assertFalse(pr['draft'])
+            landed = git(self.cwd, 'commit-tree', head + '^{tree}', '-p', base, '-m', 'fixture squash')
+            git(self.cwd, 'push', '-q', 'origin', f"{landed}:refs/heads/{pr['base']['ref']}")
+            pr.update(state='closed', merged=True, merge_commit_sha=landed)
+            operations.append(('merge', 2))
+            return {'merged': True}
+
+        def checkout_test():
+            head = git(self.cwd, 'rev-parse', 'HEAD')
+            git(self.cwd, 'diff', '--check', old_base, head)
+            self.submit('develop', 'success', {'head_sha': head}, self.report('verification_report', {
+                'head_sha': head, 'exit_code': 0, 'command': 'git diff --check'}))
+            self.submit('review', 'claim')
+            return head
+
+        with (patch.object(pipeline, 'configured_origin', return_value=(self.repo, repo)),
+              patch.object(pipeline.gh, '_origin'), patch.object(pipeline, '_git', side_effect=local_git),
+              patch.object(pipeline.gh, '_gh', side_effect=github),
+              patch.object(pipeline, '_patch_pr', side_effect=close, create=True),
+              patch.object(pipeline.gh, '_ready_for_review', side_effect=ready),
+              patch.object(pipeline.gh, '_cli', side_effect=merge),
+              patch.object(pipeline, '_child_review', side_effect=lambda _s, facts, _op: {**facts, 'ready': True})):
+            self.submit('intake', 'claim')
+            self.submit('intake', 'success', {'work_content': 'Change fixture bytes'})
+            self.submit('prepare', 'claim')
+            prepared = self.call('prepare', pipeline.PREPARE, branch=branch)
+            self.assertTrue(prepared.get('ready'), prepared)
+            self.submit('prepare', 'success', {'call_id': prepared['call_id']})
+            self.submit('develop', 'claim')
+            (self.cwd / 'change.txt').write_text('first\n', encoding='utf-8')
+            git(self.cwd, 'commit', '-qam', 'First work anchor')
+            stamp = '20261128010000'
+            anchor = git(self.cwd, 'rev-parse', 'HEAD')[:3]
+            version(self.cwd, f'0.2.7.post{stamp}+g{anchor}')
+            checkout_test()
+            first = self.call('review', pipeline.REVIEW, publish=True)
+            self.assertEqual(first.get('state'), 'draft_published', first)
+            self.assertEqual(first['pr_number'], 1)
+            self.assertEqual(self.call('review', pipeline.REVIEW, publish=True).get('pr_number'), 1)
+            self.submit('review', 'success', {'call_id': first['call_id']}, accepted=False)
+            self.submit('review', 'revise', {'reason': 'Changes requested'})
+            self.submit('develop', 'claim')
+            (self.cwd / 'change.txt').write_text('revised\n', encoding='utf-8')
+            git(self.cwd, 'commit', '-qam', 'Address review')
+            second_head = checkout_test()
+            amended = self.call('review', pipeline.REVIEW, publish=True)
+            self.assertEqual((amended.get('pr_number'), amended.get('head_sha')), (1, second_head), amended)
+            self.submit('review', 'revise', {'reason': 'Use the new develop baseline'})
+            self.submit('develop', 'claim')
+            version(self.repo, '0.2.8')
+            new_base = git(self.repo, 'rev-parse', 'HEAD')
+            git(self.repo, 'push', '-q', str(self.remote), 'HEAD:develop')
+            git(self.cwd, 'fetch', '-q', 'origin', 'develop')
+            git(self.cwd, 'merge', '--no-commit', '--no-ff', '-X', 'ours', 'FETCH_HEAD')
+            git(self.cwd, 'commit', '-qm', 'Integrate live develop')
+            anchor = git(self.cwd, 'rev-parse', 'HEAD')[:3]
+            version(self.cwd, f'0.2.8.post20261128020000+g{anchor}')
+            final_head = checkout_test()
+            self.assertIn('explicit base_sha', self.call('review', pipeline.REVIEW, publish=True)['error'])
+            new = self.call('review', pipeline.REVIEW, publish=True, base_sha=new_base)
+            self.assertEqual(new.get('pr_number'), 2, new)
+            self.assertEqual(new['supersedes']['pr_number'], 1)
+            self.assertEqual(git(self.remote, 'rev-parse', first['policy']['base_branch']), old_base)
+            self.assertEqual(get(1)['state'], 'closed')
+            self.assertIn('existing PR', self.call('review', pipeline.REVIEW, pr_number=1)['error'])
+            review = self.call('review', pipeline.REVIEW, pr_number=2, operation_id='fixture')
+            self.submit('review', 'success', {'call_id': review['call_id']})
+            self.submit('acceptance', 'claim')
+            handoff = self.call('acceptance', pipeline.ACCEPT)
+            self.ask(handoff, pipeline.APPROVE, 'approved')
+            plan = self.report('validation_plan', {'head_sha': final_head, 'pr_url': new['pr_url'], 'features': 'fixture',
+                              'test_method': 'inspect tree', 'test_environment': 'isolated fixture'})
+            target_path = self.profile / 'evolis' / 'evidence' / self.run_id / 'target.json'
+            target_path.write_text(json.dumps({'head_sha': final_head, 'environment': {
+                'host': 'fixture', 'profile': 'fixture', 'platform': 'macos', 'port': 18065,
+                'isolated_profile': True, 'independent_port': True, 'reachability_evidence': 'synthetic fixture'},
+                'cases': [{'kind': 'workflow', 'scenario': 'test acceptance gate', 'verdict': 'pass',
+                           'evidence': 'synthetic fixture input'}]}), encoding='utf-8')
+            self.submit('acceptance', 'success', {'call_id': handoff['call_id']},
+                        {**plan, 'targeted_test': {'kind': 'file', 'ref': target_path.name}})
+            self.submit('landing', 'claim')
+            # A pending merge must not be bypassed by the shared Checkout revise action.
+            before = self.binding.store.read(self.run_id)
+            with patch.object(pipeline, '_reserved', return_value=True) as reserved:
+                with self.assertRaisesRegex(ControlDenied, 'Read back the outstanding merge'):
+                    self.submit('landing', 'revise', {'reason': 'Rebaseline before landing'})
+                reserved.assert_called_once_with(before, pipeline.LAND, 'merge:' + final_head)
+            self.assertEqual(self.binding.store.read(self.run_id), before)
+            self.assertIn('not permitted', self.call('landing', pipeline.LAND, merge=True)['error'])
+            (self.profile / 'evolis' / f'{entry.EVOLIS}.json').write_text(json.dumps({
+                'repository': repo, 'allow_merge': True}), encoding='utf-8')
+            self.assertTrue(pipeline._merge_permission(self.profile, entry.EVOLIS, repo))
+            registry = self.profile / 'evolis' / 'repositories.json'
+            registry.write_text('{"repositories": []}', encoding='utf-8')
+            self.assertIn('not permitted', self.call('landing', pipeline.LAND, merge=True)['error'])
+            registry.write_text(json.dumps({'repositories': [{'repository': repo,
+                'repo_dir': str(self.repo), 'workspace_root': str(self.root / 'trees'), 'allow_merge': True}]}),
+                encoding='utf-8')
+            blocked = self.call('landing', pipeline.LAND, merge=True)
+            self.assertEqual(blocked.get('state'), 'github_checks_pending_or_blocked', blocked)
+            self.assertEqual(operations, [('draft', 1), ('draft', 2), ('close', 1), ('ready', 2)])
+            ci_pass = True
+            landed = self.call('landing', pipeline.LAND, merge=True)
+            self.assertTrue(landed.get('ready'), landed)
+            self.assertEqual(operations[-1], ('merge', 2))
+            self.assertEqual(git(self.remote, 'rev-parse', 'main'), self.base)
+            self.assertEqual(git(self.remote, 'rev-parse', 'develop'), new_base)
+            self.assertEqual(git(self.remote, 'show', new['policy']['base_branch'] + ':change.txt'), 'revised')
 
     def test_generic_revision_approval_and_verified_git_landing(self):
         # The named Run freezes the trusted canonical origin at creation. Route later Git operations

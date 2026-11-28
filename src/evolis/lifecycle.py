@@ -8,8 +8,10 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
+import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable
 
@@ -19,6 +21,7 @@ from ruamel.yaml.error import YAMLError
 from .profile import DEFAULT_PROFILE, OWNER, OWNER_FILE, PLUGIN_ID, is_managed, validate_managed_name
 
 PERMISSION = "allow_gateway_injection"
+PLUGIN_RECEIPT = '.evolis-version.json'
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
@@ -29,6 +32,9 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
+    # Identical shipped Multica transport in 0.2.6 and 0.2.7 (LF and CRLF).
+    "multica_integration.py": {"6f444221cfad3db34be82ab05a4ef8eb46e6458a88d758cf9d344e18d2a4ffdd",
+                               "99d5129f9d7c914bd8d9242103ec1835f2f4111b5bd0bd87ed3417499fa44192"},
     "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
                          "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
     "multica_intake.py": {"8aa05af0a68984bf6451e40b82dda0326476ce59dd3bffcd1658505b8ede156a",
@@ -328,6 +334,43 @@ PREVIEW_026_TRAJECTORY_PAYLOAD = {
 }
 
 
+# Exact shipped LF/CRLF inputs from 0.2.7 (unchanged since 0.2.6 except the entry).
+PREVIEW_027_INTAKE_PAYLOAD = {
+    '__init__.py': (
+        '2e6ef30ab72360cf20245ed7dbc40da8a5866e915e82efcc7aff40b46030f8b9',
+        '486e9c76e5a2a925680a7ee60ad670e062badcffbdc4e48d427286ad03cb5e37',
+    ),
+    'builtin_pipeline.py': (
+        'b9c35c4f8ce5f577ba19bdd874d1e1c7d527906187b0643c09da130c71fe86fd',
+        'c6f375a9336e9dca0ca2adae99bd9e39660fc2def6b570499fe5653f060e0000',
+    ),
+    'checkout.py': (
+        'a0f15ee3dc1236475213cf29d37c084cd73c74ea23d11a0f1742d65c6a497519',
+        '2acb9c4976fdc4b5183e7aaf143a273eb11893219d2f7ebedc7461591ca4483e',
+    ),
+    'development_entry.py': (
+        'fb350e935b25a048ed98b7be7db1f19ecdd69458e61a450bc575bbca77eed862',
+        '6823b3e1b73fffde6a2dc88e0f925c89ad19326e206a4635bb427c696ded079e',
+    ),
+    'multica_intake.py': (
+        'c024ddb4490bf6dea98197f1a939060c8b155eccf2dce1155e0b88d12336e19f',
+        'e2a9e5cf1528d5d7902f4058f37d6f5422e18db420c8866ea9e978202d8e3bbe',
+    ),
+    'session_binding.py': (
+        '31862eac8765be082e70667c33d583ddee3f20196e9391a92c82aee554357c29',
+        '7c4a1feacb73ecdf55de1b5faf87d288a3214892288d340862efe9b90c0fdb87',
+    ),
+    'task_tools.py': (
+        '27f8243a06b80c5a4cdfddade538437e7e52e2d8972049b219f3d9d861ec6f31',
+        'fb7e251ed68c23d115a164fab1769bd1df208ebf6efa39f59f16cbb9a9e30a65',
+    ),
+    'workspace.py': (
+        '6c61bf4d1fce1155003c769df2b56bcdbc0262652322652b2075cd12d0bd4c33',
+        '592a274bb08132b8a1e042e69a5659e507b518a5f2bd44ff3c3e222d79a3eee7',
+    ),
+}
+
+
 def payload_bytes(name):
     directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
     return (directory / name).read_bytes()
@@ -358,6 +401,21 @@ MATH_PAPER_PARENT_PAYLOAD = {
 }
 
 
+# Exact LF/CRLF hashes of changed payloads from the POLA-96 heat and 0.2.8 preview.
+POLA96_PROMOTION_PAYLOAD = {
+    'checkout.py': (
+        '91ea9238d0c62e202ec505b3e4228a42bcbc8d788057fba0e6239a8962149ace',
+        'c07aea76f587f3b44b0edd41395fb4da2e1479a8d95588d2ddafb6df97fa6ff8',
+        '03ec4a9215d9c59ab656462b054cd621629163ab52c775e2b84727823f80c99b',
+        'a27ef7a62072d8f8e630e965416cc8b5e682ad868f7e82c70561564aadafb0c1',
+    ),
+    'task_tools.py': (
+        'a991d6b0b85b9afe26e7ea84807a39bf771c52e8c7b220e247acf3e032cd9771',
+        '27cf19da6cdfef9cf63a5d02902020b2d1bce386737dbee69d4b1b89e7506bae',
+    ),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -370,9 +428,172 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
             or digest in MATH_PAPER_PARENT_PAYLOAD.get(name, ())
-            or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())):
+            or digest in POLA96_PROMOTION_PAYLOAD.get(name, ())
+            or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())
+            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
+
+
+def _text_digest(data: bytes) -> str:
+    # Treat a uniform LF/CRLF conversion as equivalent, not mixed EOL or edits.
+    lf = data.replace(b'\r\n', b'\n')
+    if b'\r' not in lf and data == lf.replace(b'\n', b'\r\n'):
+        data = lf
+    return sha256(data).hexdigest()
+
+
+def _version(value):
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ModuleNotFoundError:
+        return None  # A source checkout may not have the advisory dependency yet.
+
+    try:
+        return Version(value) if isinstance(value, str) else None
+    except InvalidVersion:
+        return None
+
+
+def _plugin_files(plugin):
+    result = {}
+    for name in FILES:
+        path = child(plugin, name)
+        if path.is_file():
+            result[name] = path.read_bytes()
+        elif path.exists():
+            raise LifecycleError(f'not a plugin file: {path}')
+    return result
+
+
+def _plugin_receipt(path):
+    if path.exists() and not path.is_file():
+        raise LifecycleError('not an Evolis plugin version receipt file')
+    try:
+        record = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    if (not isinstance(record, dict) or record.keys() != {'schema', 'version', 'files'}
+            or record['schema'] != 'evolis.plugin-version/v1' or _version(record['version']) is None
+            or not isinstance(record['files'], dict) or not {'plugin.yaml', '__init__.py'} <= record['files'].keys()
+            or not all(name in FILES and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+                       for name, digest in record['files'].items())):
+        raise LifecycleError('unrecognized Evolis plugin version receipt')
+    return record
+
+
+def _write_plugin_receipt(plugin, installed_version):
+    if _version(installed_version) is None:
+        return
+    try:
+        path = child(plugin, PLUGIN_RECEIPT)
+        previous = _plugin_receipt(path)
+        record = {'schema': 'evolis.plugin-version/v1', 'version': installed_version,
+                  'files': {name: _text_digest(data) for name, data in _plugin_files(plugin).items()}}
+        if previous != record:
+            atomic_write(path, (json.dumps(record, sort_keys=True) + '\n').encode('utf-8'))
+    except (LifecycleError, OSError, ValueError, RuntimeError):
+        pass  # Advisory metadata must not change the installer's ownership or exit status.
+
+
+def _older_plugin(home, current):
+    plugin = child(child(home, 'plugins'), PLUGIN_ID)
+    installed = _plugin_files(plugin)
+    if not {'plugin.yaml', '__init__.py'} <= installed.keys():
+        return None
+    hashes = {name: _text_digest(data) for name, data in installed.items()}
+    shipped = {name: payload_bytes(name) for name in FILES}
+    if hashes == {name: _text_digest(data) for name, data in shipped.items()}:
+        return None
+    record = _plugin_receipt(child(plugin, PLUGIN_RECEIPT))
+    if record is not None and hashes == record['files']:
+        previous = _version(record['version'])
+        return str(previous) if previous < current else None
+
+    # Pre-receipt releases all used plugin.yaml version 0.1.0. Identify these
+    # release-era payloads by the exact shipped entry, never by the YAML version.
+    entry = sha256(installed['__init__.py']).hexdigest()
+    for release, digests in (('0.2.4', PREVIEW_024_PAYLOAD['__init__.py']),
+                             ('0.2.5', PROMOTION_PARENT_PAYLOAD['__init__.py'][2:]),
+                             ('0.2.6', PREVIEW_026_TRAJECTORY_PAYLOAD['__init__.py']),
+                             ('0.2.7', PREVIEW_027_INTAKE_PAYLOAD['__init__.py'])):
+        if entry in digests and _version(release) < current:
+            states = {payload_state(name, data, shipped[name]) for name, data in installed.items()}
+            if 'legacy' in states and 'foreign' not in states:
+                return release + '-era payload'
+    return None
+
+
+def _older_workflows(home, current):
+    asset_dir = child(home, 'evolis')
+    if not asset_dir.is_dir():
+        return []
+    from .asset_install import MANIFEST, _bytes, _catalog, _decode, _references
+    from .workflow import WorkflowLoadError, read_workflow_definition
+
+    manifest = _bytes(child(asset_dir, MANIFEST))
+    if manifest is None:
+        return []
+    record, catalog = _decode(manifest), _catalog()
+
+    def stale(kind, name):
+        entry, shipped = record[kind].get(name), catalog[kind].get(name)
+        if entry is None or shipped is None or entry['customized']:
+            return None
+        previous = _version(entry['version'])
+        if previous is None or previous >= current:
+            return None
+        installed = _bytes(child(child(home, kind), name + '.yaml'))
+        if (installed is not None and sha256(installed).hexdigest() == entry['sha256']
+                and _text_digest(installed) != _text_digest(shipped)):
+            return previous
+        return None
+
+    result = []
+    for name, entry in sorted(record['workflow'].items()):
+        try:
+            if name not in catalog['workflow'] or entry['customized']:
+                continue
+            raw = _bytes(child(child(home, 'workflow'), name + '.yaml'))
+            if raw is None or sha256(raw).hexdigest() != entry['sha256']:
+                continue
+            versions = [stale('workflow', name)]
+            versions.extend(stale('task', key) for key in _references(read_workflow_definition(home, name)))
+            older = sorted({version for version in versions if version is not None})
+            if older:
+                result.append((name, ', '.join(map(str, older))))
+        except (LifecycleError, WorkflowLoadError, OSError, ValueError, RuntimeError):
+            continue
+    return result
+
+
+def profile_drift(home: Path, name: str, running_version: str) -> tuple[str, ...]:
+    """Read-only, best-effort advice for a managed Profile, never a repair."""
+    current = _version(running_version)
+    if current is None:
+        return ()
+    try:
+        validate_managed_name(name)
+        if home.name != name or home.parent.name != 'profiles' or home.resolve() != home or not is_managed(home):
+            return ()
+    except (OSError, ValueError, RuntimeError):
+        return ()
+    plugin, workflows = None, []
+    try:
+        plugin = _older_plugin(home, current)
+    except (LifecycleError, OSError, ValueError, RuntimeError):
+        pass
+    try:
+        workflows = _older_workflows(home, current)
+    except (LifecycleError, OSError, ValueError, RuntimeError):
+        pass
+    if not plugin and not workflows:
+        return ()
+    older = ([f'plugin ({plugin})'] if plugin else []) + [f'assets for {key} ({version})' for key, version in workflows]
+    install = f'evolis install --profile {name}'
+    commands = ([install] if plugin else []) + [f'{install} --upgrade-asset {key}' for key, _ in workflows]
+    return (f'WARNING: Evolis CLI {current} is newer than Profile {name}: {"; ".join(older)}.',
+            *commands, 'Then restart the Hermes session to load the updated plugin and assets.')
 
 
 class LifecycleError(Exception):
@@ -447,11 +668,12 @@ def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
 
 
 class Installation:
-    def __init__(self, root: Path, python: Path, profile: str = DEFAULT_PROFILE):
+    def __init__(self, root: Path, python: Path, profile: str = DEFAULT_PROFILE, *, running_version=None):
         validate_managed_name(profile)
         self.python = python
         self.root = root.resolve()
         self.name = profile
+        self.running_version = running_version
         self.home = child(child(self.root, "profiles"), profile)
         self.marker = child(self.home, OWNER_FILE)
         self.config = child(self.home, "config.yaml")
@@ -589,6 +811,12 @@ runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
     def remove_payload(self) -> None:
         for name in FILES:
             child(self.plugin, name).unlink(missing_ok=True)
+        try:
+            receipt = child(self.plugin, PLUGIN_RECEIPT)
+            if _plugin_receipt(receipt) is not None:
+                receipt.unlink(missing_ok=True)
+        except (LifecycleError, OSError, ValueError, RuntimeError):
+            pass  # Do not remove unknown or redirected files.
         # Never remove a whole directory: user additions and caches are not ours.
 
     def read_config(self):
@@ -755,6 +983,15 @@ def lifecycle(command: str, target: Installation) -> int:
             if component.uninstall is not None:
                 component.uninstall(target)
     after = inspect(target) if command != "doctor" and not conflict else before
+    if command == 'doctor' or (command == 'install' and all(status == 'OK' for status, _ in after.values())):
+        from .updates import package_version
+
+        version = target.running_version if target.running_version is not None else package_version()
+        if command == 'install':
+            _write_plugin_receipt(target.plugin, version)
+        else:
+            for line in profile_drift(target.home, target.name, version):
+                print(line, file=sys.stderr)
     for component in COMPONENTS:
         status, detail = after.get(component.name, ("SKIPPED", "profile is not managed"))
         if command == "uninstall" and not conflict:
