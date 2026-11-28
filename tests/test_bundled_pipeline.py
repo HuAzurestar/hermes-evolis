@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
+from threading import Event
 from unittest.mock import patch
 
 from evolis import builtin_pipeline as pipeline, development_entry as entry
@@ -79,11 +81,114 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             'status': 'answered', 'question': q['question'], 'choices_offered': q['choices'], 'user_response': choice,
         }]}), spec)
 
+    def test_parallel_runs_preserve_each_heat_test_target(self):
+        from evolis.session_binding import Caller
+
+        git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{entry.EVOLIS_REPO}.git')
+        release_a = 'release-20261128010000-abc'
+        release_b = 'release-20261128020000-def'
+        policy_file = self.profile / 'evolis' / f'{entry.EVOLIS}.json'
+        policy_file.write_text(json.dumps({'repository': entry.EVOLIS_REPO, 'release_branch': release_a}))
+        first = self.binding.run(self.caller, {'workflow_name': entry.EVOLIS, 'release_branch': release_a}, CAPABILITIES)
+        other = Caller('other-session', 'other-route')
+        second = self.binding.run(other, {'workflow_name': entry.EVOLIS, 'release_branch': release_b}, CAPABILITIES)
+        policy_file.write_text('not JSON: do not read it again')
+        for caller, result, release in ((self.caller, first, release_a), (other, second, release_b)):
+            self.caller = caller
+            snapshot = self.binding.store.read(result['run_id'])
+            self.assertEqual(snapshot['execution_scope']['release_branch'], release)
+            cwd = self.root / 'trees' / result['run_id']
+            self.submit('intake', 'claim')
+            self.submit('intake', 'success', {'work_content': 'Work without Multica'})
+            self.submit('prepare', 'claim')
+            git(cwd, 'switch', '-qc', f'work-{result["run_id"]}')
+            with patch.object(pipeline.gh, '_remote', return_value=self.base):
+                args = {'branch': f'work-{result["run_id"]}'}
+                wrong = release_b if release == release_a else release_a
+                self.assertIn('frozen release target', self.call('prepare', pipeline.PREPARE, **args,
+                                                                     release_branch=wrong)['error'])
+                prepared = self.call('prepare', pipeline.PREPARE, **args)
+                self.assertEqual(prepared['policy']['base_branch'], release)
+                self.submit('prepare', 'success', {'call_id': prepared['call_id']})
+            readback = self.binding.store.read(result['run_id'])
+            self.assertEqual(pipeline._spec(self.profile, readback, cwd, preparing=False)['base_branch'], release)
+        self.assertNotEqual(first['workspace']['worktree'], second['workspace']['worktree'])
+
+    def test_prepare_before_work_commit_and_bind_release_once_in_review(self):
+        git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{entry.EVOLIS_REPO}.git')
+        result = self.binding.run(self.caller, {'workflow_name': entry.EVOLIS}, CAPABILITIES)
+        self.run_id = result['run_id']
+        self.cwd = self.root / 'trees' / self.run_id
+        branch = f'work-{self.run_id}'
+        git(self.cwd, 'switch', '-qc', branch)
+        self.submit('intake', 'claim')
+        self.submit('intake', 'success', {'work_content': 'Change test text'})
+        self.submit('prepare', 'claim')
+        with patch.object(pipeline.gh, '_remote', return_value=self.base):
+            prepared = self.call('prepare', pipeline.PREPARE, branch=branch)
+            self.assertTrue(prepared.get('ready'), prepared)
+            self.assertIsNone(prepared['policy']['base_branch'])
+            self.submit('prepare', 'success', {'call_id': prepared['call_id']})
+        self.submit('develop', 'claim')
+        (self.cwd / 'change.txt').write_text('new candidate\n')
+        git(self.cwd, 'commit', '-qam', 'work anchor')
+        head = git(self.cwd, 'rev-parse', 'HEAD')
+        target = f'release-20261128020000-{head[:3]}'
+        alternate = f'release-20261128030000-{head[:3]}'
+        self.submit('develop', 'success', {'head_sha': head}, self.report('verification_report', {
+            'head_sha': head, 'command': 'git diff --check', 'exit_code': 0}))
+        self.submit('review', 'claim')
+        # A legacy singleton belonging to another Run must not pin this Run.
+        (self.profile / 'evolis' / f'{entry.EVOLIS}.json').write_text(json.dumps({
+            'repository': entry.EVOLIS_REPO, 'release_branch': 'release-20261128010000-bad'}))
+        self.assertIn('before opening a PR', self.call('review', pipeline.REVIEW, pr_number=4)['error'])
+        with patch.object(pipeline.gh, '_remote', return_value=head):
+            self.assertIn('verified develop baseline', self.call('review', pipeline.REVIEW,
+                                                                release_branch=target)['error'])
+        wrong_anchor = '000' if head[:3] != '000' else '001'
+        with patch.object(pipeline.gh, '_remote', return_value=self.base):
+            self.assertIn('must match a work commit', self.call('review', pipeline.REVIEW,
+                release_branch=f'release-20261128020000-{wrong_anchor}')['error'])
+        started, release = Event(), Event()
+
+        def remote(_cwd, ref):
+            if ref == 'refs/heads/' + alternate:
+                started.set()
+                if not release.wait(5):
+                    raise AssertionError('race fixture did not release remote read')
+            return self.base
+
+        with patch.object(pipeline.gh, '_remote', side_effect=remote), ThreadPoolExecutor(max_workers=1) as worker:
+            racing = worker.submit(self.call, 'review', pipeline.REVIEW, release_branch=alternate)
+            try:
+                self.assertTrue(started.wait(5))
+                bound = self.call('review', pipeline.REVIEW, release_branch=target)
+            finally:
+                release.set()
+            self.assertEqual(bound['state'], 'release_target_bound')
+            self.assertIn('bound to a different release target', racing.result(timeout=5)['error'])
+            self.assertIn('frozen release target', self.call('review', pipeline.REVIEW,
+                                                            release_branch=alternate)['error'])
+            self.assertEqual(self.call('review', pipeline.REVIEW, release_branch=target)['state'],
+                             'release_target_bound')
+        self.submit('review', 'success', {'call_id': bound['call_id']}, accepted=False)
+        self.submit('review', 'revise', {'reason': 'Small adjustment'})
+        final = self.binding.store.read(self.run_id)
+        self.assertEqual(pipeline.release_target(final), target)
+        self.assertEqual([row['release_target'] for row in final['decisions'] if 'release_target' in row], [target])
+        self.assertEqual(self.binding.list(self.caller, 'workflow_run')['runs'][0]['execution_scope']['release_branch'], target)
+
     def test_generic_revision_approval_and_verified_git_landing(self):
+        # The named Run freezes the trusted canonical origin at creation. Route later Git operations
+        # to a real local bare fixture only after verifying that scope.
+        git(self.repo, 'remote', 'set-url', 'origin', 'https://github.com/Org/repo.git')
         result = self.binding.run(self.caller, {'workflow_name': entry.GENERIC}, CAPABILITIES)
         self.run_id = result['run_id']
         self.cwd = self.root / 'trees' / self.run_id
+        self.assertEqual(result['execution_scope'], {'repository': 'Org/repo', 'tracker': 'none'})
+        git(self.cwd, 'remote', 'set-url', 'origin', str(self.remote))
         self.submit('intake', 'claim')
+        self.assertIn('error', self.call('intake', BIND, issue_id='TEST-4'))
         self.submit('intake', 'success', {'work_content': 'Modify change.txt'})
         self.submit('prepare', 'claim')
         git(self.cwd, 'switch', '-qc', 'work-demo')

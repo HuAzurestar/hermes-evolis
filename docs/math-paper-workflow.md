@@ -1,11 +1,11 @@
 # 数学论文 Workflow（POLA-92，开发中）
 
-`math-paper` 处理论文或演练父卡及其 Git 仓库，不是 Evolis 功能开发工单 POLA-92。资产使用 `evolis install --profile <专用测试 Profile> --add-asset math-paper` 选装。以工作流名 `math-paper` 启动；在入单步骤用操作方确认的空间和父卡 ID 完成绑定，不走会自动选择开发流的 `issue_url` 入口。真实演练可用 `examples/math-paper-smoke` 的示例，无需真实论文。
+`math-paper` 处理论文或演练父卡及其 Git 仓库，不是 Evolis 功能开发工单 POLA-92。资产使用 `evolis install --profile <专用测试 Profile> --add-asset math-paper` 选装。真实演练可用 `examples/math-paper-smoke` 的示例，无需真实论文。
 
 ## 参数与权限
 
-- 沿用 `evolis/multica.json`：以获准的 Multica 服务、空间／项目和 GitHub 仓库绑定实际论文父卡。不要从工单正文猜测仓库、工作区或 Agent。
-- 沿用 `evolis/multica-roles.json` 的 `multica_workspace_id` 与 `roles.<role>.agent_id`，角色名为 `lean`、`writer`、`pdf-builder`。三者必须是不同的 Agent；Windows 用 `platform: "windows"` 表示期望，验收时仍要记录实际运行节点。
+- 在 `evolis/repositories.json` 注册论文仓库，并为该仓库设置 `default_workflow: math-paper`；通过操作方显式提供的论文父卡链接进入。入单时确认冻结的空间和父卡 ID。仅以工作流名启动不会冻结 Multica 连接和角色。
+- 在 Multica 集成中按连接和工作区配置 `lean`、`writer`、`pdf-builder` 三名不同的 Agent。派发使用 Run 冻结的绑定，不从工单正文猜测仓库或角色。旧 Run 无冻结范围时可兼容既有 `multica.json` 与 `multica-roles.json`；不将旧配置重新设为新 Run 的必要条件。Windows 是运行平台偏好，验收时仍要记录实际节点。
 - `evolis/math-paper.json` 包含 `repository`（`owner/repo`）、`lean_dir`（如 `.` 或 `proofs`）、`tex_entry`（如 `paper/main.tex`）和 `reviewer_id`（指定 Multica 人工审阅成员的 UUID）。从实测 PR checkout 解析实际文件时，还须验证符号链接不会使路径离开 checkout。
 
 ## 交接与回流

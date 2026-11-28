@@ -433,3 +433,12 @@ class MulticaIntakeTests(unittest.TestCase):
         self.assertEqual(actual['status'], '')
         self.assertEqual(self.calls, [])
         self.assertIsNone(self.bound(rid))
+
+    def test_explicit_untracked_scope_refuses_legacy_bind_before_cli(self):
+        from evolis.multica_intake import execute
+        from evolis.workspace import WorkspaceError
+
+        with self.assertRaisesRegex(WorkspaceError, 'does not use a Multica tracker'):
+            execute(self.host.root, {'decisions': [], 'execution_scope': {'tracker': 'none'}}, None, BIND,
+                    {'workspace_id': self.workspace, 'issue_id': self.issue})
+        self.assertEqual(self.calls, [])

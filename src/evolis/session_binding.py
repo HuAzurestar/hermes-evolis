@@ -147,8 +147,15 @@ def _view(snapshot):
     view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
     if issue := multica_binding(snapshot):
         view['multica_issue'] = issue
-    if source := snapshot.get('control', {}).get('development_issue'):
-        view['intake_target'] = source
+    scope = snapshot.get('execution_scope') or {}
+    if source := scope.get('issue') or snapshot.get('control', {}).get('development_issue'):
+        view['intake_target'] = {key: source[key] for key in (
+            'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
+    if scope:
+        view['execution_scope'] = {key: scope[key] for key in ('tracker', 'repository', 'release_branch') if key in scope}
+        from . import builtin_pipeline
+        if builtin_pipeline.enabled(snapshot) and (target := builtin_pipeline.release_target(snapshot)):
+            view['execution_scope']['release_branch'] = target
     if workspace := snapshot.get('workspace'):
         view['workspace'] = {key: workspace[key] for key in ('repo_dir', 'base_sha', 'worktree')}
     for node in snapshot['definition']['tasks']:
@@ -230,8 +237,10 @@ class SessionBinding:
         raise ValueError('instance must be workflow or workflow_run.')
 
     def run(self, caller, args, registry):
-        if set(args) not in ({'workflow_name'}, {'run_id'}, {'issue_url'}):
-            raise ValueError('Supply exactly one of workflow_name, issue_url or run_id.')
+        entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
+        if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch'}
+                or 'run_id' in entry and len(args) != 1):
+            raise ValueError('Supply one of workflow_name, issue_url or run_id, with optional repository/release_branch for a new Run.')
         if not caller.session_key or not caller.session_id:
             raise ControlDenied('A confirmed host session and delivery route are required.')
         with self.store.binding_lock():
@@ -256,12 +265,23 @@ class SessionBinding:
             control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                    'binding_id': uuid4().hex},
                        'execution_allowed': True, 'claims': {}}
-            if 'issue_url' in args:
-                from .development_entry import route_issue
-                workflow, control['development_issue'] = route_issue(self.profile_root, args['issue_url'])
-            else:
-                workflow = args['workflow_name']
-            return _view(self.store.create(workflow, registry, control=control))
+            from .development_entry import WORKFLOWS, development_selection
+            from .builtin_pipeline import freeze_scope
+            workflow = args.get('workflow_name')
+            selection = scope = None
+            if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
+                workflow, repo, selection, issue = development_selection(
+                    self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
+                    repository=args.get('repository'))
+                scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
+                if issue:
+                    # Retain the old route for existing intake/Checkout readers. The authoritative copy
+                    # lives outside the mutable binding, claims and continuation controls.
+                    control['development_issue'] = issue
+            elif 'release_branch' in args:
+                raise ValueError('A release_branch requires the Evolis development workflow.')
+            return _view(self.store.create(workflow, registry, control=control,
+                                           execution_scope=scope, workspace_selection=selection))
 
     def takeover(self, run_id, session_id, *, expected_revision):
         """Local operator action, never exposed as a model tool.

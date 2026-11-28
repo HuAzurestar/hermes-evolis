@@ -11,11 +11,11 @@ import json
 import re
 from urllib.parse import urlsplit
 
-from .builtin_collaboration import _report_text
+from .builtin_collaboration import _context, _report_text
 from .builtin_math_paper import ROLE_ORDER, preflight
 from .development_delivery import _issue_row
-from .github_delivery import _cli, _require
-from .multica_intake import _SLUG, _git_scopes, _issue_ref, _settings, _uuid, binding
+from .github_delivery import _MulticaCommand, _multica_cli, _require
+from .multica_intake import _SLUG, _issue_ref, _settings, _uuid, binding
 
 _RUN = re.compile(r'[0-9a-f]{32}')
 _POLICY = ('repository', 'lean_dir', 'tex_entry')
@@ -53,15 +53,16 @@ def _request(root, snapshot, cwd, plan, role, round_number, handoff):
              and all(_uuid(parent.get(k)) for k in ('workspace_id', 'issue_id')),
              'Expected the verified Multica parent scope.')
     text = _report_text(handoff)
-    scopes, cli = _settings(root)
-    scopes = [s for s in scopes if s['workspace_id'] == parent['workspace_id']
-              and s['project_id'] == parent['project_id']
-              and s.get('repository', '').casefold() == live['repository'].casefold()]
-    _require('--server-url' in cli and scopes and _git_scopes(cwd, scopes),
-             'The paper parent is outside the current Multica repository scope.')
-    prefix = [*cli, '--workspace-id', parent['workspace_id']]
-    server = cli[cli.index('--server-url') + 1]
-    slugs = {s['workspace_slug'] for s in scopes if 'workspace_slug' in s}
+    _, routed = _context(root, snapshot, cwd, live['repository'])
+    prefix = _MulticaCommand(routed[:-2], getattr(routed, 'env', None))
+    _require('--server-url' in prefix, 'The paper scope requires a configured Multica server.')
+    server = prefix[prefix.index('--server-url') + 1]
+    slugs = {parent['workspace_slug']} if parent.get('workspace_slug') else set()
+    if not parent.get('connection'):
+        scopes, _ = _settings(root)
+        slugs = {s['workspace_slug'] for s in scopes if 'workspace_slug' in s
+                 and s['workspace_id'] == parent['workspace_id'] and s['project_id'] == parent['project_id']
+                 and s.get('repository', '').casefold() == live['repository'].casefold()}
     _require(len(slugs) <= 1, 'The paper scope has conflicting Multica workspace slugs.')
     marker = f'Evolis Math {run}/{round_number}/{role}'
     key = f'math-role:{round_number}:{role}'
@@ -81,7 +82,7 @@ def _request(root, snapshot, cwd, plan, role, round_number, handoff):
 
 
 def _children(command, cwd, parent):
-    page = _cli([*command, 'children', parent['issue_id'], '--output', 'json'], 'Multica child discovery', cwd)
+    page = _multica_cli(command, [*command, 'children', parent['issue_id'], '--output', 'json'], 'Multica child discovery', cwd)
     error = 'Incomplete or invalid Multica children response; no creation.'
     _require(isinstance(page, dict) and type(page.get('total')) is int
              and isinstance(page.get('stages'), list) and isinstance(page.get('unstaged'), list), error)
@@ -108,7 +109,7 @@ def _children(command, cwd, parent):
 
 
 def _read_child(command, cwd, parent, child_id, marker, stage, agent, body):
-    row = _issue_row([*command, 'children'], cwd, {**parent, 'issue_id': child_id})
+    row = _issue_row(_MulticaCommand([*command, 'children'], command.env), cwd, {**parent, 'issue_id': child_id})
     _require(row.get('parent_issue_id') == parent['issue_id'] and type(row.get('stage')) is int
              and row['stage'] == stage and row.get('assignee_type') == 'agent'
              and row.get('assignee_id') == agent and row.get('title') == marker and row.get('description') == body
@@ -120,13 +121,13 @@ def _read_child(command, cwd, parent, child_id, marker, stage, agent, body):
 def _resolve(root, snapshot, cwd, plan, role, round_number, handoff, authorize):
     parent, prefix, roles, key, marker, stage, body, path, slugs = _request(
         root, snapshot, cwd, plan, role, round_number, handoff)
-    command = [*prefix, 'issue']
+    command = _MulticaCommand([*prefix, 'issue'], prefix.env)
     agent = roles[role]['agent_id']
     intents = sum(row.get('kind') == 'delivery_write_intent' and row.get('write_key') == key
                   for row in snapshot['decisions'])
     _require(intents <= 1, 'Ambiguous math role write reservation; no repeat.')
-    _issue_row([*command, 'children'], cwd, parent)
-    workspace = _cli([*prefix, 'workspace', 'get', parent['workspace_id'], '--output', 'json'],
+    _issue_row(_MulticaCommand([*command, 'children'], command.env), cwd, parent)
+    workspace = _multica_cli(prefix, [*prefix, 'workspace', 'get', parent['workspace_id'], '--output', 'json'],
                      'Multica workspace read', cwd)
     _require(isinstance(workspace, dict) and workspace.get('id') == parent['workspace_id']
              and isinstance(workspace.get('slug'), str) and _SLUG.fullmatch(workspace['slug'])
@@ -145,7 +146,7 @@ def _resolve(root, snapshot, cwd, plan, role, round_number, handoff, authorize):
         # resolve a fuzzy name, fall back to the parent owner, or infer platform.
         for entry in roles.values():
             assigned = entry['agent_id']
-            row = _cli([*prefix, 'agent', 'get', assigned, '--output', 'json'], 'Multica role read', cwd)
+            row = _multica_cli(prefix, [*prefix, 'agent', 'get', assigned, '--output', 'json'], 'Multica role read', cwd)
             _require(isinstance(row, dict) and row.get('id') == assigned
                      and row.get('workspace_id') == parent['workspace_id']
                      and 'archived_at' in row and row['archived_at'] is None,
@@ -156,7 +157,7 @@ def _resolve(root, snapshot, cwd, plan, role, round_number, handoff, authorize):
                 '--description-stdin', '--output', 'json']
         if parent['project_id'] is not None:
             args += ['--project', parent['project_id']]
-        written = _cli(args, 'Multica staged role creation', cwd, data=body)
+        written = _multica_cli(command, args, 'Multica staged role creation', cwd, data=body)
         if isinstance(written, dict) and 'issue' in written:
             written = written['issue']
         _require(isinstance(written, dict) and _uuid(written.get('id')),
@@ -194,7 +195,7 @@ def verify_completed(root, snapshot, cwd, plan, role, round_number, handoff, rec
              ('workspace_id', 'parent_issue_id', 'child_issue_id', 'agent_id', 'write_key')),
              'Completion receipt does not identify the original dispatched child.')
     _require(row.get('status') == 'done', 'The original role child is not done.')
-    runs = _cli([*command, 'runs', result['child_issue_id'], '--output', 'json'], 'Multica role run read', cwd)
+    runs = _multica_cli(command, [*command, 'runs', result['child_issue_id'], '--output', 'json'], 'Multica role run read', cwd)
     _require(isinstance(runs, list) and all(isinstance(r, dict) for r in runs), 'Invalid Multica role runs.')
     direct = [r for r in runs if r.get('kind') == 'direct']
     _require(len(direct) == 1, 'Expected one unambiguous direct run for the dispatched child.')

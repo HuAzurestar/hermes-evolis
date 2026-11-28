@@ -144,7 +144,7 @@ def _enter_review(root, snapshot, cwd, plan, authorize):
     gh._require(not any(r.get('kind') == 'delivery_write_intent' and r.get('write_key') == key
                         for r in snapshot['decisions']), 'Previous review status write is unconfirmed; no repeat.')
     authorize(reserve=True, write_key=key)
-    gh._cli([*command[:-1], 'status', issue['issue_id'], 'in_review', '--no-start', '--output', 'json'],
+    gh._multica_cli(command, [*command[:-1], 'status', issue['issue_id'], 'in_review', '--no-start', '--output', 'json'],
             'Multica paper review status', cwd)
     gh._require(_issue_row(command, cwd, issue).get('status') == 'in_review',
                 'The paper parent review status did not read back.')

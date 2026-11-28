@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from evolis.builtin_math_paper import ROLE_ORDER, preflight
+from evolis.github_delivery import _MulticaCommand
 from evolis.math_role_dispatch import dispatch, verify_completed
 from evolis.multica_intake import BIND
 from evolis.workspace import WorkspaceError
@@ -44,9 +45,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.create_error = False
         self.children_total = None
         self.authorize = Mock(side_effect=self.reserve)
-        cli = patch('evolis.math_role_dispatch._cli', side_effect=self.cli)
-        self.mock_cli = cli.start()
-        self.addCleanup(cli.stop)
+
         # issue get goes through the shared delivery reader.
         get = patch('evolis.github_delivery._cli', side_effect=self.cli)
         get.start()
@@ -61,7 +60,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertFalse(any(row.get('write_key') == write_key for row in self.snapshot['decisions']))
         self.snapshot['decisions'].append({'kind': 'delivery_write_intent', 'write_key': write_key})
 
-    def cli(self, command, label, cwd, data=None):
+    def cli(self, command, label, cwd, data=None, child_env=None):
+        self.assertEqual(child_env, getattr(self, 'expected_env', None))
         self.assertEqual(cwd, self.cwd)
         self.assertEqual(command[:len(self.command)], self.command)
         self.assertEqual(command[-2:] if '--project' not in command else command[-4:-2], ['--output', 'json'])
@@ -115,6 +115,18 @@ class MathRoleDispatchTests(unittest.TestCase):
 
     def complete(self, receipt):
         return verify_completed(self.root, self.snapshot, self.cwd, self.plan, 'lean', 1, 'Accepted paper brief', receipt)
+
+    def test_named_run_uses_frozen_roles_and_scoped_cli_environment(self):
+        self.bound['connection'] = 'fixture'
+        self.snapshot['execution_scope'] = {'issue': {**self.bound, 'roles': self.roles}}
+        (self.root / 'evolis' / 'multica-roles.json').unlink()
+        (self.root / 'evolis' / 'multica.json').unlink()
+        self.expected_env = {'MULTICA_TOKEN': 'synthetic-fixture'}
+        routed = _MulticaCommand([*self.command, 'issue', 'comment'], self.expected_env)
+        with patch('evolis.math_role_dispatch._context', return_value=(self.bound, routed)):
+            result = dispatch(self.root, self.snapshot, self.cwd, self.plan, 'lean', 1, 'Start', self.authorize)
+        self.assertEqual(result['agent_id'], uid(4))
+        self.assertNotIn('synthetic-fixture', json.dumps(result))
 
     def test_one_scoped_child_with_reserved_round_and_exact_readback(self):
         receipt = self.dispatch('writer', 2, 'Use head. @other [ping](mention://agent/id)')
