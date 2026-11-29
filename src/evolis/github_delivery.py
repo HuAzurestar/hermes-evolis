@@ -308,6 +308,7 @@ def review_wait_target(root, snapshot, task, claim, call_id):
 
 
 def observe_review(root, snapshot, target):
+    from .trajectory_multica import record_child_span
     from .workspace import bound_worktree
     current = review_wait_target(root, snapshot, 'review', snapshot['control']['claims']['review']['claim_id'],
                                  target['request_call_id'])
@@ -320,6 +321,7 @@ def observe_review(root, snapshot, target):
     if (len(rows) != 1 or not _uuid(rows[0].get('id'))
             or target['review_run_id'] not in (None, rows[0]['id'])):
         return None
+    record_child_span(root, snapshot, 'review', rows[0])
     status = rows[0].get('status')
     if isinstance(status, str) and status in REVIEW_TERMINAL:
         # Provider completion wakes the reviewer read. It is deliberately not an acceptance receipt.
@@ -328,6 +330,7 @@ def observe_review(root, snapshot, target):
 
 
 def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
+    from .trajectory_multica import record_child_span
     published = _receipt(snapshot, DRAFT, accepted=True)
     number, head = published['pr_number'], published['head_sha']
     live = _gh(cwd, f'repos/{policy["repository"]}/pulls/{number}')
@@ -367,6 +370,7 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
                     if d['kind'] == 'external_operation_finished' and d.get('task_name') == 'review']
         if finishes and finishes[-1] != review_id:
             return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
+    record_child_span(root, snapshot, 'review', matches[0])
     facts.update(review_run_id=review_id, review_status=status)
     if not isinstance(status, str) or (status not in REVIEW_ACTIVE and status != 'completed'):
         return {'ready': False, 'state': 'review_run_not_successful', **facts}
