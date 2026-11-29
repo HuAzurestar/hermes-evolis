@@ -1,6 +1,7 @@
 title: 核验晋级落地
 guide: |
   以空参数核验 exact PR 的 Release CI、Merge commit、固定 tag 和渠道。获准直合的 Profile 可用 merge: true 请求原生表单授权后转 Ready、检查并按 Merge commit 合入；人工合入时只回读。不自动改动渠道。
+  评审要求修改时，若尚未发起实际合并且 PR 未合并，用 Checkout 的 revise 并在 metadata.reason 写明修改原因。回退到同一 Run 的 verify-promote；已发起合并或已合并的候选不可 revise。不要修改旧 PR 的源分支、热测分支或 tag。
   仅以当前 ready 回执的 call_id Checkout。
 tools: [{ref: evolis_land_promote}]
 acceptance: [{method: evolis.release_land_promote}]

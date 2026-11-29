@@ -1,6 +1,8 @@
 import contextlib
+from hashlib import sha256
 from subprocess import CalledProcessError, CompletedProcess, run
 import io
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -8,7 +10,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from evolis.lifecycle import Installation, LEGACY_PAYLOAD, LifecycleError, OWNER, PAYLOAD, lifecycle
+from evolis.lifecycle import (FILES, PLUGIN_RECEIPT, Installation, LEGACY_PAYLOAD, LifecycleError,
+                              OWNER, PAYLOAD, atomic_write, lifecycle, payload_bytes)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -187,6 +190,10 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         before = self.target.config.read_bytes()
         for name, data in old.items():
             (self.target.plugin / name).write_bytes(data)
+        # Matching hard-coded hashes cannot override a present receipt.
+        self.assertIn('modified or foreign plugin file', self.invoke('install')[1])
+        receipt = self.target.plugin / PLUGIN_RECEIPT
+        receipt.unlink()
         code, output = self.invoke('doctor')
         self.assertEqual(code, 1)
         self.assertIn('upgrade required', output)
@@ -198,6 +205,7 @@ assert external_await._resume_local(plugin.parent, '', '') == {
             self.assertEqual((self.target.plugin / name).read_bytes(), (PAYLOAD / name).read_bytes())
         for name, data in old.items():
             (self.target.plugin / name).write_bytes(data)
+        receipt.unlink()
         self.assertEqual(self.invoke('uninstall')[0], 0)
         for name in old:
             self.assertFalse((self.target.plugin / name).exists())
@@ -210,6 +218,148 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         self.assertEqual(self.invoke('install')[0], 0)
         self.assertEqual(self.target.payload()[0], 'OK')
         self.assertEqual(installed.read_bytes(), (PAYLOAD / 'plugin.yaml').read_bytes())
+
+    def install_prior_payload(self):
+        self.managed()
+        self.target.running_version = '0.2.12'
+        prior = {'__init__.py': b'# prior entry\n# second line\n', 'workspace.py': b'# prior workspace\n'}
+        # Use the installer to generate the original receipt; these files have
+        # never been in the hard-coded compatibility tables.
+        with patch('evolis.lifecycle.payload_bytes', side_effect=lambda name: (
+                prior[name] if name in prior else payload_bytes(name))):
+            self.assertEqual(self.invoke('install')[0], 0)
+        self.target.running_version = '0.2.13'
+        return self.target.plugin / PLUGIN_RECEIPT, prior
+
+    def test_upgrades_receipted_payload_and_refreshes_all_digests(self):
+        receipt, prior = self.install_prior_payload()
+        plugin = self.target.plugin
+        entry = plugin / '__init__.py'
+        entry.write_bytes(prior[entry.name].replace(b'\n', b'\r\n'))
+        (plugin / 'profile.py').unlink()  # Missing files are also repaired.
+        unchanged = plugin / 'plugin.yaml'
+        windows_yaml = payload_bytes(unchanged.name).replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        unchanged.write_bytes(windows_yaml)
+        before = receipt.read_bytes()
+        with contextlib.redirect_stderr(io.StringIO()) as stderr:
+            code, output = self.invoke('doctor')
+        self.assertEqual(code, 1)
+        self.assertIn('__init__.py (upgrade required)', output)
+        self.assertIn('workspace.py (upgrade required)', output)
+        self.assertIn('plugin (0.2.12)', stderr.getvalue())
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(entry.read_bytes(), prior[entry.name].replace(b'\n', b'\r\n'))
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertEqual(unchanged.read_bytes(), windows_yaml)
+        self.assertEqual(json.loads(receipt.read_bytes()), {
+            'schema': 'evolis.plugin-version/v1', 'version': '0.2.13',
+            'files': {name: sha256(payload_bytes(name).replace(b'\r\n', b'\n')).hexdigest() for name in FILES},
+        })
+        for name in set(FILES) - {unchanged.name}:
+            self.assertEqual((plugin / name).read_bytes(), payload_bytes(name), name)
+        self.assertEqual(self.invoke('doctor')[0], 0)
+        with patch('evolis.lifecycle.atomic_write') as write:
+            self.assertEqual(self.invoke('install')[0], 0)
+            write.assert_not_called()
+
+    def test_receipt_does_not_authorize_edited_or_nonuniform_bytes(self):
+        receipt, prior = self.install_prior_payload()
+        entry = self.target.plugin / '__init__.py'
+        for data in (prior[entry.name].replace(b'prior', b'Prior'),
+                     prior[entry.name].replace(b'\n', b'\r\n', 1),
+                     prior[entry.name].replace(b'\n', b'\r')):
+            with self.subTest(data=data):
+                entry.write_bytes(data)
+                before = (receipt.read_bytes(), self.target.config.read_bytes())
+                for command in ('doctor', 'install', 'uninstall'):
+                    code, output = self.invoke(command)
+                    self.assertEqual(code, 1)
+                    self.assertIn('modified or foreign plugin file', output)
+                self.assertEqual(entry.read_bytes(), data)
+                self.assertEqual((self.target.plugin / 'workspace.py').read_bytes(), prior['workspace.py'])
+                self.assertEqual((receipt.read_bytes(), self.target.config.read_bytes()), before)
+
+    def test_receipted_legacy_payload_can_be_uninstalled(self):
+        receipt, _ = self.install_prior_payload()
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        self.assertFalse(receipt.exists())
+        self.assertEqual(list(self.target.plugin.iterdir()), [])
+
+    def test_accepts_safe_historical_module_without_managing_it(self):
+        receipt, _ = self.install_prior_payload()
+        retired = self.target.plugin / 'retired_module_1.py'
+        data = b'# no longer shipped\n'
+        retired.write_bytes(data)
+        record = json.loads(receipt.read_bytes())
+        record['files'][retired.name] = sha256(data).hexdigest()
+        receipt.write_text(json.dumps(record), encoding='utf-8')
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertNotIn(retired.name, json.loads(receipt.read_bytes())['files'])
+        self.assertEqual(self.invoke('uninstall')[0], 0)
+        self.assertEqual(retired.read_bytes(), data)
+
+    def test_invalid_receipt_blocks_even_with_current_payload(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        receipt = self.target.plugin / PLUGIN_RECEIPT
+        good = json.loads(receipt.read_bytes())
+        cases = [b'not json', b'\xff', b'{"schema": 1, "schema": 2}',
+                 json.dumps(dict(good, version='unknown')).encode(),
+                 json.dumps(dict(good, schema='evolis.plugin-version/v2')).encode(),
+                 json.dumps(dict(good, files={'__init__.py': '0' * 64})).encode(),
+                 json.dumps(dict(good, files=dict(good['files'], **{'profile.py': 'z' * 64}))).encode()]
+        for unsafe in ('../extra.py', '/extra.py', r'..\extra.py', 'C:extra.py', 'extra.py:stream',
+                       'Plugin.yaml', 'extra.yaml', 'nul.py', 'com1.py'):
+            cases.append(json.dumps(dict(good, files=dict(good['files'], **{unsafe: '0' * 64}))).encode())
+        before = self.target.config.read_bytes()
+        for raw in cases:
+            with self.subTest(raw=raw[:65]):
+                receipt.write_bytes(raw)
+                for command in ('doctor', 'install', 'uninstall'):
+                    code, output = self.invoke(command)
+                    self.assertEqual(code, 1)
+                    self.assertIn('plugin version receipt', output)
+                self.assertEqual(receipt.read_bytes(), raw)
+                self.assertEqual(self.target.config.read_bytes(), before)
+                self.assertEqual((self.target.plugin / '__init__.py').read_bytes(), payload_bytes('__init__.py'))
+
+    def test_nonregular_or_redirected_receipt_blocks_even_with_current_payload(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        receipt = self.target.plugin / PLUGIN_RECEIPT
+        good = receipt.read_bytes()
+        receipt.unlink()
+        receipt.mkdir()
+        self.assertIn('not a regular Evolis plugin version receipt', self.invoke('install')[1])
+        receipt.rmdir()
+        other = self.root / 'receipt.json'
+        other.write_bytes(good)
+        try:
+            receipt.symlink_to(other)
+        except OSError as exc:
+            self.skipTest(f'symlinks unavailable: {exc}')
+        for command in ('doctor', 'install', 'uninstall'):
+            code, output = self.invoke(command)
+            self.assertEqual(code, 1)
+            self.assertIn('refusing redirected path', output)
+        self.assertTrue(receipt.is_symlink())
+        self.assertEqual(other.read_bytes(), good)
+
+    def test_reports_receipt_write_failure_and_retry_refreshes_it(self):
+        receipt, _ = self.install_prior_payload()
+        before = receipt.read_bytes()
+
+        def denied(path, data):
+            if path == receipt:
+                raise PermissionError('test permission denied')
+            atomic_write(path, data)
+
+        with patch('evolis.lifecycle.atomic_write', side_effect=denied):
+            with self.assertRaisesRegex(LifecycleError, 'could not write Evolis plugin version receipt'):
+                self.invoke('install')
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(self.invoke('install')[0], 0)
+        self.assertEqual(json.loads(receipt.read_bytes())['version'], '0.2.13')
 
     def test_recognizes_shipped_pr12_entry_only_at_its_owned_path(self):
         shipped = '7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985'
