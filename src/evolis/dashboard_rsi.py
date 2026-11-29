@@ -4,6 +4,7 @@ from html import escape
 import json
 import re
 from secrets import compare_digest
+import sqlite3
 import unicodedata
 from urllib.parse import parse_qs, urlencode
 
@@ -76,7 +77,10 @@ def _text(value):
 def render_feedback(root, run_id, *, action, token=None, task=None):
     """Render local history with an optional form. Paths must be server-built."""
     _, version = _target(root, run_id, task)
-    rows = annotations(TrajectoryStore(root), run_id=run_id, task=version)
+    try:
+        rows = annotations(TrajectoryStore(root), run_id=run_id, task=version)
+    except (OSError, sqlite3.Error, ValueError):
+        return '<section id="rsi-feedback"><h2>RSI feedback</h2><p>Feedback records are unavailable.</p></section>'
     if version is None:
         rows = [row for row in rows if row['task'] is None]
     entries = ''.join(

@@ -103,6 +103,39 @@ class DashboardRunTests(unittest.TestCase):
         with serving(self.root, platform_preview=True) as url:
             self.assertNotIn('Save feedback', self.get(url, task))
 
+    def test_rsi_profile_and_task_names_do_not_intercept_other_routes(self):
+        profile = self.root / 'profiles' / 'rsi'
+        profile.mkdir(parents=True)
+        (profile / 'config.yaml').write_text('{}', encoding='utf-8')
+        path = self.root / 'workflow/demo.yaml'
+        path.write_text(path.read_text(encoding='utf-8').replace('id: A', 'id: rsi').replace('[A]', '[rsi]'),
+                        encoding='utf-8')
+        actor, run = self.create(0)
+        self.assertTrue(self.checkout.submit(actor, 'rsi', 'claim')['accepted'])
+        evidence = self.root / 'evolis' / 'evidence' / run
+        evidence.mkdir(parents=True, exist_ok=True)
+        (evidence / 'report.txt').write_text('Test evidence for RSI-named task', encoding='utf-8')
+        self.assertTrue(self.checkout.submit(actor, 'rsi', 'success', evidence={
+            'report': {'kind': 'file', 'ref': 'report.txt'},
+        })['accepted'])
+        with serving(data_root=self.root) as url:
+            for route in ('runs', 'platform-preview', 'trajectory'):
+                self.assertTrue(self.get(url, '/p/rsi/' + route))
+            page = self.get(url, f'/p/default/runs/{run}/tasks/rsi/evidence/report')
+            self.assertIn('Test evidence for RSI-named task', page)
+
+    def test_corrupt_trajectory_preserves_run_and_task_pages(self):
+        _, run = self.create(0)
+        store = TrajectoryStore(self.root)
+        store.append(track='agent', kind='tool.finished', trajectory_id='local', run_id=run)
+        store.index.write_bytes(b'not a database')
+        with serving(self.root) as url:
+            for suffix in ('', '/tasks/A'):
+                page = self.get(url, f'/runs/{run}{suffix}')
+                self.assertIn('Feedback records are unavailable.', page)
+                self.assertIn('<dt>State</dt>', page)
+                self.assertNotIn('Save feedback', page)
+
     def test_blocked_run_summary_is_above_filtered_timeline(self):
         actor, run = self.create(0)
         self.checkout.submit(actor, 'A', 'claim')

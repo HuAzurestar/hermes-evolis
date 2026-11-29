@@ -193,6 +193,10 @@ class RemotePreviewServer(TCPServer):
         return connection, address
 
 
+_RSI_ROUTE = r'/runs/([0-9a-f]{32})(?:/tasks/([^/]+))?/rsi/(feedback|benchmark)'
+_RSI_ENDPOINT = re.compile(r'(?:/p/[^/]+)?' + _RSI_ROUTE)
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -300,7 +304,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not path.startswith('/p/'):
                     raise QueryNotFound('Explicit Profile required')
                 views, path = views.resolve(path)
-            match = re.fullmatch(r'/runs/([0-9a-f]{32})(?:/tasks/([^/]+))?/rsi/(feedback|benchmark)', path)
+            match = re.fullmatch(_RSI_ROUTE, path)
             if views is None or not views.integrations_enabled or not match:
                 raise QueryNotFound('Page not found')
             run_id, task, action = match.groups()
@@ -385,7 +389,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 re.match(r'^(?:/p/[^/]+)?/(?:trajectory(?:/|$)|runs/[0-9a-f]{32}(?:/|$))', path)):
             self._reply(HTTPStatus.FORBIDDEN)
             return
-        if '/rsi/' in path:
+        if _RSI_ENDPOINT.fullmatch(path):
             self._rsi(path, query)
             return
         try:
@@ -427,7 +431,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if _integration_path(path):
             self._integrations(path, query, data)
             return
-        if '/rsi/' in path:
+        if _RSI_ENDPOINT.fullmatch(path):
             self._rsi(path, query, data)
             return
         if path == '/updates/install' and self.dashboard.run_views is not None:

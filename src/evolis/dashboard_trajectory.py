@@ -166,6 +166,7 @@ def _comparison(events, dimension, version_a, version_b, outcome_kind, pricing):
     if not version_a and not version_b:
         return '<p>Choose two recorded versions of the same asset to compare.</p>'
     if (not version_a or not version_b or version_a == version_b or
+            not all(version_a.rpartition('@')) or not all(version_b.rpartition('@')) or
             version_a.rpartition('@')[0] != version_b.rpartition('@')[0]):
         return '<p>Select two distinct versions of the same asset.</p>'
     name = version_a.rpartition('@')[0]
