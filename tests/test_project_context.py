@@ -98,3 +98,19 @@ class ProjectContextTests(unittest.TestCase):
         self.file.unlink()
         self.assertEqual(load_projects(self.root), ({}, {}, {}))
         self.assertEqual(development_selection(self.root, issue_url='TEST-10')[1], PAPER)
+
+    def test_host_policy_is_frozen_and_disallows_userinfo_or_embedded_tokens(self):
+        preview = {'exposure_mode': 'tailscale', 'public_origin': 'https://example.ts.net:8443',
+                   'allowed_tailscale_users': ['tester@example.test'], 'ports': [8443],
+                   'path_prefix': '/qa'}
+        self.data['projects']['paper']['hosts'] = {'review-host': {'platform': 'linux',
+                                                                  'capabilities': ['uv'], 'preview': preview}}
+        self.save()
+        frozen = freeze_project_context(load_projects(self.root), 'paper', 'generic-pr-development', PAPER)
+        self.assertEqual(frozen['host_policy']['preview'], preview)
+        for origin in ('https://user:secret@example.ts.net', 'https://example.ts.net/?token=secret',
+                       'http://example.ts.net', 'https://example.ts.net:65536'):
+            with self.subTest(origin=origin), self.assertRaises(WorkspaceError):
+                preview['public_origin'] = origin
+                self.save()
+                load_projects(self.root)

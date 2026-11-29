@@ -2,7 +2,7 @@
 
 from urllib.parse import unquote
 
-from .dashboard import INTEGRATIONS
+from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from .dashboard_layout import LAYOUT_CSS, STATE
 from .dashboard_runs import link, run_path, segment, text, timestamp, time_label
 from .query import QueryNotFound
@@ -158,11 +158,12 @@ def _asset_items(definitions, base, selected, refs=None, partial=False):
 def platform_page(title, body, *, scope, profiles, current, unified, items='', item_title='',
                   active='runs', switch_to=HOME, crumbs='', count=0, badge=''):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
-    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active == 'integrations'
+    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects')
             else '只读' if unified else '只读预览')
     service_scope = scope if unified else ''
     aux = _nav(scope + '/trajectory', '轨迹', active == 'trajectory')
     if unified:
+        aux += _nav(scope + PROJECTS_PATH, '项目', active == 'projects')
         aux += _nav(scope + INTEGRATIONS, '集成配置', active == 'integrations')
     aux += _nav(service_scope + '/requests', '诊断（服务级）', active == 'requests')
     aux += _nav(service_scope + '/updates', '版本更新', active == 'updates')

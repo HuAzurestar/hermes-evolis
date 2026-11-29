@@ -349,8 +349,9 @@ def _save(backend, root, action, fields):
 def _save_repositories(root, action, fields):
     with _configuration_write(root / REPOSITORIES) as unchanged:
         rows = repository_settings(root)
+        previous = {}
         if action != 'repository-create':
-            del rows[fields['original']]
+            previous = rows.pop(fields['original'])
         slug = None
         if action != 'repository-delete':
             row = {key: fields[key].strip() for key in ('repository', 'repo_dir', 'workspace_root')}
@@ -358,6 +359,10 @@ def _save_repositories(root, action, fields):
             if slug.casefold() in rows:
                 raise ValueError('Repository already exists')
             row['allow_merge'] = 'allow_merge' in fields
+            if slug.casefold() == fields.get('original'):
+                for key in ('git_author_name', 'git_author_email'):
+                    if key in previous:
+                        row[key] = previous[key]
             if default := fields['default_workflow'].strip():
                 row['default_workflow'] = default
             rows[slug.casefold()] = row

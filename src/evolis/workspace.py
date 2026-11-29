@@ -17,6 +17,8 @@ class WorkspaceError(ValueError):
 _GITHUB_REPO = re.compile(r'[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)', re.ASCII)
 _WINDOWS_RESERVED = re.compile(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', re.I | re.ASCII)
 _WORKFLOW = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
+_GITHUB_NOREPLY = re.compile(r'[1-9][0-9]*\+([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)@users\.noreply\.github\.com')
+_GIT_AUTHOR_FIELDS = ('git_author_name', 'git_author_email')
 EVOLIS_REPO = 'HuAzurestar/hermes-evolis'
 GENERIC = 'generic-pr-development'
 EVOLIS = 'evolis-development'
@@ -115,6 +117,19 @@ def _unique_keys(items):
     return result
 
 
+def _git_author(row):
+    if not any(field in row for field in _GIT_AUTHOR_FIELDS):
+        return None
+    name, email = (row.get(field) for field in _GIT_AUTHOR_FIELDS)
+    match = _GITHUB_NOREPLY.fullmatch(email) if isinstance(email, str) else None
+    if (not isinstance(name, str) or not name or name.strip() != name
+            or any(c in ".,:;\"\\'" for c in (name[0], name[-1]))  # Git trims these from identity names.
+            or any(c in '<>' or not c.isprintable() for c in name)
+            or not match or len(match[1]) > 39):
+        raise WorkspaceError('Configure both git_author_name and git_author_email; use a GitHub ID+LOGIN noreply address.')
+    return name, email
+
+
 def _registry_entries(root, rows):
     if not isinstance(rows, list):
         raise ValueError('Expected a list of repository entries.')
@@ -122,11 +137,12 @@ def _registry_entries(root, rows):
     for row in rows:
         fields = {'repository', 'repo_dir', 'workspace_root'}
         if (not isinstance(row, dict) or not fields <= row.keys()
-                or row.keys() - (fields | {'default_workflow', 'allow_merge'})
+                or row.keys() - (fields | {'default_workflow', 'allow_merge', *_GIT_AUTHOR_FIELDS})
                 or not github_repository(row['repository'])
                 or type(row.get('allow_merge', False)) is not bool):
             raise ValueError('Invalid repository registry entry.')
         slug = row['repository']
+        _git_author(row)
         key = slug.casefold()
         if key in result:
             raise WorkspaceError('Duplicate repository slug in Profile evolis/repositories.json.')
@@ -255,16 +271,71 @@ def select_repository(root, entries, repository):
     return actual, selection, default
 
 
+def _workspace_git_author(entries, selection):
+    # Keep the selection contract a pair of paths. Only a row for that exact
+    # pair and actual origin may supply an identity, never another Profile row.
+    matches = {key: row for key, (row, paths) in (entries or {}).items()
+               if paths == selection}
+    if not any(_git_author(row) for row in matches.values()):
+        return None
+    repo = selection[0]
+    url, slug = github_origin(repo)
+    require_github_origin(repo, url)
+    if slug.casefold() not in matches:
+        raise WorkspaceError('The selected repository does not match the local Git origin.')
+    return _git_author(matches[slug.casefold()])
+
+
+def _worktree_config_preflight(repo, common):
+    # Worktree config predates the rev-parse --path-format capability already
+    # required by _identity. Do not use --worktree for writes: without the
+    # extension it can alias --local on some Git versions.
+    enabled = _git(repo, 'config', '--local', '--no-includes', '--type=bool',
+                   '--default=false', '--get', 'extensions.worktreeConfig')
+    raw = _git(repo, 'config', '--local', '--includes', '--null', '--list')
+    settings = [entry.partition('\n')[::2] for entry in raw.split('\0') if entry]
+    shared_core = any(k == 'core.worktree' or (k == 'core.bare' and v.lower() not in ('false', 'no', 'off', '0'))
+                      for k, v in settings)
+    # An includeIf that did not match this checkout can still contain shared
+    # core settings for a sibling. Let the operator audit it before enabling.
+    unsafe_activation = enabled != 'true' and (
+        (common / 'config').is_symlink() or any(k.startswith('includeif.') for k, _ in settings)
+        or any(p.exists() or p.is_symlink()
+               for p in [common / 'config.worktree', *common.glob('worktrees/*/config.worktree')]))
+    if shared_core or unsafe_activation:
+        raise WorkspaceError('Git worktree identity requires an operator migration of the repository\'s worktree config.')
+    return enabled != 'true'
+
+
+def _configure_worktree_author(path, common, git_dir, author, enable_extension):
+    config = git_dir / 'config.worktree'
+    if git_dir == common or config.is_symlink():
+        raise WorkspaceError('Refusing to set Git identity outside the linked worktree config.')
+    if enable_extension:
+        _git(path, 'config', '--local', '--replace-all', 'extensions.worktreeConfig', 'true')
+    name, email = author
+    # Git also recognizes author.* and committer.* as overrides of user.*.
+    for section in ('user', 'author', 'committer'):
+        for key, value in (('name', name), ('email', email)):
+            _git(path, 'config', '--file', str(config), '--replace-all', '--', f'{section}.{key}', value)
+    for key in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'):
+        if not _git(path, 'var', key).startswith(f'{name} <{email}> '):
+            raise WorkspaceError('Git did not resolve the configured worktree identity.')
+
+
 def create_workspace(profile_root, run_id, *, nested=False, selection=None):
     """Provision a Run from a pre-resolved pair or select from Profile settings."""
+    entries = _load_repository_registry(profile_root)
     if selection is None:
-        entries = repository_registry(profile_root)
         # Old local-only workflows are allowed .env checkouts with no GitHub origin.
-        selection = _settings(profile_root) if entries is None else select_repository(profile_root, entries, None)[1]
+        selection = (_settings(profile_root) if entries is None
+                     else select_repository(profile_root, _repository_selections(entries), None)[1])
     repo, root = selection
     if root.is_relative_to(repo):
         raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
     common, _ = _identity(repo)
+    author = _workspace_git_author(entries, selection)
+    enable_extension = _worktree_config_preflight(repo, common) if author else False
     base_sha = _git(repo, 'rev-parse', '--verify', 'HEAD^{commit}')
     if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base_sha):
         raise WorkspaceError('Git did not return a full commit SHA for HEAD.')
@@ -286,6 +357,8 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
         actual_common, git_dir = _identity(path)
         if actual_common != common or _git(path, 'rev-parse', 'HEAD') != base_sha:
             raise WorkspaceError('Git worktree does not match the pinned repository and base.')
+        if author:
+            _configure_worktree_author(path, common, git_dir, author, enable_extension)
     except BaseException:
         if added:
             discard_workspace({'repo_dir': str(repo), 'worktree': str(path)})

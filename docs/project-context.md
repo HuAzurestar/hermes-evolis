@@ -1,0 +1,61 @@
+# Project context (POLA-100)
+
+A Profile can define project membership and defaults in `evolis/projects.json`.
+Dashboard → **项目** edits individual entries as JSON. The top-level `global`
+object is operator-managed. The project file contains identifiers and policies,
+not passwords, tokens, provider account configuration, or permission to execute.
+
+```json
+{
+  "global": {"trackers": "multica"},
+  "projects": {
+    "example": {
+      "repositories": {"app": "example/app", "docs": "example/docs"},
+      "defaults": {"repositories": "app", "hosts": "qa"},
+      "multica": [{
+        "connection": "local",
+        "workspace_id": "11111111-1111-4111-8111-111111111111",
+        "project_id": "22222222-2222-4222-8222-222222222222"
+      }],
+      "hosts": {
+        "qa": {
+          "platform": "linux",
+          "capabilities": ["uv", "chromium"],
+          "preview": {
+            "exposure_mode": "tailscale",
+            "public_origin": "https://qa.example.test:8443",
+            "allowed_tailscale_users": ["tester@example.test"],
+            "ports": [8443],
+            "path_prefix": "/qa"
+          }
+        }
+      },
+      "workflow_configs": {"generic-pr-development": {"collaboration": "qa-reviewers"}}
+    }
+  }
+}
+```
+
+- Each mapped repository must already be registered in `evolis/repositories.json`.
+  A trusted named Multica connection, workspace and project must all match. A
+  project restricts selection to its own registered repositories; with no
+  configured default, multiple distinct repositories require a choice. An
+  unmapped issue retains its previous routing. The native launch surface still
+  requires a registered slug for an explicit user selection.
+- Project defaults overlay global defaults. Workflow-ID overrides overlay those
+  values for the snapshot; explicit authorized intake routing remains authoritative
+  for the repository. New Runs freeze those references and the selected Host
+  policy. Existing Runs do not reread this file. Host preview policy is data only:
+  saving it does not start a listener or change an existing network service.
+- A project with one mapped Multica workspace can refresh its workspace, Agent,
+  and Runtime summaries. This is read-only, scoped to the saved route and current
+  workspace access; discovery does not grant access or persist provider records.
+- A GitHub repository row can opt in to `git_author_name` and a verified account's
+  `git_author_email` in `ID+LOGIN@users.noreply.github.com` format. Evolis validates
+  the format, not account ownership. New isolated worktrees receive that identity;
+  no global Git config or prior commit is rewritten. If Git worktree config cannot
+  safely be enabled, provisioning requires operator migration instead.
+
+The manual registry and discovery view do not yet implement the complete
+provider-import workflow, non-GitHub repository execution, the standalone
+Workflow Config dependency, or cross-machine identity handoff.
