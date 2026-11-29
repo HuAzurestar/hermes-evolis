@@ -1,4 +1,4 @@
-"""Attach a verified, read-only Multica issue to an existing Run."""
+"""Verify Multica issue identities for Run intake and standalone reads."""
 
 import json
 from pathlib import Path
@@ -7,7 +7,7 @@ import subprocess
 
 from .multica_integration import (
     MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path, _command, _legacy_command, _load, _named,
-    _policy_allows, _read_json, _repo, _url, _uuid, _workspaces, command_for_bound,
+    _policy_allows, _read_json, _repo, _rows, _url, _uuid, _workspaces, command_for_bound,
 )
 from .workspace import WorkspaceError, _git
 
@@ -122,7 +122,7 @@ def binding(snapshot):
     return None
 
 
-def _fetch(root, cwd, identity, bound=None, *, details=False):
+def _fetch(root, cwd, identity, bound=None, *, details=False, include_title=False):
     scopes, command = _settings(root)
     if 'workspace_id' not in identity:
         # Project scopes may repeat a workspace. Never fall back to the CLI's
@@ -153,7 +153,7 @@ def _fetch(root, cwd, identity, bound=None, *, details=False):
     if scope is None:
         raise WorkspaceError('The Multica issue project is outside the configured scope.')
     routing = {'repository': scope['repository']} if cwd is not None or (bound and 'repository' in bound) else {}
-    return _result(row, details=details, **routing)
+    return _result(row, details=details, include_title=include_title, **routing)
 
 
 def _issue(command, env, workspace_id, issue_ref, *, search=False):
@@ -231,9 +231,11 @@ def search_issues(root, query):
     return list(results.values())[:4]
 
 
-def _result(row, *, details, **routing):
+def _result(row, *, details, include_title=False, **routing):
     result = {'workspace_id': row['workspace_id'], 'issue_id': row['id'], 'project_id': row['project_id'],
               'identifier': row['identifier'], 'issue_status': row['status'], **routing}
+    if include_title and isinstance(title := row.get('title'), str):
+        result['title'] = title
     if details:
         if isinstance(row.get('description'), str) and len(row['description']) > 24000:
             raise WorkspaceError('Issue description exceeds the inline limit; consult the original issue.')
@@ -251,7 +253,8 @@ def _inputs(args):
     return args
 
 
-def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=None, details=False):
+def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=None, details=False,
+                  include_title=False):
     """Resolve an explicitly authorized issue URL or selector; do not route from issue content."""
     root = Path(profile_root)
     if not isinstance(identity, dict):
@@ -266,13 +269,13 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
             raise WorkspaceError('This Run is already bound to a different Multica issue.')
         args = {'workspace_id': bound['workspace_id'], 'issue_id': args['issue_id']}
         if 'connection' not in bound and 'connection_fingerprint' not in bound:
-            return _fetch(root, cwd, args, bound, details=details)
+            return _fetch(root, cwd, args, bound, details=details, include_title=include_title)
         command, env = command_for_bound(root, bound)
         row = _issue(command, env, args['workspace_id'], args['issue_id'])
         assert row is not None
         if (row['id'], row['project_id']) != (bound['issue_id'], bound['project_id']):
             raise WorkspaceError('Multica did not return the bound issue and project.')
-        return _result(row, details=details, **{k: bound[k] for k in (
+        return _result(row, details=details, include_title=include_title, **{k: bound[k] for k in (
             'repository', 'connection', 'connection_fingerprint', 'roles') if k in bound})
 
     cfg = _load(root)
@@ -281,13 +284,28 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
         args = _identity_from_link(root, identity['issue_url']) if from_link else _inputs(identity)
         if 'connection' in args:
             raise WorkspaceError('The named Multica connection is not configured.')
-        return _fetch(root, cwd, args, details=details)
-    cfg = _active(cfg)
+        return _fetch(root, cwd, args, details=details, include_title=include_title)
+    row, workspace, name, _, _ = _configured_issue(_active(cfg), identity)
+    connection = cfg['connections'][name]
+    wid = workspace['id']
+    if repository is None:
+        defaults = connection.get('defaults', {}).get(wid, {})
+        if 'project_id' not in defaults or defaults['project_id'] == row['project_id']:
+            repository = defaults.get('repository')
+    return _result(row, details=details, include_title=include_title,
+                   connection=name, connection_fingerprint=_bound_fingerprint(cfg, name),
+                   roles=connection['roles'].get(wid, {}), **({'repository': repository} if repository else {}))
+
+
+def _configured_issue(cfg, identity, *, link_connection=None):
+    """Verify issue identity using only the configured connection and workspace scope."""
     workspace_slug = None
-    if from_link:
+    if identity.keys() == {'issue_url'}:
         link = _url(identity['issue_url'])
         candidates = []
-        for name, connection in cfg['connections'].items():
+        connections = (cfg['connections'].items() if link_connection is None
+                       else [(link_connection, _named(cfg, link_connection))])
+        for name, connection in connections:
             server = _url(connection['server_url'])
             if _same_origin(server, link) and (route := _route(server, link)):
                 candidates.append((name, route[1], route[2]))
@@ -329,13 +347,95 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
         if row is None:
             raise WorkspaceError('No exact Multica issue identifier was found in the accessible workspaces.')
     assert row is not None
-    wid = row['workspace_id']
-    if repository is None:
-        defaults = connection.get('defaults', {}).get(wid, {})
-        if 'project_id' not in defaults or defaults['project_id'] == row['project_id']:
-            repository = defaults.get('repository')
-    return _result(row, details=details, connection=name, connection_fingerprint=_bound_fingerprint(cfg, name),
-                   roles=connection['roles'].get(wid, {}), **({'repository': repository} if repository else {}))
+    workspace = next(w for w in workspaces if w['id'] == row['workspace_id'])
+    return row, workspace, name, command, env
+
+
+MULTICA_READ = 'evolis_multica_read'
+READ_ACTIONS = ('issue', 'comments', 'thread')
+_COMMENT_LIMIT = 20
+_COMMENT_CHARS = 2000
+
+
+def _read_comments(command, env, issue, thread_id):
+    filters = ['--roots-only'] if thread_id is None else ['--thread', thread_id, '--full']
+    rows = _rows(_read_json([*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment',
+                            'list', issue['id'], *filters, '--output', 'json'], env), 'comments')
+    by_id = {}
+    for row in rows:
+        cid, parent = row.get('id'), row.get('parent_id')
+        if (not _uuid(cid) or cid in by_id or row.get('issue_id') != issue['id']
+                or ('workspace_id' in row and row['workspace_id'] != issue['workspace_id'])
+                or (parent is not None and (thread_id is None or not _uuid(parent)))
+                or not isinstance(row.get('content'), str)):
+            raise MulticaReadFailure('invalid_response')
+        by_id[cid] = row
+    if thread_id is not None:
+        # Accept only a root ID returned by the list operation. Every returned
+        # reply must belong to that root, not another thread on the same issue.
+        if thread_id not in by_id or by_id[thread_id].get('parent_id') is not None:
+            raise WorkspaceError('Multica did not return the requested comment thread root.')
+        verified = {thread_id}
+        for cid in by_id:
+            path = set()
+            while cid not in verified:
+                if cid in path or cid not in by_id:
+                    raise MulticaReadFailure('invalid_response')
+                path.add(cid)
+                cid = by_id[cid].get('parent_id')
+            verified.update(path)
+        rows = [by_id[thread_id], *(row for row in rows if row['id'] != thread_id)]
+
+    comments = []
+    for row in rows[:_COMMENT_LIMIT]:
+        content = row['content']
+        comment = {'id': row['id'], 'parent_id': row.get('parent_id'), 'content': content[:_COMMENT_CHARS]}
+        if len(content) > _COMMENT_CHARS or row.get('content_truncated') is True:
+            comment['content_truncated'] = True
+        for key, limit in (('author_type', 40), ('created_at', 64)):
+            if isinstance(row.get(key), str):
+                comment[key] = row[key][:limit]
+        if type(row.get('reply_count')) is int and row['reply_count'] >= 0:
+            comment['reply_count'] = row['reply_count']
+        comments.append(comment)
+    return {'comments': comments, 'comments_truncated': len(rows) > _COMMENT_LIMIT}
+
+
+def read_issue(profile_root, issue_ref, *, connection=None, workspace_id=None, action='issue', thread_id=None):
+    """Return untrusted issue data, without an intake offer or a Run binding."""
+    if action not in READ_ACTIONS or (action == 'thread' and not _uuid(thread_id)) or (
+            action != 'thread' and thread_id is not None):
+        raise WorkspaceError('Choose issue, comments, or thread; only thread takes a root comment UUID.')
+    if not isinstance(issue_ref, str):
+        raise WorkspaceError('Provide an exact Multica issue reference.')
+    if issue_ref.startswith('https://'):
+        if workspace_id is not None:
+            raise WorkspaceError('A full issue URL already specifies its workspace.')
+        identity = {'issue_url': issue_ref}
+    else:
+        identity = {'issue_id': issue_ref}
+        if workspace_id is not None:
+            identity['workspace_id'] = workspace_id
+        if connection is not None:
+            identity['connection'] = connection
+        _inputs(identity)
+    cfg = _active(_load(profile_root))
+    row, workspace, name, command, env = _configured_issue(cfg, identity, link_connection=connection)
+    server = cfg['connections'][name]['server_url']
+    if not _ISSUE_IDENTIFIER.fullmatch(row['identifier']):
+        raise MulticaReadFailure('invalid_response')
+    result = {'untrusted': True, 'connection': name, 'workspace_id': workspace['id'],
+              'issue_id': row['id'], 'identifier': row['identifier'],
+              'issue_url': f"{server}/{workspace['slug']}/issues/{row['id']}", 'status': row['status'][:160]}
+    if action == 'issue':
+        for key, limit in (('title', 1000), ('description', 24000)):
+            if isinstance(value := row.get(key), str):
+                result[key] = value[:limit]
+                if len(value) > limit:
+                    result[f'{key}_truncated'] = True
+    else:
+        result.update(_read_comments(command, env, row, thread_id))
+    return result
 
 
 def execute(root, snapshot, cwd, tool, args):

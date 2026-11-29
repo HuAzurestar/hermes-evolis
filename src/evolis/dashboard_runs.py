@@ -208,13 +208,22 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=p
     listing = scope + '/runs'
     query = params.get('q', '').strip()
     state = params.get('state', '')
-    states = sorted({run['state'] for run in runs})
+    activity = params.get('activity', '')
+
+    def filter_state(run):
+        control = run.get('control_state', 'active')
+        return run['state'] if control == 'active' else control
+
+    states = sorted({(filter_state(run), run.get('display_status', run['state'])) for run in runs})
     known = []
     unknown = []
     for run in runs:
-        if state and run['state'] != state:
+        if state and state != filter_state(run):
             continue
-        if query and query.casefold() not in (run['run_id'], run['workflow_id'].casefold()):
+        if activity == 'active' and run.get('control_state', 'active') != 'active':
+            continue
+        if (query and query.casefold() not in (run['run_id'], run['workflow_id'].casefold()) and
+                query.casefold() not in (run.get('summary') or '').casefold()):
             continue
         created = timestamp(run.get('created_at'))
         if created is None:
@@ -227,17 +236,19 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=p
     for created, run in [*known, *((None, run) for run in unknown)]:
         run_id = run['run_id']
         values = list(run['task_states'].values())
-        rows.append(f'<article class="run-row"><strong>{text(run["workflow_id"])}</strong> · '
-                    f'State: {text(run["state"])}<p>Created: {time_label(created)}</p>'
-                    f'<p>{link(scope + run_path(run_id), run_id)}</p>'
+        title = run.get('summary') or run['workflow_id']
+        rows.append(f'<article class="run-row"><h2>{link(scope + run_path(run_id), title)}</h2>'
+                    f'<p>State: {text(run.get("display_status", run["state"]))}</p><p>Created: {time_label(created)}</p>'
+                    f'<p>Workflow: {text(run["workflow_id"])} · {text(run_id[:8])}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
     controls = (f'<form class="controls" method="get" action="{text(listing)}">'
-                f'<label>Workflow or full Run ID<input name="q" type="search" value="{text(query)}"></label>' +
-                select('state', 'State', [(s, s) for s in states], state) +
+                f'<label>Summary, Workflow or Run ID<input name="q" type="search" value="{text(query)}"></label>' +
+                select('state', 'State', states, state) +
+                select('activity', 'Activity', [('active', 'Active Runs')], activity) +
                 '<button type="submit">Find Runs</button>' + link(listing, 'Clear search') + '</form>')
     order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
-    empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
+    empty = '<p>No matching Runs.</p>' if query or state or activity else '<p>No Runs recorded.</p>'
     preview = (' · ' + link('/platform-preview', '平台设计预览')) if platform_preview else ''
     return render_page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
 
@@ -373,13 +384,14 @@ class RunViews:
                         f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
         trajectory = self.scope + '/trajectory?' + urlencode({'run_id': run_id})
         body = '<p>' + link('#timeline', 'Jump to timeline') + ' · ' + link(trajectory, 'Run trajectory') + '</p>'
-        body += facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
+        body += facts(Run=run_id, Workflow=run['workflow_id'], State=run.get('display_status', run['state']),
+                     Revision=run['revision'],
                      Current_Task=run['current_task'], Session=run['session_id'],
                      Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
         body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events)
         body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
-        return self._page('Run details', body)
+        return self._page(run.get('summary') or 'Run details', body)
 
     def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)

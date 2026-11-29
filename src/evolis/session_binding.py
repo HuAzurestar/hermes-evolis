@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from .multica_intake import binding as multica_binding
 from .run_events import continuation_revoked, read_observations
-from .run_store import RunConflictError, RunStore
+from .run_store import RunConflictError, RunStore, normalize_summary
 from .workflow import list_workflow_ids
 
 
@@ -22,6 +22,15 @@ class ControlDenied(ValueError):
 class Caller:
     session_id: str
     session_key: str
+
+
+def terminal_state(snapshot):
+    states = snapshot['task_states'].values()
+    if 'F' in states:
+        return 'failed'
+    if all(state == 'S' for state in states):
+        return 'completed'
+    return None
 
 
 def require_controller(snapshot, caller):
@@ -55,6 +64,8 @@ def require_execution(snapshot, caller, *, task_id, claim_id=None):
     control = require_controller(snapshot, caller)
     if control.get('execution_allowed') is not True:
         raise ControlDenied('Run execution is not permitted.')
+    if control.get('session_ended'):
+        raise ControlDenied('Reconnect the designated Session before using the Run.')
     state = snapshot['task_states'].get(task_id)
     claim = control.get('claims', {}).get(task_id) or {}
     if claim_id is None:
@@ -73,9 +84,20 @@ LEGACY_RESUME_BLOCKED = 'Confirm and resume this Task'
 
 def active_block(snapshot, task_name, claim_id, binding_id):
     """Find the current lock, not an earlier attempt on this claim."""
-    return next((d for d in reversed(snapshot['decisions']) if d.get('task_name') == task_name
-                 and d.get('claim_id') == claim_id and d.get('binding_id') == binding_id
-                 and d.get('to') == 'B' and d['kind'] in ('clarify_wait', 'checkout')), None)
+    decisions = snapshot['decisions']
+    for decision in reversed(decisions):
+        if (decision.get('task_name') == task_name and decision.get('claim_id') == claim_id
+                and decision.get('binding_id') == binding_id and decision.get('to') == 'B'
+                and decision['kind'] in ('clarify_wait', 'checkout')):
+            return decision
+    claim = (snapshot['control'].get('claims') or {}).get(task_name) or {}
+    revision = claim.get('inherited_block_revision')
+    if (claim.get('claim_id') == claim_id and claim.get('binding_id') == binding_id
+            and type(revision) is int and 1 <= revision <= len(decisions)):
+        decision = decisions[revision - 1]
+        if decision.get('task_name') == task_name and decision.get('to') == 'B' and ordinary_block(snapshot, decision):
+            return decision
+    return None
 
 
 def _review_target(snapshot, task_name, issue):
@@ -171,6 +193,9 @@ def _view(snapshot):
         claim = control['claims'].get(node['id']) or {}
         if state == 'Q' and (operation_id := (control.get('await') or {}).get('operation_id')):
             task_view['waiting_operation_id'] = operation_id
+        if control.get('session_ended'):
+            task_view.pop('guide', None)
+            return task_view
         claimable = state == 'P' and not claim
         running = (state == 'R' and claim.get('claim_id')
                    and claim.get('binding_id') == control['binding']['binding_id'])
@@ -269,14 +294,30 @@ class SessionBinding:
 
     def run(self, caller, args, registry, *, expected_issue=None):
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
-        if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch'}
-                or 'run_id' in entry and len(args) != 1):
-            raise ValueError('Supply one of workflow_name, issue_url or run_id, with optional repository/release_branch for a new Run.')
+        if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch', 'summary'}
+                or 'run_id' in entry and set(args) - {'run_id', 'summary'}):
+            raise ValueError('Supply one of workflow_name, issue_url or run_id. Summary is optional; '
+                             'repository/release_branch are only for a new Run.')
         if not caller.session_key or not caller.session_id:
             raise ControlDenied('A confirmed host session and delivery route are required.')
+        summary = normalize_summary(args['summary']) if 'summary' in args else None
         with self.store.binding_lock():
             current = self._owned(caller)
             if 'run_id' in args:
+                if summary is not None:
+                    if (not current or args['run_id'] != current[0]['run_id']
+                            or current[0]['control']['binding']['session_key'] != caller.session_key):
+                        raise ControlDenied('Only the connected controller may update the bound Run summary.')
+                    snapshot = current[0]
+                    control = snapshot['control']
+                    if (control.get('execution_allowed') is not True or control.get('session_ended')
+                            or terminal_state(snapshot)):
+                        raise ControlDenied('Only an active, nonterminal Run can update its summary.')
+                    if snapshot.get('summary') != summary:
+                        snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
+                                                     task_states={}, decision={'kind': 'run_summary_updated'},
+                                                     summary=summary)
+                    return {key: snapshot[key] for key in ('run_id', 'revision', 'summary')}
                 # This is an explicit reconnect of the same controller, not a takeover.
                 if not current or args['run_id'] != current[0]['run_id']:
                     raise ControlDenied('Only the current controller may reconnect. Use the local operator CLI for takeover.')
@@ -284,6 +325,7 @@ class SessionBinding:
                 control = require_controller(snapshot, caller)
                 if control['binding']['session_key'] != caller.session_key:
                     control['binding']['session_key'] = caller.session_key
+                    control.pop('session_ended', None)
                     snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                                  task_states={}, decision={'kind': 'route_refresh'}, control=control)
                 view = _view(snapshot)
@@ -303,7 +345,11 @@ class SessionBinding:
             if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
                 workflow, repo, selection, issue = development_selection(
                     self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                    repository=args.get('repository'), expected_issue=expected_issue)
+                    repository=args.get('repository'), expected_issue=expected_issue, include_title=summary is None)
+                if issue:
+                    title = normalize_summary(issue.pop('title', None), truncate=True)
+                    if summary is None and title:
+                        summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
                 scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
                 if issue:
                     # Retain the old route for existing intake/Checkout readers. The authoritative copy
@@ -311,8 +357,9 @@ class SessionBinding:
                     control['development_issue'] = issue
             elif 'release_branch' in args:
                 raise ValueError('A release_branch requires the Evolis development workflow.')
-            return _view(self.store.create(workflow, registry, control=control,
-                                           execution_scope=scope, workspace_selection=selection))
+            snapshot = self.store.create(workflow, registry, control=control, execution_scope=scope,
+                                         workspace_selection=selection, summary=summary)
+            return {**_view(snapshot), **({'summary': summary} if summary is not None else {})}
 
     def takeover(self, run_id, session_id, *, expected_revision):
         """Local operator action, never exposed as a model tool.
@@ -328,20 +375,37 @@ class SessionBinding:
                 raise RunConflictError('Run changed; inspect its latest revision before taking over.')
             control = snapshot.get('control') or {}
             old = control.get('binding') or {}
-            if control.get('execution_allowed') is not True or not old.get('binding_id'):
+            last = snapshot['decisions'][-1] if snapshot['decisions'] else {}
+            released = (last.get('recoverable_claims') if not old and last.get('kind') == 'logout'
+                        and control.get('execution_allowed') is False else None)
+            if released is None and (control.get('execution_allowed') is not True or not old.get('binding_id')):
                 raise ControlDenied('Run is stopped or unbound; takeover does not grant execution permission.')
-            states = snapshot['task_states'].values()
-            if 'F' in states or all(state == 'S' for state in states):
+            if terminal_state(snapshot):
                 raise ControlDenied('A terminal Run cannot be taken over.')
-            if old['session_id'] == session_id:
+            if old.get('session_id') == session_id:
                 raise ControlDenied('Use reconnect for the current main Session.')
             if self._owned(Caller(session_id, '')):
                 raise ControlDenied('The target Session already controls another Run.')
             binding_id = uuid4().hex
             new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding_id}
                           for task, state in snapshot['task_states'].items() if state == 'R'}
+            # A new controller can answer an ordinary blocker, but cannot take
+            # ownership of a native Clarify/approval tied to the old claim.
+            for task, claim in control['claims'].items():
+                if snapshot['task_states'][task] == 'B' and claim.get('binding_id') == old['binding_id']:
+                    wait = active_block(snapshot, task, claim['claim_id'], old['binding_id'])
+                    if wait and ordinary_block(snapshot, wait):
+                        new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
+                                            'inherited_block_revision': snapshot['decisions'].index(wait) + 1}
+            if released is not None:
+                for task, revision in released.items():
+                    new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
+                                        'inherited_block_revision': revision}
             control = {**control, 'claims': new_claims, 'delegations': {},
                        'binding': {'session_id': session_id, 'session_key': '', 'binding_id': binding_id}}
+            if released is not None:
+                control['execution_allowed'] = True
+            control.pop('session_ended', None)
             # A host handle belongs to its original parent and must not transfer.
             if waiting := control.get('await'):
                 control['await'] = {'operation_id': waiting['operation_id']}
@@ -349,7 +413,7 @@ class SessionBinding:
                                         control=control, decision={
                 'kind': 'run_takeover', 'source': 'local_cli',
                 'observed_at': datetime.now(timezone.utc).isoformat(),
-                'previous_binding_id': old['binding_id'], 'binding_id': binding_id,
+                'previous_binding_id': old.get('binding_id', last.get('binding_id')), 'binding_id': binding_id,
                 'session_id': session_id,
             })
             return {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
@@ -357,6 +421,40 @@ class SessionBinding:
 
     def operation(self, caller, operation_id):
         return self.store.operation_receipt(self.bound_run(caller), operation_id)
+
+    def finalize_session(self, session_id, *, reason=None):
+        """Detach the route of an ended host session without adjudicating its Tasks."""
+        if not isinstance(session_id, str) or not session_id.strip() or session_id == 'unknown':
+            return
+        matches = self._owned(Caller(session_id, ''))
+        if not matches:
+            return
+        run_id = matches[0]['run_id']
+        binding_id = matches[0]['control']['binding']['binding_id']
+        # Hermes normally passes a short reason code, not arbitrary prose.
+        if not isinstance(reason, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', reason):
+            reason = 'unknown'
+        with self.store.binding_lock():
+            for _ in range(8):
+                snapshot = self.store.read(run_id)
+                control = snapshot.get('control') or {}
+                binding = control.get('binding') or {}
+                if (binding.get('session_id') != session_id or binding.get('binding_id') != binding_id
+                        or control.get('session_ended') or terminal_state(snapshot)):
+                    return
+                # Detach the route without advancing the operator stop fence:
+                # durable waits still belong to this binding after reconnect.
+                binding['session_key'] = ''
+                ended = {'reason': reason, 'observed_at': datetime.now(timezone.utc).isoformat()}
+                control['session_ended'] = ended
+                try:
+                    self.store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
+                                      decision={'kind': 'session_ended', 'source': 'hermes_hook', **ended},
+                                      control=control)
+                except RunConflictError:
+                    continue
+                return
+        raise RunConflictError(f'Run {run_id} changed repeatedly; session end was not committed.')
 
     def logout(self, caller):
         with self.store.binding_lock():
@@ -366,7 +464,22 @@ class SessionBinding:
             snapshot = self.bound_run(caller)
             if any(state in ('R', 'Q') for state in snapshot['task_states'].values()):
                 raise ControlDenied('Submit the running task result before logging out.')
+            control = snapshot['control']
+            binding_id = control['binding']['binding_id']
+            decision = {'kind': 'logout', 'binding_id': binding_id}
+            if control.get('execution_allowed') is True and not terminal_state(snapshot):
+                recoverable = {}
+                for task, state in snapshot['task_states'].items():
+                    if state != 'B':
+                        continue
+                    claim = control['claims'].get(task) or {}
+                    wait = active_block(snapshot, task, claim.get('claim_id'), binding_id)
+                    if not wait or not ordinary_block(snapshot, wait):
+                        break  # Never transfer a native approval to another session.
+                    recoverable[task] = snapshot['decisions'].index(wait) + 1
+                else:
+                    decision['recoverable_claims'] = recoverable
             self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
-                              decision={'kind': 'logout'},
-                              control={**snapshot['control'], 'binding': None, 'execution_allowed': False, 'claims': {}})
+                              decision=decision,
+                              control={**control, 'binding': None, 'execution_allowed': False, 'claims': {}})
             return {'run_id': snapshot['run_id'], 'unbound': True}

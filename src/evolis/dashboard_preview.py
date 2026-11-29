@@ -75,18 +75,27 @@ def _runs(queries, scope):
         created = timestamp(run['created_at'])
         return created is not None, created
 
-    ordered = sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
+    ordered = sorted(queries.run_list()['runs'],
+                     key=lambda run: (run.get('control_state', 'active') == 'active', creation_key(run)),
+                     reverse=True)
     rows = []
     for run in ordered:
         name = run['current_task']
         run_id = run['run_id']
+        control = run.get('control_state', 'active')
         label, tone = STATE.get(run['state'], ('未知状态', 'idle'))
+        if control != 'active':
+            label = run.get('display_status') or label
+            if control in ('paused', 'logged_out', 'session_ended'):
+                tone = 'idle'
         task = ('当前步骤：' + link(scope + task_path(run_id, name), name)) if name is not None else '全部步骤通过'
         permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
-        rows.append(f'<article class="run-row"><div class="run-head"><h3>{link(scope + run_path(run_id), run["workflow_id"])}</h3>'
-                    f'<span class="status {tone}">{label}</span></div>'
+        title = run.get('summary') or run['workflow_id']
+        rows.append(f'<article class="run-row"><div class="run-head"><h3>{link(scope + run_path(run_id), title)}</h3>'
+                    f'<span class="status {tone}">{text(label)}</span></div>'
                     f'<p class="muted">{task}{permission}</p><p class="mono muted">'
-                    f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</p></article>')
+                    f'{text(run["workflow_id"])} · {time_label(timestamp(run["created_at"]))} · '
+                    f'r{run["revision"]} · {text(run_id[:8])}</p></article>')
     if not rows:
         return ('<div class="box"><h2>还没有运行记录</h2><p class="muted">目前从 Hermes 会话发起运行。</p>'
                 f'<p>{link(scope + WORKFLOWS, "查看工作流")}</p></div>')

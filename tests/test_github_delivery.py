@@ -445,6 +445,27 @@ class DeliveryTests(unittest.TestCase):
         self.accept('review', rejected, success=False)
         self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
 
+    def test_external_await_survives_session_end_and_reconnect(self):
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import Caller, SessionBinding
+        service = SessionBinding(self.profile)
+        service.finalize_session('main', reason='exit')
+        self.runs[0].update(id=self.review_id, status='completed')
+        worker = ExternalAwait(service, self.host.host.inject_message, lambda: True)
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        self.assertEqual(self.host.host.sent, [])
+        service.run(Caller('main', 'new-route'), {'run_id': self.rid}, None)
+        worker.sweep()
+        resumed = self.store.read(self.rid)
+        self.assertEqual(resumed['task_states']['review'], 'R')
+        finished, = [d for d in resumed['decisions'] if d['kind'] == 'external_operation_finished']
+        self.assertEqual(finished['operation_id'], q['operation_id'])
+        self.assertEqual([route for _, route in self.host.host.sent], ['new-route'])
+        self.assertEqual(self.posts, ['draft', 'review'])
+
     def test_external_await_fences_stop_during_provider_read(self):
         q = self.queue_await()
         self.assertEqual(q.get('task_state'), 'Q', q)

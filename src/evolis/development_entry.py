@@ -54,10 +54,10 @@ def configured_origin(root, repository=None):
     return repo, slug
 
 
-def _issue_repository(root, link, repository, *, entries, expected_issue):
+def _issue_repository(root, link, repository, *, entries, expected_issue, include_title):
     identity = ({'issue_id': link} if _issue_ref(link)
                 else {'issue_url': link})
-    issue = resolve_issue(root, identity)
+    issue = resolve_issue(root, identity, include_title=include_title)
     if expected_issue is not None and not same_issue(issue, expected_issue):
         raise WorkspaceError('The confirmed Multica issue changed. Provide its full link again.')
     if 'connection' in issue:
@@ -89,19 +89,22 @@ def _issue_repository(root, link, repository, *, entries, expected_issue):
     return repository, issue
 
 
-def development_selection(root, *, workflow_name=None, issue_url=None, repository=None, expected_issue=None):
+def development_selection(root, *, workflow_name=None, issue_url=None, repository=None, expected_issue=None,
+                          include_title=False):
     """Return (workflow id, GitHub slug, resolved path pair, optional issue binding)."""
     entries = repository_registry(root)
     issue = None
     selected = select_repository(root, entries, repository) if repository is not None else None
     if issue_url is not None:
-        repository, issue = _issue_repository(root, issue_url, repository, entries=entries, expected_issue=expected_issue)
+        repository, issue = _issue_repository(root, issue_url, repository, entries=entries,
+                                              expected_issue=expected_issue, include_title=include_title)
     slug, selection, default = selected if selected is not None else select_repository(root, entries, repository)
     workflow = workflow_name if workflow_name is not None else (default or workflow_for(slug))
     if workflow in WORKFLOWS and workflow != workflow_for(slug):
         raise WorkspaceError('The selected workflow does not match the configured repository.')
     if issue is not None:
-        issue = {k: issue[k] for k in BINDING_FIELDS if k in issue}
+        fields = (*BINDING_FIELDS, 'title') if include_title else BINDING_FIELDS
+        issue = {k: issue[k] for k in fields if k in issue}
         issue['repository'] = slug
     return workflow, slug, selection, issue
 
