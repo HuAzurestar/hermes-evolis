@@ -1,3 +1,4 @@
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -20,7 +21,7 @@ def git(cwd, *args):
     return subprocess.check_output(['git', *args], cwd=cwd, text=True).strip()
 
 
-class BundledDevelopmentTests(unittest.TestCase):
+class _DevelopmentFixture(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -54,11 +55,12 @@ class BundledDevelopmentTests(unittest.TestCase):
     def call(self, task, tool, **args):
         return dispatch_task_tool(self.binding, self.caller, task, tool, args)
 
-    def report(self, name, data):
+    def report(self, name, data, ref='report.json'):
         folder = self.profile / 'evolis' / 'evidence' / self.run_id
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / 'report.json').write_text(json.dumps(data), encoding='utf-8')
-        return {name: {'kind': 'file', 'ref': 'report.json'}}
+        path = folder / ref
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data), encoding='utf-8')
+        return {name: {'kind': 'file', 'ref': ref}}
 
     def start(self, workflow):
         self.manager.mutate('add', workflow)
@@ -82,6 +84,14 @@ class BundledDevelopmentTests(unittest.TestCase):
                 'command': 'git diff --check', 'exit_code': result.returncode, 'head_sha': sha,
             }), accepted=accepted)
 
+    def targeted_report(self):
+        return {'head_sha': self.head, 'environment': {'host': 'fixture', 'platform': 'windows', 'port': 18065,
+                'profile': 'fixture-qa', 'reachability_evidence': 'fixture-network-log',
+                'isolated_profile': True, 'independent_port': True}, 'cases': [{
+                'kind': 'workflow', 'scenario': 'read persisted next task', 'verdict': 'pass', 'evidence': 'fixture-run-id'}]}
+
+
+class BundledDevelopmentTests(_DevelopmentFixture):
     def test_shared_verification_survives_removing_one_asset(self):
         for name in (dev.GENERIC, dev.EVOLIS):
             self.manager.mutate('add', name)
@@ -130,10 +140,8 @@ class BundledDevelopmentTests(unittest.TestCase):
         self.start(dev.EVOLIS)
         self.submit('acceptance', 'claim')
         self.assertIn('verified Run issue binding', self.call('acceptance', dev.ROLE, role='qa-windows')['error'])
-        data = {'head_sha': self.head, 'environment': {'host': 'fixture', 'platform': 'windows', 'port': 18065,
-                'profile': 'fixture-qa', 'reachability_evidence': 'fixture-network-log',
-                'isolated_profile': True, 'independent_port': False}, 'cases': [{
-                'kind': 'workflow', 'scenario': 'read persisted next task', 'verdict': 'pass', 'evidence': 'fixture-run-id'}]}
+        data = self.targeted_report()
+        data['environment']['independent_port'] = False
         self.submit('acceptance', 'success', evidence=self.report('targeted_test', data), accepted=False)
         data['environment']['independent_port'] = True
         self.submit('acceptance', 'success', evidence=self.report('targeted_test', data))
@@ -156,3 +164,68 @@ class BundledDevelopmentTests(unittest.TestCase):
         snapshot['decisions'][0]['multica_binding']['workspace_id'] = agent
         with self.assertRaisesRegex(WorkspaceError, 'workspace must match'):
             dev.resolve_role(self.profile, snapshot, None, {'role': 'doc-build'})
+
+
+class RemotePreviewGateTests(_DevelopmentFixture):
+    def test_remote_preview_opt_in_requires_valid_evidence(self):
+        self.start(dev.EVOLIS)
+        self.submit('acceptance', 'claim')
+        data = self.targeted_report()
+
+        def refused(report, reason, metadata=None, ref='report.json'):
+            result = self.submit('acceptance', 'success', metadata,
+                                 self.report('targeted_test', report, ref), accepted=False)
+            self.assertEqual(result['receipt']['to'], 'R')
+            self.assertIn(reason, ' '.join(result['receipt']['missing']))
+
+        refused(data, 'non-production Profile', {'require_remote_preview': True})
+        refused({**data, 'require_remote_preview': 'true'}, 'JSON boolean')
+        refused({**data, 'require_remote_preview': True}, 'non-production Profile')
+
+        # The config is a Profile-relative opt-in marker; its content is not read.
+        (self.profile / 'evolis' / 'preview.json').write_text('{}', encoding='utf-8')
+        ref = f'nested/evolis/evidence/{self.run_id}/report.json'
+        refused({**data, 'require_remote_preview': False}, 'non-production Profile',
+                {'require_remote_preview': False}, ref)
+
+        url = 'https://preview.example.com/qa'
+        data['environment']['production_profile'] = False
+        data['environment']['public_url'] = url
+        data['remote_preview'] = {'handoff_summary': f'QA link:\n{url}',
+                                  'external_reachability': {'url': url, 'status': 'pass',
+                                                            'http_status': 200,
+                                                            'checked_from': 'fixture device', 'evidence': 'fixture log'},
+                                  'cleanup': {'status': 'completed', 'evidence': 'fixture cleanup log'}}
+        for url_value in ('[Open Preview](https://preview.example.com/qa)', 'https://localhost/qa',
+                          'http://127.0.0.1:18065', 'https://[::1]/qa', 'http://192.168.1.8/qa',
+                          'https://preview.local/qa', 'https://preview.example.com:65536/qa',
+                          'https://user@preview.example.com/qa', '/qa'):
+            with self.subTest(public_url=url_value):
+                bad = deepcopy(data)
+                bad['environment']['public_url'] = bad['remote_preview']['external_reachability']['url'] = url_value
+                refused(bad, 'bare, full public HTTP(S) public_url')
+        hidden = deepcopy(data)
+        hidden['remote_preview']['handoff_summary'] = f'[QA]({url})'
+        refused(hidden, 'line by itself')
+
+        for section, key, value, reason in (
+            ('environment', 'profile', 'production', 'non-production Profile'),
+            ('environment', 'production_profile', True, 'non-production Profile'),
+            ('external_reachability', 'url', url + '/', 'exact public_url'),
+            ('external_reachability', 'status', 'fail', 'passing external reachability'),
+            ('external_reachability', 'checked_from', ' ', 'separate client'),
+            ('external_reachability', 'evidence', None, 'passing external reachability'),
+            ('external_reachability', 'http_status', 502, 'passing external reachability'),
+            ('cleanup', 'status', 'pending', 'scoped preview cleanup'),
+            ('cleanup', 'evidence', '', 'scoped preview cleanup'),
+        ):
+            with self.subTest(section=section, key=key):
+                bad = deepcopy(data)
+                target = bad['environment'] if section == 'environment' else bad['remote_preview'][section]
+                target[key] = value
+                refused(bad, reason)
+        refused({**data, 'head_sha': self.base}, 'exact candidate')
+
+        with (patch('socket.getaddrinfo', side_effect=AssertionError('no DNS')),
+              patch('socket.create_connection', side_effect=AssertionError('no URL fetch'))):
+            self.submit('acceptance', 'success', evidence=self.report('targeted_test', data, ref))
