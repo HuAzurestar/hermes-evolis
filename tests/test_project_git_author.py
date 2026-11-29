@@ -13,7 +13,9 @@ import evolis.workspace as workspace
 @unittest.skipUnless(shutil.which('git'), 'requires Git')
 class ProjectGitAuthorTest(unittest.TestCase):
     def setUp(self):
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
         self.profile = root / 'profile'
         self.registry = self.profile / workspace.REPOSITORIES
         self.registry.parent.mkdir(parents=True)
@@ -27,7 +29,9 @@ class ProjectGitAuthorTest(unittest.TestCase):
             path.write_bytes(contents)
         env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
         env.update(HOME=str(home), XDG_CONFIG_HOME=str(xdg))
-        self.enterContext(patch.dict(os.environ, env, clear=True))
+        environment = patch.dict(os.environ, env, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         self.repo = self.make_repo(root / 'first', 'demo/first')
         self.other = self.make_repo(root / 'second', 'demo/second')
 
