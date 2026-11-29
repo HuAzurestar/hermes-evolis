@@ -11,7 +11,7 @@ from . import builtin_math_paper as math_paper
 from . import math_workflow, release_promotion as promotion
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
-                              execute as execute_delivery, push_retry_of)
+                              execute as execute_delivery, project_github_scope, push_retry_of)
 from .multica_intake import (BIND, BINDING_FIELDS, BINDING_IDENTITY, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
@@ -180,15 +180,21 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         elif multica:
             result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
         elif tool_name == math_paper.PLAN:
-            result = math_paper.execute_plan(service.profile_root, snapshot, cwd, args)
+            with project_github_scope(snapshot):
+                result = math_paper.execute_plan(service.profile_root, snapshot, cwd, args)
         elif read_gate:
-            result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
-                      else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
+            with project_github_scope(snapshot):
+                result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
+                          else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
-            handler = (promotion.execute if promote else math_workflow.execute if math_stage else pipeline.execute if bundled
-                       else development.execute if full else execute_delivery)
-            result = (handler(service.profile_root, snapshot, cwd, tool_name, args, require_live, store=store)
-                      if promote else handler(service.profile_root, snapshot, cwd, tool_name, args, require_live))
+            with project_github_scope(snapshot):
+                if promote:
+                    result = promotion.execute(service.profile_root, snapshot, cwd, tool_name, args,
+                                               require_live, store=store)
+                else:
+                    handler = (math_workflow.execute if math_stage else pipeline.execute if bundled
+                               else development.execute if full else execute_delivery)
+                    result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'

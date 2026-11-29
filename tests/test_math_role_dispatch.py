@@ -1,13 +1,16 @@
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 from evolis import math_workflow
-from evolis.builtin_math_paper import ROLE_ORDER, preflight
+from evolis.builtin_math_paper import PLAN, ROLE_ORDER, execute_plan, preflight
 from evolis.github_delivery import _MulticaCommand
+from evolis.math_git_identity import IDENTITY, validate_recipient
 from evolis.math_role_dispatch import MAX_ATTEMPTS, dispatch, verify_completed
 from evolis.multica_intake import BIND
 from evolis.trajectory import TrajectoryStore
@@ -146,8 +149,113 @@ class MathRoleDispatchTests(unittest.TestCase):
                                   'agent_id': uid(5), 'round_number': 2, 'attempt_number': 1,
                                   'stage': 5, 'write_key': 'math-role:2:writer'})
         self.assertIn('Edit only the paper', self.children[0]['description'])
+        self.assertNotIn('Git Identity Handoff', self.children[0]['description'])  # Legacy receipt.
         self.assertNotIn('mention:', self.children[0]['description'])
         self.assertNotIn('@other', self.children[0]['description'])
+
+    def test_accepted_plan_dispatches_identity_to_lean_and_writer_but_not_builder(self):
+        self.config('math-paper', {'repository': 'Owner/Paper', 'lean_dir': '.', 'tex_entry': 'main.tex',
+                                   'reviewer_id': uid(70)})
+        name, email = 'Math & Proof mention: É', '123+math-fixture@users.noreply.github.com'
+        row = dict(repository='Owner/Paper', repo_dir='source', workspace_root='worktrees',
+                   git_author_name=name, git_author_email=email)
+        sibling = {**row, 'repository': 'Other/Paper', 'git_author_name': 'Other'}
+        self.config('repositories', {'repositories': [sibling, row]})
+        plan = execute_plan(self.root, self.snapshot, self.cwd, {})
+        self.assertEqual(plan[IDENTITY], {'name': name, 'email': email})
+        self.config('repositories', {'repositories': [sibling]})  # Must not change accepted plan or readback.
+        self.assertIsNone(execute_plan(self.root, self.snapshot, self.cwd, {})[IDENTITY])
+
+        def accept(task, tool, result):
+            self.snapshot['decisions'].extend([
+                {'kind': 'task_tool_finished', 'task_name': task, 'tool_name': tool, 'status': 'ok',
+                 'call_id': task, 'claim_id': task, 'binding_id': 'b', 'result': result},
+                {'kind': 'checkout', 'task_name': task, 'action': 'success', 'to': 'S',
+                 'claim_id': task, 'binding_id': 'b', 'metadata': {'call_id': task}},
+            ])
+
+        accept('plan', PLAN, plan)
+        self.snapshot['control'] = {'claims': {role: {'claim_id': role} for role in ROLE_ORDER}}
+        recipient = self.root / 'separate-machine'
+        recipient.mkdir()
+        git = ['git', '-C', str(recipient)]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        subprocess.run([*git, 'remote', 'add', 'origin', 'https://github.com/Owner/Paper.git'], check=True)
+        for key, value in [('user.name', name), ('user.email', email)]:
+            subprocess.run([*git, 'config', '--local', key, value], check=True)
+        local_config = recipient / '.git/config'
+        original = local_config.read_bytes()
+
+        for stage, role in enumerate(ROLE_ORDER, 1):
+            tool = f'evolis_math_{role.replace("-", "_")}'
+            result = math_workflow.execute(self.root, self.snapshot, self.cwd, tool, {}, self.authorize)
+            body = self.children[-1]['description']
+            line = body.split('Git Identity Handoff v1 (JSON):\n', 1)[1].splitlines()[0]
+            expected = dict(repository='Owner/Paper', run_id='a' * 32, workspace_id=uid(1),
+                            parent_issue_id=uid(2), agent_id=uid(3 + stage), role=role,
+                            round_number=1, attempt_number=1)
+            self.assertNotIn('@', line)
+            self.assertNotIn('mention:', line)
+            if role == 'pdf-builder':
+                self.assertNotIn(IDENTITY, json.loads(line))
+                self.assertNotIn('math-fixture', body)
+                self.assertFalse(validate_recipient(recipient, line, expected_scope=expected)['identity_checked'])
+            else:
+                self.assertEqual(json.loads(line)[IDENTITY], {'name': name, 'email': email})
+                self.assertIn('On GH007, stop', body)
+                self.assertTrue(validate_recipient(recipient, line, expected_scope=expected)['identity_checked'])
+            if role == 'writer':
+                options = [part for key, value in expected.items()
+                           for part in ('--' + key.replace('_', '-'), str(value))]
+                check = subprocess.run([sys.executable, '-m', 'evolis.math_git_identity', *options],
+                                       cwd=recipient, input=line, text=True, capture_output=True, check=True)
+                self.assertEqual(json.loads(check.stdout), {'mode': 'validate-only', 'identity_checked': True})
+            with self.assertRaisesRegex(WorkspaceError, 'current role assignment'):
+                validate_recipient(recipient, line, expected_scope={**expected, 'attempt_number': 2})
+            self.assertEqual(math_workflow.execute(self.root, self.snapshot, self.cwd, tool, {}, self.authorize), result)
+            self.assertEqual(len(self.children), stage)
+            accept(role, tool, {'deliverable': {'head_sha': 'b' * 40}})
+        self.assertEqual(local_config.read_bytes(), original)
+
+    def test_recipient_rejects_mismatch_bad_origin_missing_identity_and_env(self):
+        plan = {**self.plan, IDENTITY: {'name': 'Math Role', 'email': '123+math@users.noreply.github.com'}}
+        self.dispatch(plan=plan)
+        line = self.children[0]['description'].split('Git Identity Handoff v1 (JSON):\n', 1)[1].splitlines()[0]
+        data = json.loads(line)
+        scope = data['scope']
+        for key, value in [('user.name', 'Math Role'), ('user.email', plan[IDENTITY]['email']),
+                           ('committer.email', 'protected@example.test')]:
+            subprocess.run(['git', '-C', str(self.cwd), 'config', '--local', key, value], check=True)
+        with self.assertRaisesRegex(WorkspaceError, 'author or committer differs') as error:
+            validate_recipient(self.cwd, line, expected_scope=scope)
+        self.assertNotIn('protected@example.test', str(error.exception))
+        with self.assertRaisesRegex(WorkspaceError, 'isolated linked worktree'):
+            validate_recipient(self.cwd, line, expected_scope=scope, apply_worktree_override=True)
+        tree = self.cwd.parent / 'role-isolated'
+        subprocess.run(['git', '-C', str(self.cwd), '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                        'commit', '--allow-empty', '-m', 'identity fixture'], capture_output=True, check=True)
+        subprocess.run(['git', '-C', str(self.cwd), 'config', '--local', 'extensions.worktreeConfig', 'true'], check=True)
+        subprocess.run(['git', '-C', str(self.cwd), 'worktree', 'add', '--detach', str(tree)],
+                       capture_output=True, check=True)
+        shared = (self.cwd / '.git/config').read_bytes()
+        self.assertTrue(validate_recipient(tree, line, expected_scope=scope,
+                                           apply_worktree_override=True)['identity_checked'])
+        self.assertEqual((self.cwd / '.git/config').read_bytes(), shared)
+        with patch.dict(os.environ, {'GIT_AUTHOR_EMAIL': 'protected@example.test'}):
+            with self.assertRaisesRegex(WorkspaceError, 'environment overrides'):
+                validate_recipient(self.cwd, line, expected_scope=scope)
+        missing = json.dumps({**data, IDENTITY: None})
+        with self.assertRaisesRegex(WorkspaceError, 'No public Git identity'):
+            validate_recipient(self.cwd, missing, expected_scope=scope)
+        for invalid in (line[:-1] + ', "version": 1}', json.dumps({**data, 'version': True}),
+                        json.dumps({**data, 'allow_push': True}),
+                        json.dumps({**data, IDENTITY: {**data[IDENTITY], 'email': 'private@example.test'}})):
+            with self.subTest(invalid=invalid), self.assertRaises(WorkspaceError):
+                validate_recipient(self.cwd, invalid, expected_scope=scope)
+        subprocess.run(['git', '-C', str(self.cwd), 'remote', 'set-url', 'origin',
+                        'https://github.com/Other/Paper.git'], check=True)
+        with self.assertRaisesRegex(WorkspaceError, 'origin does not match'):
+            validate_recipient(self.cwd, line, expected_scope=scope)
 
     def test_timeout_after_creation_recovers_read_only(self):
         self.create_error = True

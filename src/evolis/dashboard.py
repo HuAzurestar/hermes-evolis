@@ -23,11 +23,13 @@ DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 64 * 1024
 MAX_EVENTS = 100
 INTEGRATIONS = '/integrations'
+PROJECTS_PATH = '/projects'
 PROFILE_SUMMARY_PATHS = {'/', '/runs', '/platform-preview', '/platform-preview/profiles'}
 
 
-def _integration_path(path):
-    return path == INTEGRATIONS or (path.startswith('/p/') and path.endswith(INTEGRATIONS))
+def _settings_path(path):
+    match = re.fullmatch(r'(?:/p/[^/]+)?(/integrations|/projects)', path)
+    return match[1] if match else None
 
 
 @dataclass(frozen=True)
@@ -255,29 +257,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
                   + f'<p>{escape(lines[-1])}</p></section>')
         return heading + separator + banner.encode('utf-8') + content
 
-    def _integrations(self, path, query, data=None):
+    def _profile_settings(self, path, section, query, data=None):
         from .dashboard_runs import ProfileViews, page
         from .query import QueryNotFound
 
         views = self.dashboard.run_views
         try:
             if isinstance(views, ProfileViews):
-                if data is not None and path == INTEGRATIONS:
-                    raise QueryNotFound('Use an explicit Profile for integration changes')
+                if data is not None and path == section:
+                    raise QueryNotFound('Use an explicit Profile for settings changes')
                 views, path = views.resolve(path)
-            if views is None or path != INTEGRATIONS or not views.integrations_enabled:
+            if views is None or path != section or not views.integrations_enabled:
                 raise QueryNotFound('Page not found')
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND)
             return
         except (OSError, ValueError):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
-                        page('集成配置不可用', '<p>请在本机检查此 Profile。</p>'), html=True)
+                        page('Profile 设置不可用', '<p>请在本机检查此 Profile。</p>'), html=True)
             return
 
-        from .dashboard_multica import integration_request
-        status, body = integration_request(views, token=self.dashboard.integration_token, headers=self.headers,
-                                           origin=self.dashboard.url, query=query, data=data)
+        if section == PROJECTS_PATH:
+            from .dashboard_projects import project_request as request
+        else:
+            from .dashboard_multica import integration_request as request
+        status, body = request(views, token=self.dashboard.integration_token, headers=self.headers,
+                               origin=self.dashboard.url, query=query, data=data)
         self._reply(status, body, html=bool(body))
 
     def do_GET(self):
@@ -308,8 +313,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if views is None:
             self._reply(HTTPStatus.NOT_FOUND)
             return
-        if _integration_path(path):
-            self._integrations(path, query)
+        if section := _settings_path(path):
+            self._profile_settings(path, section, query)
             return
         if path == '/updates' or (service and service[1] == '/updates' and scoped is not None):
             if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
@@ -361,8 +366,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         path, _, query = self.path.partition("?")
-        if _integration_path(path):
-            self._integrations(path, query, data)
+        if section := _settings_path(path):
+            self._profile_settings(path, section, query, data)
             return
         if path == '/updates/install' and self.dashboard.run_views is not None:
             from .dashboard_updates import install_request
