@@ -204,18 +204,30 @@ def timeline(model, path, params):
             '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
 
 
+def filter_state(run):
+    control = run.get('control_state', 'active')
+    return run['state'] if control == 'active' else control
+
+
+def matching_runs(runs, params):
+    query = params.get('q', '').strip().casefold()
+    state = params.get('state', '')
+    activity = params.get('activity', '')
+    return [run for run in runs if (not state or state == filter_state(run))
+            and (activity != 'active' or run.get('control_state', 'active') == 'active')
+            and (not query or query in (run['run_id'], run['workflow_id'].casefold())
+                 or query in (run.get('summary') or '').casefold())]
+
+
 def run_listing(runs, params, *, platform_preview=False, scope='', render_page=page):
     listing = scope + '/runs'
     query = params.get('q', '').strip()
     state = params.get('state', '')
-    states = sorted({run['state'] for run in runs})
+    activity = params.get('activity', '')
+    states = sorted({(filter_state(run), run.get('display_status', run['state'])) for run in runs})
     known = []
     unknown = []
-    for run in runs:
-        if state and run['state'] != state:
-            continue
-        if query and query.casefold() not in (run['run_id'], run['workflow_id'].casefold()):
-            continue
+    for run in matching_runs(runs, params):
         created = timestamp(run.get('created_at'))
         if created is None:
             unknown.append(run)
@@ -227,17 +239,19 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=p
     for created, run in [*known, *((None, run) for run in unknown)]:
         run_id = run['run_id']
         values = list(run['task_states'].values())
-        rows.append(f'<article class="run-row"><strong>{text(run["workflow_id"])}</strong> · '
-                    f'State: {text(run["state"])}<p>Created: {time_label(created)}</p>'
-                    f'<p>{link(scope + run_path(run_id), run_id)}</p>'
+        title = run.get('summary') or run['workflow_id']
+        rows.append(f'<article class="run-row"><h2>{link(scope + run_path(run_id), title)}</h2>'
+                    f'<p>State: {text(run.get("display_status", run["state"]))}</p><p>Created: {time_label(created)}</p>'
+                    f'<p>Workflow: {text(run["workflow_id"])} · {text(run_id[:8])}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
     controls = (f'<form class="controls" method="get" action="{text(listing)}">'
-                f'<label>Workflow or full Run ID<input name="q" type="search" value="{text(query)}"></label>' +
-                select('state', 'State', [(s, s) for s in states], state) +
+                f'<label>Summary, Workflow or Run ID<input name="q" type="search" value="{text(query)}"></label>' +
+                select('state', 'State', states, state) +
+                select('activity', 'Activity', [('active', 'Active Runs')], activity) +
                 '<button type="submit">Find Runs</button>' + link(listing, 'Clear search') + '</form>')
     order = '<p>Newest created first (UTC). Runs without a recorded creation time appear last.</p>'
-    empty = '<p>No matching Runs.</p>' if query or state else '<p>No Runs recorded.</p>'
+    empty = '<p>No matching Runs.</p>' if query or state or activity else '<p>No Runs recorded.</p>'
     preview = (' · ' + link('/platform-preview', '平台设计预览')) if platform_preview else ''
     return render_page('Evolis Runs', controls + order + (''.join(rows) or empty), preview)
 
@@ -356,12 +370,14 @@ class RunViews:
         # Explicit platform previews (including hand-picked roots) remain read-only.
         return self.profile is not None or not self.platform_preview
 
-    def _page(self, title, body, crumbs='', *, switch_to=None, run_list=False, selected=None, badge=''):
+    def _page(self, title, body, crumbs='', *, switch_to=None, run_filters=None, selected=None, badge=''):
         current = self.profile or self.queries.root.name
         if self.platform_preview:
-            if run_list or selected is not None:
+            if run_filters is not None or selected is not None:
                 from .dashboard_preview import HOME, platform_page, recent_runs, run_items
                 runs = recent_runs(self.queries)
+                if run_filters is not None:
+                    runs = matching_runs(runs, run_filters)
                 return platform_page(title, body, scope=self.scope, profiles=self.preview_profiles,
                                      current=current, unified=self.integrations_enabled, switch_to=switch_to or HOME,
                                      items=run_items(self.queries, self.scope, selected, runs=runs), item_title='运行列表',
@@ -392,7 +408,7 @@ class RunViews:
         if path in ('/', '/runs'):
             if self.profile is not None:
                 return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,
-                                   render_page=lambda *args: self._page(*args, switch_to='/runs', run_list=True))
+                                   render_page=lambda *args: self._page(*args, switch_to='/runs', run_filters=params))
             if self.scope:
                 raise QueryNotFound('Use the scoped preview homepage')
             return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview,
@@ -412,7 +428,7 @@ class RunViews:
                                           recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params)
         run, events = self.queries.run_detail(run_id)
-        from .dashboard_preview import status_badge
+        from .dashboard_preview import run_badge, status_badge
 
         tasks = []
         for index, node in enumerate(run['definition']['tasks'], 1):
@@ -429,12 +445,13 @@ class RunViews:
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
         body += ('<details><summary>运行元数据</summary>'
-                 + facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
+                 + facts(Run=run_id, Workflow=run['workflow_id'], State=run.get('display_status', run['state']),
+                         Revision=run['revision'],
                          Session=run['session_id'], **{'Base SHA': run['base_sha']}) + '</details>')
         body += milestones(events)
         body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
-        return self._page(run['workflow_id'], body, selected=run_id, badge=status_badge(run['state']))
+        return self._page(run.get('summary') or run['workflow_id'], body, selected=run_id, badge=run_badge(run))
 
     def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)

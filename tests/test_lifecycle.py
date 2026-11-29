@@ -11,10 +11,22 @@ import unittest
 from unittest.mock import patch
 
 from evolis.lifecycle import (FILES, PLUGIN_RECEIPT, Installation, LEGACY_PAYLOAD, LifecycleError,
-                              OWNER, PAYLOAD, atomic_write, lifecycle, payload_bytes)
+                              OWNER, PAYLOAD, POLA99_UPGRADE_PAYLOAD, atomic_write, lifecycle,
+                              payload_bytes, payload_state)
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_pola99_release_digests_are_recognized_only_for_their_path(self):
+        for name, digests in POLA99_UPGRADE_PAYLOAD.items():
+            self.assertIn(name, FILES)
+            for digest in digests:
+                with self.subTest(name=name, digest=digest), patch('evolis.lifecycle.sha256') as sha:
+                    sha.return_value.hexdigest.return_value = digest
+                    self.assertEqual(payload_state(name, b'old fixture', payload_bytes(name)), 'legacy')
+                    self.assertEqual(payload_state('unmanaged.py', b'old fixture', b'new fixture'), 'foreign')
+            self.assertEqual(payload_state(name, payload_bytes(name) + b'\n# edited locally\n',
+                                           payload_bytes(name)), 'foreign')
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

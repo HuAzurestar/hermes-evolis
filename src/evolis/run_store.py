@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+import unicodedata
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
@@ -19,6 +20,21 @@ from .workspace import create_workspace, discard_workspace
 
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
+SUMMARY_LIMIT = 160
+
+
+def normalize_summary(value, *, truncate=False):
+    """Keep display metadata short and single-line, independent of Task text."""
+    if isinstance(value, str):
+        value = ' '.join(value.split())
+        if truncate:
+            value = value[:SUMMARY_LIMIT].rstrip()
+        if value and len(value) <= SUMMARY_LIMIT and not any(
+                unicodedata.category(char) in ('Cc', 'Cs') for char in value):
+            return value
+    if truncate:
+        return None
+    raise ValueError(f'Summary must be non-empty plain text of at most {SUMMARY_LIMIT} characters.')
 
 
 class RunConflictError(ValueError):
@@ -130,8 +146,10 @@ class RunStore:
             yield
 
     def create(self, workflow_id: str, registry: CapabilityRegistry, *, control=None,
-               execution_scope=None, workspace_selection=None) -> dict:
+               execution_scope=None, workspace_selection=None, summary=None) -> dict:
         """Validate the template first, then freeze the resolved definition in a new Run."""
+        if summary is not None:
+            summary = normalize_summary(summary)
         definition = load_workflow(self._profile, workflow_id, registry)
         run_id = uuid4().hex
         path = self._path(run_id)
@@ -144,6 +162,8 @@ class RunStore:
             'task_states': {node.id: 'C' if node.rely else 'P' for node in definition.tasks},
             'decisions': [],
         }
+        if summary is not None:
+            snapshot['summary'] = summary
         if control is not None:
             snapshot['control'] = control
             if binding := control.get('binding'):
@@ -269,7 +289,14 @@ class RunStore:
         for _ in range(8):
             snapshot = self.read(run_id)
             control = snapshot.get('control') or {}
-            stopped = control.get('stop_revision') is not None and control.get('execution_allowed') is False
+            stop_revision = control.get('stop_revision')
+            # Keep the historical fence for old continuations, but do not
+            # mistake a later logout for the previous explicit stop.
+            decisions = snapshot['decisions']
+            stopped = (type(stop_revision) is int and 0 < stop_revision <= len(decisions)
+                       and decisions[stop_revision - 1]['kind'] == 'run_stop'
+                       and control.get('execution_allowed') is False
+                       and not any(row['kind'] == 'run_resume' for row in decisions[stop_revision:]))
             if allowed and not control.get('binding'):
                 raise ValueError('No saved main Session binding to resume.')
             if allowed and not stopped and control.get('execution_allowed') is not True:
@@ -286,6 +313,21 @@ class RunStore:
                     control['stop_revision'] = snapshot['revision'] + 1
                     # No live TUI transport is available to this offline CLI.
                     decision['host_interrupt'] = 'unknown'
+                elif waiting := control.get('await'):
+                    binding = control['binding']
+                    for row in reversed(decisions):
+                        if (row['kind'] == 'external_operation_started'
+                                and row.get('operation_id') == waiting.get('operation_id')
+                                and row.get('binding_id') == binding['binding_id']
+                                and row.get('session_id') == binding['session_id']
+                                and snapshot['task_states'].get(row.get('task_name')) == 'Q'):
+                            claim = control.get('claims', {}).get(row['task_name']) or {}
+                            if (claim.get('binding_id') == binding['binding_id']
+                                    and claim.get('claim_id') == row.get('claim_id')):
+                                # Authorize another read of this provider operation, not
+                                # a redispatch or reuse of a pre-stop delivery token.
+                                waiting['provider_resume_fence'] = stop_revision
+                            break
                 try:
                     snapshot = self.commit(run_id, expected_revision=snapshot['revision'],
                                            task_states={}, decision=decision, control=control)
@@ -301,7 +343,7 @@ class RunStore:
         raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict, control=None, followup=None) -> dict:
+               task_states: Mapping[str, str], decision: dict, control=None, followup=None, summary=None) -> dict:
         """Append a decision and optional linked decision with atomic state changes.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
@@ -312,6 +354,8 @@ class RunStore:
         decisions = [decision] if followup is None else [decision, followup]
         if any(not isinstance(row, dict) or not row for row in decisions):
             raise ValueError('decision must be a non-empty JSON object')
+        if summary is not None:
+            summary = normalize_summary(summary)
         # Detach input and normalize to the representation that readers will see.
         records = json.loads(json.dumps(decisions, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
@@ -330,6 +374,8 @@ class RunStore:
             snapshot['revision'] += len(records)
             if control is not None:
                 snapshot['control'] = control
+            if summary is not None:
+                snapshot['summary'] = summary
             _publish(path, snapshot)
             from .trajectory_business import record_revision
             for index, record in enumerate(records, start=1):

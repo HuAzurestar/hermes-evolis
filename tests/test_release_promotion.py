@@ -203,13 +203,15 @@ class ReleasePromotionTests(unittest.TestCase):
         with self.assertRaises(ControlDenied):
             service.run(caller, args, None)
         with (patch('evolis.development_entry.repository_registry', return_value=entries),
-              patch('evolis.development_entry.resolve_issue', return_value={**issue, 'repository': None}),
+              patch('evolis.development_entry.resolve_issue', return_value={**issue, 'repository': None,
+                                                                          'title': 'Promotion fixture'}),
               patch('evolis.workspace.github_origin', return_value=(f'https://github.com/{repo}.git', repo)),
               patch('evolis.workspace.require_github_origin'), patch.object(service, '_owned', return_value=[]),
-              patch('evolis.session_binding._view', side_effect=lambda value: value)):
+              patch('evolis.session_binding._view', return_value={})):
             from contextlib import nullcontext
             store.binding_lock.return_value = nullcontext()
-            service.run(caller, args, None, human_issue=True)
+            view = service.run(caller, args, None, human_issue=True)
+            self.assertEqual(view['summary'], 'TEST-9: Promotion fixture')
         creation = store.create.call_args
         self.assertEqual(creation.args[0], promotion.WORKFLOW)
         self.assertEqual(creation.kwargs['execution_scope']['promotion_source_run'], run_id)

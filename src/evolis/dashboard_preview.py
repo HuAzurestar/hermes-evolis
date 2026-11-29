@@ -63,10 +63,16 @@ def status_badge(state):
     return f'<span class="status {tone}">{text(state)} · {label}</span>'
 
 
+def run_badge(run):
+    if run.get('control_state', 'active') == 'active' or not run.get('display_status'):
+        return status_badge(run['state'])
+    return f'<span class="status idle">{text(run["display_status"])}</span>'
+
+
 def recent_runs(queries):
     def creation_key(run):
         created = timestamp(run['created_at'])
-        return created is not None, created
+        return run.get('control_state', 'active') == 'active', created is not None, created
 
     return sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
 
@@ -87,9 +93,10 @@ def run_items(queries, scope, selected=None, *, runs=None):
         task = ('当前步骤：' + text(name)) if name is not None else '全部步骤通过'
         permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
         target = scope + run_path(run_id)
-        caption = (f'<small>{task}{permission}</small><small class="mono">'
+        caption = (f'<small>{task}{permission}</small><small class="mono">{text(run["workflow_id"])} · '
                    f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</small>')
-        rows.append(_item(target, run_id == selected, run['workflow_id'], badge=status_badge(run['state']), caption=caption))
+        rows.append(_item(target, run_id == selected, run.get('summary') or run['workflow_id'],
+                          badge=run_badge(run), caption=caption))
     if not rows:
         return '<p class="empty muted">还没有运行记录</p>'
     return '<ul class="item-list">' + ''.join(rows) + '</ul>'
@@ -190,14 +197,14 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None):
 
     if path in (HOME, HOME + '/profiles'):  # The former entry shows the Runs page, not a separate Profiles page.
         runs = recent_runs(queries)
-        blocked = [run for run in runs if run['state'] in ('B', 'Q')]
+        blocked = [run for run in runs if run['state'] in ('B', 'Q') and run.get('control_state', 'active') == 'active']
         body = (f'<section><h2>运行概览</h2><div class="overview"><div><strong>{len(runs)}</strong>全部运行</div>'
                 f'<div><strong>{len(blocked)}</strong>等待处理</div></div></section>')
         focus = (blocked or runs)[:1]
         if focus:
             run = focus[0]
             body += ('<section><h2>' + ('优先查看' if blocked else '最近运行') + '</h2><p>'
-                     + link(scope + run_path(run['run_id']), run['workflow_id']) + ' · ' + status_badge(run['state'])
+                     + link(scope + run_path(run['run_id']), run.get('summary') or run['workflow_id']) + ' · ' + run_badge(run)
                      + f'</p><p class="muted">当前任务：{text(run["current_task"] or "已完成")}</p></section>')
         else:
             body += '<p>还没有运行记录；可先浏览已安装的工作流。</p>' + link(scope + WORKFLOWS, '查看工作流')
