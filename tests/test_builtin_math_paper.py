@@ -95,7 +95,7 @@ class MathPaperPreflightTests(unittest.TestCase):
         with (patch.object(math_paper, '_context', return_value=(self.bound, ['cli'])) as context,
               patch.object(math_paper, '_issue_row') as issue):
             result = math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
-            self.assertEqual(result, {**self.run_preflight(), 'reviewer_id': reviewer, 'ready': True})
+            self.assertEqual(result, {**self.run_preflight(), 'reviewer_id': reviewer, 'git_identity': None, 'ready': True})
             context.assert_called_once_with(self.root, self.snapshot, 'worktree', 'Owner/Paper')
             issue.assert_called_once_with(['cli'], 'worktree', self.bound)
             with self.assertRaisesRegex(WorkspaceError, 'empty arguments'):

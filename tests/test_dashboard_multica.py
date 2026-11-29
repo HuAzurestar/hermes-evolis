@@ -317,6 +317,26 @@ class IntegrationHTTPTests(IntegrationFixture):
         with self.assertRaises(workspace.WorkspaceError):
             workspace.repository_merge_allowed(self.root, reserved)
 
+    def test_local_repository_create_and_update_never_grant_delivery(self):
+        source = self.base / 'local-only'
+        env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
+        subprocess.run(['git', 'init', '-q', str(source)], env=env, check=True)
+        subprocess.run(['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                        'commit', '-q', '--allow-empty', '-m', 'fixture'], cwd=source, env=env, check=True)
+        token = self.token()
+        fields = dict(repository='local:notes', repo_dir=str(source), workspace_root=str(self.base / 'trees'),
+                      default_workflow='')
+        self.assertEqual(self.post(token, 'repository-create', **fields)[0], 200)
+        updated = fields | {'workspace_root': str(self.base / 'new-trees'), 'original': 'local:notes'}
+        self.assertEqual(self.post(token, 'repository-update', **updated)[0], 200)
+        registry = self.root / workspace.REPOSITORIES
+        before = registry.read_bytes()
+        self.assertEqual(json.loads(before)['repositories'], [{k: updated[k] for k in (
+            'repository', 'repo_dir', 'workspace_root')}])
+        self.assertEqual(self.post(token, 'repository-update', **updated, allow_merge='1')[0], 400)
+        self.assertEqual(self.post(token, 'repository-update', **(updated | {'default_workflow': 'flow'}))[0], 400)
+        self.assertEqual(registry.read_bytes(), before)
+
     def test_platform_choice_requires_current_agent_and_cannot_override_known_platform(self):
         self.seed()
         token = self.token()

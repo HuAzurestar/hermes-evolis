@@ -458,6 +458,11 @@ def _evolis_checks(cwd, facts, *, ready_after):
 
 
 def execute(root, snapshot, cwd, tool, args, authorize):
+    with gh.project_github_scope(snapshot):
+        return _execute(root, snapshot, cwd, tool, args, authorize)
+
+
+def _execute(root, snapshot, cwd, tool, args, authorize):
     gh._require(enabled(snapshot), 'Use the seven-stage bundled workflow.')
     workflow = snapshot['definition']['id']
     if tool == PREPARE:

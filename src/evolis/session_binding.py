@@ -360,10 +360,11 @@ class SessionBinding:
         binding_id = uuid4().hex
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
-        from .development_entry import WORKFLOWS, development_selection
+        from .development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
         from .release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
         from .workspace import EVOLIS_REPO
+        from .project_context import freeze_project_context, load_projects, project_route
         workflow = args.get('workflow_name')
         repository = args.get('repository')
         if workflow == PROMOTION:
@@ -371,16 +372,19 @@ class SessionBinding:
                 raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
             repository = EVOLIS_REPO
         selection = scope = None
-        if workflow in WORKFLOWS or 'issue_url' in args or repository is not None:
+        if workflow in (*WORKFLOWS, LOCAL_WORKFLOW) or 'issue_url' in args or repository is not None:
+            projects = load_projects(self.profile_root) if 'issue_url' in args else None
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=repository, expected_issue=expected_issue, include_title=summary is None)
+                repository=repository, expected_issue=expected_issue, include_title=summary is None, projects=projects)
             if issue:
                 title = normalize_summary(issue.pop('title', None), truncate=True)
                 if summary is None and title:
                     summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
 
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
+            if projects is not None and (project := project_route(projects, issue)) is not None:
+                scope['project_context'] = freeze_project_context(projects, project, workflow, repo)
             if issue and workflow == PROMOTION:
                 scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
             elif issue:

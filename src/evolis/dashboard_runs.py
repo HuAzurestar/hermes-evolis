@@ -9,7 +9,7 @@ import re
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from .checkout import _file, _url
-from .dashboard import INTEGRATIONS
+from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from .profile import valid_name
 from .query import Queries, QueryNotFound
 
@@ -76,7 +76,8 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             f'{picker_css}</style></head><body>{profile_picker}'
             f'<nav aria-label="Dashboard">{link(runs, label)} · {link(scope + "/trajectory", "Trajectory")} · {link("/requests", "Hook requests")} · '
             f'{link("/updates", "版本更新")}'
-            + (' · ' + link(scope + INTEGRATIONS, '集成配置') if integrations else '') +
+            + (' · ' + link(scope + PROJECTS_PATH, '项目') + ' · ' + link(scope + INTEGRATIONS, '集成配置')
+               if integrations else '') +
             f'{" · " + crumbs if crumbs else ""}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 

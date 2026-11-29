@@ -26,9 +26,9 @@ PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
          "await_tool.py", "external_await.py", "external_wake_cli.py", "profile.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
-         "development_delivery.py", "builtin_development.py", "development_entry.py",
+         "development_delivery.py", "builtin_development.py", "development_entry.py", "project_context.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
-         "math_pdf_candidate.py", "math_role_dispatch.py", "release_promotion.py", "release_policy.py", "trajectory.py",
+         "math_pdf_candidate.py", "math_role_dispatch.py", "math_git_identity.py", "release_promotion.py", "release_policy.py", "trajectory.py",
          "trajectory_business.py", "trajectory_hermes.py", "trajectory_multica.py", "__init__.py")
 # Published 0.2.11 plugin files (exact LF and CRLF bytes).
 POLA104_PARENT_PAYLOAD = {
@@ -587,6 +587,17 @@ POLA99_PROMOTION_PARENT_PAYLOAD = {
 }
 
 
+POLA_100_BASE_PAYLOAD = {
+   'workspace.py': ('f1a2ddf4d958eb3e493b1b9bb3d83da728df3c9d6601a723c8888b7e3340b36d', '8ff388eeb12db25297090034e5d8b73e6e68dffc94da6a9cd317de4e8092bfc5'),
+   'development_entry.py': ('cb9730a8a8d68103317b985aab0df27e5f76cc0c78d3f7a5b5b8383c76331f85', '6f8d4d74d62d1d59188ee4192a611ec89140844ab674f5368d4c309ee915e6be'),
+   'session_binding.py': ('59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c', '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'),
+   'github_delivery.py': ('b1a96f2b2567c643b9ba60fb25e36ef80028ebbdcb4e55870ae94f5cb23ccf9e', '5b7190901f906f738dfed13ac58b5bfd6b25d920806d921783a185f9e603ec55'),
+   'builtin_pipeline.py': ('5cf62033779e3941e7bbb59f67ec9d75b5fc6745337cef66cd4f7a24a27eb1fd', 'd7c32cc86f1143e0b06fd670ab0f4b2f965854ee04ba5e8d2f559f3f50d1aa64'),
+   'builtin_math_paper.py': ('00ada09ba8d8b822bb2b44892a2fe97407a044c69a1e36d3c0e47824d3a2b9ce', '602b591f521eb9480fdd4f6f513ba880cc7f33f68624e74c81474891353f4590'),
+   'math_role_dispatch.py': ('b430baba5e5a4dc46bc70c4278ed7442c86944782ac87e5807d2361d65133908', '8f1fab790c854ebcbe96b2811e1b6b24d623100ac9a159d551deca711aedb53a'),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -605,6 +616,7 @@ def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> 
             or digest in POLA104_PARENT_PAYLOAD.get(name, ())
             or digest in POLA104_UPGRADE_PAYLOAD.get(name, ())
             or digest in POLA99_PROMOTION_PARENT_PAYLOAD.get(name, ())
+            or digest in POLA_100_BASE_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
