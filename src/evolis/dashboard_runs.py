@@ -341,11 +341,12 @@ class ProfileViews:
         scoped.preview_profiles = profiles
         return scoped, path
 
-    def render(self, path, query='', *, feedback_token=None, pricing=None):
+    def render(self, path, query='', *, feedback_token=None, pricing=None, allow_trajectory=True):
         from .dashboard_preview import HOME
 
         scoped, path = self.resolve(path)
-        return scoped.render(HOME if path == '/' else path, query, feedback_token=feedback_token, pricing=pricing)
+        return scoped.render(HOME if path == '/' else path, query, feedback_token=feedback_token, pricing=pricing,
+                             allow_trajectory=allow_trajectory)
 
 
 class RunViews:
@@ -388,7 +389,7 @@ class RunViews:
                                  active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
-    def render(self, path, query='', *, feedback_token=None, pricing=None):
+    def render(self, path, query='', *, feedback_token=None, pricing=None, allow_trajectory=True):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
             name, _, tail = path[3:].partition('/')
             root = self.preview_profiles.get(name)
@@ -447,7 +448,8 @@ class RunViews:
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
         body += run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
-        legacy_timeline = params.get('view') == 'legacy' or bool({'source', 'type', 'task', 'page'} & params.keys())
+        legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
+                           or bool({'source', 'type', 'task', 'page'} & params.keys()))
         anchor = 'timeline' if legacy_timeline else ANCHOR
         body += '<p>' + link('#' + anchor, '跳转到时间线') + '</p>'
         body += ('<details><summary>运行元数据</summary>'

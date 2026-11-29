@@ -318,7 +318,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 submit_feedback(views.queries.root, run_id, data, token=self.dashboard.feedback_token, task=task)
                 self._reply(HTTPStatus.SEE_OTHER, location=target + '#rsi-feedback')
             elif data is None and action == 'benchmark':
-                params = parse_qs(query, max_num_fields=2, keep_blank_values=True, strict_parsing=True)
+                params = parse_qs(query, max_num_fields=2, keep_blank_values=True, strict_parsing=True) if query else {}
                 if set(params) - {'selection', 'download'} or any(len(values) != 1 for values in params.values()):
                     raise AnnotationError('Invalid benchmark query')
                 choice = params.get('selection', ['failed'])[0]
@@ -567,7 +567,7 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.NOT_FOUND)
             return
         try:
-            body = self.preview.run_views.render(path, query)
+            body = self.preview.run_views.render(path, query, allow_trajectory=False)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):

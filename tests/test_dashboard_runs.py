@@ -94,6 +94,7 @@ class DashboardRunTests(unittest.TestCase):
             self.assertEqual(reply_headers['Location'], task + '#rsi-feedback')
             self.assertIn('fixture feedback', self.get(url, task))
             self.assertNotIn('fixture feedback', self.get(url, base))
+            self.assertEqual(send('GET', base + '/rsi/benchmark')[0], 200)
             status, reply_headers, data = send('GET', base + '/rsi/benchmark?selection=run&download=1')
             self.assertEqual(status, 200)
             self.assertIn('attachment;', reply_headers['Content-Disposition'])
