@@ -1,5 +1,5 @@
 """Pinned Git inputs and version selection for an already published heat test."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import time
 from pathlib import Path
@@ -198,16 +198,29 @@ def test_candidate(cwd, head):
 
 
 def prior(snapshot, tool):
-    from .builtin_development import _checkout_metadata
-    call = _checkout_metadata(snapshot, STAGES[tool]).get('call_id')
-    for row in reversed(snapshot['decisions']):
-        if (row.get('kind'), row.get('tool_name'), row.get('call_id'), row.get('status')) == (
-                'task_tool_finished', tool, call, 'ok') and row.get('result', {}).get('ready') is True:
-            return row['result']
+    task = STAGES[tool]
+    gh._require(snapshot['task_states'].get(task) == 'S', f'Checkout must first complete {task}.')
+    rows = snapshot['decisions']
+    revisions = _revisions(snapshot) if tool == VERIFY else []
+    if revisions:
+        rows = rows[revisions[-1][0] + 1:]
+    checked_out = next((row for row in reversed(rows) if row.get('kind') == 'checkout'
+                        and row.get('task_name') == task and row.get('action') == 'success'
+                        and row.get('to') == 'S'), {})
+    call = checked_out.get('metadata', {}).get('call_id')
+    if call:
+        scope = (task, checked_out.get('claim_id'), checked_out.get('binding_id'))
+        for row in reversed(rows):
+            if (row.get('kind') == 'task_tool_finished' and row.get('tool_name') == tool
+                    and row.get('call_id') == call and row.get('status') == 'ok'
+                    and (row.get('task_name'), row.get('claim_id'), row.get('binding_id')) == scope
+                    and row.get('result', {}).get('ready') is True
+                    and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
+                return row['result']
     raise WorkspaceError('Missing the committed ready receipt from the preceding promotion stage.')
 
 
-def pr_facts(cwd, plan, head, number):
+def pr_facts(cwd, plan, head, number, *, allow_base_drift=False):
     repo = plan['repository']
     path = f'repos/{repo}/pulls/{number}'
     pr = gh._gh(cwd, path)
@@ -217,9 +230,72 @@ def pr_facts(cwd, plan, head, number):
         # GitHub advances the base record on merged PRs. The landed parents
         # independently recover and prove the exact historical base below.
         gh._require(data.get('ref') == branch and (data.get('repo') or {}).get('full_name') == repo
-                    and (field == 'base' and pr.get('merged') is True or data.get('sha') == commit),
+                    and (field == 'base' and (allow_base_drift or pr.get('merged') is True)
+                         or data.get('sha') == commit),
                     'PR does not match the pinned repository, branches and commits.')
     return pr
+
+
+def _require_unmerged(cwd, facts):
+    pr = pr_facts(cwd, facts, facts['head_sha'], facts['pr_number'], allow_base_drift=True)
+    gh._require(pr.get('merged') is False and pr.get('state') in ('open', 'closed'),
+                'The previous PR is merged or its merge status is unconfirmed; read back the landing.')
+
+
+def revision_candidate(snapshot, cwd):
+    """Read the checked-out candidate before atomically superseding it."""
+    from .builtin_pipeline import _reserved
+
+    facts = prior(snapshot, VERIFY)
+    gh._require(not _reserved(snapshot, LAND, 'merge:' + facts['head_sha']),
+                'Read back the outstanding merge before revising this promotion.')
+    _origin(snapshot, cwd)
+    _require_unmerged(cwd, facts)
+    return facts
+
+
+def _revisions(snapshot):
+    return [(index, row['promotion_revision']) for index, row in enumerate(snapshot['decisions'])
+            if row.get('kind') == 'checkout' and row.get('task_name') == STAGES[LAND]
+            and row.get('action') == 'revise' and row.get('promotion_revision')]
+
+
+def _revision_plan(snapshot, cwd, original, revisions, *, create):
+    """Describe a new local branch; never switch or write a remote ref here."""
+    from .builtin_pipeline import _version
+
+    index, previous = revisions[-1]
+    for row in snapshot['decisions'][index + 1:]:
+        if (row.get('kind') == 'task_tool_finished' and row.get('tool_name') == VERIFY
+                and row.get('status') == 'ok' and row.get('result', {}).get('state') == 'revision_prepared'
+                and row['result'].get('revision_generation') == index + 1
+                and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
+            return row['result']
+
+    gh._require(create, 'First call verify-promote with revise=true to pin the new branch plan.')
+    check_source(cwd, original)
+    target = original['base_branch']
+    ref = f'refs/heads/{target}'
+    base = gh._remote(cwd, ref)
+    gh._require(base, 'Promotion target does not exist on origin.')
+    _git(cwd, 'fetch', '--no-tags', 'origin', ref)
+    gh._require(_git(cwd, 'rev-parse', 'FETCH_HEAD^{commit}') == base, 'Target changed during fetch.')
+    gh._require(not ancestor(cwd, original['source_sha'], base), 'Source is already integrated into the target.')
+    gh._require(ancestor(cwd, previous['base_sha'], base), 'Target history was rewritten; cannot safely revise.')
+    tags = [line.split('\t', 1)[1].removeprefix('refs/tags/') for line in
+            _git(cwd, 'ls-remote', '--tags', '--refs', 'origin').splitlines()]
+    version = select_version(_version(cwd, base), target, tags)
+    used = {f['branch'] for _, f in revisions}
+    now = datetime.now(timezone.utc)
+    for offset in range(60):
+        stamp = now + timedelta(seconds=offset)
+        branch = f'release-promote-{target}-{stamp:%Y%m%d%H%M%S}-{original["source_sha"][:3]}'
+        ref = f'refs/heads/{branch}'
+        if branch not in used and not _git(cwd, 'branch', '--list', branch) and not gh._remote(cwd, ref):
+            return {**original, 'ready': False, 'state': 'revision_prepared', 'branch': branch,
+                    'revision_generation': index + 1,
+                    'base_sha': base, 'version': version, 'conflicts': [], 'start_sha': previous['head_sha']}
+    raise WorkspaceError('Could not allocate a fresh promotion branch.')
 
 
 def from_run(store, repository, run_id):
@@ -306,15 +382,20 @@ def approval(snapshot, action, facts):
             'clarify': {'questions': [{'question': text, 'choices': choices}]}}
 
 
-def publish_draft(snapshot, cwd, facts, authorize):
+def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
+    from .builtin_pipeline import _reserved
+
     repository, branch, head, base = (facts[k] for k in ('repository', 'branch', 'head_sha', 'base_branch'))
     path = f'repos/{repository}/pulls'
+
     # Read back a previous write even when its reply was lost. Never create a second PR.
     from urllib.parse import urlencode
     query = urlencode({'state': 'all', 'head': repository.split('/')[0] + ':' + branch, 'per_page': 100})
     found = gh._gh(cwd, f'{path}?{query}')
     gh._require(isinstance(found, list) and len(found) <= 1, 'Promotion source has ambiguous PR history.')
     if found:
+        gh._require(not revised or _reserved(snapshot, VERIFY, 'draft:' + head),
+                    'The revised Draft was not created by this Run’s publishing route.')
         number = found[0].get('number')
         gh._require(type(number) is int and number > 0, 'Promotion Draft has no verified PR number.')
         return number
@@ -322,6 +403,8 @@ def publish_draft(snapshot, cwd, facts, authorize):
         return pending
     remote = gh._remote(cwd, f'refs/heads/{branch}')
     ref = f'refs/heads/{branch}'
+    gh._require(not revised or remote is None or _reserved(snapshot, VERIFY, 'push:' + head),
+                'The revised source ref already exists outside this Run’s publishing route.')
     if remote is None:
         gh._require(approval(snapshot, 'publish', facts) is None, 'Draft authorization expired before pushing.')
         authorize(reserve=True, write_key='push:' + head)
@@ -392,13 +475,19 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize):
     return None
 
 
-def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
-    from .builtin_pipeline import _release_ci
+def _origin(snapshot, cwd):
     url, repository = github_origin(cwd)
     expected = (snapshot.get('execution_scope') or {}).get('repository')
     gh._require(repository == EVOLIS_REPO and (expected is None or expected == repository),
                 'This promotion uses the Evolis release policy only in its registered repository.')
     gh._origin(cwd, url)
+    return repository
+
+
+def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
+    from .builtin_pipeline import _release_ci
+
+    repository = _origin(snapshot, cwd)
     if tool == PREPARE:
         pinned_run = (snapshot.get('execution_scope') or {}).get('promotion_source_run')
         expected_args = ({'target'},) if pinned_run else ({'source_branch', 'target'}, {'source_run_id', 'target'})
@@ -411,31 +500,52 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         authorize()
         return prepare(cwd, repository, source, args['target'], source_commit=source_commit)
     plan = prior(snapshot, PREPARE)
+    revisions = _revisions(snapshot)
+    for _, superseded in revisions:
+        _require_unmerged(cwd, superseded)
     if tool == VERIFY:
         number = args.get('pr_number')
         publishing = args == {'publish': True} and args.get('publish') is True
+        preparing_revision = args == {'revise': True} and args.get('revise') is True
+        if revisions:
+            gh._require(not args or publishing or preparing_revision,
+                        'Use revise=true to get the new branch plan, empty args to test, and publish=true to authorize the revised Draft.')
+            plan = _revision_plan(snapshot, cwd, plan, revisions, create=preparing_revision)
+            if preparing_revision:
+                return plan
         gh._require(not args or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
                     'Use empty args for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
         head, tree = validate_head(cwd, plan)
+        if revisions:
+            gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
+                        'Commit a new candidate on top of the superseded head before testing.')
         if not args:
             test_candidate(cwd, head)
             gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
             return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
                     'test_command': list(TEST_COMMAND)}
-        tested = next((row['result'] for row in reversed(snapshot['decisions'])
+        task = STAGES[VERIFY]
+        control = snapshot['control']
+        claim = control['claims'][task]['claim_id']
+        binding = control['binding']['binding_id']
+        start = revisions[-1][0] + 1 if revisions else 0
+        tested = next((row['result'] for row in reversed(snapshot['decisions'][start:])
                        if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == VERIFY
+                       and row.get('task_name') == task and row.get('claim_id') == claim and row.get('binding_id') == binding
                        and row.get('status') == 'ok' and row.get('result', {}).get('state') == 'local_tests_passed'
                        and not (row.get('late_after_stop') or row.get('late_after_takeover'))
+                       and all(row['result'].get(key) == plan[key] for key in plan if key not in ('state', 'ready'))
                        and row['result'].get('head_sha') == head and row['result'].get('tree_sha') == tree), None)
         if tested is None:
             raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
         if publishing:
-            resolution = publish_draft(snapshot, cwd, tested, authorize)
+            resolution = publish_draft(snapshot, cwd, tested, authorize, revised=bool(revisions))
             if isinstance(resolution, dict):
                 return resolution
             number = resolution
         pr = pr_facts(cwd, plan, head, number)
-        gh._require(pr.get('state') == 'open' and not pr.get('merged'), 'Expected an open promotion PR.')
+        gh._require(pr.get('state') == 'open' and pr.get('merged') is False
+                    and (not revisions or pr.get('draft') is True), 'Expected an open promotion PR (Draft for a revision).')
         gh._require(gh._remote(cwd, f"refs/heads/{plan['branch']}") == head, 'Remote source ref is not the tested head.')
         return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
                 'pr_url': f'https://github.com/{repository}/pull/{number}',
@@ -443,6 +553,8 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     merge = args == {'merge': True} and args.get('merge') is True
     gh._require(tool == LAND and (not args or merge), 'Use empty args for readback or merge=true for controlled landing.')
     facts = prior(snapshot, VERIFY)
+    if revisions:
+        plan = facts  # The verified receipt pins the fresh branch and refreshed base.
     head, base = facts['head_sha'], facts['base_sha']
     pr = pr_facts(cwd, plan, head, facts['pr_number'])
     if merge and pr.get('merged') is not True:
