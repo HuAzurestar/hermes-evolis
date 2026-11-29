@@ -126,6 +126,9 @@ class DevelopmentInstallTests(unittest.TestCase):
 
     def test_release_crlf_is_upgradable_but_altered_bytes_are_foreign(self):
         self.assertEqual(self.invoke('install')[0], 0)
+        # The pinned release predates receipts.
+        receipt = self.target.plugin / installer.PLUGIN_RECEIPT
+        receipt.unlink()
         manifest = self.target.plugin / 'plugin.yaml'
         old = RELEASE_MANIFEST.replace(b'\n', b'\r\n')
         new = RELEASE_MANIFEST + b'# newer manifest\n'
@@ -153,5 +156,6 @@ class DevelopmentInstallTests(unittest.TestCase):
             self.assertEqual(self.invoke('install')[0], 0)
             self.assertEqual(manifest.read_bytes(), new)
             manifest.write_bytes(old)
+            receipt.unlink()
             self.assertEqual(self.invoke('uninstall')[0], 0)
             self.assertFalse(manifest.exists())

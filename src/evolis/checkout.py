@@ -19,7 +19,7 @@ from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
 from .run_store import RunConflictError
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
-from .workspace import WorkspaceError
+from .workspace import WorkspaceError, bound_worktree
 
 ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
@@ -269,6 +269,7 @@ class Checkout:
         missing, verified, error, question = [], {}, None, None
         file_digests = {}
         revision_states = None
+        promotion_revision = None
         if action == 'revise':
             # Retain the same Run, issue, worktree and branch. Old claims remain
             # auditable but can never qualify for a later candidate's gates.
@@ -279,6 +280,16 @@ class Checkout:
                 math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim['claim_id'],
                                              metadata, 'revision_required')
                 revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
+            elif snapshot['definition']['id'] == promotion.WORKFLOW:
+                if (task_name != promotion.STAGES[promotion.LAND] or set(metadata) != {'reason'}
+                        or evidence or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Promotion revision requires a current land-promote claim and a reason only.')
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim land-promote before requesting revision.')
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim['claim_id'])
+                cwd = bound_worktree(snapshot.get('workspace'), None)
+                promotion_revision = promotion.revision_candidate(snapshot, cwd)
+                revision_states = {promotion.STAGES[promotion.VERIFY]: 'P', task_name: 'C'}
             else:
                 if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
                         or set(metadata) != {'reason'} or evidence
@@ -361,6 +372,8 @@ class Checkout:
                     'from': before, 'to': after, 'task_states': states, 'binding_id': binding_id,
                     'claim_id': claim['claim_id'], 'call_id': call_id, 'turn_id': turn_id,
                     'metadata': metadata, 'evidence': verified, 'missing': missing}
+        if promotion_revision is not None:
+            decision['promotion_revision'] = promotion_revision
         if action == 'attempt' and after == 'R' and not missing and file_digests:
             decision['evidence_file_digests'] = file_digests
         if question is not None:

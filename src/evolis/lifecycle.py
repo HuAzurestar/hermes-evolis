@@ -518,12 +518,17 @@ POLA104_UPGRADE_PAYLOAD = {
 }
 
 
-def payload_state(name: str, installed: bytes, current: bytes) -> str:
+def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
     lf, crlf = sorted((installed, current), key=len)
     if installed == current or (b"\r" not in lf and lf.replace(b"\n", b"\r\n") == crlf):
         return "current"
+    if receipt is not None:
+        lf = _uniform_lf(installed)
+        if lf is not None and sha256(lf).hexdigest() == receipt['files'].get(name):
+            return "legacy"
+        return "foreign"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
             or digest in PROMOTE_0211_PAYLOAD.get(name, ())
@@ -541,12 +546,19 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
     return "foreign"
 
 
-def _text_digest(data: bytes) -> str:
+def _uniform_lf(data: bytes) -> bytes | None:
     # Treat a uniform LF/CRLF conversion as equivalent, not mixed EOL or edits.
+    if b'\r' not in data:
+        return data
     lf = data.replace(b'\r\n', b'\n')
     if b'\r' not in lf and data == lf.replace(b'\n', b'\r\n'):
-        data = lf
-    return sha256(data).hexdigest()
+        return lf
+    return None
+
+
+def _text_digest(data: bytes) -> str:
+    lf = _uniform_lf(data)
+    return sha256(data if lf is None else lf).hexdigest()
 
 
 def _version(value):
@@ -568,51 +580,79 @@ def _plugin_files(plugin):
         if path.is_file():
             result[name] = path.read_bytes()
         elif path.exists():
-            raise LifecycleError(f'not a plugin file: {path}')
+            raise LifecycleError(f'modified or foreign plugin file: {path}')
+    return result
+
+
+def _receipt_filename(name):
+    # Older versions may list retired modules, but never paths, case aliases,
+    # or Windows device names. Only current FILES are lifecycle-managed.
+    return (name in FILES or
+            (re.fullmatch(r'[a-z_][a-z0-9_]*\.py', name) is not None
+             and not re.fullmatch(r'(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.py', name)))
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON key')
+        result[key] = value
     return result
 
 
 def _plugin_receipt(path):
-    if path.exists() and not path.is_file():
-        raise LifecycleError('not an Evolis plugin version receipt file')
     try:
-        record = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return None
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            raise LifecycleError(f'not a regular Evolis plugin version receipt: {path}')
+        record = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise LifecycleError(f'could not read Evolis plugin version receipt: {path}') from exc
     if (not isinstance(record, dict) or record.keys() != {'schema', 'version', 'files'}
             or record['schema'] != 'evolis.plugin-version/v1' or _version(record['version']) is None
             or not isinstance(record['files'], dict) or not {'plugin.yaml', '__init__.py'} <= record['files'].keys()
-            or not all(name in FILES and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+            or not all(_receipt_filename(name) and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
                        for name, digest in record['files'].items())):
-        raise LifecycleError('unrecognized Evolis plugin version receipt')
+        raise LifecycleError(f'unrecognized Evolis plugin version receipt: {path}')
     return record
+
+
+def _payload_states(installed, shipped, receipt):
+    return {name: payload_state(name, installed[name], data, receipt) if name in installed else 'missing'
+            for name, data in shipped.items()}
 
 
 def _write_plugin_receipt(plugin, installed_version):
     if _version(installed_version) is None:
-        return
+        raise LifecycleError('cannot write Evolis plugin version receipt: package version is unknown or invalid')
+    path = child(plugin, PLUGIN_RECEIPT)
+    previous = _plugin_receipt(path)
+    # Record package bytes, not arbitrary on-disk content. Uniform EOL
+    # conversions have the same digest as the package bytes.
+    record = {'schema': 'evolis.plugin-version/v1', 'version': installed_version,
+              'files': {name: _text_digest(payload_bytes(name)) for name in FILES}}
     try:
-        path = child(plugin, PLUGIN_RECEIPT)
-        previous = _plugin_receipt(path)
-        record = {'schema': 'evolis.plugin-version/v1', 'version': installed_version,
-                  'files': {name: _text_digest(data) for name, data in _plugin_files(plugin).items()}}
         if previous != record:
             atomic_write(path, (json.dumps(record, sort_keys=True) + '\n').encode('utf-8'))
-    except (LifecycleError, OSError, ValueError, RuntimeError):
-        pass  # Advisory metadata must not change the installer's ownership or exit status.
+    except OSError as exc:
+        raise LifecycleError(f'could not write Evolis plugin version receipt: {path}: {exc}') from exc
 
 
 def _older_plugin(home, current):
     plugin = child(child(home, 'plugins'), PLUGIN_ID)
+    record = _plugin_receipt(child(plugin, PLUGIN_RECEIPT))
     installed = _plugin_files(plugin)
     if not {'plugin.yaml', '__init__.py'} <= installed.keys():
         return None
-    hashes = {name: _text_digest(data) for name, data in installed.items()}
     shipped = {name: payload_bytes(name) for name in FILES}
-    if hashes == {name: _text_digest(data) for name, data in shipped.items()}:
+    states = set(_payload_states(installed, shipped, record).values())
+    if 'legacy' not in states or 'foreign' in states:
         return None
-    record = _plugin_receipt(child(plugin, PLUGIN_RECEIPT))
-    if record is not None and hashes == record['files']:
+    if record is not None:
         previous = _version(record['version'])
         return str(previous) if previous < current else None
 
@@ -624,9 +664,7 @@ def _older_plugin(home, current):
                              ('0.2.6', PREVIEW_026_TRAJECTORY_PAYLOAD['__init__.py']),
                              ('0.2.7', PREVIEW_027_INTAKE_PAYLOAD['__init__.py'])):
         if entry in digests and _version(release) < current:
-            states = {payload_state(name, data, shipped[name]) for name, data in installed.items()}
-            if 'legacy' in states and 'foreign' not in states:
-                return release + '-era payload'
+            return release + '-era payload'
     return None
 
 
@@ -884,45 +922,45 @@ runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
         atomic_write(self.config, text.getvalue().encode('utf-8'))
         return True
 
-    def payload(self) -> tuple[str, str]:
+    def _payload_plan(self):
         if self.plugin.exists() and not self.plugin.is_dir():
-            return "CONFLICT", str(self.plugin)
-        missing = []
-        for name in FILES:
-            path = child(self.plugin, name)
-            if not path.exists():
-                missing.append(name)
-                continue
-            if not path.is_file():
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            state = payload_state(name, path.read_bytes(), payload_bytes(name))
-            if state == "current":
-                continue
-            if state == "foreign":
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            missing.append(f"{name} (upgrade required)")
+            raise LifecycleError(f'not a plugin directory: {self.plugin}')
+        receipt = _plugin_receipt(child(self.plugin, PLUGIN_RECEIPT))
+        shipped = {name: payload_bytes(name) for name in FILES}
+        states = _payload_states(_plugin_files(self.plugin), shipped, receipt)
+        for name, state in states.items():
+            if state == 'foreign':
+                raise LifecycleError(f'modified or foreign plugin file: {self.plugin / name}')
+        return shipped, states
+
+    def payload(self) -> tuple[str, str]:
+        try:
+            _, states = self._payload_plan()
+        except LifecycleError as exc:
+            return "CONFLICT", str(exc)
+        missing = [name if state == 'missing' else f'{name} (upgrade required)'
+                   for name, state in states.items() if state != 'current']
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
 
     def copy_payload(self) -> None:
+        shipped, states = self._payload_plan()
         self.plugin.mkdir(parents=True, exist_ok=True)
-        for name in FILES:
+        for name, state in states.items():
+            if state == 'current':
+                continue
             path = child(self.plugin, name)
-            data = payload_bytes(name)
-            if not path.exists():
+            data = shipped[name]
+            if state == 'missing':
                 with path.open("xb") as stream:
                     stream.write(data)
-            elif payload_state(name, path.read_bytes(), data) == "legacy":
+            else:
                 atomic_write(path, data)
 
     def remove_payload(self) -> None:
+        self._payload_plan()
         for name in FILES:
             child(self.plugin, name).unlink(missing_ok=True)
-        try:
-            receipt = child(self.plugin, PLUGIN_RECEIPT)
-            if _plugin_receipt(receipt) is not None:
-                receipt.unlink(missing_ok=True)
-        except (LifecycleError, OSError, ValueError, RuntimeError):
-            pass  # Do not remove unknown or redirected files.
+        child(self.plugin, PLUGIN_RECEIPT).unlink(missing_ok=True)
         # Never remove a whole directory: user additions and caches are not ours.
 
     def read_config(self):
