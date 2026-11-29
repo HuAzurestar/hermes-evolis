@@ -5,9 +5,10 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+from evolis import math_workflow
 from evolis.builtin_math_paper import ROLE_ORDER, preflight
 from evolis.github_delivery import _MulticaCommand
-from evolis.math_role_dispatch import dispatch, verify_completed
+from evolis.math_role_dispatch import MAX_ATTEMPTS, dispatch, verify_completed
 from evolis.multica_intake import BIND
 from evolis.workspace import WorkspaceError
 
@@ -40,6 +41,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.workspace = {'id': uid(1), 'slug': 'papers'}
         self.children = []
         self.runs = []
+        self.comments = []
         self.agent_rows = {uid(i): {'id': uid(i), 'workspace_id': uid(1), 'archived_at': None} for i in range(4, 7)}
         self.events = []
         self.create_error = False
@@ -107,7 +109,11 @@ class MathRoleDispatchTests(unittest.TestCase):
             return {'id': child['id']}
         if verb == 'runs':
             self.assertIn(args[0], [r['id'] for r in self.children])
-            return self.runs
+            return [run for run in self.runs if run.get('issue_id') == args[0]]
+        if verb == 'comment':
+            self.assertEqual(args[0], 'list')
+            self.assertIn('--full', args)
+            return [row for row in self.comments if row.get('issue_id') == args[1]]
         self.fail(f'Unexpected command: {verb}')
 
     def dispatch(self, role='lean', number=1, handoff='Accepted paper brief', plan=None):
@@ -136,7 +142,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertEqual(receipt, {'workspace_id': uid(1), 'parent_issue_id': uid(2), 'project_id': uid(3),
                                   'child_issue_id': uid(100), 'child_identifier': 'PAPER-100',
                                   'child_issue_path': '/service/papers/issues/PAPER-100', 'role': 'writer',
-                                  'agent_id': uid(5), 'round_number': 2, 'stage': 5, 'write_key': 'math-role:2:writer'})
+                                  'agent_id': uid(5), 'round_number': 2, 'attempt_number': 1,
+                                  'stage': 5, 'write_key': 'math-role:2:writer'})
         self.assertIn('Edit only the paper', self.children[0]['description'])
         self.assertNotIn('mention:', self.children[0]['description'])
         self.assertNotIn('@other', self.children[0]['description'])
@@ -233,7 +240,7 @@ class MathRoleDispatchTests(unittest.TestCase):
             with self.subTest(field=field):
                 original = self.runs[0]
                 self.runs[0] = {**original, field: mismatch}
-                with self.assertRaisesRegex(WorkspaceError, 'original direct run'):
+                with self.assertRaisesRegex(WorkspaceError, 'original direct run|unambiguous direct run'):
                     self.complete(receipt)
                 self.runs[0] = original
         self.runs.append({**self.runs[0], 'id': uid(103)})
@@ -241,3 +248,129 @@ class MathRoleDispatchTests(unittest.TestCase):
             self.complete(receipt)
         self.assertNotIn('reserve', self.events)
         self.assertNotIn('issue create', self.events)
+
+    def exercise_workflow(self):
+        self.snapshot['control'] = {'claims': {'lean': {'claim_id': 'claim'}},
+                                    'binding': {'binding_id': 'binding'}}
+        for name, value in [('_verified_plan', self.plan), ('_handoff', 'Accepted paper brief')]:
+            mock = patch.object(math_workflow, name, return_value=value)
+            mock.start()
+            self.addCleanup(mock.stop)
+        return lambda args: math_workflow.execute(self.root, self.snapshot, self.cwd, 'evolis_math_lean', args,
+                                                  self.authorize)
+
+    def record_role(self, result, call_id):
+        math_workflow.validate_role_result(self.snapshot, 'lean', result)
+        self.snapshot['decisions'].append({'kind': 'task_tool_finished', 'task_name': 'lean', 'claim_id': 'claim',
+            'binding_id': 'binding', 'tool_name': 'evolis_math_lean', 'status': 'ok', 'call_id': call_id,
+            'result': result})
+
+    def run_row(self, child, number, status):
+        return {'kind': 'direct', 'status': status, 'id': uid(number), 'workspace_id': uid(1),
+                'agent_id': uid(4), 'issue_id': child['child_issue_id']}
+
+    def proof_comment(self, child, run_number):
+        return {'id': uid(202), 'author_id': uid(4), 'author_type': 'agent', 'source_task_id': uid(run_number),
+                'issue_id': child['child_issue_id'], 'content': json.dumps(dict(head_sha='a' * 40,
+                branch='work-fixture', lake_exit_code=0, sorry_count=0, proof_summary='Fixture proof.'))}
+
+    def test_audited_retry_recovers_ambiguous_create_then_accepts_only_the_replacement(self):
+        execute = self.exercise_workflow()
+        first = execute({})
+        first.pop('attempt_number')  # Pre-retry dispatch receipt still works.
+        self.record_role(first, 'dispatch-1')
+        self.runs.append(self.run_row(first, 301, 'failed'))
+        initial_child = dict(self.children[0])
+        target = {**first, 'dispatch_call_id': 'dispatch-1'}
+        with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
+            observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
+        self.assertEqual(observed['provider_status'], 'failed')
+        check = execute({'dispatch_call_id': 'dispatch-1'})
+        self.assertEqual(check['failure_reason'], 'provider_failed')
+        retry = execute({'retry_dispatch_call_id': 'dispatch-1'})
+        self.assertEqual(retry['child_issue_id'], uid(100))
+        self.assertEqual(retry['role_run_id'], uid(301))
+        self.assertEqual(retry['next_attempt_number'], 2)
+        self.assertEqual(retry['superseded_dispatch_call_id'], 'dispatch-1')
+        self.assertEqual(self.events.count('issue create'), 1)
+        self.record_role(retry, 'retry-1')
+        with self.assertRaisesRegex(WorkspaceError, 'superseded'):
+            self.record_role(retry, 'concurrent-retry')
+        with self.assertRaisesRegex(WorkspaceError, 'superseded'):
+            self.record_role({**first, 'ready': True}, 'concurrent-acceptance')
+        with self.assertRaisesRegex(WorkspaceError, 'superseded'):
+            execute({'retry_dispatch_call_id': 'dispatch-1'})
+        with self.assertRaisesRegex(WorkspaceError, 'superseded'):
+            execute({'dispatch_call_id': 'dispatch-1', 'report_comment_id': uid(201)})
+        self.assertIsNone(math_workflow.observe_role_await(self.root, self.snapshot, target))
+        self.create_error = True
+        with self.assertRaisesRegex(WorkspaceError, 'timeout'):
+            execute({})
+        second = execute({})
+        self.record_role(second, 'dispatch-2')
+        self.assertEqual((second['round_number'], second['attempt_number']), (1, 2))
+        self.assertEqual(second['write_key'], 'math-role:1:lean:attempt-2')
+        self.assertNotEqual(second['stage'], first['stage'])
+        self.assertEqual(self.events.count('issue create'), 2)
+        self.assertEqual(self.children[0], initial_child)
+        self.assertEqual(execute({}), second)
+        self.runs.append(self.run_row(second, 302, 'completed'))
+        self.children[1]['status'] = 'done'
+        proof = self.proof_comment(second, 302)
+        self.comments += [proof, {**proof, 'id': uid(203), 'source_task_id': uid(301)}]
+        read = execute({'dispatch_call_id': 'dispatch-2'})
+        self.assertEqual(read['report_comment_ids'], [uid(202)])
+        self.assertIs(read['ready'], False)
+        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40):
+            result = execute({'dispatch_call_id': 'dispatch-2', 'report_comment_id': uid(202)})
+        self.assertIs(result['ready'], True)
+        self.assertEqual(result['deliverable'], json.loads(proof['content']))
+        self.record_role(result, 'accepted-2')
+        self.comments.clear()
+        with self.assertRaisesRegex(WorkspaceError, 'already has a verified deliverable'):
+            execute({'retry_dispatch_call_id': 'dispatch-2'})
+
+    def test_retry_distinguishes_pending_ambiguous_missing_invalid_and_valid_reports(self):
+        execute = self.exercise_workflow()
+        first = execute({})
+        self.record_role(first, 'dispatch')
+        retry = {'retry_dispatch_call_id': 'dispatch'}
+        with self.assertRaisesRegex(WorkspaceError, 'No verified failure'):
+            execute(retry)
+        self.runs.append(self.run_row(first, 301, 'running'))
+        with self.assertRaisesRegex(WorkspaceError, 'No verified failure'):
+            execute(retry)
+        self.runs[0]['status'] = 'completed'
+        self.runs.append(self.run_row(first, 302, 'failed'))
+        with self.assertRaisesRegex(WorkspaceError, 'unambiguous'):
+            execute(retry)
+        self.runs.pop()
+        self.assertEqual(execute(retry)['failure_reason'], 'missing_role_report')
+        proof = self.proof_comment(first, 301)
+        self.comments.append({**proof, 'content': '{"head_sha":null}'})
+        self.assertEqual(execute(retry)['failure_reason'], 'invalid_role_report')
+        self.comments[0] = proof
+        self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['state'], 'awaiting_child_done')
+        with self.assertRaisesRegex(WorkspaceError, 'No verified failure'):
+            execute(retry)
+        self.assertEqual(self.events.count('issue create'), 1)
+
+    def test_retry_limit_is_per_role_and_revision_round(self):
+        execute = self.exercise_workflow()
+        for number in range(1, MAX_ATTEMPTS + 1):
+            call_id = f'dispatch-{number}'
+            receipt = execute({})
+            self.assertEqual(receipt['attempt_number'], number)
+            self.record_role(receipt, call_id)
+            self.runs.append(self.run_row(receipt, 300 + number, 'failed'))
+            retry_args = {'retry_dispatch_call_id': call_id}
+            if number < MAX_ATTEMPTS:
+                self.record_role(execute(retry_args), f'retry-{number}')
+        last = f'dispatch-{MAX_ATTEMPTS}'
+        self.assertEqual(execute({'dispatch_call_id': last})['state'], 'retry_limit_reached')
+        with self.assertRaisesRegex(WorkspaceError, 'retry limit'):
+            execute({'retry_dispatch_call_id': last})
+        self.assertEqual(self.events.count('issue create'), MAX_ATTEMPTS)
+        self.assertEqual(math_workflow.active_attempt(self.snapshot, 'writer'), (1, 1))
+        self.snapshot['decisions'].append({'kind': 'checkout', 'task_name': 'review', 'action': 'revise', 'to': 'C'})
+        self.assertEqual(math_workflow.active_attempt(self.snapshot, 'lean'), (2, 1))

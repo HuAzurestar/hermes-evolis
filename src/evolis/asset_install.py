@@ -9,6 +9,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
+from .external_await import MATH_ROLE_AWAIT
 from .github_delivery import REVIEW_AWAIT
 from .checkout import BUILTIN_ACCEPTANCE
 from .lifecycle import LifecycleError, atomic_write, child, lifecycle
@@ -25,7 +26,8 @@ def _external_shape(*_args, **_kwargs):
     raise RuntimeError('Asset validation never executes external Await.')
 
 
-CAPABILITIES = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: AwaitTool.call, REVIEW_AWAIT: _external_shape}, BUILTIN_ACCEPTANCE, preflight_task_tool)
+CAPABILITIES = CapabilityRegistry({**TASK_TOOL_REGISTRY, AWAIT_TOOL: AwaitTool.call, REVIEW_AWAIT: _external_shape,
+                                   MATH_ROLE_AWAIT: _external_shape}, BUILTIN_ACCEPTANCE, preflight_task_tool)
 
 
 def _check_id(name):

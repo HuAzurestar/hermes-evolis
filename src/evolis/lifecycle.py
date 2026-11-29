@@ -25,11 +25,47 @@ PLUGIN_RECEIPT = '.evolis-version.json'
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
+         "await_tool.py", "external_await.py", "external_wake_cli.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
          "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
+# Exact installed payloads from verified 0.2.9 tag a927f1f (LF and CRLF).
+POLA_102_BASE_PAYLOAD = {
+    '__init__.py': {
+        "6da4d89917642482c824f515aec1c9bdc25f9d61e6c297dbb0fff16002a52d01",
+        "2df110114f0b5fb9c3f906a07475ad40ec855e7685920f3515247952f3d5806e",
+    },
+    'session_binding.py': {
+        "c2dfc2ea962f0a3cd04d5be4a051deb480a576a6b939b70682db26b388262d6c",
+        "45e0ca47c66b1f59ae69c414200d0b8fad695f33d906b43ec755a19e0f96a743",
+    },
+    'task_tools.py': {
+        "5fbfecdff064942906f18326ac546c34855b7fec03b2b3f7d660764e48aab4ef",
+        "dbf8df2ce99c50e3a8581af762e1f50fb2cdddf998336944976c9dc1225efb49",
+    },
+    'run_store.py': {
+        "39b3c111dfbd7d9b9d34f1204fd70635207d52c76fb86f52d4689bc73d9c9190",
+        "bb97b4cc68b1efdc6c449f3c8eea18a8e2ef5b49b627724a3f0029c54709c7f4",
+    },
+    'continuation.py': {
+        "04091ddfd60ead2b60b88a96fc5aefa39a9dcc3f630f2455d08c48bf0c1ecc74",
+        "08049053c22c684099d12f2f20bccd96635ccbaf4111e86d0b577afdb36ef44a",
+    },
+    'external_await.py': {
+        "55b08f831af3bc5bfcf48b579eb5117027fd63aa3d51a24cf9a3cbde8afbd232",
+        "8ed705143524ab4bda5569782eca73a6355e081a5d6be8809b990736f2ce740a",
+    },
+    'math_role_dispatch.py': {
+        "fcf95655d6ef3b6c4647ef82dbf320c4f45a81fe1501e25a2b28e9bf23cb3aac",
+        "cf68f7e1e9c92175ad7d2a8cf3b6566fd6019c403041f7c5f4c6ae99673d1805",
+    },
+    'math_workflow.py': {
+        "fbaaee047ca14160cf6d4fc8c230a42152955baa720a67aaacdb5c6ddbc6bb19",
+        "2e9bfc4a328a61987297772b9a672a0188f476d494cdeca443c855d682238392",
+    },
+}
+
 # Exact prior installer payloads; never upgrade an edited or foreign entry.
 LEGACY_PAYLOAD = {
     # Identical shipped Multica transport in 0.2.6 and 0.2.7 (LF and CRLF).
@@ -424,6 +460,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
         return "current"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
+            or digest in POLA_102_BASE_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
