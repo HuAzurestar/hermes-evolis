@@ -5,12 +5,17 @@ from dataclasses import dataclass
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+from pathlib import Path
 import re
+import socket
+from socketserver import TCPServer
 import sqlite3
 from secrets import token_urlsafe
+from tempfile import TemporaryDirectory
 
 from typing import cast
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote
 
 
 HOST = "127.0.0.1"
@@ -88,6 +93,102 @@ class DashboardServer(HTTPServer):
         super().__init__((HOST, port), DashboardHandler)
         self.authority = f"{HOST}:{self.server_port}"
         self.url = f"http://{self.authority}"
+
+
+_DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_HTTPS_ORIGIN = re.compile(rf'https://({_DNS_LABEL}(?:\.{_DNS_LABEL})*)(?::([1-9][0-9]{{0,4}}))?')
+_PROFILE_SCOPE = r'/p/[a-z0-9][a-z0-9_-]{0,63}'
+_SEGMENT = r'(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
+_PREVIEW_ROUTE = re.compile(
+    rf'(?:{_PROFILE_SCOPE})?(?:/runs(?:/[0-9a-f]{{32}}(?:/tasks/{_SEGMENT})?)?'
+    rf'|/platform-preview(?:/profiles|/workflows(?:/tasks)?(?:/{_SEGMENT})?)?)'
+)
+
+
+def _remote_read_route(path):
+    if path == '/':
+        return True
+    if not _PREVIEW_ROUTE.fullmatch(path):
+        return False
+    # Decode segments only to validate them; routing still uses the raw target.
+    try:
+        parts = (unquote(part, errors='strict') for part in path[1:].split('/'))
+        return all(part not in ('.', '..') and not re.search(r'[/\\%\x00-\x1f\x7f]', part)
+                   for part in parts)
+    except UnicodeDecodeError:
+        return False
+
+
+class RemotePreviewServer(TCPServer):
+    """Read-only QA backend for Tailscale Serve or direct tailnet HTTPS.
+
+    The caller supplies an isolated fixture data root, and must mount this
+    socket only at ``path_prefix`` via Serve's ``--set-path``. Serve strips the
+    mount before forwarding and authenticates the login header. The socket
+    trusts the current Unix account (and privileged local processes), not
+    other local users. Direct HTTPS uses the accepted peer socket for identity,
+    not HTTP headers. No remote headers select the fixture root or mount.
+    """
+
+    def __init__(self, *, data_root, initial_profile='default', public_origin, identity, path_prefix, direct=None):
+        origin = _HTTPS_ORIGIN.fullmatch(public_origin)
+        if (not origin or len(origin[1]) > 253
+                or (origin[2] and (int(origin[2]) > 65535 or origin[2] == '443'))):
+            raise ValueError('Remote preview requires an exact HTTPS origin (no path or default port)')
+        identities = (identity,) if isinstance(identity, str) else tuple(identity)
+        if not identities or any(not re.fullmatch(r'[\x21-\x2b\x2d-\x7e]+', login) for login in identities):
+            raise ValueError('Remote preview requires exact Tailscale logins')
+        if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', path_prefix):
+            raise ValueError('Remote preview requires a canonical path prefix')
+        if direct is None and (os.name != 'posix' or not hasattr(socket, 'AF_UNIX')):
+            raise OSError('Remote preview requires private Unix-domain sockets')
+
+        from .dashboard_runs import ProfileViews
+        self.run_views = ProfileViews(data_root, initial_profile)
+        self.authority = public_origin.removeprefix('https://')
+        self.public_origin = public_origin
+        self.identities = frozenset(identities)
+        self.path_prefix = path_prefix
+        self.url = public_origin + path_prefix + '/'
+        self.direct = direct
+        self._socket_dir = None
+        if direct is not None:
+            super().__init__((direct[0], int(origin[2] or '443')), RemotePreviewHandler)
+            return
+        self.address_family = socket.AF_UNIX
+        self._socket_dir = TemporaryDirectory(prefix='ev-')
+        self.socket_path = str(Path(self._socket_dir.name).absolute() / 'http.sock')
+        try:
+            # TCPServer is also the stdlib implementation behind UnixStreamServer.
+            super().__init__(self.socket_path, RemotePreviewHandler, bind_and_activate=False)  # type: ignore[arg-type]
+            self.server_bind()
+            # The enclosing 0700 directory already protects the bind/chmod window.
+            os.chmod(self.socket_path, 0o600)
+            self.server_activate()
+        except BaseException:
+            if hasattr(self, 'socket'):
+                self.server_close()
+            else:
+                self._socket_dir.cleanup()
+            raise
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            if self._socket_dir is not None:
+                self._socket_dir.cleanup()
+
+    def get_request(self):
+        connection, address = super().get_request()
+        if self.direct is not None:
+            connection.settimeout(5)
+            try:
+                connection = self.direct[1].wrap_socket(connection, server_side=True)
+            except OSError:
+                connection.close()
+                raise
+        return connection, address
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -292,6 +393,117 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.dashboard.events.append(Event(self.command, path, query, body))
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
+
+
+_PREVIEW_LINK = re.compile(rb'<a href="(/(?!/)[^"]*)"([^>]*>)(.*?)</a>', re.DOTALL)
+_PREVIEW_FORM = re.compile(rb'(<form class="controls" method="get" action=")(/(?!/)[^"]*)"')
+
+
+def _mount_preview(body, prefix):
+    """Mount the dashboard's generated root-relative navigation and GET forms.
+
+    Templates escape data before interpolation and emit these exact tags. Leave
+    external URLs and fragment links unchanged; mark denied local links visibly.
+    """
+    def allowed(target):
+        path = re.split(rb'[?#]', target, maxsplit=1)[0]
+        return path.isascii() and _remote_read_route(path.decode('ascii'))
+
+    def anchor(match):
+        target, suffix, label = match.groups()
+        if not allowed(target):
+            return b'<span aria-disabled="true">' + label + ' · 远程预览不可用</span>'.encode()
+        return b'<a href="' + prefix + target + b'"' + suffix + label + b'</a>'
+
+    def form(match):
+        start, target = match.groups()
+        return start + (prefix + target if allowed(target) else prefix + b'/') + b'"'
+
+    return _PREVIEW_FORM.sub(form, _PREVIEW_LINK.sub(anchor, body))
+
+
+class RemotePreviewHandler(BaseHTTPRequestHandler):
+    """Separate dispatcher: no normal-mode handlers or mutable service state."""
+    timeout = 5
+    log_message = DashboardHandler.log_message
+
+    @property
+    def preview(self) -> RemotePreviewServer:
+        return cast(RemotePreviewServer, self.server)
+
+    def _reply(self, status, body=b'', *, html=False):
+        self.send_response(status)
+        self.send_header('Content-Type', ('text/html' if html else 'text/plain') + '; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+                         "base-uri 'none'; form-action 'self'")
+        if status == HTTPStatus.METHOD_NOT_ALLOWED:
+            self.send_header('Allow', 'GET, HEAD')
+        self.end_headers()
+        if self.command != 'HEAD' and body:
+            self.wfile.write(body)
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        headers = self.headers
+        # Tailscale Serve's Unix proxy uses localhost on the wire and overwrites
+        # the forwarded host, scheme and authenticated login. Never use these
+        # assertions on the normal loopback TCP listener.
+        if self.preview.direct is None:
+            login = headers.get_all('Tailscale-User-Login') or []
+            trusted = (headers.get_all('Host') == ['localhost']
+                       and headers.get_all('X-Forwarded-Host') == [self.preview.authority]
+                       and headers.get_all('X-Forwarded-Proto') == ['https']
+                       and len(login) == 1 and login[0] in self.preview.identities)
+        else:
+            trusted = (headers.get_all('Host') == [self.preview.authority]
+                       and not any(key in headers for key in ('Tailscale-User-Login', 'Forwarded',
+                                                             'X-Forwarded-Host', 'X-Forwarded-For',
+                                                             'X-Forwarded-Proto'))
+                       and self.preview.direct[2](self.client_address) in self.preview.identities)
+        if (not trusted or 'Tailscale-Funnel-Request' in headers
+                or headers.get_all('Origin') not in (None, [self.preview.public_origin])
+                or headers.get_all('Sec-Fetch-Site') not in (None, ['same-origin'], ['none'])):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return False
+        if self.command not in ('GET', 'HEAD'):
+            self._reply(HTTPStatus.METHOD_NOT_ALLOWED)
+            return False
+        if ('Transfer-Encoding' in headers or headers.get_all('Content-Length') not in (None, ['0'])
+                or self.request_version not in ('HTTP/1.0', 'HTTP/1.1')):
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return False
+        return True
+
+    def do_GET(self):
+        from .query import QueryNotFound
+
+        target = self.requestline.split()[1]
+        path, _, query = target.partition('?')
+        if self.preview.direct is not None and self.preview.path_prefix:
+            prefix = self.preview.path_prefix
+            if path == prefix or path.startswith(prefix + '/'):
+                path = path[len(prefix):] or '/'
+            else:
+                path = ''
+        if '#' in target or not _remote_read_route(path):
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            body = self.preview.run_views.render(path, query)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._reply(HTTPStatus.OK, _mount_preview(body, self.preview.path_prefix.encode('ascii')), html=True)
+
+    do_HEAD = do_GET
 
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),

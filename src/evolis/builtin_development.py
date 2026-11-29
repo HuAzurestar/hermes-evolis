@@ -1,9 +1,11 @@
 """Read-only gates for the bundled development flows; no publication authority."""
 
+from ipaddress import ip_address
 import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from . import github_delivery as gh
 from .multica_integration import valid_role_name
@@ -17,6 +19,9 @@ LANDING = 'evolis_development_landing'
 ROLE = 'evolis_multica_role'
 STAGES = {REVIEW: 'review', LANDING: 'landing'}
 _PLATFORMS = ('windows', 'macos', 'linux')
+_DNS_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', re.ASCII)
+_DNS_SUFFIX = re.compile(r'(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})', re.ASCII)
+_LOCAL_SUFFIXES = {'localhost', 'local', 'internal', 'lan', 'home', 'onion', 'invalid', 'test', 'example'}
 
 
 def _read(path):
@@ -186,13 +191,80 @@ def verify_self_test(snapshot, report):
     return ['Self-test must report the exact frozen candidate head_sha.']
 
 
-def verify_targeted_test(snapshot, _task, _claim, _metadata, values):
+def _preview_config_present(snapshot, report_path):
+    # Checkout has already resolved the file inside <profile>/evolis/evidence/<run_id>.
+    # Use the outermost match so nested evidence directories cannot shadow Profile policy.
+    for parent in reversed(report_path.parents):
+        if (parent.name == snapshot.get('run_id') and parent.parent.name == 'evidence'
+                and parent.parent.parent.name == 'evolis'):
+            try:
+                (parent.parents[1] / 'preview.json').lstat()
+            except FileNotFoundError:
+                return False
+            except OSError:
+                raise WorkspaceError('Could not determine remote preview policy.') from None
+            return True
+    return False
+
+
+def _public_preview_url(value):
+    if (not isinstance(value, str) or not value or '\\' in value
+            or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+            or re.search(r'%(?![0-9A-Fa-f]{2})', value)):
+        return False
+    try:
+        parsed = urlsplit(value)
+        host, port = parsed.hostname, parsed.port
+    except ValueError:
+        return False
+    if (parsed.scheme not in ('https', 'http') or not host or port == 0
+            or not re.fullmatch(r'(?:\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]+)?', parsed.netloc)):
+        return False
+    host = host.removesuffix('.')
+    try:
+        address = ip_address(host)
+    except ValueError:
+        labels = host.split('.')
+        return (len(host) <= 253 and len(labels) >= 2 and labels[-1] not in _LOCAL_SUFFIXES
+                and _DNS_SUFFIX.fullmatch(labels[-1]) is not None
+                and all(_DNS_LABEL.fullmatch(label) for label in labels))
+    return address.is_global and not address.is_multicast and not address.is_reserved
+
+
+def _preview_receipt(receipt, expected_status):
+    return (isinstance(receipt, dict) and receipt.get('status') == expected_status
+            and isinstance(receipt.get('evidence'), str) and bool(receipt['evidence'].strip()))
+
+
+def _verify_preview(report):
+    env = report['environment']
+    if (env.get('production_profile') is not False
+            or env['profile'].strip().casefold() in {'default', 'prod', 'production'}):
+        return ['Remote preview must use an isolated non-production Profile (production_profile: false).']
+    preview = report.get('remote_preview')
+    if not isinstance(preview, dict) or not _public_preview_url(url := env.get('public_url')):
+        return ['Remote preview requires a bare, full public HTTP(S) public_url.']
+    summary = preview.get('handoff_summary')
+    if not isinstance(summary, str) or url not in summary.splitlines():
+        return ['Handoff summary must contain the exact public_url on a line by itself.']
+    reach = preview.get('external_reachability')
+    if (not isinstance(reach, dict) or not _preview_receipt(reach, 'pass') or reach.get('url') != url
+            or type(reach.get('http_status')) is not int or not 200 <= reach['http_status'] < 300
+            or not isinstance(reach.get('checked_from'), str) or not reach['checked_from'].strip()):
+        return ['Record a passing external reachability receipt from a separate client for the exact public_url.']
+    cleanup = preview.get('cleanup')
+    if not (_preview_receipt(cleanup, 'completed') or _preview_receipt(cleanup, 'scheduled')):
+        return ['Record the scoped preview cleanup receipt or scheduled cleanup instructions.']
+    return []
+
+
+def verify_targeted_test(snapshot, _task, _claim, metadata, values):
     try:
         head = _checkout_metadata(snapshot, 'develop').get('head_sha')
         report = _read(values['targeted_test'])
         cases = report.get('cases')
         env = report.get('environment')
-        return [] if (
+        if not (
             _matches(gh._OID, head) and report.get('head_sha') == head
             and isinstance(env, dict) and env.get('platform') in _PLATFORMS
             and all(isinstance(env.get(k), str) and env[k].strip() for k in ('host', 'profile', 'reachability_evidence'))
@@ -202,7 +274,15 @@ def verify_targeted_test(snapshot, _task, _claim, _metadata, values):
                 isinstance(row, dict) and row.get('kind') in ('workflow', 'ui', 'cli', 'other')
                 and row.get('verdict') == 'pass' and all(isinstance(row.get(k), str) and row[k].strip()
                                                  for k in ('scenario', 'evidence')) for row in cases)
-        ) else ['Target-host evidence must describe passing scenarios for the exact candidate and isolated environment.']
+        ):
+            return ['Target-host evidence must describe passing scenarios for the exact candidate and isolated environment.']
+        flags = [source['require_remote_preview'] for source in (report, metadata)
+                 if 'require_remote_preview' in source]
+        if any(type(flag) is not bool for flag in flags):
+            return ['require_remote_preview must be a JSON boolean.']
+        if any(flags) or _preview_config_present(snapshot, values['targeted_test']):
+            return _verify_preview(report)
+        return []
     except (WorkspaceError, KeyError, AttributeError):
         return ['Missing or invalid targeted test report.']
 
