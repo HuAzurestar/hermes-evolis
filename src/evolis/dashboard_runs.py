@@ -366,10 +366,10 @@ class RunViews:
                                      current=current, unified=self.integrations_enabled, switch_to=switch_to or HOME,
                                      items=run_items(self.queries, self.scope, selected, runs=runs), item_title='运行列表',
                                      crumbs=crumbs, count=len(runs), badge=badge)
-            from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
-            return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
-                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME),
-                        integrations=self.integrations_enabled)
+            from .dashboard_preview import HOME, platform_page
+            return platform_page(title, body, scope=self.scope, profiles=self.preview_profiles, current=current,
+                                 unified=self.integrations_enabled, switch_to=switch_to or HOME, crumbs=crumbs,
+                                 active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
     def render(self, path, query=''):

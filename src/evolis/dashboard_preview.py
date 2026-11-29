@@ -155,21 +155,32 @@ def _asset_items(definitions, base, selected, refs=None, partial=False):
     return '<ul class="item-list">' + ''.join(rows) + '</ul>' if rows else '<p class="empty muted">无条目</p>'
 
 
-def platform_page(title, body, *, scope, profiles, current, unified, items, item_title,
+def platform_page(title, body, *, scope, profiles, current, unified, items='', item_title='',
                   active='runs', switch_to=HOME, crumbs='', count=0, badge=''):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
-    mode = '只读' if unified else '只读预览'
+    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active == 'integrations'
+            else '只读' if unified else '只读预览')
+    service_scope = scope if unified else ''
+    aux = _nav(scope + '/trajectory', '轨迹', active == 'trajectory')
+    if unified:
+        aux += _nav(scope + INTEGRATIONS, '集成配置', active == 'integrations')
+    aux += _nav(service_scope + '/requests', '诊断（服务级）', active == 'requests')
+    aux += _nav(service_scope + '/updates', '版本更新', active == 'updates')
+    drawer = (f'<details class="drawer-items"><summary>{text(item_title)} · {count}</summary>{items}</details>'
+              if items else '')
+    sidebar = (f'<aside class="items" aria-labelledby="items-title"><h2 id="items-title">{text(item_title)}'
+               f'<span class="item-count">{count}</span></h2>{items}</aside>' if items else '')
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{text(title)} · Evolis</title><style>{LAYOUT_CSS}{PROFILE_CSS}</style></head>
-<body><div class="frame"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
+<body><div class="frame{' no-items' if not items else ''}"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
 {profile_switcher(current, profiles, switch_to)}</div>
 <nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
-<nav aria-label="辅助入口" class="secondary">{link(scope + '/trajectory', '轨迹')}{link(scope + INTEGRATIONS, '集成配置') if unified else ''}<a href="/requests">诊断（服务级）</a><a href="/updates">版本更新</a></nav></aside>
-<main class="main"><details class="drawer-items"><summary>{text(item_title)} · {count}</summary>{items}</details>
-<header class="page-heading"><span class="eyebrow">{text(item_title)} / {mode}{demo}</span>
-<h1>{text(title)}</h1>{badge}{crumbs}</header>{body}</main>
-<aside class="items" aria-labelledby="items-title"><h2 id="items-title">{text(item_title)}<span class="item-count">{count}</span></h2>{items}</aside></div></body></html>'''.encode('utf-8')
+<nav aria-label="辅助入口" class="secondary">{aux}</nav></aside>
+<main class="main">{drawer}
+<header class="page-heading"><span class="eyebrow">{text(item_title + ' / ' if item_title else '')}{mode}{demo}</span>
+<div class="title-line"><h1>{text(title)}</h1>{badge}</div>{crumbs}</header>{body}</main>
+{sidebar}</div></body></html>'''.encode('utf-8')
 
 
 def render_preview(queries, path, *, scope='', profiles=(), profile=None):

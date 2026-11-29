@@ -84,13 +84,13 @@ class ReleaseCheck:
             fallback.daemon = True
             fallback.start()
 
-    def render(self):
+    def render(self, *, check_path='/updates'):
         with self.lock:
             result, pending = self.result, self.pending
             include_test, receipt, finished = self.include_test, self.receipt, self.finished
         checked = ' checked' if include_test else ''
         body = f'<p>当前运行版本：<code>{escape(self.version)}</code></p>'
-        body += ('<form method="get" action="/updates">'
+        body += (f'<form method="get" action="{escape(check_path)}">'
                  f'<label><input type="checkbox" name="test" value="1"{checked}>包含热测版</label> '
                  '<button name="check" value="1">检查最新版本</button></form>')
         can_install = False
