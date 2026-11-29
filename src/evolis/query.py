@@ -7,6 +7,7 @@ from pathlib import Path
 from .multica_intake import binding as multica_binding
 from .run_events import read_observations
 from .run_store import RunStore
+from .session_binding import terminal_state
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
 
 
@@ -18,17 +19,39 @@ def _view(name, **fields):
     return {'schema': f'evolis.query.{name}/v1', **fields}
 
 
+_CONTROL_LABELS = {'completed': '已通过', 'failed': '验收失败', 'logged_out': '已登出（未绑定）',
+                   'paused': '已暂停', 'session_ended': '会话已结束（待恢复/接管）',
+                   'reconnect_required': '待重新连接'}
+_ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': '等待输入', 'E': '执行异常'}
+
+
 def _summary(run):
     states = run['task_states']
     active = next((node['id'] for node in run['definition']['tasks']
                    if states[node['id']] not in ('C', 'S')), None)
     control = run.get('control') or {}
     binding = control.get('binding') or {}
+    state = states[active] if active is not None else 'S'
+    control_state = terminal_state(run)
+    if control_state is None:
+        if not binding:
+            control_state = 'logged_out'
+        elif control.get('execution_allowed') is False:
+            control_state = 'paused'
+        elif control.get('session_ended'):
+            control_state = 'session_ended'
+        elif not binding.get('session_key') or control.get('execution_allowed') is not True:
+            control_state = 'reconnect_required'
+        else:
+            control_state = 'active'
+    display_status = (_ACTIVE_LABELS.get(state, state) if control_state == 'active'
+                      else _CONTROL_LABELS[control_state])
     return dict(run_id=run['run_id'], workflow_id=run['definition']['id'],
-                revision=run['revision'], state=states[active] if active is not None else 'S',
+                revision=run['revision'], state=state,
                 created_at=run.get('created_at'), current_task=active, task_states=states,
-                session_id=binding.get('session_id'),
-                execution_allowed=control.get('execution_allowed'))
+                session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
+                execution_allowed=control.get('execution_allowed'),
+                **({'summary': run['summary']} if 'summary' in run else {}))
 
 
 def _decisions(run, task_name=None):
@@ -37,7 +60,8 @@ def _decisions(run, task_name=None):
             if task_name is None or record.get('task_name') == task_name]
 
 
-_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover', 'run_unblock'))
+_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'session_ended', 'run_stop', 'run_resume',
+                              'run_takeover', 'run_unblock'))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
 _CLARIFY_EVENTS = frozenset(('clarify_wait', 'clarify_resolved', 'clarify_result'))

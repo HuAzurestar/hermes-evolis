@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+import unicodedata
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
@@ -19,6 +20,21 @@ from .workspace import create_workspace, discard_workspace
 
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
+SUMMARY_LIMIT = 160
+
+
+def normalize_summary(value, *, truncate=False):
+    """Keep display metadata short and single-line, independent of Task text."""
+    if isinstance(value, str):
+        value = ' '.join(value.split())
+        if truncate:
+            value = value[:SUMMARY_LIMIT].rstrip()
+        if value and len(value) <= SUMMARY_LIMIT and not any(
+                unicodedata.category(char) in ('Cc', 'Cs') for char in value):
+            return value
+    if truncate:
+        return None
+    raise ValueError(f'Summary must be non-empty plain text of at most {SUMMARY_LIMIT} characters.')
 
 
 class RunConflictError(ValueError):
@@ -130,8 +146,10 @@ class RunStore:
             yield
 
     def create(self, workflow_id: str, registry: CapabilityRegistry, *, control=None,
-               execution_scope=None, workspace_selection=None) -> dict:
+               execution_scope=None, workspace_selection=None, summary=None) -> dict:
         """Validate the template first, then freeze the resolved definition in a new Run."""
+        if summary is not None:
+            summary = normalize_summary(summary)
         definition = load_workflow(self._profile, workflow_id, registry)
         run_id = uuid4().hex
         path = self._path(run_id)
@@ -144,6 +162,8 @@ class RunStore:
             'task_states': {node.id: 'C' if node.rely else 'P' for node in definition.tasks},
             'decisions': [],
         }
+        if summary is not None:
+            snapshot['summary'] = summary
         if control is not None:
             snapshot['control'] = control
             if binding := control.get('binding'):
@@ -301,7 +321,7 @@ class RunStore:
         raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict, control=None) -> dict:
+               task_states: Mapping[str, str], decision: dict, control=None, summary=None) -> dict:
         """Append one decision and all its state changes, or raise without publishing.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
@@ -311,6 +331,8 @@ class RunStore:
             raise ValueError('expected_revision must be a non-negative integer')
         if not isinstance(decision, dict) or not decision:
             raise ValueError('decision must be a non-empty JSON object')
+        if summary is not None:
+            summary = normalize_summary(summary)
         # Detach input and normalize to the representation that readers will see.
         record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
@@ -328,6 +350,8 @@ class RunStore:
             snapshot['revision'] += 1
             if control is not None:
                 snapshot['control'] = control
+            if summary is not None:
+                snapshot['summary'] = summary
             _publish(path, snapshot)
             from .trajectory_business import record_revision
             record_revision(self._profile, snapshot, record)
