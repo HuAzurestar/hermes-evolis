@@ -459,7 +459,8 @@ class RunViews:
             body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         else:
             body += render_run_narrative(run, events, self.scope + run_path(run_id), {**params, '_inline_payload': True},
-                                         profile_root=self.queries.root, trajectory_path=self.scope + '/trajectory')
+                                         profile_root=self.queries.root, trajectory_path=self.scope + '/trajectory',
+                                         pricing=pricing)
         body += self._rsi(run_id, feedback_token)
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
         return self._page(run.get('summary') or run['workflow_id'], body, selected=run_id, badge=run_badge(run))

@@ -1,11 +1,16 @@
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from evolis.dashboard_narrative import render_run_narrative
+from evolis.dashboard_runs import RunViews
 from evolis.dashboard_trajectory import render_trajectory
+from evolis.session_binding import Caller, SessionBinding
 from evolis.trajectory import TrajectoryStore
+from evolis.trajectory_stats import Pricing
+from evolis.workflow import CapabilityRegistry
 
 
 class RunNarrativeTests(unittest.TestCase):
@@ -31,9 +36,95 @@ class RunNarrativeTests(unittest.TestCase):
                                  run_id=fields.pop('run_id', self.run_model_id),
                                  task=f'{stage}@sha256:{"1" * 64}' if stage else None, **fields)
 
-    def render(self, **params):
+    def render(self, *, pricing=None, **params):
         return render_run_narrative(self.run_model, {'events': self.records}, self.path, params,
-                                    profile_root=self.root, trajectory_path=self.trajectory_path)
+                                    profile_root=self.root, trajectory_path=self.trajectory_path, pricing=pricing)
+
+    @staticmethod
+    def stage_headers(html):
+        return re.findall(r'<details class="narrative-stage" open><summary>(.*?)</summary>', html)
+
+    @staticmethod
+    def pricing(*, usd_to_cny=None):
+        return Pricing({('provider', 'known'): {'input_tokens': 2, 'output_tokens': 3,
+                                                'cache_read_tokens': 4, 'cache_write_tokens': 5}},
+                       usd_to_cny=usd_to_cny)
+
+    def test_stage_usage_prices_only_normalized_responses_and_reports_gaps(self):
+        common = {'provider': 'provider', 'model': 'known', 'session_id': 's', 'turn_id': 't'}
+        usage = {'input_tokens': 0, 'output_tokens': 10, 'cache_read_tokens': 2,
+                 'cache_write_tokens': 1, 'reasoning_tokens': 4}
+        self.add('llm.usage', usage=usage, **common)
+        self.add('llm.usage', usage={'output_tokens': 3}, **common)  # Another response, incomplete billing buckets.
+        self.add('turn.finished', usage=usage, payload={'usage': usage}, **common)
+        self.add('tool.finished', usage=usage, **common)
+        self.add('llm.usage', track='evolis', usage=usage, **common)
+        self.add('llm.usage', usage=usage, stage='foreign', **common)
+        self.add('llm.usage', usage=usage, run_id='b' * 32, **common)
+        self.add('llm.usage', stage='review', provider='provider', model='unlisted', usage={'output_tokens': 2})
+        with patch.object(TrajectoryStore, 'resolve_payload', side_effect=AssertionError('read blob')):
+            develop, review, unassigned = self.stage_headers(self.render(pricing=self.pricing(usd_to_cny=7)))
+        self.assertIn('5 events · 2 model responses', develop)
+        for metric in ('Input tokens: 0 (1/2 reported)', 'Output tokens: 13', 'Cache read tokens: 2',
+                       'Cache write tokens: 1', 'Reasoning tokens: 4',
+                       'Estimated cost: USD 0.000043 / CNY 0.000301 (1/2 priced)'):
+            self.assertIn(metric, develop)
+        self.assertIn('Output tokens: 2', review)
+        for absent in ('Estimated cost', 'Cache read tokens', 'errors', 'observed span'):
+            self.assertNotIn(absent, review)
+        self.assertIn('Run-level / unassigned · 1 event', unassigned)
+        self.assertIn('Output tokens: 10', unassigned)
+        self.assertNotIn('Estimated cost', self.stage_headers(self.render())[0])
+
+    def test_stage_headers_follow_business_tools_full_and_error_presets(self):
+        self.records.append({'kind': 'checkout', 'source': 'evolis', 'task_name': 'develop',
+                             'decision': {'action': 'revise', 'from': 'R', 'to': 'P'}})
+        self.add('task.checkout', track='evolis', payload={'decision': {'action': 'revise'}})
+        self.add('task_tool.finished', track='evolis', summary='business tool')
+        self.add('tool.finished', outcome='error', summary='agent tool failure')
+        self.add('llm.usage', usage={'output_tokens': 7}, summary='agent response')
+        self.add('llm.error', outcome='error', summary='provider failure')
+        for preset, expected, visible, hidden in (
+            ('all', '5 events · 1 model response · Output tokens: 7 · 1 revision · 2 errors',
+             ('business tool', 'agent tool failure', 'agent response', 'provider failure'), ()),
+            ('business', '2 events · 1 revision', ('business tool',),
+             ('agent tool failure', 'agent response', 'provider failure')),
+            ('tools', '2 events · 1 error', ('business tool', 'agent tool failure'),
+             ('agent response', 'provider failure')),
+            ('errors', '2 events · 2 errors', ('agent tool failure', 'provider failure'),
+             ('business tool', 'agent response')),
+        ):
+            with self.subTest(preset=preset):
+                html = self.render(narrative_filter=preset)
+                self.assertIn(f'value="{preset}" selected', html)
+                self.assertIn(expected, self.stage_headers(html)[0])
+                for marker in visible:
+                    self.assertIn(marker, html)
+                for marker in hidden:
+                    self.assertNotIn(marker, html)
+        self.assertNotIn('revision', self.stage_headers(self.render(narrative_filter='tools'))[0])
+        self.assertNotIn('Output tokens', self.stage_headers(self.render(narrative_filter='errors'))[0])
+
+    def test_run_views_forwards_pricing_and_preserves_recorded_zero_cost(self):
+        (self.root / 'workflow').mkdir()
+        (self.root / 'task').mkdir()
+        (self.root / 'workflow/demo.yaml').write_text(
+            'schema: evolis.workflow/v1\nid: demo\ntasks: [{id: develop, uses: card, rely: []}]\n',
+            encoding='utf-8')
+        (self.root / 'task/card.yaml').write_text(
+            'title: Develop\nguide: Read only\ntools: []\nacceptance: []\n', encoding='utf-8')
+        run_id = SessionBinding(self.root).run(Caller('session', 'route'), {'workflow_name': 'demo'},
+                                               CapabilityRegistry({}, {}))['run_id']
+        self.add('llm.usage', run_id=run_id, provider='provider', model='known', usage={
+            'input_tokens': 0, 'output_tokens': 0, 'cache_read_tokens': 0, 'cache_write_tokens': 0,
+        })
+        views = RunViews(self.root, platform_preview=True, scope='/p/dev', profile='dev')
+        path = f'/runs/{run_id}'
+        header = self.stage_headers(views.render(path, pricing=self.pricing()).decode('utf-8'))[0]
+        self.assertIn('>Develop</a>', header)
+        self.assertIn('Estimated cost: USD 0', header)
+        self.assertNotIn('CNY', header)
+        self.assertNotIn('Estimated cost', self.stage_headers(views.render(path).decode('utf-8'))[0])
 
     def test_groups_frozen_stages_and_explicit_turns_without_guessing(self):
         identity = {'session_id': 'session-a', 'turn_id': 'turn-1'}

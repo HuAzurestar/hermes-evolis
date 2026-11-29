@@ -13,10 +13,11 @@ from urllib.parse import quote, urlencode
 
 from .dashboard_runs import EVENT_LABELS, facts, timestamp
 from .trajectory import TOKEN_FIELDS, TrajectoryStore
+from .trajectory_stats import Pricing, checkout_action, summarize
 
 
 ANCHOR = 'narrative-timeline'
-_PRESETS = {'all': 'All events', 'decisions': 'Run decisions', 'tools': 'Tools',
+_PRESETS = {'all': 'Full trajectory', 'business': 'Business events', 'tools': 'Tools', 'decisions': 'Run decisions',
             'delegation': 'Delegation', 'model': 'Model calls', 'errors': 'Errors and interruptions'}
 _ORDERS = {'stage': 'By stage · earliest first', 'latest': 'By stage · newest first',
            'chronological': 'Chronological'}
@@ -83,10 +84,14 @@ class _Row:
     metrics: dict = field(default_factory=dict)
     raw_id: str | None = None
     call_id: str | None = None
+    usage_event: dict | None = None
+    revised: bool = False
 
     def matches(self, preset):
         if preset == 'errors':
             return bool(self.error or self.outcome in _PROBLEMS)
+        if preset == 'business':
+            return self.source != 'Agent'
         return preset == 'all' or preset == self.category
 
     @property
@@ -120,6 +125,7 @@ def _snapshot_row(event):
             'Revision': event.get('revision'), 'Tool': decision.get('tool_name') or event.get('tool_name'),
             'Provider': decision.get('provider'),
         }, call_id=event.get('tool_call_id') or decision.get('call_id'),
+        revised=kind == 'checkout' and decision.get('action') == 'revise',
     )
 
 
@@ -149,6 +155,9 @@ def _trajectory_row(event):
             'Duration (ms)': event.get('duration_ms'),
             **{key.replace('_', ' ').capitalize(): usage.get(key) for key in TOKEN_FIELDS},
         }, event.get('event_id'),
+        # Only normalized model responses contribute to stage usage, never turn/tool projections.
+        usage_event=event if (event['track'], kind) == ('agent', 'llm.usage') else None,
+        revised=checkout_action(event) == 'revise',
     )
 
 
@@ -187,7 +196,40 @@ def _render_row(row, trajectory_path, run_id, *, flat=False, inline=None):
             f'{summary}{details}{raw}</li>')
 
 
-def _grouped(rows, stages, run_states, path, render_row):
+def _count_label(count, noun):
+    return f'{count} {noun}' + ('s' if count != 1 else '')
+
+
+def _stage_metrics(items, pricing):
+    metrics = [_count_label(len(items), 'event')]
+    usage = [row.usage_event for row in items if row.usage_event is not None]
+    if usage:
+        stats = summarize(usage, outcome_kind='llm.usage', pricing=pricing)
+        metrics.append(_count_label(stats['usage_events'], 'model response'))
+        for key, value in stats['tokens'].items():
+            if value is not None:
+                label = key.replace('_', ' ').capitalize()
+                reported = stats['token_reporting'][key]
+                coverage = f' ({reported}/{len(usage)} reported)' if reported < len(usage) else ''
+                metrics.append(f'{label}: {value}{coverage}')
+        cost = stats['cost']
+        if cost['usd'] is not None:
+            amounts = f"USD {cost['usd']}"
+            if cost['cny'] is not None:
+                amounts += f" / CNY {cost['cny']}"
+            coverage = f" ({cost['priced_usage_events']}/{len(usage)} priced)" if cost['unpriced_usage_events'] else ''
+            metrics.append(f'Estimated cost: {amounts}{coverage}')
+    if revisions := sum(row.revised for row in items):
+        metrics.append(_count_label(revisions, 'revision'))
+    if errors := sum(row.matches('errors') for row in items):
+        metrics.append(_count_label(errors, 'error'))
+    times = [row.at for row in items if row.at is not None]
+    if len(times) > 1:
+        metrics.append(f'observed span {(max(times) - min(times)).total_seconds():.1f} s')
+    return ' · '.join(metrics)
+
+
+def _grouped(rows, stages, run_states, path, render_row, *, pricing):
     grouped = defaultdict(list)
     for row in rows:
         grouped[row.stage].append(row)
@@ -218,18 +260,13 @@ def _grouped(rows, stages, run_states, path, render_row):
                               + ''.join(map(render_row, members)) + '</ol></details></li>')
         content = ('<ol class="timeline">' + ''.join(blocks) + '</ol>' if blocks else
                    '<p>No matching events recorded for this stage.</p>')
-        durations = [row.at for row in items if row.at is not None]
-        span = f' · observed span {(max(durations) - min(durations)).total_seconds():.1f} s' if len(durations) > 1 else ''
-        errors = sum(row.matches('errors') for row in items)
-        calls = sum(row.title == 'Model responded' for row in items)
-        revisions = sum((row.summary or '').startswith('revise ·') for row in items if row.title == 'Checkout')
-        body.append(f'<details class="narrative-stage" open><summary>{heading} · {len(items)} events'
-                    f' · {calls} model responses · {revisions} revisions · {errors} errors{span}</summary>{content}</details>')
+        body.append(f'<details class="narrative-stage" open><summary>{heading} · {_stage_metrics(items, pricing)}'
+                    f'</summary>{content}</details>')
     return ''.join(body)
 
 
 def render_run_narrative(run: dict, model: dict, path: str, params: dict, *,
-                         profile_root: str | Path, trajectory_path: str) -> str:
+                         profile_root: str | Path, trajectory_path: str, pricing: Pricing | None = None) -> str:
     """Render a complete Run narrative section, including its heading and anchor.
 
     Pass the paired ``Queries.run_detail`` results and the already-scoped Run
@@ -291,7 +328,8 @@ def render_run_narrative(run: dict, model: dict, path: str, params: dict, *,
                        for key, label in choices.items())
 
     body = (f'<section id="{ANCHOR}" tabindex="-1"><h2>Run narrative timeline</h2>'
-            '<p>Recorded associations only. Times use the Dashboard host’s local offset; '
+            '<p>Recorded associations only. Stage metrics reflect the selected events. '
+            'Times use the Dashboard host’s local offset; '
             'events without a recorded time sort last.</p>'
             f'<form class="controls" method="get" action="{_text(path)}#{ANCHOR}">'
             f'<label>Events<select name="narrative_filter">{options(_PRESETS, preset)}</select></label>'
@@ -309,5 +347,5 @@ def render_run_narrative(run: dict, model: dict, path: str, params: dict, *,
             _render_row(row, trajectory_path, run_id, flat=True, inline=renderer) for row in matches) + '</ol>'
     elif order in ('stage', 'latest'):
         body += _grouped(matches, stages, run.get('task_states', {}), path,
-                         lambda row: _render_row(row, trajectory_path, run_id, inline=renderer))
+                         lambda row: _render_row(row, trajectory_path, run_id, inline=renderer), pricing=pricing)
     return body + '</section>'
