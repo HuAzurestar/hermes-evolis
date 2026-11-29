@@ -81,8 +81,9 @@ def external_candidate(snapshot, task):
             if not observer or any(d['kind'] == 'task_tool_finished' and d.get('task_name') == task
                                   and d.get('binding_id') == row['binding_id'] and d.get('claim_id') == row['claim_id']
                                   and d.get('status') == 'ok' and d.get('tool_name') in observer.readback
-                                  and not (row.get('provider') == 'math-role' and
-                                           d.get('result', {}).get('state') == 'dispatched')
+                                  and not (row.get('provider') == 'math-role'
+                                           and d.get('result', {}).get('ready') is False
+                                           and d.get('result', {}).get('state', 'dispatched') == 'dispatched')
                                   for d in snapshot['decisions'][index + 1:]):
                 return None
             return row

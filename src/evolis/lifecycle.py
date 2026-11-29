@@ -25,7 +25,7 @@ PLUGIN_RECEIPT = '.evolis-version.json'
 PAYLOAD = Path(__file__).with_name("_plugin")
 FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
          "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "external_wake_cli.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
+         "await_tool.py", "external_await.py", "external_wake_cli.py", "profile.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
          "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",

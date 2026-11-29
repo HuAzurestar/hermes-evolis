@@ -74,6 +74,29 @@ class RoleAwaitTests(unittest.TestCase):
                 resumed.sweep()
                 deliver.assert_called_once()
 
+    def test_recovered_dispatch_does_not_consume_role_wake(self):
+        service, caller, rid = self.fixture('lean')
+        deliver = Mock(return_value=True)
+        worker = ExternalAwait(service, deliver, lambda: True)
+        original, provider = self.dispatch_fixture(service, caller, 'lean', worker)
+        # Finish without delivering yet, then recover the same dispatch using
+        # the old response shape (ready=False and no explicit state).
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+            worker._reconcile(service.store.read(rid))
+        recovered, _ = self.dispatch_fixture_with_provider(service, caller, worker, provider)
+        self.assertNotIn('operation_id', recovered)
+        worker.sweep()
+        deliver.assert_called_once()
+        guide = Continuation(service, deliver).consume(caller, 'wake-turn', deliver.call_args.args[0])['context']
+        self.assertIn(original['call_id'], guide)
+        self.assertNotEqual(original['call_id'], recovered['call_id'])
+
+    def dispatch_fixture_with_provider(self, service, caller, supervisor, provider):
+        with (patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch('evolis.math_workflow.execute', return_value=provider)):
+            return dispatch_task_tool(service, caller, 'lean', MATH_ROLES['lean'], {},
+                                      turn_id='recover-turn', external=supervisor), provider
+
     def test_refused_exponential_backoff_and_capped_dedup(self):
         service, caller, rid = self.fixture('lean', route='agent:main:telegram:dm:1')
         deliver = Mock(return_value=False)
