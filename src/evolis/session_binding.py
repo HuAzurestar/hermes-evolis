@@ -536,7 +536,9 @@ class SessionBinding:
             control = snapshot['control']
             binding = control['binding']
             binding_id = binding['binding_id']
-            decision = {'kind': 'logout', 'binding_id': binding_id}
+            decision = {'kind': 'logout', 'binding_id': binding_id, 'tool_name': 'evolis_logout'}
+            if turn_id is not None:
+                decision['turn_id'] = turn_id
             if control.get('execution_allowed') is True and not terminal_state(snapshot):
                 recoverable = {}
                 for task, state in snapshot['task_states'].items():
@@ -552,6 +554,7 @@ class SessionBinding:
             committed = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                               decision=decision,
                               control={**control, 'binding': None, 'execution_allowed': False, 'claims': {}})
+
             self._logged_out.pop(caller.session_id, None)
             if (turn_id and binding['session_key'] == caller.session_key
                     and (control.get('human_issue_entry') or {}).get('binding_id') == binding['binding_id']):

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import evolis.github_delivery as g
 import evolis.workspace as workspace
 from evolis.run_store import RunStore
+from evolis.trajectory import TrajectoryStore
 from evolis.workspace import _git
 import test_guides
 
@@ -418,6 +419,7 @@ class DeliveryTests(unittest.TestCase):
         worker.sweep()
         self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
         self.assertEqual(self.host.host.sent, [])
+        self.assertEqual(list(TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)), [])
         worker.close()
         self.runs[0].update(id=self.review_id, status='completed')
         supervisor().sweep()  # New supervisor, persisted Q, no fresh user turn or request.
@@ -444,6 +446,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(rejected['ready'])
         self.accept('review', rejected, success=False)
         self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual((span['payload']['role_run_id'], span['outcome']), (self.review_id, 'ok'))
 
     def test_external_await_survives_session_end_and_reconnect(self):
         q = self.queue_await()
@@ -513,7 +517,8 @@ class DeliveryTests(unittest.TestCase):
                         workspace._git(cwd, *argv)
             return git(cwd, *argv)
         with patch.object(g, '_git', fail_once):
-            first = self.tool('publish', g.PUSH, head_sha=self.head)
+            with patch.object(test_guides.plugin, '_host_call_ids', return_value={'turn_id': 'push-turn'}):
+                first = self.tool('publish', g.PUSH, head_sha=self.head)
             self.assertIn('error', first)
             again = self.tool('publish', g.PUSH, head_sha=self.head)
             self.assertTrue(again.get('ready'), again)
@@ -523,6 +528,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(any(s.startswith('--force-with-lease=refs/heads/evolis/runs/') and s.endswith(':') for s in pushes[1]))
         intents = [d for d in self.store.read(self.rid)['decisions'] if d['kind'] == 'delivery_write_intent']
         self.assertEqual(intents[-1]['retry_of'], first['call_id'])
+        records = [d for d in self.store.read(self.rid)['decisions'] if d.get('call_id') == first['call_id']]
+        self.assertEqual([d['kind'] for d in records], [
+            'task_tool_started', 'delivery_write_intent', 'task_tool_finished',
+        ])
+        self.assertTrue(all(d['turn_id'] == 'push-turn' and d['tool_name'] == g.PUSH for d in records))
+        self.assertEqual(records[-1]['error_kind'], 'timeout_or_hang')
 
     def test_scoped_upload_from_multica_needs_no_reviewer_or_pr(self):
         self.base = 'test/evolis-upload-20261126-000000'

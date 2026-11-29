@@ -9,6 +9,7 @@ from uuid import UUID
 import evolis.builtin_collaboration as collaboration
 import evolis.builtin_development as dev
 from evolis.multica_intake import BIND
+from evolis.trajectory import TrajectoryStore
 from evolis.workspace import WorkspaceError
 
 
@@ -25,7 +26,7 @@ class BuiltinCollaborationTests(unittest.TestCase):
         self.issue = {'issue_id': uid(1), 'workspace_id': uid(2), 'project_id': uid(3), 'repository': 'Org/Repo'}
         self.agent, self.external_run, self.reply_id = (uid(n) for n in range(4, 7))
         self.run_id = '1' * 32
-        self.snapshot = {'run_id': self.run_id, 'definition': {'id': dev.GENERIC}, 'decisions': [
+        self.snapshot = {'run_id': self.run_id, 'definition': {'id': dev.GENERIC, 'tasks': [{'id': 'review', 'task': {}}]}, 'decisions': [
             {'kind': 'task_tool_finished', 'tool_name': BIND, 'status': 'ok', 'multica_binding': self.issue},
         ]}
         self.facts = {'head_sha': 'a' * 40, 'pr_number': 123, 'pr_url': 'https://github.com/Org/Repo/pull/123'}
@@ -123,6 +124,52 @@ class BuiltinCollaborationTests(unittest.TestCase):
         self.assertEqual(result['reply_comment_id'], self.reply_id)
         self.assertEqual(result['head_sha'], head)
         self.assertEqual(len(self.posts), 1)
+
+    def test_only_original_unambiguous_terminal_review_emits_span(self):
+        request = self.review()
+        self.register_verdict(request, status='running')
+        row = self.runs[0]
+        store = TrajectoryStore(self.root)
+        self.assertEqual(self.review()['state'], 'review_in_progress')
+        row.update(status='terminated', output='private transcript', duration_ms=0,
+                   started_at='2026-11-29T10:00:00+08:00', completed_at='not-a-timestamp',
+                   total_token_usage={'input_tokens': 0, 'output_tokens': 12, 'cache_read_tokens': False})
+        for field in ('workspace_id', 'issue_id', 'trigger_comment_id', 'agent_id', 'id'):
+            self.runs[0] = {**row, field: uid(90) if field != 'id' else 'not-a-uuid'}
+            self.assertEqual(self.review()['state'], 'review_run_unconfirmed')
+        self.runs[:] = [row, {**row, 'id': uid(99)}]
+        self.assertEqual(self.review()['state'], 'review_run_unconfirmed')
+        self.assertEqual(list(store.events(kind='child.span')), [])
+
+        self.runs[:] = [row]
+        for _ in range(2):
+            result = self.review()
+            self.assertEqual(result['state'], 'review_run_not_successful')
+            self.assertFalse(result['ready'])
+        span, = store.events(kind='child.span', run_id=self.run_id)
+        self.assertEqual((span['track'], span['outcome'], span['duration_ms']), ('evolis', 'interrupted', 0))
+        self.assertEqual(span['usage']['input_tokens'], 0)
+        self.assertEqual(span['usage']['output_tokens'], 12)
+        self.assertIsNone(span['usage']['cache_read_tokens'])
+        self.assertEqual(span['payload']['started_at'], '2026-11-29T02:00:00.000000+00:00')
+        self.assertNotIn('completed_at', span['payload'])
+        self.assertEqual(span['payload']['provider_status'], 'terminated')
+        self.assertEqual(span['payload']['role_run_id'], self.external_run)
+        self.assertEqual(span['payload']['child_issue_id'], self.issue['issue_id'])
+        self.assertEqual(span['payload']['agent_id'], self.agent)
+        self.assertEqual(span['payload']['trigger_comment_id'], request['trigger_comment_id'])
+        self.assertTrue(span['task'].startswith('review@sha256:'))
+        self.assertNotIn('private transcript', store.log.read_text())
+        self.assertEqual(len(self.posts), 1)
+
+    def test_span_write_failure_does_not_confer_or_block_approval(self):
+        self.register_verdict(self.review())
+        with patch.object(TrajectoryStore, 'append', side_effect=OSError('private provider error')):
+            with self.assertLogs('evolis.trajectory_multica', 'WARNING') as logs:
+                self.assertTrue(self.review()['ready'])
+            self.assertNotIn('private provider error', str(logs.output))
+        self.replies.clear()
+        self.assertFalse(self.review()['ready'])
 
     def test_wrong_run_thread_author_or_issue_does_not_approve(self):
         self.register_verdict(self.review())

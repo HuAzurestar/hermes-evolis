@@ -10,6 +10,7 @@ from evolis.builtin_math_paper import ROLE_ORDER, preflight
 from evolis.github_delivery import _MulticaCommand
 from evolis.math_role_dispatch import MAX_ATTEMPTS, dispatch, verify_completed
 from evolis.multica_intake import BIND
+from evolis.trajectory import TrajectoryStore
 from evolis.workspace import WorkspaceError
 
 
@@ -34,7 +35,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.scope = {'workspace_id': uid(1), 'workspace_slug': 'papers', 'project_id': uid(3), 'repository': 'owner/paper'}
         self.config('multica', {'server_url': 'https://multica.example/service', 'cli_profile': 'papers', 'scopes': [self.scope]})
         self.command = ['multica', '--profile', 'papers', '--server-url', 'https://multica.example/service', '--workspace-id', uid(1)]
-        self.snapshot = {'run_id': 'a' * 32, 'definition': {'id': 'math-paper'}, 'decisions': [
+        self.snapshot = {'run_id': 'a' * 32, 'definition': {'id': 'math-paper', 'tasks': [{'id': 'lean', 'task': {}}]}, 'decisions': [
             {'kind': 'task_tool_finished', 'tool_name': BIND, 'status': 'ok', 'multica_binding': self.bound}]}
         self.plan = preflight(self.root, self.snapshot, {'repository': 'owner/paper', 'lean_dir': '.', 'tex_entry': 'main.tex'})
         self.parent = {'id': uid(2), 'workspace_id': uid(1), 'project_id': uid(3), 'status': 'in_progress'}
@@ -326,6 +327,11 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertIs(result['ready'], True)
         self.assertEqual(result['deliverable'], json.loads(proof['content']))
         self.record_role(result, 'accepted-2')
+        spans = list(TrajectoryStore(self.root).events(kind='child.span', run_id=self.snapshot['run_id']))
+        self.assertEqual([(row['payload']['child_issue_id'], row['payload']['role_run_id'], row['outcome'])
+                          for row in spans], [(uid(100), uid(301), 'error'), (uid(101), uid(302), 'ok')])
+        self.assertTrue(all(row['task'].startswith('lean@sha256:') for row in spans))
+        self.assertNotIn(proof['content'], repr(spans))
         self.comments.clear()
         with self.assertRaisesRegex(WorkspaceError, 'already has a verified deliverable'):
             execute({'retry_dispatch_call_id': 'dispatch-2'})
