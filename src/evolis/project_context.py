@@ -85,7 +85,8 @@ def _parse(payload):
     routes = {}
     for project, row in projects.items():
         _key(project)
-        if not isinstance(row, dict) or row.keys() - {'repositories', 'defaults', 'multica', 'workflow_configs', 'hosts'}:
+        if not isinstance(row, dict) or row.keys() - {
+                'repositories', 'defaults', 'multica', 'workflow_configs', 'hosts', 'multica_inventory'}:
             raise ValueError('Invalid project entry.')
         _hosts(row.get('hosts', {}))
         repos = row.get('repositories')
@@ -116,6 +117,19 @@ def _parse(payload):
             if route in routes:
                 raise ValueError('Duplicate tracker route.')
             routes[route] = project
+        if 'multica_inventory' in row:
+            inventory = row['multica_inventory']
+            if not isinstance(inventory, dict) or inventory.keys() != {
+                    'connection', 'workspace_id', 'agent_ids', 'runtime_ids'}:
+                raise ValueError('Invalid Multica inventory.')
+            workspace_id = _uuid(inventory['workspace_id'])
+            connection = _key(inventory['connection'])
+            if {(link['connection'], link['workspace_id']) for link in links} != {(connection, workspace_id)}:
+                raise ValueError('Inventory does not match the current Multica route.')
+            for key in ('agent_ids', 'runtime_ids'):
+                ids = inventory[key]
+                if not isinstance(ids, list) or len({_uuid(item) for item in ids}) != len(ids):
+                    raise ValueError('Invalid Multica inventory IDs.')
     return global_defaults, projects, routes
 
 

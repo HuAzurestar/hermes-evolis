@@ -20,7 +20,7 @@ from .workspace import _unique_keys
 
 _FIELDS = {'project', 'revision'}
 _ACTION_FIELDS = {'create': _FIELDS | {'entry'}, 'update': _FIELDS | {'entry'},
-                  'delete': _FIELDS | {'confirm'}, 'discover': _FIELDS}
+                  'delete': _FIELDS | {'confirm'}, 'discover': _FIELDS, 'import': _FIELDS}
 
 
 def _check_paths(path):
@@ -93,21 +93,34 @@ def _save(path, action, fields):
                 temporary.unlink(missing_ok=True)
 
 
-def _discover(root, path, fields):
+def _discover(root, path, fields, *, save=False):
     raw, registry = _snapshot(path)
     if fields['revision'] != _revision(path, raw):
         raise _ConfigChanged
-    links = registry['projects'][_key(fields['project'])].get('multica', [])
+    entry = registry['projects'][_key(fields['project'])]
+    links = entry.get('multica', [])
     # Bound request latency across multiple Profile-owned connections.
     routes = sorted({(link['connection'], link['workspace_id']) for link in links})
     if len(routes) != 1:
         raise ValueError('Select a project with one Multica workspace.')
     connection, workspace_id = routes[0]
-    return {
-        'workspaces': [asdict(row) for row in list_workspaces(root, connection) if row.id == workspace_id],
+    workspaces = [asdict(row) for row in list_workspaces(root, connection) if row.id == workspace_id]
+    if not workspaces:
+        raise MulticaReadFailure('workspace_not_accessible')
+    discovery = {
+        'workspaces': workspaces,
         'agents': [asdict(row) for row in list_agents(root, connection, workspace_id)],
         'hosts': [asdict(row) for row in list_runtimes(root, connection, workspace_id)],
     }
+    if save:
+        entry['multica_inventory'] = {
+            'connection': connection, 'workspace_id': workspace_id,
+            'agent_ids': sorted(row['id'] for row in discovery['agents']),
+            'runtime_ids': sorted(row['id'] for row in discovery['hosts']),
+        }
+        # Reuse stale-checking and atomic Profile writes after the network read.
+        _save(path, 'update', {**fields, 'entry': json.dumps(entry)})
+    return discovery
 
 
 def _render(views, token, path, *, message='', error=False, discovery=None):
@@ -147,7 +160,8 @@ def _render(views, token, path, *, message='', error=False, discovery=None):
         body += '<p>尚未注册项目。</p>'
     for project, entry in sorted(registry['projects'].items()):
         body += (f'<article><h3>{text(project)}</h3>' + form('update', project, editor(entry), '保存项目')
-                 + (form('discover', project, '', '刷新 Multica 状态') if entry.get('multica') else '')
+                 + ((form('discover', project, '', '刷新 Multica 状态')
+                     + form('import', project, '', '导入 Multica 资源 ID')) if entry.get('multica') else '')
                  + form('delete', project,
                         f'<label><input type="checkbox" name="confirm" value="1" required>确认删除 {text(project)}</label>',
                         '删除项目') + '</article>')
@@ -188,9 +202,10 @@ def project_request(views, *, token, headers, origin, query, data):
 
     status, message, discovery = HTTPStatus.OK, '已保存项目注册表。', None
     try:
-        if action == 'discover':
-            discovery = _discover(views.queries.root, path, fields)
-            message = '已读取 Multica 项目资源；未修改配置。'
+        if action in ('discover', 'import'):
+            discovery = _discover(views.queries.root, path, fields, save=action == 'import')
+            message = ('已保存 Multica 资源 ID；未授予新权限。' if action == 'import'
+                       else '已读取 Multica 项目资源；未修改配置。')
         else:
             _save(path, action, fields)
     except _ConfigChanged:

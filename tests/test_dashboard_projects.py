@@ -229,3 +229,23 @@ class DashboardProjectTests(unittest.TestCase):
         agents.assert_called_once_with(self.root, 'qa', workspace)
         hosts.assert_called_once_with(self.root, 'qa', workspace)
         self.assertEqual(self.path.read_bytes(), original)
+
+    def test_import_saves_ids_only_and_refuses_a_stale_form(self):
+        self.assertEqual(self.create()[0], 200)
+        fields = self.form('import')
+        workspace = LINK['workspace_id']
+        agent = '33333333-3333-4333-8333-333333333333'
+        host = '44444444-4444-4444-8444-444444444444'
+        module = 'evolis.dashboard_projects'
+        with patch(f'{module}.list_workspaces', return_value=(WorkspaceSummary(workspace, 'qa', 'QA'),)), \
+             patch(f'{module}.list_agents', return_value=(
+                 AgentSummary(agent, workspace, 'not-persisted', None, 'online', 'linux'),)), \
+             patch(f'{module}.list_runtimes', return_value=(
+                 RuntimeHostSummary(host, workspace, 'not-persisted', 'online', 'linux'),)):
+            self.assertEqual(self.post({**fields, 'token': 'invalid'})[0], 403)
+            self.assertEqual(self.post(fields)[0], 200)
+            self.assertEqual(self.post(fields)[0], 409)
+        self.assertEqual(load_projects(self.root)[1]['alpha']['multica_inventory'], {
+            'connection': 'qa', 'workspace_id': workspace, 'agent_ids': [agent], 'runtime_ids': [host],
+        })
+        self.assertNotIn('not-persisted', self.path.read_text())

@@ -48,14 +48,15 @@ not passwords, tokens, provider account configuration, or permission to execute.
   policy. Existing Runs do not reread this file. Host preview policy is data only:
   saving it does not start a listener or change an existing network service.
 - A project with one mapped Multica workspace can refresh its workspace, Agent,
-  and Runtime summaries. This is read-only, scoped to the saved route and current
-  workspace access; discovery does not grant access or persist provider records.
+  and Runtime summaries, or explicitly import their IDs into `multica_inventory`.
+  Both actions are scoped to the saved route and current workspace access. Import
+  persists no provider payload, status, credentials, or additional authority.
 - A GitHub repository row can opt in to `git_author_name` and a verified account's
   `git_author_email` in `ID+LOGIN@users.noreply.github.com` format. Evolis validates
   the format, not account ownership. New isolated worktrees receive that identity;
   no global Git config or prior commit is rewritten. If Git worktree config cannot
   safely be enabled, provisioning requires operator migration instead.
 
-The manual registry and discovery view do not yet implement the complete
-provider-import workflow, non-GitHub repository execution, the standalone
+The manual registry and discovery view do not yet implement other providers'
+imports, non-GitHub repository execution, the standalone
 Workflow Config dependency, or cross-machine identity handoff.
