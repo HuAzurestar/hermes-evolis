@@ -38,7 +38,7 @@ def _text(value: str) -> str:
     return escape(value).replace("\r", "&#13;")
 
 
-def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
+def _hook_body(events: deque[Event]) -> str:
     rows = []
     for event in events:
         rows.append(
@@ -49,6 +49,12 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
             f'<dt>Body</dt><dd>{_text(event.body)}</dd>'
             '</dl></li>'
         )
+    return ('<p>Local debug viewer for Hook metadata and synthetic data. '
+            'Event receipt does not indicate tool or task success. Never send secrets or sensitive tool results.</p>'
+            f'<h2>Events ({len(events)})</h2><ol class="step-list">{"".join(rows)}</ol>')
+
+
+def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
     return (
         '<!doctype html><html lang="en"><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width, initial-scale=1">'
@@ -58,10 +64,7 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
         'dt{font-weight:bold}dd{margin:0 0 .75rem;font-family:monospace;'
         'white-space:pre-wrap;overflow-wrap:anywhere}li{border-top:1px solid #aaa;padding-top:1rem}</style>'
         + ('<nav aria-label="Dashboard"><a href="/runs">Runs</a></nav>' if show_runs else '') +
-        '<h1>Evolis Dummy Dashboard</h1>'
-        '<p>Local debug viewer for Hook metadata and synthetic data. '
-        'Event receipt does not indicate tool or task success. Never send secrets or sensitive tool results.</p>'
-        f'<h2>Events ({len(events)})</h2><ol>{"".join(rows)}</ol></html>'
+        '<h1>Evolis Dummy Dashboard</h1>' + _hook_body(events) + '</html>'
     ).encode('utf-8')
 
 
@@ -98,7 +101,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Request URLs can contain private data; never print them to the console.
         pass
 
-    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: bool = False):
+    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None):
         self.send_response(status)
         self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -106,7 +109,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
         if refresh:
-            self.send_header('Refresh', '1; url=/updates')
+            self.send_header('Refresh', '1; url=' + refresh)
         self.end_headers()
         self.wfile.write(body)
 
@@ -116,10 +119,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return False
         return True
 
-    def _updates_page(self):
+    def _updates_page(self, scoped=None):
         from .dashboard_runs import page
-        body, pending, finished = self.dashboard.update_check.render()
-        self._reply(HTTPStatus.OK, page('版本更新', body), html=True, refresh=pending)
+        target = scoped.scope + '/updates' if scoped is not None else '/updates'
+        body, pending, finished = self.dashboard.update_check.render(check_path=target)
+        rendered = (scoped._page('版本更新', body, switch_to='/updates') if scoped is not None else page('版本更新', body))
+        self._reply(HTTPStatus.OK, rendered, html=True, refresh=target if pending else None)
         if finished:
             self.dashboard.update_check.close_if_queued()
 
@@ -182,25 +187,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.NO_CONTENT)
             return
         views = self.dashboard.run_views
+        from .dashboard_runs import ProfileViews, page
+        from .query import QueryNotFound
+        service = re.fullmatch(r'(?:/p/[^/]+)?(/requests|/updates)', path)
+        scoped = None
+        if service and isinstance(views, ProfileViews):
+            try:
+                scoped, _ = views.resolve(path)
+            except QueryNotFound:
+                self._reply(HTTPStatus.NOT_FOUND)
+                return
+        if service and service[1] == '/requests' and scoped is not None:
+            body = _hook_body(self.dashboard.events)
+            self._reply(HTTPStatus.OK, scoped._page('诊断（服务级）', body, switch_to='/requests'), html=True)
+            return
         if path == '/requests' or (path == '/' and views is None):
             self._reply(HTTPStatus.OK, _render(self.dashboard.events, show_runs=views is not None), html=True)
             return
         if views is None:
             self._reply(HTTPStatus.NOT_FOUND)
             return
-        from .dashboard_runs import page
-        from .query import QueryNotFound
         if _integration_path(path):
             self._integrations(path, query)
             return
-        if path == '/updates':
+        if path == '/updates' or (service and service[1] == '/updates' and scoped is not None):
             if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
                 self._reply(HTTPStatus.FORBIDDEN)
                 return
             params = parse_qs(query, max_num_fields=8) if query.count('&') < 8 else {}
             if params.get('check') == ['1']:
                 self.dashboard.update_check.check(params.get('test') == ['1'])
-            self._updates_page()
+            self._updates_page(scoped)
             return
         # Trajectory pages can contain captured conversation and tool data.
         if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and

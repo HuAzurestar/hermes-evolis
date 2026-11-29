@@ -321,20 +321,21 @@ class RunStore:
         raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict, control=None, summary=None) -> dict:
-        """Append one decision and all its state changes, or raise without publishing.
+               task_states: Mapping[str, str], decision: dict, control=None, followup=None, summary=None) -> dict:
+        """Append a decision and optional linked decision with atomic state changes.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
         and adjudicate again. This is a storage primitive, not the Checkout engine.
         """
         if type(expected_revision) is not int or expected_revision < 0:
             raise ValueError('expected_revision must be a non-negative integer')
-        if not isinstance(decision, dict) or not decision:
+        decisions = [decision] if followup is None else [decision, followup]
+        if any(not isinstance(row, dict) or not row for row in decisions):
             raise ValueError('decision must be a non-empty JSON object')
         if summary is not None:
             summary = normalize_summary(summary)
         # Detach input and normalize to the representation that readers will see.
-        record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+        records = json.loads(json.dumps(decisions, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
         # Do not leave a sidecar in a reservation that has not been published.
         if not path.is_file():
@@ -344,15 +345,19 @@ class RunStore:
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError(f'Run {run_id}: expected revision {expected_revision}, '
                                        f'found {snapshot["revision"]}')
+            previous_states = dict(snapshot['task_states'])
             snapshot['task_states'].update(task_states)
             _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
-            snapshot['decisions'].append(record)
-            snapshot['revision'] += 1
+            snapshot['decisions'].extend(records)
+            snapshot['revision'] += len(records)
             if control is not None:
                 snapshot['control'] = control
             if summary is not None:
                 snapshot['summary'] = summary
             _publish(path, snapshot)
             from .trajectory_business import record_revision
-            record_revision(self._profile, snapshot, record)
+            for index, record in enumerate(records, start=1):
+                view = (snapshot if index == len(records) else {**snapshot, 'revision': expected_revision + index,
+                                                                 'task_states': previous_states})
+                record_revision(self._profile, view, record)
         return snapshot

@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import unittest
 
-from evolis.dashboard_preview import _runs
+from evolis.dashboard_preview import run_items
 from evolis.dashboard_runs import run_listing
 
 
@@ -29,8 +29,8 @@ class DashboardRunMetadataTests(unittest.TestCase):
 
     def test_preview_prioritizes_active_work_and_uses_control_label(self):
         queries = SimpleNamespace(run_list=lambda: {'runs': self.rows})
-        html = _runs(queries, '/p/local')
+        html = run_items(queries, '/p/local')
         self.assertLess(html.index(str(self.active['run_id'])), html.index(str(self.history['run_id'])))
-        self.assertIn('Active &lt;work&gt;</a></h3>', html)
+        self.assertIn('Active &lt;work&gt;</strong>', html)
         self.assertIn('status idle">会话已结束（待恢复/接管）', html)
         self.assertEqual(html.count('等待输入'), 1)

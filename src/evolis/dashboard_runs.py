@@ -77,7 +77,7 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             f'<nav aria-label="Dashboard">{link(runs, label)} · {link(scope + "/trajectory", "Trajectory")} · {link("/requests", "Hook requests")} · '
             f'{link("/updates", "版本更新")}'
             + (' · ' + link(scope + INTEGRATIONS, '集成配置') if integrations else '') +
-            f'{crumbs}</nav>'
+            f'{" · " + crumbs if crumbs else ""}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
 
 
@@ -204,27 +204,30 @@ def timeline(model, path, params):
             '<ol class="timeline">' + ''.join(event_row(event) for event in matches[start:end]) + '</ol>')
 
 
+def filter_state(run):
+    control = run.get('control_state', 'active')
+    return run['state'] if control == 'active' else control
+
+
+def matching_runs(runs, params):
+    query = params.get('q', '').strip().casefold()
+    state = params.get('state', '')
+    activity = params.get('activity', '')
+    return [run for run in runs if (not state or state == filter_state(run))
+            and (activity != 'active' or run.get('control_state', 'active') == 'active')
+            and (not query or query in (run['run_id'], run['workflow_id'].casefold())
+                 or query in (run.get('summary') or '').casefold())]
+
+
 def run_listing(runs, params, *, platform_preview=False, scope='', render_page=page):
     listing = scope + '/runs'
     query = params.get('q', '').strip()
     state = params.get('state', '')
     activity = params.get('activity', '')
-
-    def filter_state(run):
-        control = run.get('control_state', 'active')
-        return run['state'] if control == 'active' else control
-
     states = sorted({(filter_state(run), run.get('display_status', run['state'])) for run in runs})
     known = []
     unknown = []
-    for run in runs:
-        if state and state != filter_state(run):
-            continue
-        if activity == 'active' and run.get('control_state', 'active') != 'active':
-            continue
-        if (query and query.casefold() not in (run['run_id'], run['workflow_id'].casefold()) and
-                query.casefold() not in (run.get('summary') or '').casefold()):
-            continue
+    for run in matching_runs(runs, params):
         created = timestamp(run.get('created_at'))
         if created is None:
             unknown.append(run)
@@ -266,6 +269,42 @@ def milestones(model):
         last = matches[-1] if matches else None
         content[label] = (f"{len(matches)} recorded · latest revision {last['revision']}" if last else None)
     return section('Independent records', facts(**content) + '<p>Receipt, consumption and Checkout do not imply one another.</p>')
+
+
+def run_diagnostics(run, scope):
+    from .dashboard_layout import STATE
+
+    task = run['current_task']
+    state = run['state']
+    current = link(scope + task_path(run['run_id'], task), task) if task is not None else '全部步骤通过'
+    decisions = list(reversed(run['decisions']))
+    latest = next((row for row in decisions if row['kind'] == 'checkout'), None)
+    if latest is None:
+        checkout = '尚未记录 Checkout'
+    else:
+        outcome = ' · 未通过校验' if latest.get('missing') or latest.get('error') else ''
+        checkout = (f"{latest['task_name']} · {latest['action']} · {latest['from']} → {latest['to']}"
+                    f" · r{latest['revision']}{outcome}")
+    if state == 'B':
+        wait = next((row for row in decisions if row.get('task_name') == task and row.get('to') == 'B'
+                     and row['kind'] in ('checkout', 'clarify_wait')), {})
+        reason = (wait.get('external_question') or (wait.get('metadata') or {}).get('reason')
+                  or ('等待人工填写确认表单' if wait.get('kind') == 'clarify_wait' else '等待人工输入；未记录具体原因'))
+    elif state == 'Q':
+        wait = next((row for row in decisions if row.get('task_name') == task
+                     and row['kind'] in ('external_operation_started', 'await_operation')), {})
+        reason = ('等待 Multica 独立评审' if wait.get('provider') == 'multica-review' else
+                  '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因')
+    else:
+        reason = '当前没有等待或阻塞'
+    if run['execution_allowed'] is False and task is not None:
+        reason = '运行无执行许可。' + (reason if state in ('B', 'Q') else '')
+    _, tone = STATE.get(state, ('未知状态', 'idle'))
+    return (f'<section class="run-summary {tone}" aria-labelledby="run-summary-title">'
+            '<h2 id="run-summary-title">运行摘要</h2><dl>'
+            f'<div><dt>当前任务</dt><dd>{current}</dd></div>'
+            f'<div><dt>最近 Checkout</dt><dd>{text(checkout)}</dd></div>'
+            f'<div class="reason"><dt>等待 / 阻塞原因</dt><dd>{text(reason)}</dd></div></dl></section>')
 
 
 def _decode_preview(data):
@@ -331,13 +370,22 @@ class RunViews:
         # Explicit platform previews (including hand-picked roots) remain read-only.
         return self.profile is not None or not self.platform_preview
 
-    def _page(self, title, body, crumbs='', *, switch_to=None):
+    def _page(self, title, body, crumbs='', *, switch_to=None, run_filters=None, selected=None, badge=''):
         current = self.profile or self.queries.root.name
         if self.platform_preview:
-            from .dashboard_preview import HOME, PROFILE_CSS, profile_switcher
-            return page(title, body, crumbs, scope=self.scope, profile=current, picker_css=PROFILE_CSS,
-                        profile_picker=profile_switcher(current, self.preview_profiles, switch_to or HOME),
-                        integrations=self.integrations_enabled)
+            if run_filters is not None or selected is not None:
+                from .dashboard_preview import HOME, platform_page, recent_runs, run_items
+                runs = recent_runs(self.queries)
+                if run_filters is not None:
+                    runs = matching_runs(runs, run_filters)
+                return platform_page(title, body, scope=self.scope, profiles=self.preview_profiles,
+                                     current=current, unified=self.integrations_enabled, switch_to=switch_to or HOME,
+                                     items=run_items(self.queries, self.scope, selected, runs=runs), item_title='运行列表',
+                                     crumbs=crumbs, count=len(runs), badge=badge)
+            from .dashboard_preview import HOME, platform_page
+            return platform_page(title, body, scope=self.scope, profiles=self.preview_profiles, current=current,
+                                 unified=self.integrations_enabled, switch_to=switch_to or HOME, crumbs=crumbs,
+                                 active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
     def render(self, path, query=''):
@@ -360,7 +408,7 @@ class RunViews:
         if path in ('/', '/runs'):
             if self.profile is not None:
                 return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,
-                                   render_page=lambda *args: self._page(*args, switch_to='/runs'))
+                                   render_page=lambda *args: self._page(*args, switch_to='/runs', run_filters=params))
             if self.scope:
                 raise QueryNotFound('Use the scoped preview homepage')
             return run_listing(self.queries.run_list()['runs'], params, platform_preview=self.platform_preview,
@@ -380,18 +428,30 @@ class RunViews:
                                           recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params)
         run, events = self.queries.run_detail(run_id)
-        tasks = ''.join(f'<li>{link(self.scope + task_path(run_id, node["id"]), node["id"])} — '
-                        f'{text(run["task_states"][node["id"]])}</li>' for node in run['definition']['tasks'])
+        from .dashboard_preview import run_badge, status_badge
+
+        tasks = []
+        for index, node in enumerate(run['definition']['tasks'], 1):
+            key = node['id']
+            focus = ' class="current-step"' if key == run['current_task'] else ''
+            target = link(self.scope + task_path(run_id, key), node['task']['title'])
+            tasks.append(f'<li{focus}><div class="step-caption"><span><span class="step-index mono">{index:02}</span>'
+                         f'{target} · <code>{text(key)}</code></span>{status_badge(run["task_states"][key])}</div></li>')
         trajectory = self.scope + '/trajectory?' + urlencode({'run_id': run_id})
-        body = '<p>' + link('#timeline', 'Jump to timeline') + ' · ' + link(trajectory, 'Run trajectory') + '</p>'
-        body += facts(Run=run_id, Workflow=run['workflow_id'], State=run.get('display_status', run['state']),
-                     Revision=run['revision'],
-                     Current_Task=run['current_task'], Session=run['session_id'],
-                     Execution_Allowed=run['execution_allowed'], **{'Base SHA': run['base_sha']})
-        body += section('Tasks', f'<ol>{tasks}</ol>') + milestones(events)
+        permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
+        body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
+                f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
+        body += run_diagnostics(run, self.scope)
+        body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
+        body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
+        body += ('<details><summary>运行元数据</summary>'
+                 + facts(Run=run_id, Workflow=run['workflow_id'], State=run.get('display_status', run['state']),
+                         Revision=run['revision'],
+                         Session=run['session_id'], **{'Base SHA': run['base_sha']}) + '</details>')
+        body += milestones(events)
         body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
-        return self._page(run.get('summary') or 'Run details', body)
+        return self._page(run.get('summary') or run['workflow_id'], body, selected=run_id, badge=run_badge(run))
 
     def task(self, run_id, name, params):
         task, events = self.queries.task_detail(run_id, name)
@@ -406,7 +466,8 @@ class RunViews:
         body += section('Checkout decisions', dump(checkouts or None))
         body += milestones(events)
         body += section('Task timeline', timeline(events, self.scope + task_path(run_id, name), params), anchor='timeline')
-        return self._page('Task details', body, ' · ' + link(self.scope + run_path(run_id), 'Run details'))
+        crumb = '<p class="page-meta">' + link(self.scope + run_path(run_id), '运行 / ' + run_id[:8]) + '</p>'
+        return self._page('任务详情 · ' + name, body, crumb, selected=run_id)
 
     def evidence(self, run_id, task, evidence, *, recorded=False):
         if not evidence:
@@ -448,4 +509,4 @@ class RunViews:
         except UnicodeDecodeError:
             content = '<p>No UTF-8 text preview. Open the reference locally.</p>'
         return self._page('Evidence: ' + name, f'<p>{text(item["ref"])}</p>' + content,
-                          ' · ' + link(self.scope + task_path(run_id, task), 'Task details'))
+                          link(self.scope + task_path(run_id, task), 'Task details'), selected=run_id)

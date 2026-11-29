@@ -1,5 +1,5 @@
 import contextlib
-from subprocess import CalledProcessError, CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess, run
 import io
 from pathlib import Path
 import sys
@@ -31,6 +31,26 @@ class LifecycleTests(unittest.TestCase):
             '# Keep this comment\nmodel: test\nplugins:\n  enabled: [other]\n'
             '  entries:\n    other: {key: value}\n', encoding='utf-8',
         )
+
+    def test_installed_payload_handles_local_wake_with_fallback_disabled(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        script = """
+import os
+from pathlib import Path
+import sys
+plugin = Path(sys.argv[1])
+sys.path.insert(0, str(plugin.parent))
+from evolis import external_await
+assert Path(external_await.__file__).parent == plugin
+os.environ.pop('EVOLIS_ALLOW_LOCAL_CLI_WAKE', None)
+assert external_await._resume_local(plugin.parent, '', '') == {
+    'status': 'disabled', 'reason': 'disabled',
+}
+"""
+        probe = run([sys.executable, '-I', '-c', script, str(self.target.plugin)],
+                    cwd=self.root, capture_output=True, text=True, timeout=15)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
 
     def test_install_repair_uninstall_and_preservation(self):
         self.managed()
