@@ -428,8 +428,9 @@ class RunViews:
         body += run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
-        body += ('<details><summary>运行元数据</summary>' + facts(Run=run_id, Session=run['session_id'],
-                                                                 **{'Base SHA': run['base_sha']}) + '</details>')
+        body += ('<details><summary>运行元数据</summary>'
+                 + facts(Run=run_id, Workflow=run['workflow_id'], State=run['state'], Revision=run['revision'],
+                         Session=run['session_id'], **{'Base SHA': run['base_sha']}) + '</details>')
         body += milestones(events)
         body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
