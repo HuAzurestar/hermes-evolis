@@ -49,11 +49,23 @@ evolis workflow list --profile <profile> --json
 5. **合并。** 可由已获准的发布者合入，或在需求者通过原生表单批准精确候选后，由开发 Run 使用 `evolis_development_confirm_landing(merge: true)` 请求合并。后者要求该仓库启用 `allow_merge: true`；只有未设置仓库注册表时才兼容旧 `evolis/<workflow-id>.json`。在 Evolis 热测流中，工具自动把已批准的 Draft 转为 Ready，等待该次 Ready 后的 Release CI，重核精确 head、实时目标、检查及平台要求，再请求带 SHA 的 Squash。GitHub 的 SHA guard 不锁定 base；由平台分支保护和独立落地回读防止并发目标更新被算成通过。通用仓库保留手工转 Ready。待确认或失败的远端写入不盲目重试。
 6. **报告。** 在已绑定原单发布/回读交付摘要；直接需求在 Run 和会话报告。不自动关单，不把已写汇报代替真实合入。
 
+同一个 Multica 评审触发评论可以有多次执行。没有执行或仅有一次活跃执行时继续等待；无活跃执行且只有一次成功时采用该次执行，即使先前绑定的是失败执行。多次并发活跃、多次成功或全部失败都应结束本地等待，给出明确结果而不是继续挂起。结束等待不等于通过评审：回复仍须与触发评论、评审 Agent、选中的执行及精确候选 SHA 匹配。
+
 ## 普通阻塞如何恢复
 
 在受支持的 Hermes 主会话中直接回复文字或图片即可；无需再点确认。只有宿主确认是新的交互式提交、且消息通过宿主策略检查后，任务才会沿用原认领恢复。后台通知、单次非交互任务和工具输出不解锁。
 
 如果旧宿主或当前通道无法确认回复来源，先用 `evolis run show <run-id> --profile <name> --json` 核对阻塞原因和最新 `revision`。确已排除普通阻塞时，本地操作者可用 `evolis run unblock <run-id> <task-name> --profile <name> --expected-revision <revision>` 恢复原认领。该命令也支持等待补充信息的 Checkout，但不接受审批等待或原生澄清表单；批准合并仍须使用绑定到准确 PR 版本的原生表单。
+
+如果任务停在 `Q` 且需要放弃旧等待，先用 `evolis run show <run-id> --profile <name> --json` 核对当前任务、`waiting_operation_id` 和 `revision`，再执行：
+
+```sh
+evolis run abort-wait <run-id> <task-name> --profile <name> \
+  --operation-id <operation-id> --expected-revision <revision> \
+  --reason "简述原因（勿含凭据）"
+```
+
+这会撤销该次本地等待并记入审计，把任务退回 `R`；已停止的 Run 不会因此获得执行许可。旧操作的迟到结果不能唤醒任务。命令不取消远端执行，也不生成完成、评审或审批回执；恢复后仍需通过正常回读、重审或修订流程。
 
 ## 已验证发布的轻量晋级
 

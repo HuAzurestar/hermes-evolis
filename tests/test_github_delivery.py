@@ -10,6 +10,7 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import evolis.github_delivery as g
 import evolis.workspace as workspace
@@ -28,6 +29,33 @@ class DeliveryTransportTests(unittest.TestCase):
             with self.subTest(body=body):
                 result = g._cli([sys.executable, '-c', code], 'fixture', Path.cwd(), data=body)
                 self.assertEqual(result['hex'], body.encode('utf-8').hex())
+
+
+class ReviewSelectionTests(unittest.TestCase):
+    def test_selects_by_execution_state_and_preserves_history_anchor(self):
+        failed = dict(id=str(uuid4()), status='failed', created_at='2026-11-29T11:00:00+08:00')
+        terminal = dict(id=str(uuid4()), status='terminated', created_at='2026-11-29T04:00:00Z')
+        complete = dict(id=str(uuid4()), status='completed')
+        active = dict(id=str(uuid4()), status='waiting_local_directory')
+        cases = [
+            ([], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([failed, complete], None, (None, complete)),
+            ([failed, complete], failed['id'], (None, complete)),
+            ([failed, complete, active], failed['id'], (None, active)),
+            ([active, {**active, 'id': terminal['id'], 'status': 'queued'}], active['id'], (g.REVIEW_AMBIGUOUS, None)),
+            ([complete, {**complete, 'id': terminal['id']}], complete['id'], (g.REVIEW_AMBIGUOUS, None)),
+            ([failed, terminal], failed['id'], (None, terminal)),
+            ([terminal, failed], None, (None, terminal)),
+            ([complete], failed['id'], (g.REVIEW_UNCONFIRMED, None)),
+            ([complete], 'not-an-id', (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'id': 'not-an-id'}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'status': 'unknown'}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'status': []}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, dict(complete)], None, (g.REVIEW_UNCONFIRMED, None)),
+        ]
+        for rows, pin, expected in cases:
+            with self.subTest(rows=rows, pin=pin):
+                self.assertEqual(g._select_review_run(rows, pinned_id=pin), expected)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -448,6 +476,80 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
         span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
         self.assertEqual((span['payload']['role_run_id'], span['outcome']), (self.review_id, 'ok'))
+
+    def test_await_follows_retry_but_read_requires_its_direct_reply(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs[0]['status'] = 'failed'
+        retry = {**self.runs[0], 'id': str(uuid4()), 'status': 'running'}
+        self.runs.append(retry)
+        stale = dict(id=self.reply, issue_id=self.issue, parent_id=self.comment, author_type='agent',
+                     author_id=self.reviewer, source_task_id=self.review_id,
+                     content=f'FAIL {self.head}\nEvidence: local directory unavailable.')
+        self.replies = [stale]
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        retry['status'] = 'completed'
+        worker.sweep()
+        receipt = self.store.operation_receipt(self.store.read(self.rid), wait['operation_id'])['receipt']
+        self.assertEqual(receipt['result']['review_run_id'], retry['id'])
+        self.assertEqual(len(self.host.host.sent), 1)
+        self.assertFalse(self.tool('review', g.REVIEW)['ready'])
+        direct = {**stale, 'id': str(uuid4()), 'source_task_id': retry['id'],
+                  'content': f'PASS {self.head}\nEvidence: ran the fixture.'}
+        self.replies.append(direct)
+        result = self.tool('review', g.REVIEW)
+        self.assertTrue(result['ready'], result)
+        self.assertEqual(result['reply_comment_id'], direct['id'])
+        self.assertEqual(self.posts, ['draft', 'review'])
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual(span['payload']['role_run_id'], retry['id'])
+
+    def test_ambiguous_await_wakes_once_without_selecting_or_approving(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs.append({**self.runs[0], 'id': str(uuid4()), 'status': 'dispatched'})
+        worker.sweep()
+        worker.sweep()
+        self.assertEqual(len(self.host.host.sent), 1)
+        receipt = self.store.operation_receipt(self.store.read(self.rid), wait['operation_id'])['receipt']['result']
+        self.assertEqual(receipt['state'], g.REVIEW_AMBIGUOUS)
+        self.assertIsNone(receipt['review_run_id'])
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'R')
+        for row in self.runs:
+            row['status'] = 'completed'
+        result = self.tool('review', g.REVIEW)
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['state'], g.REVIEW_AMBIGUOUS)
+        self.assertEqual(list(TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)), [])
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_await_all_failures_reports_newest_failure_without_approval(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs[0].update(status='failed', created_at='2026-11-29T03:00:00Z')
+        newer = {**self.runs[0], 'id': str(uuid4()), 'status': 'terminated', 'created_at': '2026-11-29T04:00:00Z'}
+        self.runs.append(newer)
+        worker.sweep()
+        run = self.store.read(self.rid)
+        self.assertEqual(run['task_states']['review'], 'R')
+        receipt = self.store.operation_receipt(run, wait['operation_id'])['receipt']['result']
+        self.assertEqual((receipt['review_run_id'], receipt['review_status']), (newer['id'], 'terminated'))
+        result = self.tool('review', g.REVIEW)
+        self.assertEqual((result['ready'], result['state']), (False, 'review_run_not_successful'))
+        self.assertEqual(result['review_run_id'], newer['id'])
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual((span['payload']['role_run_id'], span['outcome']), (newer['id'], 'interrupted'))
+        self.assertEqual(self.posts, ['draft', 'review'])
 
     def test_external_await_survives_session_end_and_reconnect(self):
         q = self.queue_await()

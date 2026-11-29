@@ -111,23 +111,20 @@ def review(root, snapshot, cwd, facts, authorize):
             f'Otherwise reply `CHANGES_REQUESTED {head}`, `FAIL {head}`, or `BLOCKED {head}` on the first line '
             'and explain why on the following lines.')
     trigger, thread = _comment(snapshot, cwd, issue, command, 'review', marker, head, body, authorize)
-    result = {'ready': False, 'state': 'review_run_unconfirmed', 'trigger_comment_id': trigger,
+    result = {'ready': False, 'trigger_comment_id': trigger,
               'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'],
               'reviewer_id': reviewer, 'head_sha': head, 'pr_url': url, 'pr_number': facts['pr_number']}
     runs = gh._review_runs(command, cwd, issue, trigger, reviewer)
-    if len(runs) != 1 or not _uuid(runs[0].get('id')):
-        return result
-    record_child_span(root, snapshot, 'review', runs[0])
-    review_id = runs[0]['id']
-    status = runs[0].get('status')
+    state, selected = gh._select_review_run(runs, pinned_id=gh._review_pin(snapshot, trigger, head))
+    if selected is None:
+        return {**result, 'state': state}
+    record_child_span(root, snapshot, 'review', selected)
+    review_id, status = selected['id'], selected['status']
     result['review_run_id'] = review_id
-    if isinstance(status, str) and status in gh.REVIEW_ACTIVE:
+    if status in gh.REVIEW_ACTIVE:
         return {**result, 'state': 'review_in_progress', 'review_status': status}
     if status != 'completed':
-        result['state'] = 'review_run_not_successful'
-        if isinstance(status, str) and status in gh.REVIEW_TERMINAL:
-            result['review_status'] = status
-        return result
+        return {**result, 'state': 'review_run_not_successful', 'review_status': status}
     result['review_status'] = status
     replies = [r for r in thread if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
                and r.get('author_id') == reviewer and r.get('source_task_id') == review_id]

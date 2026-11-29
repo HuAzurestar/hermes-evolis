@@ -95,6 +95,38 @@ class RoleAwaitTests(unittest.TestCase):
         self.assertIn(original['call_id'], guide)
         self.assertNotEqual(original['call_id'], recovered['call_id'])
 
+    def test_operator_abort_wins_against_inflight_provider_result_and_restart(self):
+        service, caller, rid = self.fixture('lean')
+        deliver, resume = Mock(), Mock()
+        worker = ExternalAwait(service, deliver, lambda: True, resume=resume)
+        self.dispatch_fixture(service, caller, 'lean', worker)
+        waiting = service.store.read(rid)
+        operation_id = waiting['control']['await']['operation_id']
+
+        def finish_after_abort(*_):
+            service.store.abort_wait(rid, 'lean', operation_id, expected_revision=waiting['revision'],
+                                     reason='Provider unavailable during review window')
+            return {'status': 'completed', 'result': 'not authorized for readback'}
+
+        with patch('evolis.math_workflow.observe_role_await', side_effect=finish_after_abort) as observe:
+            worker.sweep()
+            ExternalAwait(service, deliver, lambda: True, resume=resume).sweep()
+        Continuation(service, deliver).finish(caller, 'dispatch-turn')
+        observe.assert_called_once()
+        deliver.assert_not_called()
+        resume.assert_not_called()
+        snapshot = service.store.read(rid)
+        self.assertEqual(snapshot['revision'], waiting['revision'] + 1)
+        self.assertEqual(snapshot['task_states']['lean'], 'R')
+        self.assertEqual(snapshot['task_states']['writer'], 'C')
+        self.assertEqual(snapshot['control']['claims'], waiting['control']['claims'])
+        self.assertEqual(snapshot['decisions'][-1]['provider'], 'math-role')
+        self.assertNotIn('target', snapshot['decisions'][-1])
+        self.assertFalse(any(row.get('delivery_id') or row['kind'] == 'external_operation_finished'
+                             for row in snapshot['decisions']))
+        receipt = service.operation(caller, operation_id)
+        self.assertEqual((receipt['outcome'], receipt['receipt']['remote_outcome']), ('aborted', 'unknown'))
+
     def dispatch_fixture_with_provider(self, service, caller, supervisor, provider):
         with (patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
               patch('evolis.math_workflow.execute', return_value=provider)):
