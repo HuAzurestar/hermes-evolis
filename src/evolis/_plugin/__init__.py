@@ -252,7 +252,15 @@ def _register_run_tools(ctx):
                 and callable(consent) and consent() is True)
 
     await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None), wake_available=external_available)
-    external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available)
+
+    def transport_scope():
+        manager = getattr(ctx, '_manager', None)
+        routes = [name for name in ('gateway', 'tui')
+                  if getattr(manager, f'has_{name}_message_injector', False)]
+        return '+'.join(routes) or None
+
+    external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available,
+                             transport_scope=transport_scope)
     if callable(getattr(ctx, 'on_unload', None)):
         ctx.on_unload(external.close)
         external.supervise()

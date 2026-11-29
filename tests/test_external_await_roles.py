@@ -120,6 +120,33 @@ class RoleAwaitTests(unittest.TestCase):
         self.assertEqual(attempts[-1]['reason'], 'native_refused')
         resume.assert_not_called()
 
+    def test_restart_honors_persisted_refusal_deadline(self):
+        service, caller, rid = self.fixture('lean', route='agent:main:telegram:dm:1')
+        deliver = Mock(return_value=False)
+        now = [100.0]
+        worker = ExternalAwait(service, deliver, lambda: True, clock=lambda: now[0],
+                               transport_scope=lambda: 'gateway')
+        self.dispatch_fixture(service, caller, 'lean', worker)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'failed'}):
+            worker.sweep()
+        first = service.store.read(rid)
+        self.assertEqual(first['decisions'][-1]['next_retry_at'], 220.0)
+        restarted = ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True,
+                                  clock=lambda: now[0], transport_scope=lambda: 'gateway')
+        for timestamp in (101.0, 219.0):
+            now[0] = timestamp
+            restarted.sweep()
+            deliver.assert_called_once()
+            self.assertEqual(service.store.read(rid)['revision'], first['revision'])
+        now[0] = 220.0
+        restarted.sweep()
+        self.assertEqual(deliver.call_count, 2)
+        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 460.0)
+        alternate = Mock(return_value=True)
+        ExternalAwait(service, alternate, lambda: True, clock=lambda: now[0],
+                      transport_scope=lambda: 'tui').sweep()
+        alternate.assert_called_once()
+
     def test_local_refusal_attempts_cli_and_reports_channel(self):
         service, caller, rid = self.fixture('pdf-builder')
         deliver = Mock(return_value=False)

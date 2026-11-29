@@ -196,6 +196,8 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
         return {**facts, 'state': 'awaiting_direct_run'}
     if status != 'completed':
         return {**facts, 'state': 'retryable_failure', 'failure_reason': 'provider_' + status}
+    if not facts['child_done']:
+        return {**facts, 'state': 'awaiting_child_done'}
     reports = _authenticated_reports(root, snapshot, cwd, plan, facts)
     candidates = set()
     for report in reports:
@@ -205,7 +207,7 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
             continue
         candidates.add(report['id'])
     if candidates:
-        return {**facts, 'state': 'reports_found' if facts['child_done'] else 'awaiting_child_done',
+        return {**facts, 'state': 'reports_found',
                 'report_comment_ids': sorted(candidates)[:20]}
     return {**facts, 'state': 'retryable_failure',
             'failure_reason': 'invalid_role_report' if reports else 'missing_role_report'}

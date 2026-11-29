@@ -97,7 +97,7 @@ def _resume_local(root, session_id, message):
 
 class ExternalAwait:
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
-                 resume=None, clock=None):
+                 resume=None, clock=None, transport_scope=None):
         self.binding = binding
         self.store = binding.store
         self.deliver = deliver
@@ -108,6 +108,7 @@ class ExternalAwait:
                                                        OBSERVERS['multica-review'].readback)
         self.resume = resume or _resume_local
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        self.transport_scope = transport_scope
         self.stopped = Event()
         self._local_attempts = {}
 
@@ -240,21 +241,31 @@ class ExternalAwait:
                for e in read_observations(self.store, snapshot)):
             return
         now = self.clock()
-        # A Dashboard or another plugin host can see the same journal but lack
-        # the original session route. Its refusal must not fence the real owner.
+        # A refusal by one transport must not suppress a different host that
+        # can reach the session. Only explicitly identified transports share
+        # their retry deadlines across supervisor restarts.
+        scope = self.transport_scope() if self.transport_scope else None
+        key = (did, binding['session_id'], scope)
         self._local_attempts = {key: entry for key, entry in self._local_attempts.items()
                                 if now - entry[0] < WAKE_MAX_SECONDS}
-        retry_at, previous_delay = self._local_attempts.get(did, (0, 0))
+        retry_at, previous_delay = self._local_attempts.get(key, (0, 0))
         if now < retry_at:
             return
         last = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_wake_attempt'
                      and d['delivery_id'] == did), None)
         if last and last.get('status') == 'scheduled' and now - last['at'] < WAKE_RETRY_SECONDS:
             return
-        if last and last.get('status') == 'refused' and not previous_delay:
-            before = last.get('backoff_seconds', 0)
+        scoped_last = last if not scope else next(
+            (d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_wake_attempt'
+             and d['delivery_id'] == did and d.get('session_id') == binding['session_id']
+             and d.get('transport_scope') == scope), None)
+        if scoped_last and scoped_last.get('status') == 'refused' and scoped_last.get('session_id') == binding['session_id']:
+            deadline = scoped_last.get('next_retry_at')
+            if scope and type(deadline) in (int, float) and now < deadline <= now + WAKE_MAX_SECONDS:
+                return
+            before = scoped_last.get('backoff_seconds', 0)
             if type(before) is int:
-                previous_delay = min(WAKE_MAX_SECONDS, max(0, before))
+                previous_delay = min(WAKE_MAX_SECONDS, max(previous_delay, before))
         latest = self.store.read(snapshot['run_id'])
         if (self.stopped.is_set() or not self.available() or latest['revision'] != snapshot['revision']
                 or _candidate(latest, caller)[0] != candidate):
@@ -284,17 +295,18 @@ class ExternalAwait:
                         failure = None if scheduled else fallback.get('reason', 'cli_resume_refused')
         now = self.clock()
         delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
-        self._local_attempts[did] = (now + delay, delay)
+        self._local_attempts[key] = (now + delay, delay)
         facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
                  'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
                  'provider': finish.get('provider'), 'channel': channel,
                  'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
                  'backoff_seconds': delay, 'next_retry_at': now + delay}
-        # Keep the first refusal and changes in channel, cause or backoff;
-        # repeated capped refusals are only tracked in memory. Independent
-        # hosts may still try their native transport immediately.
-        if not scheduled and last and all(last.get(key) == facts[key]
-                                          for key in ('status', 'channel', 'reason', 'backoff_seconds')):
+        if scope:
+            facts['transport_scope'] = scope
+        # Legacy/unidentified transports deduplicate repeated capped refusals.
+        # Identified transports persist the new bounded deadline even at the cap.
+        if not scope and not scheduled and last and all(last.get(key) == facts[key]
+                                          for key in ('session_id', 'status', 'channel', 'reason', 'backoff_seconds')):
             return
         # Scheduling is not consumption. If the process dies before recording
         # this attempt, the original token is still safe to replay; consume is fenced.

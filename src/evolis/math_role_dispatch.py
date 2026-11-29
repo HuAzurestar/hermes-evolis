@@ -263,11 +263,11 @@ def observe_math_role_await(adapter, run, task_name, identity):
         return None
     cwd = bound_worktree(run.get('workspace'), None)
     plan = _verified_plan(adapter, run, cwd)
-    result, command, row = _read_attempt(adapter, run, cwd, plan, task_name, round_number,
-                                        _handoff(run, task_name), identity, attempt_number)
-    if row.get('status') == 'done':
-        return {**result, 'child_done': True}
-    direct = _direct_run(result, command, cwd, allow_missing=True)
-    if direct and isinstance(status := direct.get('status'), str) and status in REVIEW_TERMINAL:
-        return {**result, **_run_identity(direct), 'provider_status': status, 'child_done': False}
-    return None
+    facts = inspect_attempt(adapter, run, cwd, plan, task_name, round_number,
+                            _handoff(run, task_name), identity, attempt_number=attempt_number)
+    status = facts['provider_status']
+    # Success is split across two provider records. Either can arrive first;
+    # neither alone is a reason to consume the one completion wake.
+    if status is None or (status == 'completed' and not facts['child_done']):
+        return None
+    return facts
