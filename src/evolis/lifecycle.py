@@ -28,8 +28,21 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "external_await.py", "external_wake_cli.py", "profile.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
-         "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
+         "math_pdf_candidate.py", "math_role_dispatch.py", "release_promotion.py", "release_policy.py", "trajectory.py",
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
+# Files changed by release promotion; exact LF and CRLF of the 0.2.11 baseline.
+PROMOTE_0211_PAYLOAD = {
+    '__init__.py': {'daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa',
+                   '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'},
+    'session_binding.py': {'59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c',
+                           '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'},
+    'checkout.py': {'c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42',
+                    'e82c6b9b3b3dea4be10fcb27f0aa9cd8514a034bcb14d6001846237488412749'},
+    'task_tools.py': {'f1d48296e5c8c091892d0e005a4a393a8dc7e3ed0bc9c08a325335af9e7ecd02',
+                      '1bb73488b00cb0ce173beba55f7ea21339484b098bfbf8ea44e21c651199589f'},
+    'clarify.py': {'524df0c08a078ef1a0bf2da9c4c58ef1c2c42d6e495bce2b1febc02a80094893',
+                   '9dadd43f6b4c68ccf0e2fbad5e2a88e8c22db3b28d533d0a0e5eddf92bde4ffe'},
+}
 # Exact installed payloads from 0.2.9 and the POLA-102 #59 heat-test
 # tag 0.2.9.20261129035734.cb3 (a0a2aa6), LF and CRLF.
 POLA_102_BASE_PAYLOAD = {
@@ -469,6 +482,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
         return "current"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
+            or digest in PROMOTE_0211_PAYLOAD.get(name, ())
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())

@@ -23,7 +23,7 @@ tasks:
   - id: landing
     uses: bundled-development-evolis-landing
     rely: [acceptance]
-    prompt: '热测只 Squash 到已验 release-*。快捷晋级 release → develop、整合发布 develop → main → develop 均按仓库 release-governance.md，由获准发布者各级独立准备、验收、合并并核对固定 tag；不直接推送或自动晋级。'
+    prompt: '热测只 Squash 到已验 release-*。已验 release-* 晋级按 release-governance.md 在独立 release-promote-* 分支解决冲突并重新验证；不得仅因冲突或目标前进重开开发 Run 或重发 .post 热测。各级独立授权，不自动晋级。'
   - id: report
     uses: bundled-development-delivery-report
     rely: [landing]

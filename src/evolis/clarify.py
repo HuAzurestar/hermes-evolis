@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 
 from .builtin_pipeline import APPROVE, DECLINE, approval_context
+from .release_promotion import APPROVE_PUBLISH, DECLINE_PUBLISH, approval_context as promotion_approval_context
 
 from .session_binding import (LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block, blocked_form, require_controller,
                               require_current_turn, require_execution)
@@ -110,7 +111,8 @@ class Clarify:
             record['retry_form'] = presentation
         if require_confirmation:
             record['require_confirmation'] = True
-        if approval := approval_context(snapshot, task, claim_id, presentation):
+        if approval := (approval_context(snapshot, task, claim_id, presentation)
+                        or promotion_approval_context(snapshot, task, claim_id, presentation)):
             form = presentation[0]
             if (len(questions) == 1 and questions[0]['prompt_digest'] == _digest(form['question'])
                     and questions[0]['choices_digest'] == [_digest(c) for c in form['choices']]
@@ -174,9 +176,10 @@ class Clarify:
         approval = {}
         if reason == 'sufficient' and pending.get('development_approval_call'):
             choice = rows[0].get('user_response')
-            if choice == APPROVE:
+            offered = pending['questions'][0]['choices_digest']
+            if choice in (APPROVE, APPROVE_PUBLISH) and _digest(choice) in offered:
                 approval['development_approval'] = pending['development_approval_call']
-            elif choice == DECLINE:
+            elif choice in (DECLINE, DECLINE_PUBLISH) and _digest(choice) in offered:
                 approval['development_declined'] = pending['development_approval_call']
             else:
                 reason = 'verification_choice_required'
