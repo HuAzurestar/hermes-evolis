@@ -1,0 +1,9 @@
+title: 验证晋级候选
+guide: |
+  在晋级分支解决冲突、写入拟定版本并提交。以空参数运行全量测试；用 publish: true 请求原生表单对精确候选授权并开 Draft Merge PR；也可对经授权发布者已开的同仓 PR 用 pr_number 回读绑定。
+  仅以当前 ready 回执的 call_id Checkout。
+tools: [{ref: evolis_verify_promote}]
+acceptance: [{method: evolis.release_verify_promote}]
+checkout:
+  success:
+    metadata: {call_id: string}
