@@ -488,6 +488,36 @@ POLA96_PROMOTION_PAYLOAD = {
 }
 
 
+# Exact LF and CRLF plugin bytes from develop 0.2.12 (08e8471) and
+# the original POLA-104 heat release 0.2.11.20261129082045.702 (c7cd6af).
+POLA104_UPGRADE_PAYLOAD = {
+    '__init__.py': (
+        'c44153cbc00652396cd05a793baf495cfd92eaac11740c5476dcbba25e42b1ca',
+        'eedce7290dc3df9b48d5604419b676027ea2acd4fd50e9f0ad76bd23a5fb78be',
+        '9c344ee0221bd1145fda9c8e555038a2adc60ceccfd80c248c28d6ca074a1796',
+        'd8982bda79efed4f6c9478ea3682e106e39e544c03b08d30957031c5eec3e531',
+    ),
+    'checkout.py': (
+        '0203f6519f8d4c90f6d570931428a1b42d8c8371b885ba79a274c8a8eca953cc',
+        'd0bfb371e5c216eed5b0ea809335051ec2789094888983339150e6bfc04cf555',
+        'd2f889f285053618828b7b6208a633e0d42611bf49a24c4ab0da5a8292c6d391',
+        '711388ed5b412b95aaea4bee0c8143d82f45e68a67b087371ad74ff781606b56',
+    ),
+    'session_binding.py': (
+        '23eb6cdde684095a998133c8b32117c4366cbeebb6013da191fed9022f6791d2',
+        'ae56aecef24efde576ae74aee05bb4b46b1998915d9639a3683113dd7a715618',
+        '9386c9f6ae55cc6c2ff53c77109f938243bd823f89aa9d91cadaee1f76956ad9',
+        'b8185f27138a8efafc14458b92b988e2f74e0f84650ca109894ae8bdfd3bda1e',
+    ),
+    'task_tools.py': (
+        '6780b50227f46a36d078f18317de221f4b5a823e5441a86e7dfbe1031fb4188a',
+        '6f71418db7a701fb54f7dd32cec3a984650c064d95133ebd219099b7b9c61923',
+        '40902a6c3556a6ae65719d40fb12b1e911457f2bf49f18b6c78d87c51e01f2f4',
+        'f8c83cccc828a497629bb22c06dedcfa6cb123217b8600b13dc4116768e1c6a0',
+    ),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -499,6 +529,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
             or digest in PROMOTE_0211_PAYLOAD.get(name, ())
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
             or digest in POLA104_PARENT_PAYLOAD.get(name, ())
+            or digest in POLA104_UPGRADE_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
