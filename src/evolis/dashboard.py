@@ -2,15 +2,18 @@
 
 from collections import deque
 from dataclasses import dataclass
+from hmac import compare_digest
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
 import re
 import sqlite3
 from secrets import token_urlsafe
+from threading import Thread
 
 from typing import cast
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 
 HOST = "127.0.0.1"
@@ -80,6 +83,18 @@ class DashboardServer(HTTPServer):
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self.integration_token = token_urlsafe(32)
+        self.run_action_token = token_urlsafe(32)
+        public_origin = os.environ.get('EVOLIS_DASHBOARD_ACTION_ORIGIN', '')
+        proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
+        if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
+            raise ValueError('Dashboard actions require both an HTTPS origin and a private operator proxy token.')
+        if public_origin:
+            parsed = urlsplit(public_origin)
+            if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                    or public_origin != f'https://{parsed.netloc}'):
+                raise ValueError('EVOLIS_DASHBOARD_ACTION_ORIGIN must be an HTTPS origin without a path.')
+        self.public_action_origin = public_origin
+        self.operator_proxy_token = proxy_token
         from .updates import package_version
         from .dashboard_updates import ReleaseCheck
         self.running_version = package_version() if running_version is None else running_version
@@ -118,6 +133,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.FORBIDDEN, b"Use the printed dashboard URL.\n")
             return False
         return True
+
+    def _operator_request(self) -> bool:
+        expected = self.dashboard.operator_proxy_token
+        tokens = self.headers.get_all('X-Evolis-Operator-Proxy', [])
+        return bool(expected and len(tokens) == 1 and tokens[0].isascii() and compare_digest(tokens[0], expected))
 
     def _updates_page(self, scoped=None):
         from .dashboard_runs import page
@@ -225,7 +245,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.FORBIDDEN)
             return
         try:
-            body = views.render(path, query)
+            action_token = self.dashboard.run_action_token if self._operator_request() else None
+            body = views.render(path, query, action_token=action_token)
             summary_path = '/' + path.split('/', 3)[-1] if path.startswith('/p/') else path
             if summary_path in PROFILE_SUMMARY_PATHS:
                 body = self._profile_summary(views, path, body)
@@ -263,6 +284,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if _integration_path(path):
             self._integrations(path, query, data)
             return
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|wake)', path):
+            self._run_action(path, action[1], action[2], query, data)
+            return
         if path == '/updates/install' and self.dashboard.run_views is not None:
             from .dashboard_updates import install_request
             status = install_request(self.dashboard.update_check, headers=self.headers,
@@ -292,6 +316,61 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         self.dashboard.events.append(Event(self.command, path, query, body))
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
+
+    def _run_action(self, path, run_id, action, query, data):
+        from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
+        from .dashboard_runs import ProfileViews
+        from .dashboard_wake import detached_retry, request_retry
+        from .query import QueryNotFound
+        from .run_store import RunConflictError
+
+        views = self.dashboard.run_views
+        if not isinstance(views, ProfileViews):
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        if not self._operator_request():
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
+        if self.headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']:
+            self._reply(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return
+        try:
+            fields = parse_qs(data.decode('utf-8'), keep_blank_values=True, max_num_fields=96, errors='strict')
+            scoped, _ = views.resolve(path)
+        except ValueError:
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        token = self.dashboard.run_action_token
+        origin = self.headers.get('Origin')
+        if (not origin or origin != self.dashboard.public_action_origin
+                or not valid_browser_submission(self.headers, origin, query, fields, token)):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
+        try:
+            fields.pop('csrf')
+            handler = submit_clarify if action == 'clarify' else request_retry
+            committed = handler(scoped.queries.store, run_id, fields)
+        except (StaleClarify, RunConflictError):
+            self._reply(HTTPStatus.CONFLICT, b'The Run changed; reload its current form.\n')
+            return
+        except (ValueError, KeyError):
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return
+        except FileNotFoundError:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header('Location', '../' + run_id)
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        from .continuation import detached_local
+        if detached_local(committed['control']):
+            Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
+                   daemon=True, name='evolis-dashboard-wake').start()
 
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),

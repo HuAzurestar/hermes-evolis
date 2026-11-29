@@ -240,8 +240,9 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=p
         run_id = run['run_id']
         values = list(run['task_states'].values())
         title = run.get('summary') or run['workflow_id']
+        badge = f'<mark>{text(run["clarify_status"])}</mark>' if run.get('clarify_status') else ''
         rows.append(f'<article class="run-row"><h2>{link(scope + run_path(run_id), title)}</h2>'
-                    f'<p>State: {text(run.get("display_status", run["state"]))}</p><p>Created: {time_label(created)}</p>'
+                    f'<p>State: {text(run.get("display_status", run["state"]))} {badge}</p><p>Created: {time_label(created)}</p>'
                     f'<p>Workflow: {text(run["workflow_id"])} · {text(run_id[:8])}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
@@ -341,11 +342,13 @@ class ProfileViews:
         scoped.preview_profiles = profiles
         return scoped, path
 
-    def render(self, path, query=''):
+    def render(self, path, query='', *, action_token=None):
         from .dashboard_preview import HOME
 
+        if not path.startswith('/p/'):
+            action_token = None  # Only canonical scoped pages expose POST controls.
         scoped, path = self.resolve(path)
-        return scoped.render(HOME if path == '/' else path, query)
+        return scoped.render(HOME if path == '/' else path, query, action_token=action_token)
 
 
 class RunViews:
@@ -388,7 +391,7 @@ class RunViews:
                                  active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
-    def render(self, path, query=''):
+    def render(self, path, query='', *, action_token=None):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
             name, _, tail = path[3:].partition('/')
             root = self.preview_profiles.get(name)
@@ -442,6 +445,12 @@ class RunViews:
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
         body += run_diagnostics(run, self.scope)
+        if action_token and self.profile is not None:
+            from .dashboard_clarify import clarify_form
+            from .dashboard_wake import wake_panel
+            snapshot = self.queries.store.read(run_id)
+            body = clarify_form(snapshot, action_token) + wake_panel(self.queries.store, snapshot, self.profile,
+                                                                    action_token) + body
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
         body += ('<details><summary>运行元数据</summary>'

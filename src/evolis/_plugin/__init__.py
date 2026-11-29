@@ -236,12 +236,13 @@ def _register_run_tools(ctx):
         from ..await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from ..clarify import Clarify, question_contract, retry_form
-        from ..continuation import PREFIX, Continuation
+        from ..continuation import PREFIX, Continuation, pending_clarify_wake
+        from ..dashboard_wake import WakeRetry
         from ..development_entry import RepositoryChoice, issue_entities
         from ..external_await import ExternalAwait, MATH_ROLE_AWAIT
         from ..github_delivery import REVIEW_AWAIT
         from ..multica_intake import MULTICA_READ, READ_ACTIONS, read_issue, search_issues
-        from ..run_events import record_hook
+        from ..run_events import read_observations, record_hook
         from ..run_store import RunConflictError
         from ..session_binding import Caller, ControlDenied, SessionBinding
         from ..workflow import CapabilityRegistry
@@ -250,12 +251,13 @@ def _register_run_tools(ctx):
         from .await_tool import TOOL as AWAIT_TOOL, AwaitTool
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .clarify import Clarify, question_contract, retry_form
-        from .continuation import PREFIX, Continuation
+        from .continuation import PREFIX, Continuation, pending_clarify_wake
+        from .dashboard_wake import WakeRetry
         from .development_entry import RepositoryChoice, issue_entities  # type: ignore[import-not-found]
         from .external_await import ExternalAwait, MATH_ROLE_AWAIT
         from .github_delivery import REVIEW_AWAIT
         from .multica_intake import MULTICA_READ, READ_ACTIONS, read_issue, search_issues  # type: ignore[import-not-found]
-        from .run_events import record_hook
+        from .run_events import read_observations, record_hook
         from .run_store import RunConflictError  # type: ignore[import-not-found]  # installed beside this module
         from .session_binding import Caller, ControlDenied, SessionBinding
         from .workflow import CapabilityRegistry
@@ -265,7 +267,8 @@ def _register_run_tools(ctx):
     service = SessionBinding(root)
     checkout = Checkout(service, BUILTIN_ACCEPTANCE)
     clarify = Clarify(service)
-    continuation = Continuation(service, ctx.inject_message) if callable(getattr(ctx, 'inject_message', None)) else None
+    inject = getattr(ctx, 'inject_message', None)
+    continuation = Continuation(service, inject)
 
     def external_available():
         manager = getattr(ctx, '_manager', None)
@@ -276,8 +279,25 @@ def _register_run_tools(ctx):
 
     await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None), wake_available=external_available)
 
-    external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available,
-                             transport_scope=lambda: _wake_transport_scope(getattr(ctx, '_manager', None)))
+    class WakeSupervisor(ExternalAwait):
+        """Offer both durable wake sources on the existing supervisor tick."""
+
+        def _wake(self, snapshot):
+            if self.stopped.is_set():
+                return
+            # Most Runs have no Clarify intent. Avoid reading their event logs.
+            if (pending_clarify_wake(snapshot, ())
+                    and pending_clarify_wake(snapshot, read_observations(self.store, snapshot))):
+                clarify_wake.retry(snapshot['run_id'], expected_revision=snapshot['revision'])
+                return  # One wake source per Run per tick; no duplicate guidance.
+            super()._wake(snapshot)
+
+
+    external = WakeSupervisor(service, inject, external_available,
+                              transport_scope=lambda: _wake_transport_scope(getattr(ctx, '_manager', None)))
+    clarify_wake = WakeRetry(service, pending=pending_clarify_wake, deliver=inject,
+                             available=lambda: not external.stopped.is_set() and callable(inject) and external_available(),
+                             resume=external.resume)
     if callable(getattr(ctx, 'on_unload', None)):
         ctx.on_unload(external.close)
         external.supervise()
@@ -427,8 +447,7 @@ def _register_run_tools(ctx):
             with recovery_lock:
                 if (staged := reply_turns.get(caller.session_id)) and staged[0] == turn_id:
                     reply_turns.pop(caller.session_id, None)
-            if continuation:
-                continuation.finish(caller, turn_id, user_message=user_message)
+            continuation.finish(caller, turn_id, user_message=user_message)
         except (ControlDenied, PermissionError):
             pass
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -486,8 +505,7 @@ def _register_run_tools(ctx):
                         carried = (ref, next(iter(selected)))
                 issue_entries[caller.session_id] = entry
         try:
-            reminder = continuation.consume(caller, turn_id if _host_text(turn_id) != UNKNOWN else None,
-                                            user_message) if continuation else None
+            reminder = continuation.consume(caller, turn_id if turn != UNKNOWN else None, user_message)
             if reminder:
                 return reminder
             context = service.guide_context(caller, operator_fallback=turn != UNKNOWN and submission is None)
