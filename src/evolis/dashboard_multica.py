@@ -123,7 +123,7 @@ def _defaults(connection, name, form):
 
 
 def _repository_fields(row):
-    return (_input('repository', '仓库 ID（GitHub owner/name 或 local:&lt;id&gt;）', row.get('repository', ''), required=True)
+    return (_input('repository', 'GitHub 仓库（owner/name）或本地仓库（local:&lt;id&gt;）', row.get('repository', ''), required=True)
             + _input('repo_dir', '本地 Git 仓库根目录', row.get('repo_dir', ''), required=True)
             + _input('workspace_root', 'Run 工作区根目录', row.get('workspace_root', ''), required=True)
             + _input('default_workflow', '默认 Workflow ID（可选）', row.get('default_workflow', ''))
