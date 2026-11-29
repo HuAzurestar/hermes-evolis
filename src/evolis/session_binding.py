@@ -24,6 +24,14 @@ class Caller:
     session_key: str
 
 
+@dataclass(frozen=True)
+class _LoggedOutIssue:
+    run_id: str
+    revision: int
+    session_key: str
+    logout_turn: str
+
+
 def require_controller(snapshot, caller):
     """Authorize by host identity, never by the saved delivery route."""
     if not isinstance(caller, Caller) or not caller.session_id:
@@ -194,6 +202,9 @@ class SessionBinding:
     def __init__(self, profile_root):
         self.profile_root = Path(profile_root)
         self.store = RunStore(profile_root)
+        # Short-lived host authority, not a capability recoverable from a transcript.
+        # Access only under the profile binding lock. A host restart fails closed.
+        self._logged_out = {}
 
     def _owned(self, caller):
         matches = []
@@ -267,7 +278,7 @@ class SessionBinding:
             return {'runs': [_view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')
 
-    def run(self, caller, args, registry, *, expected_issue=None):
+    def run(self, caller, args, registry, *, expected_issue=None, human_issue=False):
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
         if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch'}
                 or 'run_id' in entry and len(args) != 1):
@@ -293,26 +304,57 @@ class SessionBinding:
                 return view
             if current:
                 raise ControlDenied('This session already controls a Run. Log out before creating another.')
-            control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
-                                   'binding_id': uuid4().hex},
-                       'execution_allowed': True, 'claims': {}}
-            from .development_entry import WORKFLOWS, development_selection
-            from .builtin_pipeline import freeze_scope
-            workflow = args.get('workflow_name')
-            selection = scope = None
-            if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
-                workflow, repo, selection, issue = development_selection(
-                    self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                    repository=args.get('repository'), expected_issue=expected_issue)
-                scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
-                if issue:
-                    # Retain the old route for existing intake/Checkout readers. The authoritative copy
-                    # lives outside the mutable binding, claims and continuation controls.
-                    control['development_issue'] = issue
-            elif 'release_branch' in args:
-                raise ValueError('A release_branch requires the Evolis development workflow.')
-            return _view(self.store.create(workflow, registry, control=control,
-                                           execution_scope=scope, workspace_selection=selection))
+            return self._create(caller, args, registry, expected_issue=expected_issue, human_issue=human_issue)
+
+    def _create(self, caller, args, registry, *, expected_issue=None, human_issue=False):
+        """Create under binding_lock, for either normal intake or a host-authorized reopen."""
+        binding_id = uuid4().hex
+        control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
+                               'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
+        from .development_entry import WORKFLOWS, development_selection
+        from .builtin_pipeline import freeze_scope
+        workflow = args.get('workflow_name')
+        selection = scope = None
+        if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
+            workflow, repo, selection, issue = development_selection(
+                self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
+                repository=args.get('repository'), expected_issue=expected_issue)
+            scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
+            if issue:
+                # Retain the old route for existing intake/Checkout readers.
+                control['development_issue'] = issue
+                if human_issue:
+                    control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
+        elif 'release_branch' in args:
+            raise ValueError('A release_branch requires the Evolis development workflow.')
+        snapshot = self.store.create(workflow, registry, control=control,
+                                     execution_scope=scope, workspace_selection=selection)
+        self._logged_out.pop(caller.session_id, None)
+        return _view(snapshot)
+
+    def reopen_candidate(self, caller, turn_id):
+        """Capture only the opportunity already available at human input admission."""
+        with self.store.binding_lock():
+            return self._reopen_candidate(caller, turn_id)
+
+    def _reopen_candidate(self, caller, turn_id):
+        ticket = self._logged_out.get(caller.session_id)
+        if ticket and turn_id and turn_id != ticket.logout_turn and caller.session_key == ticket.session_key:
+            return ticket
+
+    def reopen(self, caller, registry, *, turn_id, candidate):
+        """Host-only: arguments cannot supply or override the issue, repo or release target."""
+        with self.store.binding_lock():
+            if (candidate is None or candidate != self._reopen_candidate(caller, turn_id)
+                    or self._owned(caller)):
+                raise ControlDenied('There is no eligible Run just logged out by this session.')
+            source = self.store.read(candidate.run_id)
+            if source['revision'] != candidate.revision or source['decisions'][-1]['kind'] != 'logout':
+                raise ControlDenied('The logged-out Run changed; start from a fresh issue reference.')
+            scope = source['execution_scope']
+            return self._create(caller, {'issue_url': source['control']['human_issue_entry']['ref'],
+                                         'repository': scope['repository']}, registry,
+                                expected_issue=scope['issue'], human_issue=True)
 
     def takeover(self, run_id, session_id, *, expected_revision):
         """Local operator action, never exposed as a model tool.
@@ -352,13 +394,14 @@ class SessionBinding:
                 'previous_binding_id': old['binding_id'], 'binding_id': binding_id,
                 'session_id': session_id,
             })
+            self._logged_out.pop(session_id, None)
             return {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
                     'session_connection': 'reconnect_required'}
 
     def operation(self, caller, operation_id):
         return self.store.operation_receipt(self.bound_run(caller), operation_id)
 
-    def logout(self, caller):
+    def logout(self, caller, *, turn_id=None):
         with self.store.binding_lock():
             current = self._owned(caller)
             if not current:
@@ -366,7 +409,14 @@ class SessionBinding:
             snapshot = self.bound_run(caller)
             if any(state in ('R', 'Q') for state in snapshot['task_states'].values()):
                 raise ControlDenied('Submit the running task result before logging out.')
-            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
-                              decision={'kind': 'logout'},
-                              control={**snapshot['control'], 'binding': None, 'execution_allowed': False, 'claims': {}})
+            control = snapshot['control']
+            binding = control['binding']
+            committed = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
+                                          decision={'kind': 'logout'},
+                                          control={**control, 'binding': None, 'execution_allowed': False, 'claims': {}})
+            self._logged_out.pop(caller.session_id, None)
+            if (turn_id and binding['session_key'] == caller.session_key
+                    and (control.get('human_issue_entry') or {}).get('binding_id') == binding['binding_id']):
+                self._logged_out[caller.session_id] = _LoggedOutIssue(
+                    snapshot['run_id'], committed['revision'], caller.session_key, turn_id)
             return {'run_id': snapshot['run_id'], 'unbound': True}

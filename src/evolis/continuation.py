@@ -67,7 +67,8 @@ def _candidate(snapshot, caller, observed=()):
                 row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
                 for row in observed):
             draft, progress = completion, completion['operation_id']
-            action = 'child_result' if completion['kind'] == 'await_operation' else 'external_review'
+            action = ('child_result' if completion['kind'] == 'await_operation' else
+                      'external_role' if completion.get('provider') == 'math-role' else 'external_review')
         else:
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute' if node['hint'] else 'settle'
@@ -91,7 +92,7 @@ class Continuation:
         store = self.binding.store
         observed = read_observations(store, snapshot)
         candidate, _ = _candidate(snapshot, caller, observed)
-        if not candidate or candidate['action'] in ('external_review', 'child_result'):
+        if not candidate or candidate['action'] in ('external_review', 'external_role', 'child_result'):
             return  # External completion is delivered by the durable supervisor.
         consumed = next((e for e in observed if e['kind'] == 'delivery_consumed'
                          and e['turn_id'] == turn_id and e['binding_id'] == candidate['binding_id']), None)
@@ -149,7 +150,7 @@ class Continuation:
             return self._blocked()
         if not candidate:
             return self._blocked()
-        if candidate['action'] in ('external_review', 'child_result'):
+        if candidate['action'] in ('external_review', 'external_role', 'child_result'):
             if draft is None:
                 return self._blocked()
             offer = {'delivery_id': draft['delivery_id'], 'candidate': candidate,
@@ -185,6 +186,13 @@ class Continuation:
                          'The Profile has authorized this specific disposable smoke fixture; never merge via shell.')
             else:
                 text += ' Only a ready PASS read receipt can satisfy Checkout. Never merge or publish from this wake turn.'
+        elif action == 'external_role' and draft is not None:
+            name = candidate['task_name']
+            args = {'task_name': name, 'tool_name': 'evolis_math_' + name.replace('-', '_'),
+                    'tool_args': {'dispatch_call_id': draft['target']['dispatch_call_id']}}
+            text = ('The original Multica role child reached a wake condition. Read the verified dispatch with '
+                    'evolis_task_tool: ' + json.dumps(args, ensure_ascii=True) + '. Do not dispatch again. '
+                    'Wake is not acceptance; read the authenticated report and follow the Task Guide.')
         elif action == 'child_result' and draft is not None:
             args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
             text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '

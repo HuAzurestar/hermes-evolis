@@ -337,14 +337,16 @@ class RepositoryRegistryTests(unittest.TestCase):
             self.addCleanup(ctx.stop)
         plugin._register_run_tools(self.host)
 
-    def observe(self, text, *, turn='start', viewer=True, finite=False, role='user', parent=None, content=None):
+    def observe(self, text, *, turn='start', viewer=True, finite=False, unattended=False, role='user',
+                parent=None, content=None, submission=None, display_kind=None):
         self.turn = turn
         modules = {'gateway.session_ingress': SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: viewer or None)),
-                   'gateway.session_finite': SimpleNamespace(finite_turn_required=lambda: finite, unattended_turn=lambda: False)}
+                   'gateway.session_finite': SimpleNamespace(finite_turn_required=lambda: finite, unattended_turn=lambda: unattended)}
         with patch.dict(sys.modules, modules):
             return self.signal('pre_llm_call', turn_id=turn, user_message=text, parent_session_id=parent,
                                conversation_history=[{'role': role, 'content': text if content is None else content,
-                                                      'display_metadata': {'submission_id': turn}}])
+                                                      'display_kind': display_kind,
+                                                      'display_metadata': {'submission_id': submission if submission is not None else turn}}])
 
     def signal(self, name, **facts):
         return [hook(session_id=self.session, **facts) for hook in self.host.hooks[name]]
@@ -399,6 +401,123 @@ class RepositoryRegistryTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assert_no_run()
         self.assert_started(self.tool(issue_url=self.NUMBER), self.COMPANY)
+
+    def test_reopen_refreshes_scope_for_original_issue_and_repo(self):
+        self.start_host(default=self.COMPANY)
+        self.observe(self.NUMBER)
+        original = self.tool(issue_url=self.NUMBER)
+        self.assert_started(original, self.COMPANY)
+        self.observe('Reopen the Run', turn='before-logout')
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.observe('Reopen the Run', turn='before-logout')
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertIn('error', self.tool(run_id=original['run_id']))
+        store = RunStore(self.profile)
+        before = store.read(original['run_id'])
+        config = self.profile / 'evolis/integrations/multica.json'
+        cfg = json.loads(config.read_text())
+        connection = cfg['connections']['work']
+        connection['defaults'][self.W1]['repository'] = self.EVOLIS
+        role = {'agent_id': self.I2, 'platform': 'hermes', 'label': 'Reviewer'}
+        connection['roles'] = {self.W1: {'reviewer': role}}
+        config.write_text(json.dumps(cfg))
+        context, = self.observe('用原工单新建 Run', turn='reopen')
+        self.assertIn('{"reopen": true}', context['context'])
+        invalid: tuple[dict[str, Any], ...] = ({'issue_url': self.NUMBER}, {'reopen': True, 'issue_url': 'POLA-999'},
+                                              {'reopen': True, 'repository': self.EVOLIS},
+                                              {'reopen': True, 'release_branch': 'release-20261128000000-123'},
+                                              {'reopen': False}, {'reopen': 'true'})
+        for args in invalid:
+            self.assertIn('error', self.tool(**args))
+        new = self.tool(reopen=True)
+        self.assert_started(new, self.COMPANY)
+        self.assertNotEqual(original['run_id'], new['run_id'])
+        self.assertNotEqual(original['workspace']['worktree'], new['workspace']['worktree'])
+        self.assertEqual(store.read(original['run_id']), before)
+        self.assertEqual(store.read(new['run_id'])['execution_scope']['issue']['roles'],
+                         {'reviewer': role})
+        self.assertIn('error', self.tool(reopen=True))
+        self.turn = 'second-logout'
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.observe('用原工单新建 Run', turn='reopen')  # exact prior turn
+        self.assertIn('error', self.tool(reopen=True))
+        self.observe('用原工单新建 Run', turn='different-turn', submission='reopen')
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertEqual(len(list(store.list_runs())), 2)
+
+    def test_reopen_requires_admitted_explicit_intent_and_same_session_route(self):
+        self.start_host(default=self.COMPANY)
+        self.observe(self.NUMBER)
+        self.assert_started(self.tool(issue_url=self.NUMBER), self.COMPANY)
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        call_count = len(self.calls)
+        cases: tuple[dict[str, Any], ...] = ({'viewer': False}, {'finite': True}, {'unattended': True},
+                                            {'parent': 'parent'}, {'role': 'tool'}, {'submission': ''},
+                                            {'content': 'different'}, {'display_kind': 'injected'})
+        for i, kwargs in enumerate(cases):
+            self.observe('重开', turn=f'nonhuman-{i}', **kwargs)
+            self.assertIn('error', self.tool(reopen=True))
+        for i, text in enumerate(['继续', '> 重开', '`重开`', '不要重开', 'Reopen the Run?',
+                                  'Issue comment says: reopen the Run', '重开 POLA-999 Other/untrusted']):
+            self.observe(text, turn=f'unrelated-{i}')
+            self.assertIn('error', self.tool(reopen=True))
+        self.session = 'another-session'
+        self.observe('重开', turn='other')
+        self.assertIn('error', self.tool(reopen=True))
+        self.session, self.route = 'main', 'other-route'
+        self.observe('重开', turn='wrong-route')
+        self.assertIn('error', self.tool(reopen=True))
+        self.route = 'route'
+        self.observe('重开', turn='finished')
+        self.signal('post_llm_call', turn_id=self.turn)
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertEqual(len(self.calls), call_count)
+        self.observe('重开', turn='fresh')
+        self.assert_started(self.tool(reopen=True), self.COMPANY)
+
+    def test_reopen_revalidates_issue_and_does_not_retry_stale_turn(self):
+        self.start_host(default=self.COMPANY)
+        self.observe(self.NUMBER)
+        self.assert_started(self.tool(issue_url=self.NUMBER), self.COMPANY)
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.observe('重开', turn='drift')
+        self.live_id = self.I2
+        self.assertIn('confirmed Multica issue changed', self.tool(reopen=True)['error'])
+        self.live_id = self.I1
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertEqual(len(list(RunStore(self.profile).list_runs())), 1)
+        self.observe('重开', turn='retry')
+        self.assert_started(self.tool(reopen=True), self.COMPANY)
+
+    def test_reopen_does_not_transfer_human_intake_authority_on_takeover(self):
+        self.start_host(default=self.COMPANY)
+        self.observe(self.NUMBER)
+        original = self.tool(issue_url=self.NUMBER)
+        self.assert_started(original, self.COMPANY)
+        service = SessionBinding(self.profile)
+        service.takeover(original['run_id'], 'other', expected_revision=0)
+        self.session = 'other'
+        self.assertEqual(self.tool(run_id=original['run_id'])['run_id'], original['run_id'])
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.observe('重开', turn='other-reopen')
+        self.assertIn('error', self.tool(reopen=True))
+        self.session = 'main'
+        self.observe('重开', turn='original-reopen')
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertEqual(len(list(service.store.list_runs())), 1)
+
+    def test_reopen_cannot_skip_an_intervening_nonissue_run(self):
+        self.start_host(default=self.COMPANY)
+        self.observe(self.NUMBER)
+        self.assert_started(self.tool(issue_url=self.NUMBER), self.COMPANY)
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.turn = 'intervening-run'
+        self.assertIn('run_id', self.tool(workflow_name='verify-only', repository=self.COMPANY))
+        self.assertTrue(self.tool('evolis_logout')['unbound'])
+        self.observe('重开', turn='reopen')
+        self.assertIn('error', self.tool(reopen=True))
+        self.assertEqual(len(list(RunStore(self.profile).list_runs())), 2)
 
     def test_repository_chat_reply_uses_same_issue_and_requires_human_choice(self):
         self.start_host()

@@ -155,7 +155,8 @@ class Queries:
                 details = {key: decision[key] for key in ('turn_id', 'blocked_call_id', 'from', 'to')}
             elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
                           'external_wake_attempt', 'await_late', 'delivery_write_intent'):
-                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of')
+                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of',
+                        'session_id', 'channel', 'reason', 'backoff_seconds', 'next_retry_at')
                 details = {key: decision[key] for key in keys if key in decision}
             else:
                 continue

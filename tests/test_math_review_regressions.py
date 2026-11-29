@@ -117,7 +117,8 @@ class MathReviewRegressions(unittest.TestCase):
             dict(kind='checkout', task_name='review', action='revise', to='C',
                  metadata={'identity': IDENTITY, 'reason': 'Fix proof.'}),
             *accepted('lean', 'evolis_math_lean', {'deliverable': {'head_sha': NEW_PROOF}}, call='new-lean'),
-            receipt('writer', tool, {'ready': False}, call='dispatch') ]}
+            receipt('writer', tool, {'ready': False, 'role': 'writer', 'round_number': 2,
+                                     'child_issue_id': completed['child_issue_id']}, call='dispatch')]}
         report = {'pr_number': 42, 'head_sha': OLD_HEAD}
         args = {'dispatch_call_id': 'dispatch', 'report_comment_id': uid(14)}
         comment = dict(id=uid(14), author_type='agent', author_id=uid(12), source_task_id=uid(13))
