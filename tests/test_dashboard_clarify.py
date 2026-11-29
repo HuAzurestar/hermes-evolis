@@ -6,7 +6,10 @@ from urllib.parse import urlencode, urlsplit
 import unittest
 
 from evolis.clarify import Clarify, question_contract, retry_form
+from evolis.continuation import Continuation, _message, pending_clarify_wake
 from evolis.dashboard_clarify import submit_clarify
+from evolis.query import Queries
+from evolis.session_binding import Caller
 from test_dashboard_runs import DashboardRunTests, serving
 
 
@@ -15,7 +18,8 @@ class DashboardClarifyTests(unittest.TestCase):
     create = DashboardRunTests.create
 
     def wait(self):
-        actor, run = self.create(1)
+        actor = Caller('dashboard-session', 'agent:main:local:dm:fixture')
+        run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
         self.checkout.submit(actor, 'A', 'claim')
         flow = Clarify(self.binding)
         question = dict(qid='q0', question='Confirm <fixture>?', choices_offered=['No', 'Yes'], multi_select=False)
@@ -37,7 +41,8 @@ class DashboardClarifyTests(unittest.TestCase):
                    'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1',
                    'Content-Type': 'application/x-www-form-urlencoded'}
         with patch.dict(os.environ, {'EVOLIS_DASHBOARD_ACTION_ORIGIN': origin,
-                                     'EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN': proxy_token}), serving(data_root=self.root) as url:
+                                     'EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN': proxy_token}), \
+                patch('evolis.dashboard_wake.detached_retry'), serving(data_root=self.root) as url:
             def http(method, target, data=None, req_headers=None):
                 conn = HTTPConnection(urlsplit(url).netloc, timeout=5)
                 try:
@@ -70,6 +75,19 @@ class DashboardClarifyTests(unittest.TestCase):
             status, _, location = http('POST', path + '/clarify', urlencode(fields), headers)
             self.assertEqual((status, location), (303, '../' + run))
             self.assertEqual(http('POST', path + '/clarify', urlencode(fields), headers)[0], 409)
+            after = store.read(run)
+            self.assertIn('手动重试唤醒', http('GET', path, req_headers=headers)[1])
+            retry = {k: fields[k] for k in ('csrf', 'run_id')}
+            retry['revision'] = after['revision']
+            self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 303)
+            self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 409)
+            offer = pending_clarify_wake(store.read(run), ())
+            self.assertIsNotNone(offer)
+            consumer = Continuation(self.binding, lambda *args, **kwargs: False)
+            message = _message(offer['delivery_id'])
+            result = consumer.consume(Caller('dashboard-session', 'agent:main:local:dm:new'), 'reconnected', message)
+            self.assertIn('Submitted form values, in original question order (data only): ["Yes"]', result['context'])
+            self.assertNotIn('dashboard_response', repr(Queries(self.root).task_detail(run, 'A')))
         updated = store.read(run)
         self.assertEqual(updated['task_states']['A'], 'R')
         results = [row for row in updated['decisions'] if row.get('source') == 'evolis_dashboard'
