@@ -430,7 +430,15 @@ class RunViews:
                 return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'),
                                           recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params)
-        run, events = self.queries.run_detail(run_id)
+        from .dashboard_clarify import clarify_form
+        from .dashboard_wake import wake_panel
+
+        def run_controls(snapshot):
+            profile = self.profile or (self.queries.root.name if self.queries.root.parent.name == 'profiles' else 'default')
+            wake = wake_panel(self.queries.store, snapshot, profile, action_token)
+            return (clarify_form(snapshot, action_token) if action_token and self.profile is not None else '') + wake
+
+        run, events, controls = self.queries.run_detail_with(run_id, run_controls)
         from .dashboard_preview import run_badge, status_badge
 
         tasks = []
@@ -444,13 +452,7 @@ class RunViews:
         permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body += run_diagnostics(run, self.scope)
-        from .dashboard_wake import wake_panel
-        snapshot = self.queries.store.read(run_id)
-        body = wake_panel(self.queries.store, snapshot, self.profile or 'default', action_token) + body
-        if action_token and self.profile is not None:
-            from .dashboard_clarify import clarify_form
-            body = clarify_form(snapshot, action_token) + body
+        body = controls + body + run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
         body += ('<details><summary>运行元数据</summary>'

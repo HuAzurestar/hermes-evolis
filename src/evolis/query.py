@@ -155,6 +155,11 @@ class Queries:
         run = self.run_snapshot(run_id)
         return self._run_view(run), self._events_view(run)
 
+    def run_detail_with(self, run_id, project):
+        """Add a server-side projection without rereading or exporting the snapshot."""
+        run = self.run_snapshot(run_id)
+        return self._run_view(run), self._events_view(run), project(run)
+
     def task_detail(self, run_id, task_name):
         """Pair a Task with its timeline from one committed Run snapshot."""
         run = self.run_snapshot(run_id)
