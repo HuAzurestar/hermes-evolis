@@ -59,7 +59,7 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
 
 
-def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None):
+def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None, external=None):
     snapshot = service.bound_run(caller)
     control = snapshot['control']
     claim = (control.get('claims', {}).get(task_name) or {}).get('claim_id')
@@ -202,6 +202,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                     require_current_turn(store, latest, turn_id)
                     if flags:
                         raise ControlDenied('The original Task call was revoked.')
+                    if tool_name in math_workflow.ROLES:
+                        try:
+                            math_workflow.validate_role_result(latest, task_name, result)
+                        except WorkspaceError as exc:
+                            raise ControlDenied(str(exc)) from exc
                     if tool_name == BIND:
                         bound = multica_binding(latest)
                         if bound is None:
@@ -223,7 +228,20 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                     finished.pop('result', None)
                     finished['status'] = 'error'
                     reply = {'error': str(exc)}
-            store.commit(run_id, expected_revision=latest['revision'], task_states={}, decision=finished)
+            waiting = None
+            if external is not None and tool_name in math_workflow.ROLES and not args:
+                # Never lose a valid dispatch receipt just because wake is unavailable.
+                try:
+                    waiting = external.math_dispatch_wait(latest, caller, finished, turn_id)
+                except ControlDenied:
+                    pass
+            if waiting:
+                op, wait_control = waiting
+                store.commit(run_id, expected_revision=latest['revision'], task_states={task_name: 'Q'},
+                             decision=finished, followup=op, control=wait_control)
+                reply = {**reply, 'task_state': 'Q', 'operation_id': op['operation_id']}
+            else:
+                store.commit(run_id, expected_revision=latest['revision'], task_states={}, decision=finished)
             return {'run_id': run_id, 'task_name': task_name, 'call_id': call['call_id'], **reply, **flags}
         except RunConflictError:
             latest = store.read(run_id)

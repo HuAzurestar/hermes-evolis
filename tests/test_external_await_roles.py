@@ -1,0 +1,196 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import os
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis._plugin import _wake_transport_scope
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.continuation import Continuation
+from evolis.external_await import MATH_ROLES, ExternalAwait, WAKE_MAX_SECONDS
+from evolis.session_binding import Caller, ControlDenied, SessionBinding
+from evolis.task_tools import dispatch_task_tool
+
+
+class RoleAwaitTests(unittest.TestCase):
+    def fixture(self, role, route='agent:main:local:dm:math'):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        AssetManager(root).mutate('add', 'math-paper')
+        service = SessionBinding(root)
+        caller = Caller('math-session', route)
+        workspace = {'worktree': str(root), 'repo_dir': str(root), 'base_sha': 'a' * 40}
+        with patch('evolis.run_store.create_workspace', return_value=workspace):
+            run = service.run(caller, {'workflow_name': 'math-paper'}, CAPABILITIES)
+        rid = run['run_id']
+        order = ('intake', 'plan', *MATH_ROLES, 'review')
+        states = {n: 'S' if i < order.index(role) else 'P' if n == role else 'C'
+                  for i, n in enumerate(order)}
+        service.store.commit(rid, expected_revision=0, task_states=states, decision={'kind': 'fixture'})
+        self.assertTrue(Checkout(service, BUILTIN_ACCEPTANCE).submit(caller, role, 'claim')['accepted'])
+        return service, caller, rid
+
+    def dispatch_fixture(self, service, caller, role, supervisor):
+        provider: dict[str, object] = {name: str(uuid4()) for name in ('workspace_id', 'parent_issue_id', 'child_issue_id', 'agent_id')}
+        provider.update(ready=False, role=role, round_number=1, write_key='math-role:1:' + role)
+        with (patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch('evolis.math_workflow.execute', return_value=provider) as execute):
+            result = dispatch_task_tool(service, caller, role, MATH_ROLES[role], {},
+                                        turn_id='dispatch-turn', external=supervisor)
+            self.assertEqual(execute.call_count, 1)
+        return result, provider
+
+    def test_all_roles_atomically_wait_then_same_session_reads_original(self):
+        for role in MATH_ROLES:
+            with self.subTest(role=role):
+                service, caller, rid = self.fixture(role)
+                deliver = Mock(return_value=True)
+                supervisor = ExternalAwait(service, deliver, lambda: True)
+                result, provider = self.dispatch_fixture(service, caller, role, supervisor)
+                waiting = service.store.read(rid)
+                self.assertEqual(result['task_state'], 'Q')
+                self.assertEqual(waiting['task_states'][role], 'Q')
+                self.assertEqual(waiting['decisions'][-2]['call_id'], result['call_id'])
+                self.assertEqual(waiting['decisions'][-1]['target']['child_issue_id'], provider['child_issue_id'])
+                with self.assertRaises(ControlDenied):
+                    dispatch_task_tool(service, caller, role, MATH_ROLES[role], {}, external=supervisor)
+                # Simulate a restart; only persisted records and the read-only provider observer are needed.
+                resumed = ExternalAwait(service, deliver, lambda: True)
+                status = 'failed' if role == 'writer' else 'completed'
+                with patch('evolis.math_workflow.observe_role_await', side_effect=[None, {'status': status}]) as observe:
+                    resumed.sweep()
+                    self.assertEqual(service.store.read(rid)['revision'], waiting['revision'])
+                    resumed.sweep()
+                    self.assertEqual(observe.call_args.args[-1]['dispatch_call_id'], result['call_id'])
+                self.assertEqual(service.store.read(rid)['task_states'][role], 'R')
+                message = deliver.call_args.args[0]
+                self.assertEqual(deliver.call_args.kwargs['session_key'], caller.session_key)
+                continuation = Continuation(service, deliver)
+                guide = continuation.consume(caller, 'wake-turn', message)['context']
+                self.assertIn(result['call_id'], guide)
+                self.assertIn(MATH_ROLES[role], guide)
+                self.assertIn('Do not dispatch again', guide)
+                resumed.sweep()
+                deliver.assert_called_once()
+
+    def test_recovered_dispatch_does_not_consume_role_wake(self):
+        service, caller, rid = self.fixture('lean')
+        deliver = Mock(return_value=True)
+        worker = ExternalAwait(service, deliver, lambda: True)
+        original, provider = self.dispatch_fixture(service, caller, 'lean', worker)
+        # Finish without delivering yet, then recover the same dispatch using
+        # the old response shape (ready=False and no explicit state).
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+            worker._reconcile(service.store.read(rid))
+        recovered, _ = self.dispatch_fixture_with_provider(service, caller, worker, provider)
+        self.assertNotIn('operation_id', recovered)
+        worker.sweep()
+        deliver.assert_called_once()
+        guide = Continuation(service, deliver).consume(caller, 'wake-turn', deliver.call_args.args[0])['context']
+        self.assertIn(original['call_id'], guide)
+        self.assertNotEqual(original['call_id'], recovered['call_id'])
+
+    def dispatch_fixture_with_provider(self, service, caller, supervisor, provider):
+        with (patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch('evolis.math_workflow.execute', return_value=provider)):
+            return dispatch_task_tool(service, caller, 'lean', MATH_ROLES['lean'], {},
+                                      turn_id='recover-turn', external=supervisor), provider
+
+    def test_refused_exponential_backoff_and_capped_dedup(self):
+        service, caller, rid = self.fixture('lean', route='agent:main:telegram:dm:1')
+        deliver = Mock(return_value=False)
+        resume = Mock()
+        now = [100.0]
+        manager = SimpleNamespace(has_gateway_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': ''}):
+            scope = _wake_transport_scope(manager)
+        self.assertIsNone(scope)
+        worker = ExternalAwait(service, deliver, lambda: True, resume=resume, clock=lambda: now[0],
+                               transport_scope=lambda: scope)
+        self.dispatch_fixture(service, caller, 'lean', worker)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'failed'}):
+            worker.sweep()
+        self.assertEqual(deliver.call_count, 1)
+        for delay in [120, 240, 480, 960, 1920, WAKE_MAX_SECONDS, WAKE_MAX_SECONDS]:
+            now[0] += delay - 1
+            worker.sweep()
+            before = deliver.call_count
+            now[0] += 1
+            worker.sweep()
+            self.assertEqual(deliver.call_count, before + 1)
+        attempts = [d for d in service.store.read(rid)['decisions'] if d['kind'] == 'external_wake_attempt']
+        self.assertEqual([r['backoff_seconds'] for r in attempts], [120, 240, 480, 960, 1920, WAKE_MAX_SECONDS])
+        self.assertEqual(attempts[-1]['session_id'], caller.session_id)
+        self.assertEqual(attempts[-1]['reason'], 'native_refused')
+        resume.assert_not_called()
+
+    def test_restart_honors_persisted_refusal_deadline(self):
+        service, caller, rid = self.fixture('lean', route='agent:main:telegram:dm:1')
+        deliver = Mock(return_value=False)
+        now = [100.0]
+        worker = ExternalAwait(service, deliver, lambda: True, clock=lambda: now[0],
+                               transport_scope=lambda: 'gateway')
+        self.dispatch_fixture(service, caller, 'lean', worker)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'failed'}):
+            worker.sweep()
+        first = service.store.read(rid)
+        self.assertEqual(first['decisions'][-1]['next_retry_at'], 220.0)
+        restarted = ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True,
+                                  clock=lambda: now[0], transport_scope=lambda: 'gateway')
+        for timestamp in (101.0, 219.0):
+            now[0] = timestamp
+            restarted.sweep()
+            deliver.assert_called_once()
+            self.assertEqual(service.store.read(rid)['revision'], first['revision'])
+        now[0] = 220.0
+        restarted.sweep()
+        self.assertEqual(deliver.call_count, 2)
+        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 460.0)
+        alternate = Mock(return_value=True)
+        ExternalAwait(service, alternate, lambda: True, clock=lambda: now[0],
+                      transport_scope=lambda: 'tui').sweep()
+        alternate.assert_called_once()
+
+    def test_same_type_tui_hosts_do_not_share_refusal(self):
+        service, caller, rid = self.fixture('lean')
+        manager = SimpleNamespace(has_tui_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': ''}):
+            scope = _wake_transport_scope(manager)
+        self.assertIsNone(scope)
+        refuse, accept = Mock(return_value=False), Mock(return_value=True)
+        first = ExternalAwait(service, refuse, lambda: True, clock=lambda: 100,
+                              transport_scope=lambda: scope, resume=lambda *a: {'status': 'disabled'})
+        self.dispatch_fixture(service, caller, 'lean', first)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+            first.sweep()
+        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 220)
+        ExternalAwait(service, accept, lambda: True, clock=lambda: 101,
+                      transport_scope=lambda: scope).sweep()
+        accept.assert_called_once()
+
+    def test_configured_host_scope_survives_process_restart_without_exposing_id(self):
+        manager = SimpleNamespace(has_tui_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-a'}):
+            with patch('os.getpid', return_value=1):
+                first = _wake_transport_scope(manager)
+            with patch('os.getpid', return_value=2):
+                self.assertEqual(first, _wake_transport_scope(manager))
+        assert first is not None
+        self.assertNotIn('desktop-owner-a', first)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-b'}):
+            self.assertNotEqual(first, _wake_transport_scope(manager))
+
+    def test_local_refusal_attempts_cli_and_reports_channel(self):
+        service, caller, rid = self.fixture('pdf-builder')
+        deliver = Mock(return_value=False)
+        resume = Mock(return_value={'status': 'scheduled'})
+        worker = ExternalAwait(service, deliver, lambda: True, resume=resume)
+        self.dispatch_fixture(service, caller, 'pdf-builder', worker)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+            worker.sweep()
+        resume.assert_called_once_with(service.profile_root, caller.session_id, deliver.call_args.args[0])
+        self.assertEqual(service.store.read(rid)['decisions'][-1]['channel'], 'cli_resume')
