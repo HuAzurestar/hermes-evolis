@@ -103,6 +103,10 @@ class Continuation:
 
     def finish(self, caller, turn_id, *, user_message=None):
         snapshot = self.binding.bound_run(caller)
+        binding_id = snapshot['control']['binding']['binding_id']
+        if turn_id and any(d['kind'] == 'run_abort_wait' and d.get('binding_id') == binding_id
+                           and d.get('origin_turn_id') == turn_id for d in snapshot['decisions']):
+            return  # The aborted wait's original turn must not chain a fresh delivery.
         store = self.binding.store
         observed = read_observations(store, snapshot)
         candidate, _ = _candidate(snapshot, caller, observed)

@@ -226,6 +226,12 @@ class RunStore:
         kinds = {'task_tool_started': ('call_id', 'task_tool_finished'),
                  'external_operation_started': ('operation_id', 'external_operation_finished')}
         records = snapshot['decisions']
+        abort = next((entry for entry in reversed(records) if entry['kind'] == 'run_abort_wait'
+                      and entry.get('operation_id') == operation_id), None)
+        if abort:
+            return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
+                    'operation_id': operation_id, 'task_name': abort['task_name'], 'outcome': 'aborted',
+                    'receipt': {key: abort[key] for key in ('status', 'reason', 'observed_at', 'remote_outcome')}}
         for entry in reversed(records):
             if entry['kind'] != 'await_operation' or entry.get('operation_id') != operation_id:
                 continue
@@ -255,6 +261,74 @@ class RunStore:
             return response
         return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
                 'operation_id': operation_id, 'outcome': 'unknown'}
+
+    def abort_wait(self, run_id, task_name, operation_id, *, expected_revision, reason):
+        """Revoke the exact local Q reservation; never adjudicate or cancel remote work."""
+        from .session_binding import terminal_state
+
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError('expected_revision must be a non-negative integer')
+        if not isinstance(operation_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', operation_id):
+            raise ValueError('An original wait operation ID is required.')
+        try:
+            reason = normalize_summary(reason)
+        except ValueError:
+            raise ValueError(f'Abort reason must be non-empty plain text of at most {SUMMARY_LIMIT} characters.') from None
+        with self.binding_lock():
+            snapshot = self.read(run_id)
+            if snapshot['revision'] != expected_revision:
+                raise RunConflictError('Run changed; inspect the current wait before aborting it.')
+            control = snapshot.get('control') or {}
+            binding = control.get('binding') or {}
+            current = next((node['id'] for node in snapshot['definition']['tasks']
+                            if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
+            if (terminal_state(snapshot) or current != task_name or snapshot['task_states'].get(task_name) != 'Q'
+                    or (control.get('await') or {}).get('operation_id') != operation_id
+                    or not binding.get('binding_id') or not binding.get('session_id')):
+                raise ValueError('Abort requires the current Task in Q and its exact wait operation ID.')
+            decisions = snapshot['decisions']
+            waits = ('await_operation', 'external_operation_started', 'external_operation_finished', 'run_abort_wait')
+            index = next((i for i in range(len(decisions) - 1, -1, -1)
+                          if decisions[i]['kind'] in waits and decisions[i].get('operation_id') == operation_id), None)
+            if index is None:
+                raise ValueError('No committed record for the active wait.')
+            wait = decisions[index]
+            child = wait['kind'] == 'await_operation' and wait.get('status') in (
+                'launching', 'waiting', 'unknown', 'mismatched')
+            provider = wait['kind'] == 'external_operation_started' and wait.get('status') == 'waiting'
+            if (not (child or provider) or wait.get('task_name') != task_name
+                    or not wait.get('claim_id') or not wait.get('binding_id')):
+                raise ValueError('Abort requires a committed, nonterminal wait for this Task.')
+            claims = control['claims']
+            claim = claims.get(task_name)
+            if not (claim and claim.get('claim_id') == wait['claim_id']
+                    and claim.get('binding_id') == binding['binding_id'] == wait['binding_id']):
+                # Takeover intentionally strips the old child claim and handle.
+                # Recover under the new binding without transferring either.
+                if (not child or claim or binding['binding_id'] == wait['binding_id']
+                        or not any(row['kind'] == 'run_takeover' and row.get('binding_id') == binding['binding_id']
+                                   for row in decisions[index + 1:])):
+                    raise ValueError('The wait does not match the current Task claim or a taken-over child wait.')
+                claim = claims[task_name] = {'claim_id': uuid4().hex, 'binding_id': binding['binding_id']}
+            del control['await']
+            # Preserve a paused Run's explicit stop receipt, which resume must
+            # still be able to verify. It already fenced older continuations.
+            if control.get('execution_allowed') is True:
+                control['stop_revision'] = expected_revision + 1
+            audit = {'kind': 'run_abort_wait', 'source': 'local_cli', 'observed_at': datetime.now(timezone.utc).isoformat(),
+                     'task_name': task_name, 'operation_id': operation_id, 'from': 'Q', 'to': 'R',
+                     'binding_id': wait['binding_id'], 'claim_id': wait['claim_id'],
+                     'resumed_binding_id': claim['binding_id'], 'resumed_claim_id': claim['claim_id'],
+                     'status': 'aborted', 'reason': reason, 'remote_outcome': 'unknown'}
+            if provider:
+                audit['provider'] = wait['provider']
+            if wait.get('origin_turn_id'):
+                audit['origin_turn_id'] = wait['origin_turn_id']
+            result = self.commit(run_id, expected_revision=expected_revision, task_states={task_name: 'R'},
+                                 decision=audit, control=control)
+            return {'run_id': run_id, 'revision': result['revision'], 'task_name': task_name, 'state': 'R',
+                    'operation_id': operation_id, 'status': 'aborted', 'remote_outcome': 'unknown',
+                    'execution_allowed': control.get('execution_allowed'), 'session_connection': 'unverified'}
 
     def unblock(self, run_id, task_name, *, expected_revision):
         """Local operator recovery of an ordinary Checkout, never an approval or Clarify answer."""

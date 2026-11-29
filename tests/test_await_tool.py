@@ -1,4 +1,7 @@
+from contextlib import redirect_stderr, redirect_stdout
 from contextvars import ContextVar
+from io import StringIO
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -7,6 +10,10 @@ import unittest
 
 from evolis.await_tool import AwaitTool, TOOL
 from evolis.checkout import Checkout
+from evolis.cli import main
+from evolis.continuation import Continuation
+from evolis.query import Queries
+from evolis.run_store import RunConflictError
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.workflow import CapabilityRegistry
 
@@ -75,6 +82,144 @@ class AwaitTests(unittest.TestCase):
 
     def poll(self, op='op-1'):
         return self.await_tool.call(self.main, 'A', op)
+
+    def abort(self, *, op='op-1', task='A', revision=None, reason='Child host no longer reachable'):
+        return self.binding.store.abort_wait(
+            self.run_id, task, op, expected_revision=self.read()['revision'] if revision is None else revision,
+            reason=reason)
+
+    def test_cli_aborts_exact_wait_with_audit_and_no_remote_receipt(self):
+        self.launch()
+        waiting = self.read()
+        query = Queries(self.root)
+        self.assertEqual(query.run_show(self.run_id)['waiting_operation_id'], 'op-1')
+        args = ['run', 'abort-wait', self.run_id, 'A', '--profile-root', str(self.root), '--operation-id', 'op-1',
+                '--reason', 'Child host no longer reachable', '--json', '--expected-revision']
+        with redirect_stderr(StringIO()) as err:
+            self.assertEqual(main([*args, str(waiting['revision'] - 1)]), 1)
+        self.assertIn('Run changed', err.getvalue())
+        self.assertEqual(self.read(), waiting)
+        with redirect_stdout(StringIO()) as out:
+            self.assertEqual(main([*args, str(waiting['revision'])]), 0)
+        receipt = json.loads(out.getvalue())
+        snapshot = self.read()
+        self.assertEqual(receipt['revision'], waiting['revision'] + 1)
+        self.assertEqual((receipt['state'], receipt['status'], receipt['remote_outcome']), ('R', 'aborted', 'unknown'))
+        self.assertEqual(snapshot['task_states'], {'A': 'R', 'B': 'C'})
+        self.assertEqual(snapshot['control']['claims'], waiting['control']['claims'])
+        self.assertEqual(snapshot['control']['binding'], waiting['control']['binding'])
+        self.assertEqual(snapshot['control']['stop_revision'], receipt['revision'])
+        self.assertNotIn('await', snapshot['control'])
+        self.assertNotIn('waiting_operation_id', query.run_show(self.run_id))
+        self.assertEqual(snapshot['decisions'][:-1], waiting['decisions'])
+        audit = snapshot['decisions'][-1]
+        self.assertEqual((audit['kind'], audit['source'], audit['from'], audit['to']), ('run_abort_wait', 'local_cli', 'Q', 'R'))
+        self.assertEqual(audit['claim_id'], waiting['control']['claims']['A']['claim_id'])
+        event = query.events(self.run_id, 'A')['events'][-1]
+        self.assertEqual(event['decision']['reason'], 'Child host no longer reachable')
+        self.assertNotIn('opaque handle', str(event))
+        original = self.binding.operation(self.main, 'op-1')
+        self.assertEqual(original['outcome'], 'aborted')
+        self.assertEqual(original['receipt']['remote_outcome'], 'unknown')
+        self.assertNotIn('result', original['receipt'])
+        for action in (self.poll, self.launch, self.abort):
+            with self.assertRaises(ValueError):
+                action()
+        self.assertEqual(self.read(), snapshot)
+        self.assertEqual(self.host.launches, 1)
+
+    def test_abort_rejects_wrong_task_operation_reason_and_completed_wait(self):
+        with self.assertRaises(ValueError):
+            self.abort()  # Running, not Q.
+        self.launch()
+        waiting = self.read()
+        for action in (lambda: self.abort(task='B'), lambda: self.abort(op='other'),
+                       lambda: self.abort(reason='  '), lambda: self.abort(revision=True)):
+            with self.assertRaises(ValueError):
+                action()
+        self.assertEqual(self.read(), waiting)
+        self.host.mode = 'ready'
+        self.assertEqual(self.poll()['status'], 'finished')
+        finished = self.read()
+        with self.assertRaises(RunConflictError):
+            self.abort(revision=waiting['revision'])
+        with self.assertRaises(ValueError):
+            self.abort()
+        self.assertEqual(self.read(), finished)
+        self.assertEqual(self.binding.operation(self.main, 'op-1')['outcome'], 'recorded')
+
+    def test_abort_can_recover_child_wait_after_takeover_without_transferring_handle(self):
+        self.launch()
+        waiting = self.read()
+        replacement = Caller('replacement', 'new-route')
+        self.binding.takeover(self.run_id, replacement.session_id, expected_revision=waiting['revision'])
+        self.abort()
+        recovered = self.read()
+        self.assertNotIn('await', recovered['control'])
+        self.assertEqual(recovered['control']['binding']['session_key'], '')
+        claim = recovered['control']['claims']['A']
+        self.assertNotEqual(claim['claim_id'], waiting['control']['claims']['A']['claim_id'])
+        self.assertEqual(claim['binding_id'], recovered['control']['binding']['binding_id'])
+        audit = recovered['decisions'][-1]
+        self.assertEqual(audit['claim_id'], waiting['control']['claims']['A']['claim_id'])
+        self.assertEqual(audit['resumed_claim_id'], claim['claim_id'])
+        self.assertEqual(self.host.launches, 1)
+
+    def test_abort_fences_prior_continuation_under_preserved_claim(self):
+        messages = []
+
+        def deliver(message, **_):
+            messages.append(message)
+            return True
+
+        continuation = Continuation(self.binding, deliver)
+        continuation.finish(self.main, 'before-wait')
+        self.assertEqual(len(messages), 1)
+        self.launch()
+        self.abort()
+        outcome = continuation.consume(self.main, 'stale-delivery', messages[0])
+        self.assertEqual(outcome, Continuation._blocked())
+
+    def test_abort_does_not_unlock_native_clarify(self):
+        running = self.read()
+        store = self.binding.store
+        blocked = store.commit(self.run_id, expected_revision=running['revision'], task_states={'A': 'B'},
+                               decision={'kind': 'clarify_wait', 'task_name': 'A', 'to': 'B',
+                                         **running['control']['claims']['A']})
+        with self.assertRaises(ValueError):
+            self.abort()
+        self.assertEqual(self.read(), blocked)
+
+    def test_abort_while_stopped_does_not_grant_execution_or_break_resume(self):
+        self.launch()
+        store = self.binding.store
+        stopped = store.set_execution(self.run_id, allowed=False)
+        self.assertFalse(self.abort()['execution_allowed'])
+        self.assertEqual(self.read()['control']['stop_revision'], stopped['revision'])
+        with self.assertRaises(ControlDenied):
+            self.checkout.submit(self.main, 'A', 'success')
+        self.assertTrue(store.set_execution(self.run_id, allowed=True)['changed'])
+        self.assertEqual(self.read()['task_states']['A'], 'R')
+
+    def test_aborted_child_poll_cannot_complete_or_replace_a_new_wait(self):
+        self.launch()
+        self.host.mode = 'ready'
+
+        def in_flight():
+            self.host.before_result = lambda: None
+            self.abort()
+            self.host.mode = 'pending'
+            self.assertEqual(self.launch('replacement')['status'], 'waiting')
+            self.host.mode = 'ready'
+
+        self.host.before_result = in_flight
+        self.assertEqual(self.poll()['status'], 'late')
+        snapshot = self.read()
+        self.assertEqual(snapshot['task_states']['A'], 'Q')
+        self.assertEqual(snapshot['control']['await']['operation_id'], 'replacement')
+        self.assertEqual(snapshot['decisions'][-1]['kind'], 'await_late')
+        self.assertNotIn('delivery_id', snapshot['decisions'][-1])
+        self.assertEqual(self.binding.operation(self.main, 'op-1')['outcome'], 'aborted')
 
     def test_early_receipt_is_returned_but_does_not_complete_task(self):
         def during_launch():
