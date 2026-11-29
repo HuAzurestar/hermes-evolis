@@ -309,6 +309,10 @@ class SessionBinding:
                             or current[0]['control']['binding']['session_key'] != caller.session_key):
                         raise ControlDenied('Only the connected controller may update the bound Run summary.')
                     snapshot = current[0]
+                    control = snapshot['control']
+                    if (control.get('execution_allowed') is not True or control.get('session_ended')
+                            or terminal_state(snapshot)):
+                        raise ControlDenied('Only an active, nonterminal Run can update its summary.')
                     if snapshot.get('summary') != summary:
                         snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                                      task_states={}, decision={'kind': 'run_summary_updated'},
@@ -371,11 +375,14 @@ class SessionBinding:
                 raise RunConflictError('Run changed; inspect its latest revision before taking over.')
             control = snapshot.get('control') or {}
             old = control.get('binding') or {}
-            if control.get('execution_allowed') is not True or not old.get('binding_id'):
+            last = snapshot['decisions'][-1] if snapshot['decisions'] else {}
+            released = (last.get('recoverable_claims') if not old and last.get('kind') == 'logout'
+                        and control.get('execution_allowed') is False else None)
+            if released is None and (control.get('execution_allowed') is not True or not old.get('binding_id')):
                 raise ControlDenied('Run is stopped or unbound; takeover does not grant execution permission.')
             if terminal_state(snapshot):
                 raise ControlDenied('A terminal Run cannot be taken over.')
-            if old['session_id'] == session_id:
+            if old.get('session_id') == session_id:
                 raise ControlDenied('Use reconnect for the current main Session.')
             if self._owned(Caller(session_id, '')):
                 raise ControlDenied('The target Session already controls another Run.')
@@ -390,8 +397,14 @@ class SessionBinding:
                     if wait and ordinary_block(snapshot, wait):
                         new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
                                             'inherited_block_revision': snapshot['decisions'].index(wait) + 1}
+            if released is not None:
+                for task, revision in released.items():
+                    new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
+                                        'inherited_block_revision': revision}
             control = {**control, 'claims': new_claims, 'delegations': {},
                        'binding': {'session_id': session_id, 'session_key': '', 'binding_id': binding_id}}
+            if released is not None:
+                control['execution_allowed'] = True
             control.pop('session_ended', None)
             # A host handle belongs to its original parent and must not transfer.
             if waiting := control.get('await'):
@@ -400,7 +413,7 @@ class SessionBinding:
                                         control=control, decision={
                 'kind': 'run_takeover', 'source': 'local_cli',
                 'observed_at': datetime.now(timezone.utc).isoformat(),
-                'previous_binding_id': old['binding_id'], 'binding_id': binding_id,
+                'previous_binding_id': old.get('binding_id', last.get('binding_id')), 'binding_id': binding_id,
                 'session_id': session_id,
             })
             return {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
@@ -429,10 +442,9 @@ class SessionBinding:
                 if (binding.get('session_id') != session_id or binding.get('binding_id') != binding_id
                         or control.get('session_ended') or terminal_state(snapshot)):
                     return
-                # Keep the controller reservation and claims for explicit recovery,
-                # but deny old routes and fence deliveries/results already in flight.
+                # Detach the route without advancing the operator stop fence:
+                # durable waits still belong to this binding after reconnect.
                 binding['session_key'] = ''
-                control['stop_revision'] = snapshot['revision'] + 1
                 ended = {'reason': reason, 'observed_at': datetime.now(timezone.utc).isoformat()}
                 control['session_ended'] = ended
                 try:
@@ -452,7 +464,22 @@ class SessionBinding:
             snapshot = self.bound_run(caller)
             if any(state in ('R', 'Q') for state in snapshot['task_states'].values()):
                 raise ControlDenied('Submit the running task result before logging out.')
+            control = snapshot['control']
+            binding_id = control['binding']['binding_id']
+            decision = {'kind': 'logout', 'binding_id': binding_id}
+            if control.get('execution_allowed') is True and not terminal_state(snapshot):
+                recoverable = {}
+                for task, state in snapshot['task_states'].items():
+                    if state != 'B':
+                        continue
+                    claim = control['claims'].get(task) or {}
+                    wait = active_block(snapshot, task, claim.get('claim_id'), binding_id)
+                    if not wait or not ordinary_block(snapshot, wait):
+                        break  # Never transfer a native approval to another session.
+                    recoverable[task] = snapshot['decisions'].index(wait) + 1
+                else:
+                    decision['recoverable_claims'] = recoverable
             self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
-                              decision={'kind': 'logout'},
-                              control={**snapshot['control'], 'binding': None, 'execution_allowed': False, 'claims': {}})
+                              decision=decision,
+                              control={**control, 'binding': None, 'execution_allowed': False, 'claims': {}})
             return {'run_id': snapshot['run_id'], 'unbound': True}

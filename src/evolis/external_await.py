@@ -112,7 +112,7 @@ class ExternalAwait:
     def _reconcile(self, snapshot):
         control = snapshot.get('control') or {}
         waiting = (control.get('await') or {}).get('operation_id')
-        if not waiting or control.get('execution_allowed') is not True:
+        if not waiting or control.get('execution_allowed') is not True or control.get('session_ended'):
             return
         op = next((x for x in reversed(snapshot['decisions']) if x['kind'] == 'external_operation_started'
                    and x.get('operation_id') == waiting and x.get('provider') == 'multica-review'), None)

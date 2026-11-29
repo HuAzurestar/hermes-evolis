@@ -102,6 +102,26 @@ class RunSummaryTests(unittest.TestCase):
                 self.run_tool(workflow_name='demo', summary=invalid)
         self.assertEqual(list(self.store.list_runs()), [])
 
+    def test_cannot_rename_stopped_ended_or_terminal_run(self):
+        for phase in ('stopped', 'ended', 'completed', 'failed'):
+            with self.subTest(phase=phase):
+                run_id = self.run_tool(workflow_name='demo', summary='Original')['run_id']
+                if phase == 'stopped':
+                    self.store.set_execution(run_id, allowed=False)
+                elif phase == 'ended':
+                    self.binding.finalize_session(self.actor.session_id)
+                else:
+                    self.store.commit(run_id, expected_revision=0,
+                                      task_states={'first': 'S' if phase == 'completed' else 'F'},
+                                      decision={'kind': 'fixture'})
+                before = self.store.read(run_id)
+                with self.assertRaises(ControlDenied):
+                    self.run_tool(run_id=run_id, summary='Changed')
+                self.assertEqual(self.store.read(run_id), before)
+                if phase == 'ended':
+                    self.run_tool(run_id=run_id)
+                self.binding.logout(self.actor)
+
     def test_successful_intake_fills_only_missing_summary(self):
         (self.root / 'workflow/demo.yaml').write_text(
             'schema: evolis.workflow/v1\nid: demo\ntasks: [{id: intake, uses: card, rely: []}]\n',

@@ -81,7 +81,7 @@ class SessionEndTests(unittest.TestCase):
         self.assertEqual(after['control']['claims'], before['control']['claims'])
         self.assertEqual(after['control']['binding']['binding_id'], before['control']['binding']['binding_id'])
         self.assertEqual(after['control']['binding']['session_key'], '')
-        self.assertEqual(after['control']['stop_revision'], after['revision'])
+        self.assertEqual(after['control'].get('stop_revision'), before['control'].get('stop_revision'))
         fact = self.queries.events(self.run_id)['events'][-1]
         self.assertEqual((fact['kind'], fact['decision']['reason']), ('session_ended', 'exit'))
         self.assertIsNotNone(datetime.fromisoformat(fact['observed_at']).utcoffset())
@@ -158,6 +158,37 @@ class SessionEndTests(unittest.TestCase):
         after = self.store.read(self.run_id)
         self.assertEqual(after['task_states'], {'a': 'B'})
         self.assertNotIn('a', after['control']['claims'])
+
+    def test_operator_recovers_logged_out_run_with_ordinary_block(self):
+        self.block()
+        original = self.store.read(self.run_id)
+        self.service.logout(self.main)
+        self.state('logged_out', '已登出（未绑定）')
+        released = self.store.read(self.run_id)
+        with self.assertRaises(RunConflictError):
+            self.service.takeover(self.run_id, self.other.session_id, expected_revision=original['revision'])
+        self.service.takeover(self.run_id, self.other.session_id, expected_revision=released['revision'])
+        self.state('reconnect_required', '待重新连接')
+        taken = self.store.read(self.run_id)
+        self.assertEqual(taken['decisions'][:original['revision']], original['decisions'])
+        self.assertEqual(taken['task_states'], {'a': 'B'})
+        self.assertNotEqual(taken['control']['claims']['a']['claim_id'], original['control']['claims']['a']['claim_id'])
+        result = self.service.run(self.other, {'run_id': self.run_id}, self.registry)
+        self.assertEqual(result['blocker']['reason'], 'Need human input')
+        self.assertIsNotNone(self.service.resume_human_reply(self.other, 'new-turn', 'viewer-reply'))
+        self.assertTrue(self.checkout.submit(self.other, 'a', 'success')['accepted'])
+
+    def test_takeover_does_not_recover_logged_out_native_clarify(self):
+        self.checkout.submit(self.main, 'a', 'claim')
+        snapshot = self.store.read(self.run_id)
+        self.store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'a': 'B'},
+                          decision={'kind': 'clarify_wait', 'task_name': 'a', 'to': 'B',
+                                    **snapshot['control']['claims']['a']})
+        self.service.logout(self.main)
+        before = self.store.read(self.run_id)
+        with self.assertRaises(ControlDenied):
+            self.service.takeover(self.run_id, self.other.session_id, expected_revision=before['revision'])
+        self.assertEqual(self.store.read(self.run_id), before)
 
     def test_terminal_runs_are_never_modified(self):
         self.store.commit(self.run_id, expected_revision=0, task_states={'a': 'F'}, decision={'kind': 'fixture'})
