@@ -30,11 +30,14 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
          "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
-# Exact installed payloads from verified 0.2.9 tag a927f1f (LF and CRLF).
+# Exact installed payloads from 0.2.9 and the POLA-102 #59 heat-test
+# tag 0.2.9.20261129035734.cb3 (a0a2aa6), LF and CRLF.
 POLA_102_BASE_PAYLOAD = {
     '__init__.py': {
         "6da4d89917642482c824f515aec1c9bdc25f9d61e6c297dbb0fff16002a52d01",
         "2df110114f0b5fb9c3f906a07475ad40ec855e7685920f3515247952f3d5806e",
+        "0a34e9dc366a7c3b1c93ea9465e986d9713783690b300575685715f48e4ee1fb",
+        "869eda9538c75f5d96a2476c088302e33a31ca175b8a3a7239d5b9cc2822f4db",
     },
     'session_binding.py': {
         "c2dfc2ea962f0a3cd04d5be4a051deb480a576a6b939b70682db26b388262d6c",
@@ -55,14 +58,20 @@ POLA_102_BASE_PAYLOAD = {
     'external_await.py': {
         "55b08f831af3bc5bfcf48b579eb5117027fd63aa3d51a24cf9a3cbde8afbd232",
         "8ed705143524ab4bda5569782eca73a6355e081a5d6be8809b990736f2ce740a",
+        "f026d1fc21037353f11970d25d0d63b429606a8c430289632183c8a291cea077",
+        "f56afaf8381d837f28b08d63c76d54da16a4f47896af73784a0b910e50eb8ac1",
     },
     'math_role_dispatch.py': {
         "fcf95655d6ef3b6c4647ef82dbf320c4f45a81fe1501e25a2b28e9bf23cb3aac",
         "cf68f7e1e9c92175ad7d2a8cf3b6566fd6019c403041f7c5f4c6ae99673d1805",
+        "dc714f83a235374ca8b73748f4f9c69074738d010d76b3d91a919462f7f2fce6",
+        "b494d1e82fe96fc8b5c8d90c657bbe73ecfe854b7b03e8c3349a4939e2c5a329",
     },
     'math_workflow.py': {
         "fbaaee047ca14160cf6d4fc8c230a42152955baa720a67aaacdb5c6ddbc6bb19",
         "2e9bfc4a328a61987297772b9a672a0188f476d494cdeca443c855d682238392",
+        "65d520491d93d42575d19d8a6cb298062e8de47d5df7feb8c939d53e4dea47e1",
+        "7f24c01eb878cb4264e72bbe1c112e7659d98cffd53e56deacbf6493bbbb49c4",
     },
 }
 

@@ -18,7 +18,7 @@
 
 每个角色单独绑定 staged 子卡。先验证实时父卡、scope 和角色；派发时保存写入意图和子卡身份，遇到不确定结果按原请求回读，不再开一张重复卡。不要在上一阶段交付尚未核验时启动下一角色。
 
-新版资产在有宿主唤醒权限时，把派发回执和 `Q` 等待一次落盘。成功路径要求原子卡 `done` 且对应 direct Run `completed`，顺序不限；明确失败的 direct Run 也会唤醒原会话。唤醒不等于交付验收。用 `dispatch_call_id` 读取已认证的报告候选，再传原回执和准确的 `report_comment_id` 验收。仅在 `retryable_failure` 时，使用 `retry_dispatch_call_id` 记录原子卡、Run 和故障事实，再用空参数启动下一次。保留所有历史，不处理尚未确认的远端写入；每角色每修订轮最多五次（含第一次）。
+新版资产在有宿主唤醒权限时，把派发回执和 `Q` 等待一次落盘。成功路径要求原子卡 `done`、对应 direct Run `completed`，并可读到符合契约的报告，前两个信号顺序不限；direct Run 明确失败，或已经结束却没有有效报告时，也会唤醒原会话。唤醒不等于交付验收。用 `dispatch_call_id` 读取已认证的报告候选，再传原回执和准确的 `report_comment_id` 验收。仅在 `retryable_failure` 时，使用 `retry_dispatch_call_id` 记录原子卡、Run 和故障事实，再用空参数启动下一次。保留所有历史，不处理尚未确认的远端写入；每角色每修订轮最多五次（含第一次）。
 
 已有托管资产可用 `evolis install --profile <专用测试 Profile> --upgrade-asset math-paper` 更新；已创建 Run 保留其原有冻结定义。原生注入被拒后才考虑本地 CLI 兜底，默认关闭；操作方可给 Evolis 宿主进程设置 `EVOLIS_ALLOW_LOCAL_CLI_WAKE=1`。兜底只允许当前 Profile 中已验证的本地会话，成功与否以原续行令牌的消费记录为准。
 

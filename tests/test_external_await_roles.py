@@ -105,7 +105,12 @@ class RoleAwaitTests(unittest.TestCase):
         deliver = Mock(return_value=False)
         resume = Mock()
         now = [100.0]
-        worker = ExternalAwait(service, deliver, lambda: True, resume=resume, clock=lambda: now[0])
+        manager = SimpleNamespace(has_gateway_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': ''}):
+            scope = _wake_transport_scope(manager)
+        self.assertIsNone(scope)
+        worker = ExternalAwait(service, deliver, lambda: True, resume=resume, clock=lambda: now[0],
+                               transport_scope=lambda: scope)
         self.dispatch_fixture(service, caller, 'lean', worker)
         with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'failed'}):
             worker.sweep()
@@ -154,28 +159,25 @@ class RoleAwaitTests(unittest.TestCase):
         service, caller, rid = self.fixture('lean')
         manager = SimpleNamespace(has_tui_message_injector=True)
         with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': ''}):
-            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-a'):
-                first_scope = _wake_transport_scope(manager)
-            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-b'):
-                second_scope = _wake_transport_scope(manager)
-        self.assertNotEqual(first_scope, second_scope)
+            scope = _wake_transport_scope(manager)
+        self.assertIsNone(scope)
         refuse, accept = Mock(return_value=False), Mock(return_value=True)
         first = ExternalAwait(service, refuse, lambda: True, clock=lambda: 100,
-                              transport_scope=lambda: first_scope, resume=lambda *a: {'status': 'disabled'})
+                              transport_scope=lambda: scope, resume=lambda *a: {'status': 'disabled'})
         self.dispatch_fixture(service, caller, 'lean', first)
         with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
             first.sweep()
         self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 220)
         ExternalAwait(service, accept, lambda: True, clock=lambda: 101,
-                      transport_scope=lambda: second_scope).sweep()
+                      transport_scope=lambda: scope).sweep()
         accept.assert_called_once()
 
     def test_configured_host_scope_survives_process_restart_without_exposing_id(self):
         manager = SimpleNamespace(has_tui_message_injector=True)
         with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-a'}):
-            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-a'), patch('os.getpid', return_value=1):
+            with patch('os.getpid', return_value=1):
                 first = _wake_transport_scope(manager)
-            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-b'), patch('os.getpid', return_value=2):
+            with patch('os.getpid', return_value=2):
                 self.assertEqual(first, _wake_transport_scope(manager))
         assert first is not None
         self.assertNotIn('desktop-owner-a', first)

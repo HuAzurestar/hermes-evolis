@@ -11,13 +11,11 @@ import os
 from queue import Full, Queue
 import re
 from threading import Lock, Thread
-from uuid import uuid4
 
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
 UNKNOWN = "unknown"
-_WAKE_PROCESS_ID = uuid4().hex
 
 
 def _wake_transport_scope(manager):
@@ -29,11 +27,9 @@ def _wake_transport_scope(manager):
     # A launcher can supply a stable ID unique to one logical host, never
     # shared by peers. Without it, a new process cannot inherit a refusal.
     instance = os.environ.get('EVOLIS_WAKE_HOST_ID', '')
-    if re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', instance):
-        identity = 'host:' + sha256(instance.encode('ascii')).hexdigest()
-    else:
-        identity = f'process:{os.getpid()}:{_WAKE_PROCESS_ID}'
-    return '+'.join(routes) + ':' + identity
+    if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', instance):
+        return None  # In-memory backoff is already isolated by supervisor.
+    return '+'.join(routes) + ':host:' + sha256(instance.encode('ascii')).hexdigest()
 
 
 # Whole-message commands only: do not infer intent from a mention, quote,

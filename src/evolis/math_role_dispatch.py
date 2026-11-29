@@ -255,7 +255,7 @@ def observe_math_role_await(adapter, run, task_name, identity):
 
     Return None while pending or stale; a wake result does not authorize retry or acceptance.
     """
-    from .math_workflow import _handoff, _verified_plan, active_attempt
+    from .math_workflow import _handoff, _inspect_role, _verified_plan, active_attempt
 
     _require(task_name in ROLE_ORDER and run['definition']['id'] == 'math-paper', 'Invalid math role Await scope.')
     round_number, attempt_number = active_attempt(run, task_name)
@@ -263,11 +263,8 @@ def observe_math_role_await(adapter, run, task_name, identity):
         return None
     cwd = bound_worktree(run.get('workspace'), None)
     plan = _verified_plan(adapter, run, cwd)
-    facts = inspect_attempt(adapter, run, cwd, plan, task_name, round_number,
-                            _handoff(run, task_name), identity, attempt_number=attempt_number)
-    status = facts['provider_status']
-    # Success is split across two provider records. Either can arrive first;
-    # neither alone is a reason to consume the one completion wake.
-    if status is None or (status == 'completed' and not facts['child_done']):
-        return None
-    return facts
+    # Use the same read-only classification as retry/readback. In particular,
+    # a terminal execution with no valid report cannot repair its own child.
+    facts = _inspect_role(adapter, run, cwd, plan, task_name, round_number,
+                          _handoff(run, task_name), identity, attempt_number)
+    return facts if facts['state'] in ('reports_found', 'retryable_failure') else None

@@ -336,6 +336,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.record_role(first, 'dispatch')
         target = {**first, 'dispatch_call_id': 'dispatch'}
         self.runs.append(self.run_row(first, 301, 'running'))
+        self.comments.append(self.proof_comment(first, 301))
         with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
             for child_status, run_status in (('done', 'running'), ('in_review', 'completed')):
                 with self.subTest(child_status=child_status, run_status=run_status):
@@ -363,14 +364,16 @@ class MathRoleDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, 'unambiguous'):
             execute(retry)
         self.runs.pop()
-        self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['state'], 'awaiting_child_done')
-        with self.assertRaisesRegex(WorkspaceError, 'No verified failure'):
-            execute(retry)
-        self.children[0]['status'] = 'done'
-        self.assertEqual(execute(retry)['failure_reason'], 'missing_role_report')
         proof = self.proof_comment(first, 301)
-        self.comments.append({**proof, 'content': '{"head_sha":null}'})
-        self.assertEqual(execute(retry)['failure_reason'], 'invalid_role_report')
+        target = {**first, 'dispatch_call_id': 'dispatch'}
+        for expected, comments in [('missing_role_report', []),
+                                   ('invalid_role_report', [{**proof, 'content': '{"head_sha":null}'}])]:
+            self.comments[:] = comments
+            with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
+                observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
+            self.assertFalse(observed['child_done'])
+            self.assertEqual(observed['failure_reason'], expected)
+            self.assertEqual(execute(retry)['failure_reason'], expected)
         self.comments[0] = proof
         self.children[0]['status'] = 'in_review'
         self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['state'], 'awaiting_child_done')
