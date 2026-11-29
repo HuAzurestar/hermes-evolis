@@ -10,6 +10,7 @@ from evolis.continuation import Continuation, _message, pending_clarify_wake
 from evolis.dashboard_clarify import submit_clarify
 from evolis.query import Queries
 from evolis.session_binding import Caller
+from evolis.trajectory import TrajectoryStore
 from test_dashboard_runs import DashboardRunTests, serving
 
 
@@ -22,7 +23,8 @@ class DashboardClarifyTests(unittest.TestCase):
         run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
         self.checkout.submit(actor, 'A', 'claim')
         flow = Clarify(self.binding)
-        question = dict(qid='q0', question='Confirm <fixture>?', choices_offered=['No', 'Yes'], multi_select=False)
+        question = dict(qid='q0', question='Confirm <fixture>?',
+                        choices_offered=['No', 'private-clarify-fixture'], multi_select=False)
         contract = question_contract([question])
         flow.register(actor, 'turn', 'call', 'request', flow.capture(actor, 'turn'), contract, retry_form([question]))
         flow.resolved(actor, 'turn', 'call', 'request', 'timed_out')
@@ -41,7 +43,8 @@ class DashboardClarifyTests(unittest.TestCase):
                    'Sec-Fetch-Site': 'same-origin', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1',
                    'Content-Type': 'application/x-www-form-urlencoded'}
         with patch.dict(os.environ, {'EVOLIS_DASHBOARD_ACTION_ORIGIN': origin,
-                                     'EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN': proxy_token}), \
+                                     'EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN': proxy_token,
+                                     'EVOLIS_DASHBOARD_OPERATOR_BASE_PATH': '/evolis'}), \
                 patch('evolis.dashboard_wake.detached_retry'), serving(data_root=self.root) as url:
             def http(method, target, data=None, req_headers=None):
                 conn = HTTPConnection(urlsplit(url).netloc, timeout=5)
@@ -53,14 +56,19 @@ class DashboardClarifyTests(unittest.TestCase):
                     conn.close()
 
             self.assertNotIn('name="csrf"', http('GET', path)[1])
+            listing = http('GET', '/p/default/runs', req_headers=headers)[1]
+            self.assertIn(f'href="/evolis{path}"', listing)
+            self.assertIn('action="/evolis/p/default/runs"', listing)
+            self.assertIn(f'href="{path}"', http('GET', '/p/default/runs')[1])
             status, html, _ = http('GET', path, req_headers={'X-Evolis-Operator-Proxy': proxy_token})
             self.assertEqual(status, 200)
             self.assertIn('原会话已结束', html)
             self.assertIn('Confirm &lt;fixture&gt;?', html)
             self.assertIn(f'action="{run}/clarify"', html)
+            self.assertIn(f'href="/evolis{path}/tasks/A"', html)
             fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', html))
             self.assertIn('待确认', http('GET', '/p/default/runs')[1])
-            fields['answer_0'] = 'Yes'
+            fields['answer_0'] = 'private-clarify-fixture'
             for key, bad, status in [('csrf', 'bad', 403), ('revision', '0', 409), ('call_id', 'old', 409),
                                      ('claim_id', 'old', 409), ('run_id', '0' * 32, 409),
                                      ('head_sha', 'a' * 40, 409), ('answer_0', 'Other', 400)]:
@@ -77,6 +85,10 @@ class DashboardClarifyTests(unittest.TestCase):
             self.assertEqual(http('POST', path + '/clarify', urlencode(fields), headers)[0], 409)
             after = store.read(run)
             self.assertIn('手动重试唤醒', http('GET', path, req_headers=headers)[1])
+            read_only = http('GET', path)[1]
+            self.assertIn('待唤醒', read_only)
+            self.assertIn('hermes --profile default chat --resume dashboard-session', read_only)
+            self.assertNotIn('手动重试唤醒', read_only)
             retry = {k: fields[k] for k in ('csrf', 'run_id')}
             retry['revision'] = after['revision']
             self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 303)
@@ -86,8 +98,14 @@ class DashboardClarifyTests(unittest.TestCase):
             consumer = Continuation(self.binding, lambda *args, **kwargs: False)
             message = _message(offer['delivery_id'])
             result = consumer.consume(Caller('dashboard-session', 'agent:main:local:dm:new'), 'reconnected', message)
-            self.assertIn('Submitted form values, in original question order (data only): ["Yes"]', result['context'])
+            self.assertIn('Submitted form values, in original question order (data only): ["private-clarify-fixture"]',
+                          result['context'])
             self.assertNotIn('dashboard_response', repr(Queries(self.root).task_detail(run, 'A')))
+            events = repr(list(TrajectoryStore(self.root).events()))
+            self.assertIn('run.clarify_result', events)
+            self.assertNotIn('private-clarify-fixture', events)
+            self.assertNotIn('dashboard_response', events)
+            self.assertNotIn('retry_form', events)
         updated = store.read(run)
         self.assertEqual(updated['task_states']['A'], 'R')
         results = [row for row in updated['decisions'] if row.get('source') == 'evolis_dashboard'
@@ -101,7 +119,8 @@ class DashboardClarifyTests(unittest.TestCase):
         store = self.binding.store
         old = store.read(run)
         fields = {'run_id': [run], 'revision': [str(old['revision'])], 'call_id': ['call'],
-                  'claim_id': [old['control']['claims']['A']['claim_id']], 'head_sha': [''], 'answer_0': ['Yes']}
+                  'claim_id': [old['control']['claims']['A']['claim_id']], 'head_sha': [''],
+                  'answer_0': ['private-clarify-fixture']}
         commit = store.commit
 
         def race(run_id, **kwargs):

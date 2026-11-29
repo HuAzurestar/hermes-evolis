@@ -99,6 +99,10 @@ class DashboardServer(HTTPServer):
                 raise ValueError('EVOLIS_DASHBOARD_ACTION_ORIGIN must be an HTTPS origin without a path.')
         self.public_action_origin = public_origin
         self.operator_proxy_token = proxy_token
+        self.operator_base_path = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_BASE_PATH', '')
+        if (not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', self.operator_base_path)
+                or self.operator_base_path and not proxy_token):
+            raise ValueError('An operator base path requires an authenticated proxy and a canonical mount path.')
         from .updates import package_version
         from .dashboard_updates import ReleaseCheck
         self.running_version = package_version() if running_version is None else running_version
@@ -217,6 +221,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None):
+        prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
+        if prefix:
+            body = _mount_operator(body, prefix.encode('ascii'))
+            if refresh and refresh.startswith('/') and not refresh.startswith('//'):
+                refresh = prefix + refresh
         self.send_response(status)
         self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -475,6 +484,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 _PREVIEW_LINK = re.compile(rb'<a href="(/(?!/)[^"]*)"([^>]*>)(.*?)</a>', re.DOTALL)
 _PREVIEW_FORM = re.compile(rb'(<form class="controls" method="get" action=")(/(?!/)[^"]*)"')
+
+
+_OPERATOR_TARGET = re.compile(rb'(<a href="|<form\b[^>]*?\saction=")(/(?!/)[^"]*)"')
+
+
+def _mount_operator(body, prefix):
+    """Mount root-relative template links/forms, not external or relative URLs."""
+    return _OPERATOR_TARGET.sub(lambda match: match[1] + prefix + match[2] + b'"', body)
 
 
 def _mount_preview(body, prefix):

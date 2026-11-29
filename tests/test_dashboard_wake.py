@@ -227,3 +227,24 @@ class DashboardWakeTests(unittest.TestCase):
         self.assertNotIn(self.offer['delivery_id'], json.dumps(projection))
         self.assertEqual(self.read(), before)
         self.assertFalse(any(d['kind'] == ATTEMPT for d in before['decisions']))
+
+    def test_current_intent_wins_and_external_backoff_is_read_only(self):
+        self.fixture()
+        candidate = self.offer['candidate']
+        external_id = uuid4().hex
+        self.commit(dict(candidate, kind='await_operation', status='finished', delivery_id=external_id,
+                         session_id=self.caller.session_id))
+        self.commit(dict(kind='external_wake_attempt', delivery_id=external_id, task_name='intake',
+                         session_id=self.caller.session_id, status='refused', channel='native',
+                         reason='native_refused', next_retry_at=self.now + 30))
+        snapshot = self.read()
+        external = wake_diagnostics(snapshot, (), now=self.now)
+        self.assertEqual(external['retry_at'], self.now + 30)
+        self.assertEqual(external['current_attempt']['source'], 'external')
+        self.assertFalse(external['retry_eligible'])
+        old = [{'kind': 'delivery_consumed', 'delivery_id': external_id}]
+        current = wake_diagnostics(snapshot, old, offer=self.offer, now=self.now)
+        self.assertTrue(current['current_pending'])
+        self.assertIsNone(current['current_attempt'])
+        self.assertIsNone(current['retry_at'])
+        self.assertTrue(current['attempts'][0]['consumed'])

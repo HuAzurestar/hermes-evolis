@@ -14,7 +14,7 @@ from time import time
 from uuid import uuid4
 
 from .continuation import LOCAL_ROUTE, _message, detached_local
-from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns
+from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate
 from .external_wake_cli import resume_local_session
 from .run_events import read_observations, record_delivery
 from .run_store import RunConflictError
@@ -91,8 +91,16 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
     last = _latest(snapshot, active[0]['delivery_id']) if active else None
     retry_at = _retry_at(last, now)
     observation_keys = {(e.get('delivery_id'), e['kind']) for e in observations}
+    current_delivery = active[0]['delivery_id'] if active else None
+    if not active:
+        for task, state in snapshot['task_states'].items():
+            finish = external_candidate(snapshot, task) if state == 'R' else None
+            if finish and finish.get('delivery_id') and (finish['delivery_id'], 'delivery_consumed') not in observation_keys:
+                current_delivery = finish['delivery_id']
+                break
     completed = set()
     attempts = []
+    current_attempt = None
     for row in reversed(snapshot['decisions']):
         kind = row['kind']
         if kind not in _WAKE_KINDS:
@@ -102,7 +110,7 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
         elif kind == RESERVED and row['attempt_id'] in completed:
             continue
         did = row.get('delivery_id')
-        attempts.append({
+        item = {
             'source': 'external' if kind == 'external_wake_attempt' else 'clarify',
             'task_name': row.get('task_name') if row.get('task_name') in snapshot['task_states'] else None,
             'at': _number(row.get('at')),
@@ -114,12 +122,16 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
             'next_retry_at': _number(row.get('next_retry_at')),
             'accepted': bool(did and (did, 'delivery_accepted') in observation_keys),
             'consumed': bool(did and (did, 'delivery_consumed') in observation_keys),
-        })
-        if len(attempts) == 20:
-            break
+        }
+        if did and did == current_delivery and current_attempt is None:
+            current_attempt = item
+            if not active and item['status'] == 'refused':
+                retry_at = _retry_at(row, now)
+        if len(attempts) < 20:
+            attempts.append(item)
     return {'revision': snapshot['revision'], 'pending': active is not None,
             'retry_eligible': active is not None and retry_at is None, 'retry_at': retry_at,
-            'attempts': attempts}
+            'current_pending': current_delivery is not None, 'current_attempt': current_attempt, 'attempts': attempts}
 
 
 def detached_retry(profile_root, run_id, expected_revision):
@@ -160,19 +172,19 @@ def wake_panel(store, snapshot, profile, token):
     observed = read_observations(store, snapshot)
     offer = pending_clarify_wake(snapshot, observed)
     view = wake_diagnostics(snapshot, observed, offer=offer)
-    if not view['pending'] and not view['attempts']:
+    if not view['current_pending'] and not view['attempts']:
         return ''
     session = (snapshot.get('control', {}).get('binding') or {}).get('session_id')
     items = []
-    if view['attempts']:
-        last = view['attempts'][0]
+    last = view['current_attempt'] if view['current_pending'] else next(iter(view['attempts']), None)
+    if last:
         channel = {'native': '原生注入', 'cli_resume': 'CLI 恢复'}.get(last['channel'], '唤醒')
         status = ('已恢复原会话' if last['consumed'] else
                   {'scheduled': '已调度，等待会话确认', 'refused': '失败', 'reserved': '正在尝试'}.get(
                       last['status'], '未完成'))
         reason = f' · <code>{escape(last["reason"])}</code>' if last['reason'] else ''
         items.append(f'<p>{channel}：{status}{reason}</p>')
-    elif view['pending']:
+    elif view['current_pending']:
         items.append('<p>待唤醒</p>')
     if view['retry_at']:
         seconds = max(1, math.ceil(view['retry_at'] - time()))

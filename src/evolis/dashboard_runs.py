@@ -445,12 +445,12 @@ class RunViews:
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
         body += run_diagnostics(run, self.scope)
+        from .dashboard_wake import wake_panel
+        snapshot = self.queries.store.read(run_id)
+        body = wake_panel(self.queries.store, snapshot, self.profile or 'default', action_token) + body
         if action_token and self.profile is not None:
             from .dashboard_clarify import clarify_form
-            from .dashboard_wake import wake_panel
-            snapshot = self.queries.store.read(run_id)
-            body = clarify_form(snapshot, action_token) + wake_panel(self.queries.store, snapshot, self.profile,
-                                                                    action_token) + body
+            body = clarify_form(snapshot, action_token) + body
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
         body += ('<details><summary>运行元数据</summary>'
