@@ -2,7 +2,9 @@ title: Lean 证明
 guide: |
   空参数派发或回读原 Lean 子卡。完成后提供 dispatch_call_id 和原子卡的 report_comment_id。报告为纯 JSON 对象，字段 head_sha、branch、lake_exit_code、sorry_count、proof_summary。
   仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
-tools: [{ref: evolis_math_lean}]
+  只有只读回执明确标记 retryable_failure 时，才可用 retry_dispatch_call_id 记录标废决定；收到 retry_authorized 后再用空参数派发下一次。未确认的执行不重派。
+  派发后若返回 Q，等待原会话自动唤醒，不要重复派发；唤醒后可仅传 dispatch_call_id 只读查看原子卡与报告。
+tools: [{ref: evolis_math_lean}, {ref: evolis_math_role_await}]
 acceptance: [{method: evolis.math_paper_lean}]
 checkout:
   success:

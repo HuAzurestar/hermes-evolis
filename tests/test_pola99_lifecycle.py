@@ -178,6 +178,32 @@ class SessionEndTests(unittest.TestCase):
         self.assertIsNotNone(self.service.resume_human_reply(self.other, 'new-turn', 'viewer-reply'))
         self.assertTrue(self.checkout.submit(self.other, 'a', 'success')['accepted'])
 
+    def test_stop_after_resume_and_logout_revokes_recovery(self):
+        self.block()
+        first_stop = self.store.set_execution(self.run_id, allowed=False)
+        self.store.set_execution(self.run_id, allowed=True)
+        self.service.logout(self.main)
+        self.assertIn('recoverable_claims', self.store.read(self.run_id)['decisions'][-1])
+        second_stop = self.store.set_execution(self.run_id, allowed=False)
+        self.assertTrue(second_stop['changed'])
+        self.assertGreater(second_stop['revision'], first_stop['revision'])
+        self.assertFalse(self.store.set_execution(self.run_id, allowed=False)['changed'])
+        with self.assertRaises(ControlDenied):
+            self.service.takeover(self.run_id, self.other.session_id, expected_revision=second_stop['revision'])
+        self.assertEqual(self.store.read(self.run_id)['revision'], second_stop['revision'])
+
+    def test_stop_after_unblock_and_logout_revokes_recovery(self):
+        self.block()
+        unblocked = self.store.unblock(self.run_id, 'a', expected_revision=self.store.read(self.run_id)['revision'])
+        self.assertTrue(self.checkout.submit(self.main, 'a', 'blocked', metadata={'reason': 'Still waiting'})['accepted'])
+        self.service.logout(self.main)
+        self.assertIn('recoverable_claims', self.store.read(self.run_id)['decisions'][-1])
+        stopped = self.store.set_execution(self.run_id, allowed=False)
+        self.assertTrue(stopped['changed'])
+        self.assertGreater(stopped['revision'], unblocked['revision'])
+        with self.assertRaises(ControlDenied):
+            self.service.takeover(self.run_id, self.other.session_id, expected_revision=stopped['revision'])
+
     def test_takeover_does_not_recover_logged_out_native_clarify(self):
         self.checkout.submit(self.main, 'a', 'claim')
         snapshot = self.store.read(self.run_id)

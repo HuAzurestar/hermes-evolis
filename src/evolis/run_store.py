@@ -289,7 +289,14 @@ class RunStore:
         for _ in range(8):
             snapshot = self.read(run_id)
             control = snapshot.get('control') or {}
-            stopped = control.get('stop_revision') is not None and control.get('execution_allowed') is False
+            stop_revision = control.get('stop_revision')
+            # Keep the historical fence for old continuations, but do not
+            # mistake a later logout for the previous explicit stop.
+            decisions = snapshot['decisions']
+            stopped = (type(stop_revision) is int and 0 < stop_revision <= len(decisions)
+                       and decisions[stop_revision - 1]['kind'] == 'run_stop'
+                       and control.get('execution_allowed') is False
+                       and not any(row['kind'] == 'run_resume' for row in decisions[stop_revision:]))
             if allowed and not control.get('binding'):
                 raise ValueError('No saved main Session binding to resume.')
             if allowed and not stopped and control.get('execution_allowed') is not True:
@@ -306,6 +313,21 @@ class RunStore:
                     control['stop_revision'] = snapshot['revision'] + 1
                     # No live TUI transport is available to this offline CLI.
                     decision['host_interrupt'] = 'unknown'
+                elif waiting := control.get('await'):
+                    binding = control['binding']
+                    for row in reversed(decisions):
+                        if (row['kind'] == 'external_operation_started'
+                                and row.get('operation_id') == waiting.get('operation_id')
+                                and row.get('binding_id') == binding['binding_id']
+                                and row.get('session_id') == binding['session_id']
+                                and snapshot['task_states'].get(row.get('task_name')) == 'Q'):
+                            claim = control.get('claims', {}).get(row['task_name']) or {}
+                            if (claim.get('binding_id') == binding['binding_id']
+                                    and claim.get('claim_id') == row.get('claim_id')):
+                                # Authorize another read of this provider operation, not
+                                # a redispatch or reuse of a pre-stop delivery token.
+                                waiting['provider_resume_fence'] = stop_revision
+                            break
                 try:
                     snapshot = self.commit(run_id, expected_revision=snapshot['revision'],
                                            task_states={}, decision=decision, control=control)
@@ -321,20 +343,21 @@ class RunStore:
         raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict, control=None, summary=None) -> dict:
-        """Append one decision and all its state changes, or raise without publishing.
+               task_states: Mapping[str, str], decision: dict, control=None, followup=None, summary=None) -> dict:
+        """Append a decision and optional linked decision with atomic state changes.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
         and adjudicate again. This is a storage primitive, not the Checkout engine.
         """
         if type(expected_revision) is not int or expected_revision < 0:
             raise ValueError('expected_revision must be a non-negative integer')
-        if not isinstance(decision, dict) or not decision:
+        decisions = [decision] if followup is None else [decision, followup]
+        if any(not isinstance(row, dict) or not row for row in decisions):
             raise ValueError('decision must be a non-empty JSON object')
         if summary is not None:
             summary = normalize_summary(summary)
         # Detach input and normalize to the representation that readers will see.
-        record = json.loads(json.dumps(decision, ensure_ascii=False, allow_nan=False))
+        records = json.loads(json.dumps(decisions, ensure_ascii=False, allow_nan=False))
         path = self._path(run_id)
         # Do not leave a sidecar in a reservation that has not been published.
         if not path.is_file():
@@ -344,15 +367,19 @@ class RunStore:
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError(f'Run {run_id}: expected revision {expected_revision}, '
                                        f'found {snapshot["revision"]}')
+            previous_states = dict(snapshot['task_states'])
             snapshot['task_states'].update(task_states)
             _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
-            snapshot['decisions'].append(record)
-            snapshot['revision'] += 1
+            snapshot['decisions'].extend(records)
+            snapshot['revision'] += len(records)
             if control is not None:
                 snapshot['control'] = control
             if summary is not None:
                 snapshot['summary'] = summary
             _publish(path, snapshot)
             from .trajectory_business import record_revision
-            record_revision(self._profile, snapshot, record)
+            for index, record in enumerate(records, start=1):
+                view = (snapshot if index == len(records) else {**snapshot, 'revision': expected_revision + index,
+                                                                 'task_states': previous_states})
+                record_revision(self._profile, view, record)
         return snapshot
