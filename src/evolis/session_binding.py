@@ -280,9 +280,13 @@ class SessionBinding:
 
     def run(self, caller, args, registry, *, expected_issue=None, human_issue=False):
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
-        if (len(entry) != 1 or set(args) - entry - {'repository', 'release_branch'}
+        from .release_promotion import WORKFLOW as PROMOTION
+        promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
+        if (len(entry) != 1 and not promotion_issue or set(args) - entry - {'repository', 'release_branch'}
                 or 'run_id' in entry and len(args) != 1):
             raise ValueError('Supply one of workflow_name, issue_url or run_id, with optional repository/release_branch for a new Run.')
+        if promotion_issue and not human_issue:
+            raise ControlDenied('Promotion by issue requires a host-confirmed issue reference.')
         if not caller.session_key or not caller.session_id:
             raise ControlDenied('A confirmed host session and delivery route are required.')
         with self.store.binding_lock():
@@ -313,7 +317,7 @@ class SessionBinding:
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
         from .development_entry import WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
-        from .release_promotion import WORKFLOW as PROMOTION
+        from .release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
         from .workspace import EVOLIS_REPO
         workflow = args.get('workflow_name')
         repository = args.get('repository')
@@ -327,7 +331,9 @@ class SessionBinding:
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
                 repository=repository, expected_issue=expected_issue)
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
-            if issue:
+            if issue and workflow == PROMOTION:
+                scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
+            elif issue:
                 # Retain the old route for existing intake/Checkout readers.
                 control['development_issue'] = issue
                 if human_issue:

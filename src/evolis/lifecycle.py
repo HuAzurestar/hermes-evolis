@@ -32,6 +32,8 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
 # Files changed by release promotion; exact LF and CRLF of the 0.2.11 baseline.
 PROMOTE_0211_PAYLOAD = {
+    '__init__.py': {'daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa',
+                   '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'},
     'session_binding.py': {'59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c',
                            '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'},
     'checkout.py': {'c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42',

@@ -78,11 +78,47 @@ def tag_commit(cwd, tag):
     return refs.get(ref + '^{}') or refs.get(ref)
 
 
+def pin_preview(cwd, source):
+    from .builtin_pipeline import _version
+    gh._require(source == 'develop', 'Stable promotion must start on the published develop line, not a heat branch.')
+    ref = 'refs/heads/develop'
+    sha = gh._remote(cwd, ref)
+    gh._require(sha, 'No remote develop ref.')
+    _git(cwd, 'fetch', '--no-tags', 'origin', ref)
+    gh._require(_git(cwd, 'rev-parse', 'FETCH_HEAD^{commit}') == sha, 'Develop changed during fetch.')
+    tag = _version(cwd, sha)
+    from .release_policy import PREVIEW
+    gh._require(re.fullmatch(PREVIEW, tag) and tag_commit(cwd, tag) == sha,
+                'Develop tip must have its reviewed fixed preview tag before stable promotion.')
+    return sha, tag
+
+
+def check_source(cwd, plan):
+    sha = plan['source_sha']
+    same_tag = tag_commit(cwd, plan['source_tag']) == sha
+    # For stable promotion the published preview tag pins the selected commit;
+    # further preview releases need not invalidate this already selected input.
+    same_ref = (plan['base_branch'] == 'main' or
+                gh._remote(cwd, f"refs/heads/{plan['source_branch']}") == sha)
+    gh._require(same_tag and same_ref, 'Published source identity changed.')
+
+
 def prepare(cwd, repository, source, target, *, source_commit=None):
     gh._require(target in TARGETS, 'Promotion target must be develop or main.')
     gh._require(not _git(cwd, 'status', '--porcelain'), 'Prepare requires a clean isolated worktree.')
-    source_sha, source_tag = pin_heat(cwd, source)
-    gh._require(source_commit is None or source_commit == source_sha, 'Heat ref does not match the original Run landing.')
+    if target == 'main':
+        if source_commit is not None:
+            # Re-check the original published heat identity, then require its
+            # presence in the reviewed preview; never branch from it for main.
+            heat, _ = pin_heat(cwd, source)
+            gh._require(heat == source_commit, 'Heat ref does not match the original Run landing.')
+            source = 'develop'
+        source_sha, source_tag = pin_preview(cwd, source)
+        gh._require(source_commit is None or ancestor(cwd, source_commit, source_sha),
+                    'The original heat-test landing must already be integrated into published develop.')
+    else:
+        source_sha, source_tag = pin_heat(cwd, source)
+        gh._require(source_commit is None or source_commit == source_sha, 'Heat ref does not match the original Run landing.')
     target_ref = f'refs/heads/{target}'
     base = gh._remote(cwd, target_ref)
     if base is None:
@@ -139,8 +175,7 @@ def validate_head(cwd, plan):
                 'Release gate did not authorize this version and merge method.')
     gh._require(gh._remote(cwd, f"refs/heads/{plan['base_branch']}") == plan['base_sha'],
                 'Target advanced; prepare and test a fresh candidate.')
-    gh._require(gh._remote(cwd, f"refs/heads/{plan['source_branch']}") == plan['source_sha']
-                and tag_commit(cwd, plan['source_tag']) == plan['source_sha'], 'Published heat identity changed.')
+    check_source(cwd, plan)
     gh._require(not tag_commit(cwd, plan['version']), 'Candidate fixed tag is already occupied.')
     return head, _git(cwd, 'rev-parse', head + '^{tree}')
 
@@ -198,6 +233,23 @@ def from_run(store, repository, run_id):
     policy = landed['policy']
     gh._require(policy['repository'] == repository, 'Source Run is from another repository.')
     return policy['base_branch'], landed['merge_sha']
+
+
+def source_run_for_issue(store, issue):
+    """Match the admitted issue to a unique completed, same-route heat Run."""
+    from .multica_intake import BINDING_IDENTITY, binding
+    matches = []
+    for row in store.list_runs():
+        if (row['definition']['id'] != 'evolis-development' or not row['task_states']
+                or any(state != 'S' for state in row['task_states'].values())):
+            continue
+        bound = binding(row)
+        if bound and all(bound.get(key) == issue.get(key) for key in BINDING_IDENTITY):
+            matches.append(row['run_id'])
+    if len(matches) != 1:
+        raise WorkspaceError('No unique completed heat-test Run for this issue; supply the exact source Run or release branch.')
+    from_run(store, issue['repository'], matches[0])
+    return matches[0]
 
 
 def approval_context(snapshot, task, claim, presentation):
@@ -281,7 +333,7 @@ def publish_draft(snapshot, cwd, facts, authorize):
     authorize(reserve=True, write_key='draft:' + head)
     created = gh._gh(cwd, path, body={'title': f'Promote Evolis {facts["version"]} to {base}', 'head': branch,
                                      'base': base, 'draft': True, 'maintainer_can_modify': False,
-                                     'body': f'Heat `{facts["source_tag"]}`; tested tree `{facts["tree_sha"]}`. Merge commit only.'})
+                                     'body': f'Source release `{facts["source_tag"]}`; tested tree `{facts["tree_sha"]}`. Merge commit only.'})
     number = created.get('number') if isinstance(created, dict) else None
     gh._require(type(number) is int and number > 0, 'Draft creation unconfirmed; read back the same source.')
     return number
@@ -348,11 +400,14 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
                 'This promotion uses the Evolis release policy only in its registered repository.')
     gh._origin(cwd, url)
     if tool == PREPARE:
-        gh._require(args.keys() in ({'source_branch', 'target'}, {'source_run_id', 'target'})
-                    and isinstance(args['target'], str), 'Supply source_branch or source_run_id plus target.')
+        pinned_run = (snapshot.get('execution_scope') or {}).get('promotion_source_run')
+        expected_args = ({'target'},) if pinned_run else ({'source_branch', 'target'}, {'source_run_id', 'target'})
+        gh._require(args.keys() in expected_args and isinstance(args.get('target'), str),
+                    'Supply target alone for an issue-backed Run; otherwise supply source_branch or source_run_id plus target.')
         source, source_commit = args.get('source_branch'), None
-        if 'source_run_id' in args:
-            source, source_commit = from_run(store, repository, args['source_run_id'])
+        source_run = pinned_run or args.get('source_run_id')
+        if source_run is not None:
+            source, source_commit = from_run(store, repository, source_run)
         authorize()
         return prepare(cwd, repository, source, args['target'], source_commit=source_commit)
     plan = prior(snapshot, PREPARE)
@@ -409,8 +464,7 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     gh._require(ancestor(cwd, merged, tip) and _git(cwd, 'show', '-s', '--format=%P', merged).split() == [base, head]
                 and _git(cwd, 'rev-parse', merged + '^{tree}') == facts['tree_sha'],
                 'Merge commit does not reproduce the tested tree and ordered parents.')
-    gh._require(gh._remote(cwd, f"refs/heads/{plan['source_branch']}") == plan['source_sha']
-                and tag_commit(cwd, plan['source_tag']) == plan['source_sha'], 'Published heat identity changed.')
+    check_source(cwd, plan)
     fixed = tag_commit(cwd, plan['version'])
     if fixed is None:
         return {**facts, 'ready': False, 'state': 'fixed_tag_pending', 'merge_sha': merged}
