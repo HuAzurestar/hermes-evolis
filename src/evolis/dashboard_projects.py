@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from .dashboard import PROJECTS_PATH
 from .dashboard_multica import _ConfigChanged, _configuration_write, _parse as parse_form
 from .dashboard_runs import text
-from .project_context import PROJECTS, _key, _parse as validate_registry
+from .project_context import PROJECTS, _RESOURCES, _key, _parse as validate_registry
 from .project_discovery import list_agents, list_runtimes, list_workspaces
 from .multica_integration import MulticaReadFailure
 from .run_store import _replace
@@ -93,21 +93,25 @@ def _save(path, action, fields):
                 temporary.unlink(missing_ok=True)
 
 
+def _workspace_routes(entry):
+    return {(link['connection'], link['workspace_id']) for link in entry.get('multica', [])}
+
+
 def _discover(root, path, fields, *, save=False):
     raw, registry = _snapshot(path)
     if fields['revision'] != _revision(path, raw):
         raise _ConfigChanged
     entry = registry['projects'][_key(fields['project'])]
-    links = entry.get('multica', [])
     # Bound request latency across multiple Profile-owned connections.
-    routes = sorted({(link['connection'], link['workspace_id']) for link in links})
+    routes = _workspace_routes(entry)
     if len(routes) != 1:
         raise ValueError('Select a project with one Multica workspace.')
-    connection, workspace_id = routes[0]
+    connection, workspace_id = next(iter(routes))
     workspaces = [asdict(row) for row in list_workspaces(root, connection) if row.id == workspace_id]
     if not workspaces:
         raise MulticaReadFailure('workspace_not_accessible')
     discovery = {
+        'route': (connection, workspace_id),
         'workspaces': workspaces,
         'agents': [asdict(row) for row in list_agents(root, connection, workspace_id)],
         'hosts': [asdict(row) for row in list_runtimes(root, connection, workspace_id)],
@@ -123,7 +127,80 @@ def _discover(root, path, fields, *, save=False):
     return discovery
 
 
-def _render(views, token, path, *, message='', error=False, discovery=None):
+def _ref(value):
+    return f'<code>{text(value)}</code>' if value is not None else '—'
+
+
+def _inheritance(global_defaults, entry, workflow=None):
+    project_defaults = entry.get('defaults', {})
+    overrides = entry.get('workflow_configs', {}).get(workflow, {})
+    rows = []
+    for resource in _RESOURCES:
+        layers = [('Global', global_defaults.get(resource)), ('Project', project_defaults.get(resource)),
+                  ('workflow_configs', overrides.get(resource))]
+        source, value = next(((source, val) for source, val in reversed(layers) if val is not None),
+                             (None, None))
+        resolved = _ref(value)
+        if resource == 'repositories' and value is not None:
+            slug = entry['repositories'].get(value)
+            resolved += f' → {_ref(slug)}' if slug is not None else '（本项目未注册此别名）'
+        rows.append(f'<tr><th scope="row">{resource}</th>'
+                    + ''.join(f'<td>{_ref(val)}</td>' for _, val in layers)
+                    + f'<td>{resolved}</td><td>{source or "未设置"}</td></tr>')
+    heading = '项目默认值（无工作流覆盖）' if workflow is None else f'工作流配置：{_ref(workflow)}'
+    return (f'<table><caption>{heading}</caption><thead><tr><th scope="col">资源</th>'
+            '<th scope="col">Global</th><th scope="col">Project</th><th scope="col">workflow_configs</th>'
+            '<th scope="col">Run 预览</th><th scope="col">来源</th></tr></thead><tbody>'
+            + ''.join(rows) + '</tbody></table>')
+
+
+def _resource_table(title, columns, rows):
+    if not rows:
+        return f'<p>{title}：无</p>'
+    return (f'<table><caption>{title}</caption><thead><tr>'
+            + ''.join(f'<th scope="col">{label}</th>' for label in columns)
+            + '</tr></thead><tbody>'
+            + ''.join('<tr>' + ''.join(f'<td>{text(val) if val is not None else "未知"}</td>' for val in row)
+                      + '</tr>' for row in rows) + '</tbody></table>')
+
+
+def _live_status(discovery):
+    return ('<section><h5>Multica 实时状态（本次查询）</h5>'
+            '<p>名称、状态和平台仅供查看，不会保存，也不能证明运行就绪。</p>'
+            + _resource_table('工作区', ('名称', '标识', 'ID'),
+                              [(row['name'], row['slug'], row['id']) for row in discovery['workspaces']])
+            + _resource_table('Agent', ('名称', 'ID', 'Runtime ID', '状态', '平台'),
+                              [(row['name'], row['id'], row['runtime_id'], row['status'], row['platform'])
+                               for row in discovery['agents']])
+            + _resource_table('Runtime', ('名称', 'ID', '状态', '平台'),
+                              [(row['name'], row['id'], row['status'], row['platform'])
+                               for row in discovery['hosts']]) + '</section>')
+
+
+def _inventory(entry, project, form, discovery):
+    body = ('<section><h4>Multica 资源</h4><h5>已保存的资源清单（仅 ID）</h5>'
+            '<p>清单不是实时状态，也不会授予权限。</p>')
+    if (inventory := entry.get('multica_inventory')) is not None:
+        body += ''.join(
+            f'<p>{label}：' + (', '.join(_ref(val) for val in values) or '无') + '</p>'
+            for label, values in (('Agent ID', inventory['agent_ids']), ('Runtime ID', inventory['runtime_ids'])))
+    else:
+        body += '<p>尚未导入资源 ID。</p>'
+    routes = _workspace_routes(entry)
+    if len(routes) == 1:
+        connection, workspace_id = next(iter(routes))
+        body += (f'<p>已绑定的工作区：{_ref(workspace_id)}（连接：{_ref(connection)}）</p>'
+                 '<p>刷新只读取当前状态；导入会重新查询并替换此项目已保存的 Agent 和 Runtime ID。</p>'
+                 + form('discover', project, '', '刷新 Multica 状态')
+                 + form('import', project, '', '导入 Multica 资源 ID'))
+        body += (_live_status(discovery) if discovery is not None and discovery['route'] in routes
+                 else '<p>尚未查询实时状态。使用「刷新 Multica 状态」查看。</p>')
+    else:
+        body += '<p>刷新和导入仅适用于绑定到唯一 Multica 工作区的项目。</p>'
+    return body + '</section>'
+
+
+def _render(views, token, path, *, message='', error=False, discovery=None, discovery_project=None):
     target = views.scope + PROJECTS_PATH
     profile = views.profile or views.queries.root.name
     body = (f'<p>当前 Profile：<strong>{text(profile)}</strong></p>'
@@ -131,9 +208,6 @@ def _render(views, token, path, *, message='', error=False, discovery=None):
             '更改仅影响后续运行，不会修改已保存的运行。</p>')
     if message:
         body += f'<p role="{"alert" if error else "status"}">{text(message)}</p>'
-    if discovery is not None:
-        body += '<section><h2>Multica 资源状态（只读）</h2><pre>' + text(json.dumps(
-            discovery, ensure_ascii=False, indent=2)) + '</pre></section>'
     try:
         raw, registry = _snapshot(path)
     except (OSError, ValueError, TypeError, RuntimeError):
@@ -155,13 +229,22 @@ def _render(views, token, path, *, message='', error=False, discovery=None):
         return ('<label>项目 JSON <textarea name="entry" rows="8" cols="64" required spellcheck="false">'
                 + text(json.dumps(entry, indent=2)) + '</textarea></label>')
 
-    body += '<section><h2>已注册项目</h2>'
+    global_defaults = registry.get('global', {})
+    body += ('<section><h2>Global → Project → workflow_configs → Run</h2>'
+             '<p>Global 是 Profile 的默认引用。Project 默认值覆盖 Global，所选 workflow_configs 再覆盖 Project。'
+             'Run 预览仅显示当前配置，不代表已启动的运行；实际仓库以启动时授权的选择为准。'
+             'Run 在创建时冻结最终引用与主机策略，不会随注册表更新。</p><h3>Global 默认值（只读）</h3><dl>'
+             + ''.join(f'<dt>{kind}</dt><dd>{_ref(global_defaults.get(kind))}</dd>' for kind in _RESOURCES)
+             + '</dl></section><section><h2>已注册项目</h2>')
     if not registry['projects']:
         body += '<p>尚未注册项目。</p>'
     for project, entry in sorted(registry['projects'].items()):
-        body += (f'<article><h3>{text(project)}</h3>' + form('update', project, editor(entry), '保存项目')
-                 + ((form('discover', project, '', '刷新 Multica 状态')
-                     + form('import', project, '', '导入 Multica 资源 ID')) if entry.get('multica') else '')
+        body += (f'<article><h3>{text(project)}</h3><h4>继承与来源</h4>'
+                 + _inheritance(global_defaults, entry)
+                 + ''.join(_inheritance(global_defaults, entry, workflow)
+                           for workflow in sorted(entry.get('workflow_configs', {})))
+                 + _inventory(entry, project, form, discovery if project == discovery_project else None)
+                 + form('update', project, editor(entry), '保存项目')
                  + form('delete', project,
                         f'<label><input type="checkbox" name="confirm" value="1" required>确认删除 {text(project)}</label>',
                         '删除项目') + '</article>')
@@ -214,7 +297,10 @@ def project_request(views, *, token, headers, origin, query, data):
         status, message = HTTPStatus.BAD_GATEWAY, '无法读取此 Multica 工作区的资源。'
     except (ValueError, KeyError, TypeError, RecursionError):
         status, message = HTTPStatus.BAD_REQUEST, '未保存更改。请检查项目 JSON、ID 和路由是否有效且唯一。'
+        if action in ('discover', 'import'):
+            message = '未保存更改。请检查项目是否绑定到唯一 Multica 工作区，以及返回的资源 ID 是否有效。'
     except (OSError, RuntimeError):
         status, message = HTTPStatus.INTERNAL_SERVER_ERROR, '未保存更改。请在本机检查项目注册表。'
-    _, body = _render(views, token, path, message=message, error=status != HTTPStatus.OK, discovery=discovery)
+    _, body = _render(views, token, path, message=message, error=status != HTTPStatus.OK,
+                      discovery=discovery, discovery_project=fields['project'])
     return status, body

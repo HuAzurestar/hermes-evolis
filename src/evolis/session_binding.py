@@ -311,12 +311,12 @@ class SessionBinding:
         binding_id = uuid4().hex
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
-        from .development_entry import WORKFLOWS, development_selection
+        from .development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
         from .project_context import freeze_project_context, load_projects, project_route
         workflow = args.get('workflow_name')
         selection = scope = None
-        if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
+        if workflow in (*WORKFLOWS, LOCAL_WORKFLOW) or 'issue_url' in args or 'repository' in args:
             projects = load_projects(self.profile_root) if 'issue_url' in args else None
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),

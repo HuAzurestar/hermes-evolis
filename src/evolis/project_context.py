@@ -6,7 +6,7 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from .workspace import WorkspaceError, _unique_keys, github_repository
+from .workspace import WorkspaceError, _unique_keys, github_repository, local_repository
 
 PROJECTS = Path('evolis/projects.json')
 _KEY = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
@@ -101,7 +101,7 @@ def _parse(payload):
             raise ValueError('A project needs at least one repository.')
         for alias, slug in repos.items():
             _key(alias)
-            if not github_repository(slug):
+            if not (github_repository(slug) or local_repository(slug)):
                 raise ValueError('Invalid registered repository slug.')
         auth = row.get('repository_auth', {})
         registered = {slug.casefold(): slug for slug in repos.values()}

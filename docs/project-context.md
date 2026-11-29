@@ -62,6 +62,12 @@ not passwords, tokens, provider account configuration, or permission to execute.
   no global Git config or prior commit is rewritten. If Git worktree config cannot
   safely be enabled, provisioning requires operator migration instead.
 
-The manual registry and discovery view do not yet implement other providers'
-imports, non-GitHub repository execution, the standalone
-Workflow Config dependency, or cross-machine identity handoff.
+- An originless checkout with its own `.git` directory may be registered as
+  `local:<id>` with `repo_dir` and `workspace_root` (no publish flags). Add it
+  to project membership like other repositories. Install the opt-in
+  `local-git-workspace` workflow asset and launch it with that exact local
+  repository ID. It creates a detached worktree and never enters GitHub or
+  Multica delivery. Worktrees share Git metadata and are not sandboxes.
+- GitLab, Gitee, Jira and YouTrack are integration boundaries, not enabled
+  adapters. The inline `workflow_configs` contract and Host policy snapshot do
+  not load independent Workflow Config files or start preview services.

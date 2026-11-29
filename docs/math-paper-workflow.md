@@ -18,6 +18,24 @@
 
 每个角色单独绑定 staged 子卡。先验证实时父卡、scope 和角色；派发时保存写入意图和子卡身份，遇到不确定结果按原请求回读，不再开一张重复卡。不要在上一阶段交付尚未核验时启动下一角色。
 
+### 跨机器 Git Identity Handoff 与 GH007
+
+Plan 从论文仓库在 `evolis/repositories.json` 的对应条目读取 `git_author_name` 与 `git_author_email`，不读取派发机的全局 Git 身份。操作方应先通过 `gh api user` 确认预期 GitHub 账号的数字 ID 和登录名，再登记其公开显示名及 `ID+LOGIN@users.noreply.github.com` 地址。接受 Plan 后，这对值固定；修改注册表不会改变已派发子卡或重试的信息。旧 Plan 无此字段时，继续按旧子卡的原文回读；不要把缺少交接当成写权限。
+
+Lean 与 Writer 子卡在普通交付数据之前包含 `Git Identity Handoff v1 (JSON)`。这是由 Evolis 派发的单行 JSON，含 `version: 1`、`mode: "validate-only"`、`scope`（仓库、Run、工作区、父卡、Agent、角色、轮次、尝试次数）及 `git_identity`（`name` 与 `email`，未配置时为 `null`）。JSON 中的转义应由解析器还原。PDF Builder 收到 `mode: "read-only"`，不携带姓名或地址，不改 Git 配置、提交、改写历史或推送。交接不包含令牌、保护邮箱或派发机器路径，不证明账号控制权，也不授权任何写入。
+
+接收方须从可信派发记录独立核验 scope，不得从待验证 JSON 抄入预期值。从实际接收 checkout 根目录，用已安装候选包运行下列只读检查；`identity.json` 中只保存上述 JSON 行。它核验精确 GitHub HTTPS origin（含实际 fetch/push URL）及当前配置下的 author 与 committer，不做网络请求，不写配置：
+
+```sh
+python -m evolis.math_git_identity --cwd "$CHECKOUT" \
+  --repository "$REPOSITORY" --run-id "$RUN_ID" \
+  --workspace-id "$WORKSPACE_ID" --parent-issue-id "$PARENT_ID" \
+  --agent-id "$AGENT_ID" --role "$ROLE" \
+  --round-number "$ROUND" --attempt-number "$ATTEMPT" < identity.json
+```
+
+身份缺失、scope 不符或 author/committer 不匹配时，停止提交和发布。操作方为精确目标 worktree 和该公开身份授权后，可在校验命令中显式加 `--apply-worktree-override`；它只接受已启用 `worktreeConfig` 的独立链接工作树，不改全局或共享配置，不提交或推送。PDF Builder 不允许覆写。若已有提交的推送遭 GitHub `GH007` 拒绝，仅修改配置不会改变既有提交。不要关闭邮箱隐私、自动改写历史或自动重试推送。先报告仓库、目标 ref、完整 HEAD 和受影响提交（不贴保护地址或完整远端错误）；另行取得对这些精确提交、目标 ref 和操作的改写及发布授权。配置授权不等于改写或推送授权。
+
 新版资产在有宿主唤醒权限时，把派发回执和 `Q` 等待一次落盘。成功路径要求原子卡 `done`、对应 direct Run `completed`，并可读到符合契约的报告，前两个信号顺序不限；direct Run 明确失败，或已经结束却没有有效报告时，也会唤醒原会话。唤醒不等于交付验收。用 `dispatch_call_id` 读取已认证的报告候选，再传原回执和准确的 `report_comment_id` 验收。仅在 `retryable_failure` 时，使用 `retry_dispatch_call_id` 记录原子卡、Run 和故障事实，再用空参数启动下一次。保留所有历史，不处理尚未确认的远端写入；每角色每修订轮最多五次（含第一次）。
 
 已有托管资产可用 `evolis install --profile <专用测试 Profile> --upgrade-asset math-paper` 更新；已创建 Run 保留其原有冻结定义。原生注入被拒后才考虑本地 CLI 兜底，默认关闭；操作方可给 Evolis 宿主进程设置 `EVOLIS_ALLOW_LOCAL_CLI_WAKE=1`。兜底只允许当前 Profile 中已验证的本地会话，成功与否以原续行令牌的消费记录为准。

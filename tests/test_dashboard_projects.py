@@ -86,6 +86,34 @@ class DashboardProjectTests(unittest.TestCase):
     def create(self, **overrides):
         return self.post({**self.form(), 'project': 'alpha', 'entry': json.dumps(ENTRY), **overrides})
 
+    def test_hierarchy_displays_effective_references_and_sources(self):
+        entry = {
+            'repositories': {'app': 'team/app', 'docs': 'team/docs'},
+            'defaults': {'repositories': 'app', 'hosts': 'project-host'},
+            'workflow_configs': {'review': {'hosts': 'review-host'}, 'write': {'repositories': 'docs'}},
+        }
+        self.path.parent.mkdir()
+        self.path.write_text(json.dumps({'global': {'trackers': 'tracker-ref', 'hosts': 'default-host'},
+                                         'projects': {'alpha': entry}}))
+        raw = self.path.read_bytes()
+        status, page = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn('Global → Project → workflow_configs → Run', page)
+        self.assertIn('实际仓库以启动时授权的选择为准', page)
+        self.assertIn('Run 在创建时冻结', page)
+        project_default, review, write = [p.split('</table>', 1)[0] for p in page.split('<caption>')[1:]]
+        self.assertIn('项目默认值', project_default)
+        self.assertIn('<code>project-host</code></td><td>Project</td>', project_default)
+        self.assertIn('<code>app</code> → <code>team/app</code></td><td>Project</td>', project_default)
+        self.assertIn('<code>review</code>', review)
+        self.assertIn('<code>review-host</code></td><td>workflow_configs</td>', review)
+        self.assertIn('<code>tracker-ref</code></td><td>Global</td>', review)
+        self.assertIn('<td>—</td><td>未设置</td>', review)
+        self.assertIn('<code>write</code>', write)
+        self.assertIn('<code>docs</code> → <code>team/docs</code></td><td>workflow_configs</td>', write)
+        self.assertIn('<code>project-host</code></td><td>Project</td>', write)
+        self.assertEqual(self.path.read_bytes(), raw)
+
     def test_scoped_nav_and_crud_preserve_other_profile_and_global_defaults(self):
         self.path.parent.mkdir()
         self.path.write_text('{"global":{"hosts":"default"},"projects":{}}', encoding='utf-8')
@@ -223,6 +251,8 @@ class DashboardProjectTests(unittest.TestCase):
             status, page = self.post(fields)
         self.assertEqual(status, 200)
         self.assertIn('Fixture Host', page)
+        self.assertIn('Multica 实时状态（本次查询）', page)
+        self.assertIn('尚未导入资源 ID。', page)
         self.assertIn('&lt;script&gt;label&lt;/script&gt;', page)
         self.assertNotIn('other-workspace-marker', page)
         workspaces.assert_called_once_with(self.root, 'qa')
@@ -243,9 +273,71 @@ class DashboardProjectTests(unittest.TestCase):
              patch(f'{module}.list_runtimes', return_value=(
                  RuntimeHostSummary(host, workspace, 'not-persisted', 'online', 'linux'),)):
             self.assertEqual(self.post({**fields, 'token': 'invalid'})[0], 403)
-            self.assertEqual(self.post(fields)[0], 200)
+            status, page = self.post(fields)
+            self.assertEqual(status, 200)
+            self.assertIn('Multica 实时状态（本次查询）', page)
+            self.assertIn('已保存 Multica 资源 ID；未授予新权限。', page)
             self.assertEqual(self.post(fields)[0], 409)
         self.assertEqual(load_projects(self.root)[1]['alpha']['multica_inventory'], {
             'connection': 'qa', 'workspace_id': workspace, 'agent_ids': [agent], 'runtime_ids': [host],
         })
         self.assertNotIn('not-persisted', self.path.read_text())
+        status, page = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn('已保存的资源清单（仅 ID）', page)
+        self.assertIn(f'Agent ID：<code>{agent}</code>', page)
+        self.assertIn(f'Runtime ID：<code>{host}</code>', page)
+        self.assertNotIn('not-persisted', page)
+        self.assertNotIn('Multica 实时状态（本次查询）', page)
+        saved = self.path.read_bytes()
+        with patch(f'{module}.list_workspaces', return_value=(WorkspaceSummary(workspace, 'qa', 'QA'),)), \
+             patch(f'{module}.list_agents', return_value=()), \
+             patch(f'{module}.list_runtimes', return_value=(
+                 RuntimeHostSummary(host, workspace, 'Live Host', 'offline', 'linux'),)):
+            status, page = self.post(self.form('discover'))
+        self.assertEqual(status, 200)
+        inventory, live = page.split('<h5>Multica 实时状态（本次查询）</h5>', 1)
+        self.assertIn(f'Agent ID：<code>{agent}</code>', inventory)
+        self.assertNotIn('Live Host', inventory)
+        self.assertIn('Agent：无', live)
+        self.assertIn('<td>offline</td>', live)
+        self.assertEqual(self.path.read_bytes(), saved)
+
+    def test_discovery_controls_require_exactly_one_workspace(self):
+        branch = {**LINK, 'project_id': '55555555-5555-4555-8555-555555555555'}
+        multi = {**ENTRY, 'multica': [branch, {**LINK, 'workspace_id': '33333333-3333-4333-8333-333333333333'}]}
+        no_route = {**ENTRY, 'multica': []}
+        self.assertEqual(self.create()[0], 200)
+        self.assertEqual(self.create(project='beta', entry=json.dumps(multi))[0], 200)
+        self.assertEqual(self.create(project='gamma', entry=json.dumps(no_route))[0], 200)
+        status, page = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn('刷新和导入仅适用于绑定到唯一 Multica 工作区的项目。', page)
+        original = self.path.read_bytes()
+        for action in ('discover', 'import'):
+            forms = [fields for _, fields in FormReader(page).forms if fields.get('action') == action]
+            self.assertEqual([fields['project'] for fields in forms], ['alpha'])
+            with patch('evolis.dashboard_projects.list_workspaces') as workspaces:
+                for project in ('beta', 'gamma'):
+                    self.assertEqual(self.post({**forms[0], 'project': project})[0], 400)
+                workspaces.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), original)
+
+    def test_import_conflicts_if_registry_changes_during_provider_read(self):
+        self.assertEqual(self.create()[0], 200)
+        fields = self.form('import')
+        workspace = LINK['workspace_id']
+        updated = json.dumps({'projects': {'alpha': {**ENTRY, 'repositories': {'app': 'team/new'}}}}).encode()
+
+        def provider_read(*_):
+            self.path.write_bytes(updated)
+            return ()
+
+        module = 'evolis.dashboard_projects'
+        with patch(f'{module}.list_workspaces', return_value=(WorkspaceSummary(workspace, 'qa', 'QA'),)), \
+             patch(f'{module}.list_agents', side_effect=provider_read), \
+             patch(f'{module}.list_runtimes', return_value=()):
+            status, page = self.post(fields)
+        self.assertEqual(status, 409)
+        self.assertNotIn('Multica 实时状态（本次查询）', page)
+        self.assertEqual(self.path.read_bytes(), updated)
