@@ -108,6 +108,14 @@ class RemotePreviewTests(unittest.TestCase):
             render.assert_not_called()
 
     def test_origin_and_fetch_site(self):
+        navigation = (('Sec-Fetch-Site', 'same-site'), ('Sec-Fetch-Mode', 'navigate'),
+                      ('Sec-Fetch-Dest', 'document'), ('Sec-Fetch-User', '?1'))
+        self.assertEqual(self.request(extra=navigation)[0], 200)
+        self.assertEqual(self.request(extra=navigation[:-1])[0], 403)
+        self.assertEqual(self.request(method='POST', extra=navigation)[0], 403)
+        self.assertEqual(self.request(extra=navigation + (('Origin', 'https://other.example.ts.net'),))[0], 403)
+        self.assertEqual(self.request(headers=REQUIRED | {'Tailscale-User-Login': 'other@example.test'},
+                                      extra=navigation)[0], 403)
         self.assertEqual(self.request()[0], 200)
         self.assertEqual(self.request(extra=(('Origin', ORIGIN), ('Sec-Fetch-Site', 'same-origin')))[0], 200)
         self.assertEqual(self.request(extra=(('Sec-Fetch-Site', 'none'),))[0], 200)

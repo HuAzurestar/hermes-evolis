@@ -466,9 +466,14 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
                                                              'X-Forwarded-Host', 'X-Forwarded-For',
                                                              'X-Forwarded-Proto'))
                        and self.preview.direct[2](self.client_address) in self.preview.identities)
+        fetch_site = headers.get_all('Sec-Fetch-Site')
+        linked_document = (self.command == 'GET' and fetch_site == ['same-site']
+                           and headers.get_all('Sec-Fetch-Mode') == ['navigate']
+                           and headers.get_all('Sec-Fetch-Dest') == ['document']
+                           and headers.get_all('Sec-Fetch-User') == ['?1'])
         if (not trusted or 'Tailscale-Funnel-Request' in headers
                 or headers.get_all('Origin') not in (None, [self.preview.public_origin])
-                or headers.get_all('Sec-Fetch-Site') not in (None, ['same-origin'], ['none'])):
+                or (fetch_site not in (None, ['same-origin'], ['none']) and not linked_document)):
             self._reply(HTTPStatus.FORBIDDEN)
             return False
         if self.command not in ('GET', 'HEAD'):
