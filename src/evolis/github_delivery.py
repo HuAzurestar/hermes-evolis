@@ -445,8 +445,9 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
     if len(replies) != 1 or not isinstance(content := replies[0].get('content'), str):
         return {'ready': False, 'state': 'waiting_or_ambiguous', **facts}
     lines = [line.strip() for line in content.splitlines() if line.strip()]
-    if (lines.count(verdict) != 1 or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines)
-            or any(line.startswith(('FAIL', 'BLOCKED')) for line in lines)):
+    if (not lines or lines[0] != verdict
+            or any(re.match(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b', line) for line in lines[1:])
+            or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines[1:])):
         return {'ready': False, 'state': 'not_approved', **facts}
     return {'ready': True, 'reply_comment_id': replies[0]['id'], 'reviewer_id': reviewer, **facts}
 

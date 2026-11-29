@@ -501,6 +501,13 @@ class DeliveryTests(unittest.TestCase):
         direct = {**stale, 'id': str(uuid4()), 'source_task_id': retry['id'],
                   'content': f'PASS {self.head}\nEvidence: ran the fixture.'}
         self.replies.append(direct)
+        valid = direct['content']
+        for verdict in ('CHANGES_REQUESTED', 'FAIL', 'BLOCKED', 'PASS'):
+            for content in (f'{verdict} {self.head}\n{valid}', f'{valid}\n{verdict} {self.head}'):
+                with self.subTest(verdict=verdict, content=content):
+                    direct['content'] = content
+                    self.assertEqual(self.tool('review', g.REVIEW)['state'], 'not_approved')
+        direct['content'] = valid
         result = self.tool('review', g.REVIEW)
         self.assertTrue(result['ready'], result)
         self.assertEqual(result['reply_comment_id'], direct['id'])
