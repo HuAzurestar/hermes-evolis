@@ -18,7 +18,8 @@ from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
 from .run_store import RunConflictError, normalize_summary
-from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
+from .session_binding import (ControlDenied, active_block, require_controller, require_current_turn,
+                              require_execution, _view)
 from .workspace import WorkspaceError, bound_worktree
 
 ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
@@ -188,6 +189,32 @@ def _decisions(snapshot, *, task_name=None, call_id=None, turn_id=None):
             yield _receipt(snapshot, record, revision)
 
 
+def _revision_block(snapshot, caller, task_name, claim, binding_id, before):
+    """Authorize abandoning a candidate, not resuming the blocked claim."""
+    if not (claim_id := claim.get('claim_id')):
+        raise ControlDenied(f'Claim {task_name} before requesting revision.')
+    if before != 'B':
+        require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+        return None
+    # Reuse the claim checks without publishing an intermediate R or enabling
+    # any forward operation while the block is in force.
+    running = {**snapshot, 'task_states': {**snapshot['task_states'], task_name: 'R'}}
+    require_execution(running, caller, task_id=task_name, claim_id=claim_id)
+    wait = active_block(snapshot, task_name, claim_id, binding_id)
+    if not wait:
+        raise ControlDenied('Revision requires a recorded blocker for the current claim.')
+    block = {key: wait[key] for key in ('kind', 'claim_id', 'binding_id', 'turn_id', 'call_id', 'request_id')
+             if key in wait}
+    if wait['kind'] == 'checkout':
+        if wait.get('action') == 'blocked':
+            block['reason'] = wait['metadata']['reason']
+        elif wait.get('external_question'):
+            block['external_question'] = wait['external_question']
+        else:
+            raise ControlDenied('Revision requires a recorded blocker for the current claim.')
+    return block
+
+
 class Checkout:
     def __init__(self, binding, acceptance):
         self.binding = binding
@@ -270,6 +297,7 @@ class Checkout:
         file_digests = {}
         revision_states = None
         promotion_revision = None
+        superseded_block = None
         if action == 'revise':
             # Retain the same Run, issue, worktree and branch. Old claims remain
             # auditable but can never qualify for a later candidate's gates.
@@ -284,9 +312,7 @@ class Checkout:
                 if (task_name != promotion.STAGES[promotion.LAND] or set(metadata) != {'reason'}
                         or evidence or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
                     raise ControlDenied('Promotion revision requires a current land-promote claim and a reason only.')
-                if not claim.get('claim_id'):
-                    raise ControlDenied('Claim land-promote before requesting revision.')
-                require_execution(snapshot, caller, task_id=task_name, claim_id=claim['claim_id'])
+                superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
                 cwd = bound_worktree(snapshot.get('workspace'), None)
                 promotion_revision = promotion.revision_candidate(snapshot, cwd)
                 revision_states = {promotion.STAGES[promotion.VERIFY]: 'P', task_name: 'C'}
@@ -295,9 +321,7 @@ class Checkout:
                         or set(metadata) != {'reason'} or evidence
                         or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
                     raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
-                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
-                if not claim.get('claim_id'):
-                    raise ControlDenied('Claim the current Task before requesting revision.')
+                superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
                 if task_name == 'landing' and pipeline._reserved(snapshot, pipeline.LAND,
                                                                  'merge:' + pipeline.current_head(snapshot)):
                     raise ControlDenied('Read back the outstanding merge before revising this Run.')
@@ -374,6 +398,8 @@ class Checkout:
                     'metadata': metadata, 'evidence': verified, 'missing': missing}
         if promotion_revision is not None:
             decision['promotion_revision'] = promotion_revision
+        if superseded_block is not None:
+            decision['superseded_block'] = superseded_block
         if action == 'attempt' and after == 'R' and not missing and file_digests:
             decision['evidence_file_digests'] = file_digests
         if question is not None:

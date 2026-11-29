@@ -441,6 +441,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
     dashboard_modes = dashboard.add_mutually_exclusive_group()
+    dashboard.add_argument('--pricing', type=Path, help='Offline trajectory pricing JSON for Dashboard Insights')
     dashboard_modes.add_argument("--profile", help="Deprecated and ignored; choose a Profile in the Dashboard")
     dashboard_modes.add_argument("--profile-root", type=Path, help="Offline mode for a specific Profile directory")
     dashboard_modes.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
@@ -448,6 +449,13 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                            help="Enable the workflow console in explicit --profile-root mode (already on by default)")
     dashboard.add_argument("--preview-profile-root", action="append", type=Path, default=[],
                            help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
+    dashboard.add_argument('--preview-config', type=Path, help='Read an explicit remote-preview JSON configuration')
+    dashboard.add_argument('--public-origin', help='HTTPS origin of the dedicated tailnet preview')
+    dashboard.add_argument('--base-path', help='Optional mount prefix, for example /preview/qa')
+    dashboard.add_argument('--allow-tailscale-user', action='append', default=[], metavar='LOGIN',
+                           help='Allow an exact Tailscale login in remote preview (repeatable)')
+    dashboard.add_argument('--tailscale-serve', action='store_true', help='Own a temporary foreground Tailscale Serve mapping')
+    dashboard.add_argument('--tailscale-direct', action='store_true', help='Serve HTTPS on the local tailnet IPv4 address without a proxy')
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", *RUN_CONTROL)), ("task", ("show",))):
@@ -514,7 +522,29 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
             dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
         try:
+            if (args.preview_config or args.public_origin is not None or args.base_path is not None
+                    or args.allow_tailscale_user or args.tailscale_serve or args.tailscale_direct):
+                from .preview_serve import ensure_fixture_root, load_preview_config, serve_remote_preview
+                if args.profile_root is None or args.preview_profile_root:
+                    dashboard.error('remote preview requires one disposable --profile-root')
+                data_root, _ = _dashboard_homes()
+                active = os.environ.get('HERMES_HOME')
+                root = ensure_fixture_root(args.profile_root, data_root, *([active] if active else []),
+                                           scratch=Path(active).resolve() / 'cache' / 'scratch' if active else None)
+                cfg = load_preview_config(args.preview_config) if args.preview_config else {}
+                origin = args.public_origin if args.public_origin is not None else cfg.get('public_origin')
+                base = args.base_path if args.base_path is not None else cfg.get('base_path', '')
+                users = args.allow_tailscale_user or cfg.get('allow_tailscale_users', [])
+                via_serve = args.tailscale_serve or cfg.get('tailscale_serve', False)
+                direct = args.tailscale_direct or cfg.get('tailscale_direct', False)
+                if not origin or not users or via_serve == direct:
+                    dashboard.error('remote preview requires public_origin, allowed Tailscale logins and exactly one transport')
+                serve_remote_preview(root, args.port, origin, base, users, direct=direct)
+                return 0
             dashboard_serve = serve if source_dir is None else partial(serve, running_version=package_version(source_dir))
+            if args.pricing is not None:
+                from .trajectory_stats import Pricing
+                dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
             if args.hooks_only:
                 if args.platform_preview:
                     dashboard.error("--platform-preview is not available with --hooks-only")
@@ -532,7 +562,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 dashboard_serve(args.port, data_root=root, initial_profile=initial)
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             dashboard.error(f"cannot run dashboard: {exc}")
         except KeyboardInterrupt:
             return 0

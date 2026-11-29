@@ -46,17 +46,23 @@ def _summary(run):
             control_state = 'active'
     display_status = (_ACTIVE_LABELS.get(state, state) if control_state == 'active'
                       else _CONTROL_LABELS[control_state])
+    clarify_status = None
+    if state == 'B':
+        from .dashboard_clarify import pending_clarify
+        if pending := pending_clarify(run):
+            clarify_status = '待审批' if pending[1] else '待确认'
     return dict(run_id=run['run_id'], workflow_id=run['definition']['id'],
                 revision=run['revision'], state=state,
                 created_at=run.get('created_at'), current_task=active, task_states=states,
                 session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
                 execution_allowed=control.get('execution_allowed'),
                 **({'waiting_operation_id': (control.get('await') or {}).get('operation_id')} if state == 'Q' else {}),
+                **({'clarify_status': clarify_status} if clarify_status else {}),
                 **({'summary': run['summary']} if 'summary' in run else {}))
 
 
 def _decisions(run, task_name=None):
-    return [{**{k: v for k, v in record.items() if k != 'retry_form'}, 'revision': revision}
+    return [{**{k: v for k, v in record.items() if k not in ('retry_form', 'dashboard_response')}, 'revision': revision}
             for revision, record in enumerate(run['decisions'], 1)
             if task_name is None or record.get('task_name') == task_name]
 
@@ -149,6 +155,11 @@ class Queries:
         """Pair a Run with its timeline from one committed Run snapshot."""
         run = self.run_snapshot(run_id)
         return self._run_view(run), self._events_view(run)
+
+    def run_detail_with(self, run_id, project):
+        """Add a server-side projection without rereading or exporting the snapshot."""
+        run = self.run_snapshot(run_id)
+        return self._run_view(run), self._events_view(run), project(run)
 
     def task_detail(self, run_id, task_name):
         """Pair a Task with its timeline from one committed Run snapshot."""

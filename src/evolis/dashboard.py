@@ -2,15 +2,22 @@
 
 from collections import deque
 from dataclasses import dataclass
+from hmac import compare_digest
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, HTTPServer
+import os
+from pathlib import Path
 import re
+import socket
+from socketserver import TCPServer
 import sqlite3
 from secrets import token_urlsafe
+from tempfile import TemporaryDirectory
+from threading import Thread
 
 from typing import cast
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, unquote, urlsplit
 
 
 HOST = "127.0.0.1"
@@ -70,7 +77,7 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
 
 class DashboardServer(HTTPServer):
     def __init__(self, port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-                 data_root=None, initial_profile='default', running_version=None):
+                 data_root=None, initial_profile='default', running_version=None, pricing=None):
         self.run_views = None
         if data_root is not None:
             from .dashboard_runs import ProfileViews
@@ -80,6 +87,24 @@ class DashboardServer(HTTPServer):
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self.integration_token = token_urlsafe(32)
+        self.run_action_token = token_urlsafe(32)
+        self.feedback_token = token_urlsafe(32)
+        self.pricing = pricing
+        public_origin = os.environ.get('EVOLIS_DASHBOARD_ACTION_ORIGIN', '')
+        proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
+        if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
+            raise ValueError('Dashboard actions require both an HTTPS origin and a private operator proxy token.')
+        if public_origin:
+            parsed = urlsplit(public_origin)
+            if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+                    or public_origin != f'https://{parsed.netloc}'):
+                raise ValueError('EVOLIS_DASHBOARD_ACTION_ORIGIN must be an HTTPS origin without a path.')
+        self.public_action_origin = public_origin
+        self.operator_proxy_token = proxy_token
+        self.operator_base_path = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_BASE_PATH', '')
+        if (not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', self.operator_base_path)
+                or self.operator_base_path and not proxy_token):
+            raise ValueError('An operator base path requires an authenticated proxy and a canonical mount path.')
         from .updates import package_version
         from .dashboard_updates import ReleaseCheck
         self.running_version = package_version() if running_version is None else running_version
@@ -88,6 +113,106 @@ class DashboardServer(HTTPServer):
         super().__init__((HOST, port), DashboardHandler)
         self.authority = f"{HOST}:{self.server_port}"
         self.url = f"http://{self.authority}"
+
+
+_DNS_LABEL = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+_HTTPS_ORIGIN = re.compile(rf'https://({_DNS_LABEL}(?:\.{_DNS_LABEL})*)(?::([1-9][0-9]{{0,4}}))?')
+_PROFILE_SCOPE = r'/p/[a-z0-9][a-z0-9_-]{0,63}'
+_SEGMENT = r'(?:[A-Za-z0-9._~-]|%[0-9A-Fa-f]{2})+'
+_PREVIEW_ROUTE = re.compile(
+    rf'(?:{_PROFILE_SCOPE})?(?:/runs(?:/[0-9a-f]{{32}}(?:/tasks/{_SEGMENT})?)?'
+    rf'|/platform-preview(?:/profiles|/workflows(?:/tasks)?(?:/{_SEGMENT})?)?)'
+)
+
+
+def _remote_read_route(path):
+    if path == '/':
+        return True
+    if not _PREVIEW_ROUTE.fullmatch(path):
+        return False
+    # Decode segments only to validate them; routing still uses the raw target.
+    try:
+        parts = (unquote(part, errors='strict') for part in path[1:].split('/'))
+        return all(part not in ('.', '..') and not re.search(r'[/\\%\x00-\x1f\x7f]', part)
+                   for part in parts)
+    except UnicodeDecodeError:
+        return False
+
+
+class RemotePreviewServer(TCPServer):
+    """Read-only QA backend for Tailscale Serve or direct tailnet HTTPS.
+
+    The caller supplies an isolated fixture data root, and must mount this
+    socket only at ``path_prefix`` via Serve's ``--set-path``. Serve strips the
+    mount before forwarding and authenticates the login header. The socket
+    trusts the current Unix account (and privileged local processes), not
+    other local users. Direct HTTPS uses the accepted peer socket for identity,
+    not HTTP headers. No remote headers select the fixture root or mount.
+    """
+
+    def __init__(self, *, data_root, initial_profile='default', public_origin, identity, path_prefix, direct=None):
+        origin = _HTTPS_ORIGIN.fullmatch(public_origin)
+        if (not origin or len(origin[1]) > 253
+                or (origin[2] and (int(origin[2]) > 65535 or origin[2] == '443'))):
+            raise ValueError('Remote preview requires an exact HTTPS origin (no path or default port)')
+        identities = (identity,) if isinstance(identity, str) else tuple(identity)
+        if not identities or any(not re.fullmatch(r'[\x21-\x2b\x2d-\x7e]+', login) for login in identities):
+            raise ValueError('Remote preview requires exact Tailscale logins')
+        if not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', path_prefix):
+            raise ValueError('Remote preview requires a canonical path prefix')
+        if direct is None and (os.name != 'posix' or not hasattr(socket, 'AF_UNIX')):
+            raise OSError('Remote preview requires private Unix-domain sockets')
+
+        from .dashboard_runs import ProfileViews
+        self.run_views = ProfileViews(data_root, initial_profile)
+        self.authority = public_origin.removeprefix('https://')
+        self.public_origin = public_origin
+        self.identities = frozenset(identities)
+        self.path_prefix = path_prefix
+        self.url = public_origin + path_prefix + '/'
+        self.direct = direct
+        self._socket_dir = None
+        if direct is not None:
+            super().__init__((direct[0], int(origin[2] or '443')), RemotePreviewHandler)
+            return
+        self.address_family = socket.AF_UNIX
+        self._socket_dir = TemporaryDirectory(prefix='ev-')
+        self.socket_path = str(Path(self._socket_dir.name).absolute() / 'http.sock')
+        try:
+            # TCPServer is also the stdlib implementation behind UnixStreamServer.
+            super().__init__(self.socket_path, RemotePreviewHandler, bind_and_activate=False)  # type: ignore[arg-type]
+            self.server_bind()
+            # The enclosing 0700 directory already protects the bind/chmod window.
+            os.chmod(self.socket_path, 0o600)
+            self.server_activate()
+        except BaseException:
+            if hasattr(self, 'socket'):
+                self.server_close()
+            else:
+                self._socket_dir.cleanup()
+            raise
+
+    def server_close(self):
+        try:
+            super().server_close()
+        finally:
+            if self._socket_dir is not None:
+                self._socket_dir.cleanup()
+
+    def get_request(self):
+        connection, address = super().get_request()
+        if self.direct is not None:
+            connection.settimeout(5)
+            try:
+                connection = self.direct[1].wrap_socket(connection, server_side=True)
+            except OSError:
+                connection.close()
+                raise
+        return connection, address
+
+
+_RSI_ROUTE = r'/runs/([0-9a-f]{32})(?:/tasks/([^/]+))?/rsi/(feedback|benchmark)'
+_RSI_ENDPOINT = re.compile(r'(?:/p/[^/]+)?' + _RSI_ROUTE)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -101,9 +226,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Request URLs can contain private data; never print them to the console.
         pass
 
-    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None):
+    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
+               location: str | None = None, filename: str | None = None):
+        prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
+        if prefix:
+            body = _mount_operator(body, prefix.encode('ascii'))
+            if refresh and refresh.startswith('/') and not refresh.startswith('//'):
+                refresh = prefix + refresh
         self.send_response(status)
-        self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
+        self.send_header("Content-Type", ("application/json" if filename else "text/html" if html else "text/plain") + "; charset=utf-8")
+        if filename:
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        if location:
+            self.send_header('Location', location)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -118,6 +253,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.FORBIDDEN, b"Use the printed dashboard URL.\n")
             return False
         return True
+
+    def _operator_request(self) -> bool:
+        expected = self.dashboard.operator_proxy_token
+        tokens = self.headers.get_all('X-Evolis-Operator-Proxy', [])
+        return bool(expected and len(tokens) == 1 and tokens[0].isascii() and compare_digest(tokens[0], expected))
 
     def _updates_page(self, scoped=None):
         from .dashboard_runs import page
@@ -179,6 +319,59 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                            origin=self.dashboard.url, query=query, data=data)
         self._reply(status, body, html=bool(body))
 
+    def _rsi(self, path, query, data=None):
+        from urllib.parse import unquote, urlencode
+        from .dashboard_rsi import (BENCHMARK_FILENAME, MAX_FORM_BYTES, AnnotationError, FeedbackForbidden,
+                                   benchmark_bytes, render_bad_case_preview, submit_feedback)
+        from .dashboard_runs import ProfileViews, run_path, task_path
+        from .query import QueryNotFound
+
+        try:
+            views = self.dashboard.run_views
+            if isinstance(views, ProfileViews):
+                if not path.startswith('/p/'):
+                    raise QueryNotFound('Explicit Profile required')
+                views, path = views.resolve(path)
+            match = re.fullmatch(_RSI_ROUTE, path)
+            if views is None or not views.integrations_enabled or not match:
+                raise QueryNotFound('Page not found')
+            run_id, task, action = match.groups()
+            task = unquote(task, errors='strict') if task else None
+            target = views.scope + (task_path(run_id, task) if task else run_path(run_id))
+            if data is not None and action == 'feedback':
+                if (self.headers.get_all('Origin') != [self.dashboard.url]
+                        or self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin'])):
+                    raise FeedbackForbidden('Same origin required')
+                if query or len(data) > MAX_FORM_BYTES or len(self.headers.get_all('Content-Type', [])) != 1:
+                    raise AnnotationError('Invalid feedback form')
+                if self.headers.get_content_type() != 'application/x-www-form-urlencoded':
+                    self._reply(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                    return
+                submit_feedback(views.queries.root, run_id, data, token=self.dashboard.feedback_token, task=task)
+                self._reply(HTTPStatus.SEE_OTHER, location=target + '#rsi-feedback')
+            elif data is None and action == 'benchmark':
+                params = parse_qs(query, max_num_fields=2, keep_blank_values=True, strict_parsing=True) if query else {}
+                if set(params) - {'selection', 'download'} or any(len(values) != 1 for values in params.values()):
+                    raise AnnotationError('Invalid benchmark query')
+                choice = params.get('selection', ['failed'])[0]
+                result = benchmark_bytes(views.queries.root, run_id, selection=choice, task=task)
+                if params.get('download') == ['1']:
+                    self._reply(HTTPStatus.OK, result, filename=BENCHMARK_FILENAME)
+                else:
+                    download = target + '/rsi/benchmark?' + urlencode({'selection': choice, 'download': '1'})
+                    body = render_bad_case_preview(result, download_path=download)
+                    self._reply(HTTPStatus.OK, views._page('RSI Benchmark', body, selected=run_id), html=True)
+            else:
+                self._reply(HTTPStatus.METHOD_NOT_ALLOWED)
+        except FeedbackForbidden:
+            self._reply(HTTPStatus.FORBIDDEN)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+        except ValueError:
+            self._reply(HTTPStatus.BAD_REQUEST)
+        except (OSError, sqlite3.Error):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+
     def do_GET(self):
         if not self._local_request():
             return
@@ -219,13 +412,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.dashboard.update_check.check(params.get('test') == ['1'])
             self._updates_page(scoped)
             return
-        # Trajectory pages can contain captured conversation and tool data.
+        # Insights and the inline Run narrative share captured conversation data.
         if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
-                re.match(r'^(?:/p/[^/]+)?/trajectory(?:/|$)', path)):
+                re.match(r'^(?:/p/[^/]+)?/(?:trajectory(?:/|$)|runs/[0-9a-f]{32}(?:/|$))', path)):
             self._reply(HTTPStatus.FORBIDDEN)
             return
+        if _RSI_ENDPOINT.fullmatch(path):
+            self._rsi(path, query)
+            return
         try:
-            body = views.render(path, query)
+            action_token = self.dashboard.run_action_token if self._operator_request() else None
+            body = views.render(path, query, action_token=action_token,
+                                feedback_token=self.dashboard.feedback_token, pricing=self.dashboard.pricing)
             summary_path = '/' + path.split('/', 3)[-1] if path.startswith('/p/') else path
             if summary_path in PROFILE_SUMMARY_PATHS:
                 body = self._profile_summary(views, path, body)
@@ -263,6 +461,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if _integration_path(path):
             self._integrations(path, query, data)
             return
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|wake)', path):
+            self._run_action(path, action[1], action[2], query, data)
+            return
+        if _RSI_ENDPOINT.fullmatch(path):
+            self._rsi(path, query, data)
+            return
         if path == '/updates/install' and self.dashboard.run_views is not None:
             from .dashboard_updates import install_request
             status = install_request(self.dashboard.update_check, headers=self.headers,
@@ -293,10 +497,191 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.dashboard.events.append(Event(self.command, path, query, body))
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
+    def _run_action(self, path, run_id, action, query, data):
+        from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
+        from .dashboard_runs import ProfileViews
+        from .dashboard_wake import detached_retry, request_retry
+        from .query import QueryNotFound
+        from .run_store import RunConflictError
+
+        views = self.dashboard.run_views
+        if not isinstance(views, ProfileViews):
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        if not self._operator_request():
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
+        if self.headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']:
+            self._reply(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+            return
+        try:
+            fields = parse_qs(data.decode('utf-8'), keep_blank_values=True, max_num_fields=96, errors='strict')
+            scoped, _ = views.resolve(path)
+        except ValueError:
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        token = self.dashboard.run_action_token
+        origin = self.headers.get('Origin')
+        if (not origin or origin != self.dashboard.public_action_origin
+                or not valid_browser_submission(self.headers, origin, query, fields, token)):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return
+        try:
+            fields.pop('csrf')
+            handler = submit_clarify if action == 'clarify' else request_retry
+            committed = handler(scoped.queries.store, run_id, fields)
+        except (StaleClarify, RunConflictError):
+            self._reply(HTTPStatus.CONFLICT, b'The Run changed; reload its current form.\n')
+            return
+        except (ValueError, KeyError):
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return
+        except FileNotFoundError:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header('Location', '../' + run_id)
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        from .continuation import detached_local
+        if detached_local(committed['control']):
+            Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
+                   daemon=True, name='evolis-dashboard-wake').start()
+
+
+_PREVIEW_LINK = re.compile(rb'<a href="(/(?!/)[^"]*)"([^>]*>)(.*?)</a>', re.DOTALL)
+_PREVIEW_FORM = re.compile(rb'(<form class="controls" method="get" action=")(/(?!/)[^"]*)"')
+
+
+_OPERATOR_TARGET = re.compile(rb'(<a href="|<form\b[^>]*?\saction=")(/(?!/)[^"]*)"')
+
+
+def _mount_operator(body, prefix):
+    """Mount root-relative template links/forms, not external or relative URLs."""
+    return _OPERATOR_TARGET.sub(lambda match: match[1] + prefix + match[2] + b'"', body)
+
+
+def _mount_preview(body, prefix):
+    """Mount the dashboard's generated root-relative navigation and GET forms.
+
+    Templates escape data before interpolation and emit these exact tags. Leave
+    external URLs and fragment links unchanged; mark denied local links visibly.
+    """
+    def allowed(target):
+        path = re.split(rb'[?#]', target, maxsplit=1)[0]
+        return path.isascii() and _remote_read_route(path.decode('ascii'))
+
+    def anchor(match):
+        target, suffix, label = match.groups()
+        if not allowed(target):
+            return b'<span aria-disabled="true">' + label + ' · 远程预览不可用</span>'.encode()
+        return b'<a href="' + prefix + target + b'"' + suffix + label + b'</a>'
+
+    def form(match):
+        start, target = match.groups()
+        return start + (prefix + target if allowed(target) else prefix + b'/') + b'"'
+
+    return _PREVIEW_FORM.sub(form, _PREVIEW_LINK.sub(anchor, body))
+
+
+class RemotePreviewHandler(BaseHTTPRequestHandler):
+    """Separate dispatcher: no normal-mode handlers or mutable service state."""
+    timeout = 5
+    log_message = DashboardHandler.log_message
+
+    @property
+    def preview(self) -> RemotePreviewServer:
+        return cast(RemotePreviewServer, self.server)
+
+    def _reply(self, status, body=b'', *, html=False):
+        self.send_response(status)
+        self.send_header('Content-Type', ('text/html' if html else 'text/plain') + '; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('Content-Security-Policy',
+                         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; "
+                         "base-uri 'none'; form-action 'self'")
+        if status == HTTPStatus.METHOD_NOT_ALLOWED:
+            self.send_header('Allow', 'GET, HEAD')
+        self.end_headers()
+        if self.command != 'HEAD' and body:
+            self.wfile.write(body)
+
+    def parse_request(self):
+        if not super().parse_request():
+            return False
+        headers = self.headers
+        # Tailscale Serve's Unix proxy uses localhost on the wire and overwrites
+        # the forwarded host, scheme and authenticated login. Never use these
+        # assertions on the normal loopback TCP listener.
+        if self.preview.direct is None:
+            login = headers.get_all('Tailscale-User-Login') or []
+            trusted = (headers.get_all('Host') == ['localhost']
+                       and headers.get_all('X-Forwarded-Host') == [self.preview.authority]
+                       and headers.get_all('X-Forwarded-Proto') == ['https']
+                       and len(login) == 1 and login[0] in self.preview.identities)
+        else:
+            trusted = (headers.get_all('Host') == [self.preview.authority]
+                       and not any(key in headers for key in ('Tailscale-User-Login', 'Forwarded',
+                                                             'X-Forwarded-Host', 'X-Forwarded-For',
+                                                             'X-Forwarded-Proto'))
+                       and self.preview.direct[2](self.client_address) in self.preview.identities)
+        fetch_site = headers.get_all('Sec-Fetch-Site')
+        # User activation does not survive every navigation or reload. The
+        # exception is only for a top-level read, not embedded or scripted fetches.
+        linked_document = (self.command == 'GET' and fetch_site in (['same-site'], ['cross-site'])
+                           and headers.get_all('Sec-Fetch-Mode') == ['navigate']
+                           and headers.get_all('Sec-Fetch-Dest') == ['document'])
+        if (not trusted or 'Tailscale-Funnel-Request' in headers
+                or headers.get_all('Origin') not in (None, [self.preview.public_origin])
+                or (fetch_site not in (None, ['same-origin'], ['none']) and not linked_document)):
+            self._reply(HTTPStatus.FORBIDDEN)
+            return False
+        if self.command not in ('GET', 'HEAD'):
+            self._reply(HTTPStatus.METHOD_NOT_ALLOWED)
+            return False
+        if ('Transfer-Encoding' in headers or headers.get_all('Content-Length') not in (None, ['0'])
+                or self.request_version not in ('HTTP/1.0', 'HTTP/1.1')):
+            self._reply(HTTPStatus.BAD_REQUEST)
+            return False
+        return True
+
+    def do_GET(self):
+        from .query import QueryNotFound
+
+        target = self.requestline.split()[1]
+        path, _, query = target.partition('?')
+        if self.preview.direct is not None and self.preview.path_prefix:
+            prefix = self.preview.path_prefix
+            if path == prefix or path.startswith(prefix + '/'):
+                path = path[len(prefix):] or '/'
+            else:
+                path = ''
+        if '#' in target or not _remote_read_route(path):
+            self._reply(HTTPStatus.NOT_FOUND)
+            return
+        try:
+            body = self.preview.run_views.render(path, query, allow_trajectory=False)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self._reply(HTTPStatus.OK, _mount_preview(body, self.preview.path_prefix.encode('ascii')), html=True)
+
+    do_HEAD = do_GET
+
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-          data_root=None, initial_profile='default', running_version=None) -> None:
+          data_root=None, initial_profile='default', running_version=None, pricing=None) -> None:
     with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots,
-                         data_root=data_root, initial_profile=initial_profile, running_version=running_version) as server:
+                         data_root=data_root, initial_profile=initial_profile, running_version=running_version,
+                         pricing=pricing) as server:
         print(f"{server.url}/", flush=True)
         server.serve_forever()

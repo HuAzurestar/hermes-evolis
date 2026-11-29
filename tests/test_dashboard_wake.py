@@ -1,0 +1,250 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.clarify import Clarify, question_contract, retry_form
+from evolis.dashboard_wake import ATTEMPT, RESERVED, WakeRetry, wake_diagnostics
+from evolis.external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS
+from evolis.run_events import read_observations, record_delivery
+from evolis.session_binding import Caller, SessionBinding
+
+
+class DashboardWakeTests(unittest.TestCase):
+    def fixture(self, route='agent:main:local:dm:private-route'):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name).resolve()
+        AssetManager(root).mutate('add', 'math-paper')
+        self.binding = SessionBinding(root)
+        self.store = self.binding.store
+        self.caller = Caller('private-session', route)
+        workspace = {'worktree': str(root), 'repo_dir': str(root), 'base_sha': 'a' * 40}
+        with patch('evolis.run_store.create_workspace', return_value=workspace):
+            run = self.binding.run(self.caller, {'workflow_name': 'math-paper'}, CAPABILITIES)
+        self.run_id = run['run_id']
+        self.assertTrue(Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(self.caller, 'intake', 'claim')['accepted'])
+        clarify = Clarify(self.binding)
+        normalized = [{'qid': 'q0', 'question': 'private-prompt', 'choices_offered': None, 'multi_select': False}]
+        contract = question_contract(normalized)
+        owner = clarify.capture(self.caller, 'origin-turn')
+        clarify.register(self.caller, 'origin-turn', 'form-call', 'form-request', owner, contract, retry_form(normalized))
+        self.assertEqual(self.read()['task_states']['intake'], 'B')
+        clarify.resolved(self.caller, 'origin-turn', 'form-call', 'form-request', 'submitted')
+        clarify.result(self.caller, 'origin-turn', 'form-call', json.dumps({'outcome': 'submitted', 'responses': [
+            {'question': 'private-prompt', 'choices_offered': None, 'status': 'answered',
+             'user_response': 'private-answer'}]}), contract)
+        result = self.read()['decisions'][-1]
+        self.assertEqual(result['reason'], 'sufficient')
+        self.offer = {'delivery_id': uuid4().hex, 'origin_turn_id': result['turn_id'], 'session_id': self.caller.session_id,
+                      'candidate': {k: result[k] for k in ('task_name', 'binding_id', 'claim_id', 'stop_revision')}}
+        # Represents the parent application's committed receipt; no HTTP inputs
+        # may supply the resolver's return value or its contents.
+        self.commit({'kind': 'fixture_clarify_offer', 'offer': self.offer})
+        self.deliver = Mock(return_value=False)
+        self.resume = Mock(return_value={'status': 'disabled', 'reason': 'disabled'})
+        self.available = Mock(return_value=True)
+        self.now = 1000
+        self.wake = WakeRetry(self.binding, pending=self.pending, deliver=self.deliver, available=self.available,
+                              resume=self.resume, clock=lambda: self.now)
+
+    @staticmethod
+    def pending(snapshot, _observed):
+        return next((d['offer'] for d in reversed(snapshot['decisions']) if d['kind'] == 'fixture_clarify_offer'), None)
+
+    def read(self):
+        return self.store.read(self.run_id)
+
+    def commit(self, decision, **kw):
+        return self.store.commit(self.run_id, expected_revision=self.read()['revision'],
+                                 task_states={}, decision=decision, **kw)
+
+    def retry(self):
+        return self.wake.retry(self.run_id, expected_revision=self.read()['revision'])
+
+    def consume(self):
+        self.assertTrue(record_delivery(self.store, self.read(), self.offer, 'delivery_consumed', 'wake-turn'))
+
+    @property
+    def message(self):
+        return '[Evolis continuation:' + self.offer['delivery_id'] + ']'
+
+    def test_native_is_bound_to_original_route_and_acceptance_is_not_consumption(self):
+        self.fixture()
+        before = self.read()
+        self.deliver.return_value = True
+        self.assertTrue(self.wake.diagnostics(self.run_id)['retry_eligible'])
+        self.assertEqual(self.retry(), {'status': 'scheduled', 'channel': 'native', 'reason': None})
+        self.deliver.assert_called_once_with(self.message, session_key=self.caller.session_key)
+        self.resume.assert_not_called()
+        diag = self.wake.diagnostics(self.run_id)
+        self.assertTrue(diag['pending'])
+        self.assertFalse(diag['retry_eligible'])
+        self.assertTrue(diag['attempts'][0]['accepted'])
+        self.assertFalse(diag['attempts'][0]['consumed'])
+        self.assertEqual(self.retry()['status'], 'cooldown')
+        self.consume()
+        self.assertTrue(self.wake.diagnostics(self.run_id)['attempts'][0]['consumed'])
+        self.assertEqual(self.retry()['status'], 'not_pending')
+        self.assertEqual(self.read()['task_states'], before['task_states'])
+        self.assertEqual(self.read()['control'], before['control'])
+        self.deliver.assert_called_once()
+
+    def test_cli_zero_exit_is_not_delivery_and_same_intent_can_retry_after_backoff(self):
+        self.fixture()
+        self.resume.return_value = {'status': 'scheduled', 'reason': 'cli_zero_exit'}
+        self.assertEqual(self.retry(), {'status': 'refused', 'channel': 'cli_resume', 'reason': 'cli_zero_exit'})
+        self.resume.assert_called_once_with(self.binding.profile_root, self.caller.session_id, self.message)
+        self.assertEqual(self.retry(), {'status': 'cooldown', 'retry_at': self.now + WAKE_RETRY_SECONDS})
+        self.now += WAKE_RETRY_SECONDS
+
+        def cli_resume(*_args):
+            self.consume()
+            self.commit({'kind': 'fixture_synchronous_turn_progress'})
+            return {'status': 'scheduled', 'reason': 'cli_zero_exit'}
+
+        self.resume.side_effect = cli_resume
+        self.assertEqual(self.retry(), {'status': 'consumed', 'channel': 'cli_resume', 'reason': None})
+        self.assertEqual(self.deliver.call_args_list[0], self.deliver.call_args_list[1])
+        self.assertEqual(self.resume.call_args_list[0], self.resume.call_args_list[1])
+        self.assertEqual(self.read()['decisions'][-2]['kind'], 'fixture_synchronous_turn_progress')
+        self.assertEqual(self.retry()['status'], 'not_pending')
+
+    def test_backoff_persists_across_host_restart_and_caps(self):
+        self.fixture('agent:main:telegram:dm:private-route')
+        for delay in (120, 240, 480, 960, 1920, WAKE_MAX_SECONDS, WAKE_MAX_SECONDS):
+            restarted = WakeRetry(self.binding, pending=self.pending, deliver=self.deliver,
+                                  available=self.available, resume=self.resume, clock=lambda: self.now)
+            self.assertEqual(restarted.retry(self.run_id, expected_revision=self.read()['revision'])['status'], 'refused')
+            self.assertEqual(restarted.diagnostics(self.run_id)['retry_at'], self.now + delay)
+            self.now += delay - 1
+            self.assertEqual(restarted.retry(self.run_id, expected_revision=self.read()['revision'])['status'], 'cooldown')
+            self.now += 1
+        self.resume.assert_not_called()
+
+    def test_detached_local_route_uses_only_the_opt_in_resumer(self):
+        self.fixture()
+        self.binding.finalize_session(self.caller.session_id, reason='exit')
+        self.assertEqual(self.retry(), {'status': 'refused', 'channel': 'cli_resume', 'reason': 'disabled'})
+        self.resume.assert_called_once_with(self.binding.profile_root, self.caller.session_id, self.message)
+        self.deliver.assert_not_called()
+
+    def test_default_local_resumer_requires_explicit_opt_in(self):
+        self.fixture()
+        with patch.dict('os.environ', {'EVOLIS_ALLOW_LOCAL_CLI_WAKE': '0'}):
+            retry = WakeRetry(self.binding, pending=self.pending, deliver=self.deliver,
+                              available=self.available, clock=lambda: self.now)
+            result = retry.retry(self.run_id, expected_revision=self.read()['revision'])
+        self.assertEqual(result, {'status': 'refused', 'channel': 'native', 'reason': 'native_refused'})
+        self.deliver.assert_called_once_with(self.message, session_key=self.caller.session_key)
+
+    def test_stale_revision_and_unavailable_host_do_not_write_or_deliver(self):
+        self.fixture()
+        start = self.read()['revision']
+        self.commit({'kind': 'newer_revision'})
+        self.assertEqual(self.wake.retry(self.run_id, expected_revision=start)['status'], 'stale')
+        self.available.return_value = False
+        self.assertEqual(self.retry()['status'], 'host_unavailable')
+        self.assertEqual(self.read()['revision'], start + 1)
+        self.deliver.assert_not_called()
+        self.resume.assert_not_called()
+
+    def test_unrelated_session_claim_and_stop_generation_cannot_retry(self):
+        for mutation in ('binding', 'claim', 'stop', 'ended_remote', 'rejected'):
+            with self.subTest(mutation=mutation):
+                self.fixture('agent:main:telegram:dm:private-route')
+                control = self.read()['control']
+                if mutation == 'binding':
+                    control['binding']['session_id'] = 'different-session'
+                    self.commit({'kind': 'fixture_new_owner'}, control=control)
+                elif mutation == 'claim':
+                    control['claims']['intake']['claim_id'] = uuid4().hex
+                    self.commit({'kind': 'fixture_new_claim'}, control=control)
+                elif mutation == 'stop':
+                    self.store.set_execution(self.run_id, allowed=False)
+                    self.store.set_execution(self.run_id, allowed=True)
+                elif mutation == 'ended_remote':
+                    self.binding.finalize_session(self.caller.session_id, reason='exit')
+                else:
+                    record_delivery(self.store, self.read(), self.offer, 'delivery_rejected', 'wake-turn')
+                self.assertEqual(self.retry()['status'], 'not_pending')
+                self.deliver.assert_not_called()
+                self.resume.assert_not_called()
+
+    def test_consumption_after_reservation_prevents_sending(self):
+        self.fixture()
+        checks = iter((False, True))
+
+        def available():
+            if next(checks):
+                self.consume()  # No snapshot revision change.
+            return True
+
+        self.available.side_effect = available
+        result = self.retry()
+        self.assertEqual(result['status'], 'consumed')
+        self.deliver.assert_not_called()
+        self.resume.assert_not_called()
+
+    def test_reservation_blocks_a_competing_request_and_stop_blocks_cli_fallback(self):
+        self.fixture()
+
+        def deliver(*_args, **_kwargs):
+            self.assertEqual(self.read()['decisions'][-1]['kind'], RESERVED)
+            self.assertEqual(self.retry()['status'], 'cooldown')
+            self.store.set_execution(self.run_id, allowed=False)
+            return False
+
+        self.deliver.side_effect = deliver
+        self.assertEqual(self.retry()['status'], 'refused')
+        self.deliver.assert_called_once()
+        self.resume.assert_not_called()
+        self.assertFalse(self.read()['control']['execution_allowed'])
+
+    def test_native_exception_does_not_risk_duplicate_cli_delivery(self):
+        self.fixture()
+        self.deliver.side_effect = RuntimeError('private transport exception')
+        self.assertEqual(self.retry(), {'status': 'refused', 'channel': 'native', 'reason': 'native_injection_error'})
+        self.resume.assert_not_called()
+        self.assertNotIn('private transport exception', str(self.read()['decisions'][-1]))
+
+    def test_read_model_redacts_raw_fields_and_exposes_external_history(self):
+        self.fixture()
+        self.commit({'kind': 'external_wake_attempt', 'delivery_id': 'private-token', 'task_name': 'intake',
+                     'status': 'private-status', 'channel': 'private-channel', 'reason': 'private-error',
+                     'at': 'private-time', 'transport_scope': 'private-host', 'session_id': 'private-session',
+                     'result': {'payload': 'private-payload'}})
+        before = self.read()
+        projection = wake_diagnostics(before, read_observations(self.store, before), now=self.now)
+        self.assertEqual(projection['attempts'][0]['source'], 'external')
+        self.assertEqual(projection['attempts'][0]['status'], 'unknown')
+        self.assertEqual(projection['attempts'][0]['reason'], 'unknown')
+        self.assertNotIn('private-', json.dumps(projection))
+        self.assertNotIn(self.offer['delivery_id'], json.dumps(projection))
+        self.assertEqual(self.read(), before)
+        self.assertFalse(any(d['kind'] == ATTEMPT for d in before['decisions']))
+
+    def test_current_intent_wins_and_external_backoff_is_read_only(self):
+        self.fixture()
+        candidate = self.offer['candidate']
+        external_id = uuid4().hex
+        self.commit(dict(candidate, kind='await_operation', status='finished', delivery_id=external_id,
+                         session_id=self.caller.session_id))
+        self.commit(dict(kind='external_wake_attempt', delivery_id=external_id, task_name='intake',
+                         session_id=self.caller.session_id, status='refused', channel='native',
+                         reason='native_refused', next_retry_at=self.now + 30))
+        snapshot = self.read()
+        external = wake_diagnostics(snapshot, (), now=self.now)
+        self.assertEqual(external['retry_at'], self.now + 30)
+        self.assertEqual(external['current_attempt']['source'], 'external')
+        self.assertFalse(external['retry_eligible'])
+        old = [{'kind': 'delivery_consumed', 'delivery_id': external_id}]
+        current = wake_diagnostics(snapshot, old, offer=self.offer, now=self.now)
+        self.assertTrue(current['current_pending'])
+        self.assertIsNone(current['current_attempt'])
+        self.assertIsNone(current['retry_at'])
+        self.assertTrue(current['attempts'][0]['consumed'])
