@@ -183,23 +183,44 @@ def _trajectory_options(commands, query_options):
     sub = group.add_subparsers(dest='trajectory_action', required=True)
     timeline = sub.add_parser('timeline', parents=[query_options], help='Show events in chronological order')
     stats = sub.add_parser('stats', parents=[query_options], help='Summarize outcomes and model usage')
-    for leaf in (timeline, stats):
+    annotate = sub.add_parser('annotate', parents=[query_options], help='Record a structured manual outcome')
+    export = sub.add_parser('export-case', aliases=['export'], parents=[query_options],
+                            help='Export a structure-only benchmark to stdout')
+    compare = sub.add_parser('compare', parents=[query_options], help='Compare two local benchmark artifacts')
+    for leaf in (timeline, stats, annotate, export):
         _profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
+    for leaf in (timeline, stats, export):
         leaf.add_argument('--start', help='Inclusive ISO 8601 timestamp with timezone')
         leaf.add_argument('--end', help='Exclusive ISO 8601 timestamp with timezone')
+    for leaf in (timeline, stats):
         for field in ('event_id', 'trajectory_id', 'run_id', 'session_id', 'turn_id', 'track', 'kind',
                       'workflow', 'task', 'prompt', 'skill', 'tool', 'outcome', 'error_kind',
-                      'provider', 'model', 'agent_runtime'):
+                      'provider', 'model', 'agent_runtime', 'claim_id', 'tool_call_id', 'api_request_id'):
             leaf.add_argument('--' + field.replace('_', '-'), help=f'Filter by exact {field}')
     timeline.add_argument('--raw', action='store_true',
                           help='Include stored redacted payloads in JSON (may contain sensitive text)')
     stats.add_argument('--outcome-kind', required=True, help='Single terminal event kind for outcome rates')
     stats.add_argument('--group-by', action='append', default=[], metavar='DIMENSION',
                        help='Group by an event dimension such as run_id or model (repeatable)')
-    stats.add_argument('--pricing', type=Path, metavar='FILE',
-                       help='Local JSON with a rates array (provider, model, and four billable token rates '
-                            'in USD per million) and optional usd_to_cny')
+    for leaf in (stats, export):
+        leaf.add_argument('--pricing', type=Path, metavar='FILE',
+                          help='Local JSON with a rates array (provider, model, and four billable token rates '
+                               'in USD per million) and optional usd_to_cny')
+    annotate.add_argument('--run-id', required=True)
+    annotate.add_argument('--task', help='Observed Task name or full fingerprint; defaults to Run scope')
+    annotate.add_argument('--outcome', choices=('ok', 'error', 'denied', 'blocked', 'interrupted'))
+    annotate.add_argument('--outcome-label', choices=('pass', 'ui_quality', 'prompt_drift', 'guide_mismatch', 'env_failure'))
+    annotate.add_argument('--note', help='Local attribution note; not included in benchmark exports')
+    annotate.add_argument('--author', help='Local annotator label; not included in benchmark exports')
+    export.add_argument('case_run_id', nargs='?', metavar='run_id')
+    export.add_argument('--run-id', help='Limit selection to one observed Run')
+    export.add_argument('--selection', choices=('run', 'failed', 'rework'), default='run')
+    export.add_argument('--outcome-kind', default='task.checkout',
+                        choices=('task.checkout', 'task_tool.finished', 'turn.finished', 'tool.finished',
+                                 'session.finished'))
+    compare.add_argument('before', type=Path, metavar='BEFORE.json')
+    compare.add_argument('after', type=Path, metavar='AFTER.json')
 
 
 def _trajectory_pricing(path, pricing_class):
@@ -220,39 +241,48 @@ def _trajectory_pricing(path, pricing_class):
     return pricing_class(rates, usd_to_cny=spec.get('usd_to_cny'))
 
 
-def _trajectory_query(args, parser, source_dir, argv):
-    import sqlite3
-    from decimal import DecimalException
+def _trajectory_window(args, leaf: argparse.ArgumentParser, parse_time):
     try:
-        from .trajectory import DIMENSIONS, OUTCOMES, TRACKS, TrajectoryStore, _time
-        from .trajectory_stats import Pricing, summarize
-    except ModuleNotFoundError as exc:
-        return missing_dependency(parser, exc, source_dir, argv)
-
-    leaf: argparse.ArgumentParser = args.profile_parser
-    filters = {key: getattr(args, key) for key in (*DIMENSIONS, 'event_id') if getattr(args, key) is not None}
-    for key, choices in (('track', TRACKS), ('outcome', OUTCOMES)):
-        if key in filters and filters[key] not in choices:
-            leaf.error(f'--{key} must be one of: {", ".join(sorted(choices))}')
-    try:
-        start, end = (_time(value) if value is not None else None for value in (args.start, args.end))
+        start, end = (parse_time(value) if value is not None else None for value in (args.start, args.end))
     except (ValueError, OverflowError) as exc:
         leaf.error(f'invalid --start/--end: {exc}')
     if start is not None and end is not None and start > end:
         leaf.error('--start must not be after --end')
+    return start, end
+
+
+def _trajectory_query(args, parser, source_dir, argv):
+    import sqlite3
+    from decimal import DecimalException
+    try:
+        from .trajectory import INDEX_DIMENSIONS, OUTCOMES, TRACKS, TrajectoryStore, _time
+        from .trajectory_stats import Pricing, summarize
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+
     action = args.trajectory_action
+    if action in ('annotate', 'export-case', 'export', 'compare'):
+        return _trajectory_rsi(args, TrajectoryStore, Pricing, _time)
+
+    leaf: argparse.ArgumentParser = args.profile_parser
+    filters = {key: getattr(args, key) for key in (*INDEX_DIMENSIONS, 'event_id') if getattr(args, key, None) is not None}
+    for key, choices in (('track', TRACKS), ('outcome', OUTCOMES)):
+        if key in filters and filters[key] not in choices:
+            leaf.error(f'--{key} must be one of: {", ".join(sorted(choices))}')
+    start, end = _trajectory_window(args, leaf, _time)
     if action == 'stats':
         if not args.outcome_kind.strip():
             leaf.error('--outcome-kind must not be empty')
-        if set(args.group_by) - set(DIMENSIONS) or len(set(args.group_by)) != len(args.group_by):
-            leaf.error(f'--group-by requires unique dimensions: {", ".join(DIMENSIONS)}')
+        if set(args.group_by) - set(INDEX_DIMENSIONS) or len(set(args.group_by)) != len(args.group_by):
+            leaf.error(f'--group-by requires unique dimensions: {", ".join(INDEX_DIMENSIONS)}')
 
     store = TrajectoryStore(_profile_root(args, leaf))
     try:
         events = store.events(start=start, end=end, **filters)
         if action == 'stats':
             pricing = _trajectory_pricing(args.pricing, Pricing) if args.pricing is not None else None
-            result = summarize(events, outcome_kind=args.outcome_kind, group_by=args.group_by, pricing=pricing)
+            result = summarize(events, outcome_kind=args.outcome_kind, group_by=args.group_by, pricing=pricing,
+                               resolve_payload=store.resolve_payload)
         else:
             rows = []
             for event in events:
@@ -276,6 +306,66 @@ def _trajectory_query(args, parser, source_dir, argv):
         return 1
     print(json.dumps({'schema': f'evolis.query.trajectory_{action}/v1', **result},
                      indent=None if args.json else 2))
+    return 0
+
+
+def _trajectory_rsi(args, store_class, pricing_class, parse_time):
+    import sqlite3
+    from decimal import DecimalException
+    from .trajectory_rsi import AnnotationError, annotate, annotations, compare_benchmarks, export_benchmark
+
+    action = args.trajectory_action
+    try:
+        if action == 'compare':
+            def load(path):
+                return json.loads(path.expanduser().read_text(encoding='utf-8'))
+            result = compare_benchmarks(load(args.before), load(args.after))
+        else:
+            leaf = args.profile_parser
+            root = _profile_root(args, leaf)
+            store = store_class(root)
+            if action == 'annotate':
+                if args.outcome is not None or args.outcome_label is not None:
+                    event_id = annotate(store, run_id=args.run_id, outcome=args.outcome, task=args.task,
+                                        label=args.outcome_label, note=args.note, author=args.author)
+                    result = {'schema': 'evolis.query.trajectory_annotation/v1', 'event_id': event_id}
+                else:
+                    if args.note is not None or args.author is not None:
+                        raise AnnotationError('a note or author requires an outcome or outcome label')
+                    result = {'schema': 'evolis.query.trajectory_annotations/v1',
+                              'annotations': annotations(store, run_id=args.run_id, task=args.task)}
+            else:
+                import re
+                from .run_store import RunStore
+                start, end = _trajectory_window(args, leaf, parse_time)
+                runs = RunStore(root)
+
+                def base_sha(run_id):
+                    if re.fullmatch(r'[0-9a-f]{32}', run_id):
+                        try:
+                            return (runs.read(run_id).get('workspace') or {}).get('base_sha')
+                        except FileNotFoundError:
+                            pass  # Imported or historical trajectory without its Run snapshot.
+                    return None
+
+                if args.case_run_id and args.run_id and args.case_run_id != args.run_id:
+                    raise AnnotationError('positional Run ID and --run-id must match')
+                requested_run = args.case_run_id or args.run_id
+                filters = {'run_id': requested_run} if requested_run is not None else {}
+                pricing = _trajectory_pricing(args.pricing, pricing_class) if args.pricing is not None else None
+                result = export_benchmark(store.events(start=start, end=end, **filters),
+                                          selection=args.selection, outcome_kind=args.outcome_kind, pricing=pricing,
+                                          resolve_payload=store.resolve_payload, base_sha=base_sha)
+        output = json.dumps(result, indent=None if args.json else 2, allow_nan=False)
+    except AnnotationError as exc:
+        print(f'evolis trajectory {action}: {exc}', file=sys.stderr)
+        return 1
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, DecimalException,
+            OverflowError, RecursionError):
+        # Inputs and decoder/OS exceptions may include local paths or private labels.
+        print(f'evolis trajectory {action}: invalid or unreadable records', file=sys.stderr)
+        return 1
+    print(output)
     return 0
 
 

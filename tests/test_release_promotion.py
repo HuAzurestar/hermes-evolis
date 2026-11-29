@@ -1,0 +1,475 @@
+import subprocess
+from pathlib import Path
+from shutil import copyfile
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch, call
+
+from evolis import release_promotion as promotion
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.session_binding import Caller, ControlDenied, SessionBinding
+from evolis.task_tools import TASK_TOOL_REGISTRY, dispatch_task_tool, preflight_task_tool
+from evolis.workflow import CapabilityRegistry
+from evolis.workspace import WorkspaceError, _identity
+
+
+class ReleasePromotionTests(unittest.TestCase):
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.work, text=True, stderr=subprocess.PIPE).strip()
+
+    def version(self, version):
+        (self.work / 'pyproject.toml').write_text(f'[project]\nname = "fixture"\nversion = "{version}"\n')
+
+    def commit(self, message):
+        self.git('add', '.')
+        self.git('commit', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name).resolve() / 'work'
+        self.work.mkdir()
+        self.git('init', '-b', 'develop')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        self.git('init', '--bare', str(Path(tmp.name) / 'origin.git'))
+        self.git('remote', 'add', 'origin', str(Path(tmp.name) / 'origin.git'))
+        self.version('0.2.10')
+        (self.work / 'shared.txt').write_text('common\n')
+        self.commit('base')
+        self.source = 'release-20261129035249-736'
+        self.tag = '0.2.10.20261129035249.736'
+        self.git('switch', '-c', self.source)
+        self.version('0.2.10.post20261129035249+g736')
+        (self.work / 'shared.txt').write_text('from heat\n')
+        self.heat = self.commit('heat')
+        self.git('tag', '-a', self.tag, '-m', 'fixed heat tag')
+        self.git('push', 'origin', self.source, self.tag)
+        self.git('switch', 'develop')
+        self.version('0.2.11')
+        (self.work / 'shared.txt').write_text('from develop\n')
+        self.base = self.commit('advance develop')
+        self.git('push', 'origin', 'develop')
+
+    def test_real_conflict_resolution_tag_race_and_ancestry(self):
+        with self.assertRaisesRegex(WorkspaceError, 'not present'):
+            promotion.prepare(self.work, 'owner/repo', 'release-20261129035249-737', 'develop')
+        plan = promotion.prepare(self.work, 'owner/repo', self.source, 'develop')
+        self.assertIn('shared.txt', plan['conflicts'])
+        self.assertEqual((plan['source_sha'], plan['base_sha'], plan['version']), (self.heat, self.base, '0.2.12'))
+        with self.assertRaisesRegex(WorkspaceError, 'conflict resolution'):
+            promotion.validate_head(self.work, plan)
+        self.version(plan['version'])
+        (self.work / 'shared.txt').write_text('both changes\n')
+        head = self.commit('resolve conflict and bump preview')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.assertEqual(promotion.validate_head(self.work, plan), (head, tree))
+        self.assertEqual(promotion.tag_commit(self.work, self.tag), self.heat)
+        self.git('tag', plan['version'])
+        self.git('push', 'origin', plan['version'])
+        with self.assertRaisesRegex(WorkspaceError, 'occupied'):
+            promotion.validate_head(self.work, plan)
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + self.source).split()[0], self.heat)
+
+    def test_version_and_preflight_do_not_accept_other_targets_or_workflows(self):
+        self.assertEqual(promotion.select_version('0.2', 'main', {'0.3', 'latest', self.tag}), '0.4')
+        with self.assertRaisesRegex(WorkspaceError, 'occupied'):
+            promotion.select_version('0.2.11', 'develop', {'0.2.12'})
+        self.assertIsNotNone(preflight_task_tool('evolis-development', 'prepare-promote', promotion.PREPARE, 'git'))
+        self.assertIsNone(preflight_task_tool(promotion.WORKFLOW, 'prepare-promote', promotion.PREPARE, 'git'))
+
+    def test_real_merge_landing_with_simulated_github(self):
+        repo = promotion.EVOLIS_REPO
+        plan = promotion.prepare(self.work, repo, self.source, 'develop')
+        self.version(plan['version'])
+        (self.work / 'shared.txt').write_text('combined\n')
+        head = self.commit('resolve and bump')
+        tree = self.git('rev-parse', 'HEAD^{tree}')
+        self.git('push', 'origin', plan['branch'])
+        verify = promotion.STAGES[promotion.VERIFY]
+        snapshot = {'task_states': {promotion.STAGES[promotion.PREPARE]: 'S'}, 'decisions': [],
+                    'control': {'binding': {'binding_id': 'binding'}, 'claims': {verify: {'claim_id': verify}}}}
+        def record(tool, result, success):
+            task = promotion.STAGES[tool]
+            call = f'call-{len(snapshot["decisions"])}'
+            scope = dict(task_name=task, claim_id=task, binding_id='binding')
+            snapshot['decisions'].append(dict(kind='task_tool_finished', tool_name=tool, status='ok',
+                                              call_id=call, result=result, **scope))
+            if success:
+                snapshot['task_states'][task] = 'S'
+                snapshot['decisions'].append(dict(kind='checkout', action='success', to='S',
+                                                  metadata={'call_id': call}, **scope))
+        record(promotion.PREPARE, plan, True)
+        number = 9
+        pr = {'number': number, 'state': 'open', 'merged': False,
+              'head': {'sha': head, 'ref': plan['branch'], 'repo': {'full_name': repo}},
+              'base': {'sha': self.base, 'ref': 'develop', 'repo': {'full_name': repo}}}
+        def stage(tool, args):
+            return promotion.execute(None, snapshot, self.work, tool, args, lambda **_: None)
+        with (patch.object(promotion, 'github_origin', return_value=('fixture', repo)),
+              patch.object(promotion.gh, '_origin'), patch.object(promotion.gh, '_gh', return_value=pr),
+              patch.object(promotion, 'test_candidate') as test,
+              patch('evolis.builtin_pipeline._release_ci', return_value={'id': 5, 'status': 'completed', 'conclusion': 'success'}),
+              patch.object(promotion, 'check_ci_tree') as ci_tree):
+            with self.assertRaisesRegex(WorkspaceError, 'full suite'):
+                stage(promotion.VERIFY, {'pr_number': number})
+            tested = stage(promotion.VERIFY, {})
+            test.assert_called_once_with(self.work, head)
+            record(promotion.VERIFY, {**tested, 'tree_sha': '0' * 40}, False)
+            with self.assertRaisesRegex(WorkspaceError, 'full suite'):
+                stage(promotion.VERIFY, {'pr_number': number})
+            record(promotion.VERIFY, tested, False)
+            verified = stage(promotion.VERIFY, {'pr_number': number})
+            record(promotion.VERIFY, verified, True)
+            self.assertEqual(stage(promotion.LAND, {})['state'], 'authorized_publisher_required')
+            self.git('switch', 'develop')
+            self.git('merge', '--no-ff', '--no-edit', head)
+            merged = self.git('rev-parse', 'HEAD')
+            self.assertEqual(self.git('rev-parse', 'HEAD^{tree}'), tree)
+            self.git('push', 'origin', 'develop')
+            pr.update(state='closed', merged=True, merge_commit_sha=merged)
+            self.assertEqual(stage(promotion.LAND, {})['state'], 'fixed_tag_pending')
+            self.git('tag', plan['version'])
+            self.git('push', 'origin', plan['version'])
+            landed = stage(promotion.LAND, {})
+            self.assertEqual((landed['ready'], landed['merge_sha'], landed['fixed_tag']), (True, merged, plan['version']))
+            self.assertFalse(landed['channel_points_to_merge'])
+            ci_tree.assert_called_with(self.work, verified, {'id': 5, 'status': 'completed', 'conclusion': 'success'})
+        self.assertEqual(promotion.tag_commit(self.work, self.tag), self.heat)
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + self.source).split()[0], self.heat)
+
+    def test_publish_approval_is_candidate_specific_and_expiring(self):
+        import time
+        facts = dict(repository=promotion.EVOLIS_REPO, base_branch='develop', base_sha='a'*40,
+                     branch='release-promote-develop-20261129035249-abc', head_sha='b'*40, tree_sha='c'*40)
+        task, binding, claim = promotion.STAGES[promotion.VERIFY], 'binding', 'claim'
+        snapshot = {'definition': {'id': promotion.WORKFLOW}, 'control': {'binding': {'binding_id': binding},
+                    'stop_revision': 0, 'claims': {task: {'claim_id': claim}}}, 'decisions': []}
+        scope = dict(task_name=task, claim_id=claim, binding_id=binding)
+        offered = promotion.approval(snapshot, 'publish', facts)
+        self.assertIsNotNone(offered)
+        snapshot['decisions'].append(dict(kind='task_tool_finished', tool_name=promotion.VERIFY, status='ok',
+                                          call_id='exact', result=offered, **scope))
+        self.assertEqual(promotion.approval_context(snapshot, task, claim, offered['clarify']['questions']), 'exact')
+        snapshot['decisions'].append(dict(kind='clarify_result', development_approval='exact', stop_revision=0, **scope))
+        self.assertIsNone(promotion.approval(snapshot, 'publish', facts))
+        self.assertIsNotNone(promotion.approval(snapshot, 'publish', {**facts, 'head_sha': 'd'*40}))
+        with patch.object(time, 'time', return_value=offered['authorization']['expires']):
+            self.assertIsNotNone(promotion.approval(snapshot, 'publish', facts))
+
+    def test_main_requires_published_develop_not_raw_heat(self):
+        self.git('switch', '-c', 'main', self.base + '^')
+        self.version('0.1')
+        self.commit('stable')
+        self.git('push', 'origin', 'main')
+        with self.assertRaisesRegex(WorkspaceError, 'published develop line'):
+            promotion.prepare(self.work, promotion.EVOLIS_REPO, self.source, 'main')
+        with self.assertRaisesRegex(WorkspaceError, 'fixed preview tag'):
+            promotion.prepare(self.work, promotion.EVOLIS_REPO, 'develop', 'main')
+        self.git('tag', '0.2.11', self.base)
+        self.git('push', 'origin', '0.2.11')
+        with self.assertRaisesRegex(WorkspaceError, 'already be integrated'):
+            promotion.prepare(self.work, promotion.EVOLIS_REPO, self.source, 'main', source_commit=self.heat)
+        plan = promotion.prepare(self.work, promotion.EVOLIS_REPO, 'develop', 'main')
+        self.assertEqual((plan['source_sha'], plan['source_tag'], plan['version']), (self.base, '0.2.11', '0.2'))
+
+    def test_issue_entry_pins_completed_run_in_multi_repo_profile(self):
+        from evolis.session_binding import Caller, SessionBinding, ControlDenied
+        from evolis.builtin_pipeline import LAND
+        from evolis.multica_intake import BIND
+        repo = promotion.EVOLIS_REPO
+        issue = dict(workspace_id='workspace-1', project_id=None, issue_id='issue-1', repository=repo,
+                     connection='fixture', connection_fingerprint='fingerprint', identifier='TEST-9')
+        run_id = '1' * 32
+        source = dict(run_id=run_id, definition={'id': 'evolis-development'}, task_states={'landing': 'S'}, decisions=[
+            dict(kind='task_tool_finished', tool_name=BIND, status='ok', multica_binding=issue),
+            dict(kind='task_tool_finished', tool_name=LAND, call_id='land', status='ok', result={
+                 'ready': True, 'merge_sha': self.heat, 'policy': {'repository': repo, 'base_branch': self.source}}),
+            dict(kind='checkout', task_name='landing', to='S', action='success', metadata={'call_id': 'land'})])
+        root = self.work.parent.resolve()
+        service = SessionBinding(root)
+        store = Mock()
+        store.list_runs.return_value = [dict(source, run_id='2' * 32, task_states={'landing': 'R'}), source]
+        store.read.return_value = source
+        service.store = store
+        self.assertEqual(promotion.from_run(store, repo, run_id), (self.source, self.heat))
+        with self.assertRaisesRegex(WorkspaceError, 'another repository'):
+            promotion.from_run(store, 'owner/other', run_id)
+        entries = {repo.casefold(): (repo, (self.work, root / 'worktrees'), 'evolis-development'),
+                   'owner/other': ('owner/other', (root / 'other', root / 'worktrees'), 'generic-pr-development')}
+        args = {'workflow_name': promotion.WORKFLOW, 'issue_url': 'TEST-9'}
+        caller = Caller('session', 'route')
+        with self.assertRaises(ControlDenied):
+            service.run(caller, args, None)
+        with (patch('evolis.development_entry.repository_registry', return_value=entries),
+              patch('evolis.development_entry.resolve_issue', return_value={**issue, 'repository': None,
+                                                                          'title': 'Promotion fixture'}),
+              patch('evolis.workspace.github_origin', return_value=(f'https://github.com/{repo}.git', repo)),
+              patch('evolis.workspace.require_github_origin'), patch.object(service, '_owned', return_value=[]),
+              patch('evolis.session_binding._view', return_value={})):
+            from contextlib import nullcontext
+            store.binding_lock.return_value = nullcontext()
+            view = service.run(caller, args, None, human_issue=True)
+            self.assertEqual(view['summary'], 'TEST-9: Promotion fixture')
+        creation = store.create.call_args
+        self.assertEqual(creation.args[0], promotion.WORKFLOW)
+        self.assertEqual(creation.kwargs['execution_scope']['promotion_source_run'], run_id)
+        self.assertEqual(creation.kwargs['workspace_selection'], entries[repo.casefold()][1])
+        store.list_runs.return_value = [source, dict(source, run_id='3' * 32)]
+        with self.assertRaisesRegex(WorkspaceError, 'No unique completed'):
+            promotion.source_run_for_issue(store, issue)
+
+    def resolved_candidate(self):
+        plan = promotion.prepare(self.work, promotion.EVOLIS_REPO, self.source, 'develop')
+        self.version(plan['version'])
+        (self.work / 'shared.txt').write_text('both\n')
+        head = self.commit('resolve')
+        return dict(plan, head_sha=head, tree_sha=self.git('rev-parse', 'HEAD^{tree}'), pr_number=7)
+
+    def test_revision_replaces_candidate_in_same_run_and_lands_only_new_draft(self):
+        root = self.work.parent / 'profile'
+        assets = Path(promotion.__file__).with_name('assets')
+        for directory, names in {'workflow': [promotion.WORKFLOW], 'task': [
+                'release-prepare-promote', 'release-verify-promote', 'release-land-promote']}.items():
+            (root / directory).mkdir(parents=True)
+            for name in names:
+                copyfile(assets / (directory + 's') / (name + '.yaml'), root / directory / (name + '.yaml'))
+        worktree = dict(zip(('git_common_dir', 'git_dir'), map(str, _identity(self.work))),
+                        worktree=str(self.work), repo_dir=str(self.work), base_sha=self.base)
+        service, caller = SessionBinding(root), Caller('session', 'route')
+        checkout = Checkout(service, BUILTIN_ACCEPTANCE)
+        control = {'binding': {'session_id': 'session', 'session_key': 'route', 'binding_id': 'binding'},
+                   'claims': {}, 'execution_allowed': True}
+        registry = CapabilityRegistry(TASK_TOOL_REGISTRY, BUILTIN_ACCEPTANCE, preflight_task_tool)
+        with patch('evolis.run_store.create_workspace', return_value=worktree):
+            created = service.store.create(promotion.WORKFLOW, registry, control=control)
+        run_id = created['run_id']
+        prepare, verify, land = promotion.STAGES.values()
+        repo = promotion.EVOLIS_REPO
+        prs, checks = {}, {}
+
+        def read():
+            return service.store.read(run_id)
+
+        def submit(task, action, metadata=None):
+            return checkout.submit(caller, task, action, metadata)
+
+        def success(task, result):
+            return submit(task, 'success', {'call_id': result['call_id']})
+
+        def stage(tool, **args):
+            return dispatch_task_tool(service, caller, promotion.STAGES[tool], tool, args)
+
+        def pr_for(number, candidate, draft=True):
+            return dict(number=number, state='open', merged=False, draft=draft, node_id=f'node{number}',
+                        mergeable=True, mergeable_state='clean',
+                        head=dict(ref=candidate['branch'], sha=candidate['head_sha'], repo={'full_name': repo}),
+                        base=dict(ref='develop', sha=candidate['base_sha'], repo={'full_name': repo}))
+
+        def github(_cwd, path, *, body=None):
+            if body:
+                self.assertTrue(body['draft'])
+                self.assertEqual(body['head'], revised['branch'])
+                prs[8] = pr_for(8, revised)
+                return {'number': 8}
+            if '?' in path:
+                return [{'number': 8}] if 8 in prs else []
+            return prs[int(path.rsplit('/', 1)[-1])]
+
+        def grant(task, offer):
+            snap = read()
+            service.store.commit(run_id, expected_revision=snap['revision'], task_states={},
+                                 decision=dict(kind='clarify_result', task_name=task, binding_id='binding',
+                                               claim_id=snap['control']['claims'][task]['claim_id'],
+                                               development_approval=offer['call_id']))
+
+        def merge_new(_cwd, path, sha):
+            self.assertEqual((path, sha), (f'repos/{repo}/pulls/8', revised['head_sha']))
+            self.git('switch', 'develop')
+            self.git('merge', '--no-ff', '--no-edit', sha)
+            merged = self.git('rev-parse', 'HEAD')
+            self.git('push', 'origin', 'develop')
+            prs[8].update(state='closed', merged=True, merge_commit_sha=merged)
+            return {'merged': True}
+
+        with (patch.object(promotion, 'github_origin', return_value=('fixture', repo)),
+              patch.object(promotion.gh, '_origin'), patch.object(promotion.gh, '_gh', side_effect=github),
+              patch.object(promotion, 'test_candidate') as test,
+              patch('evolis.builtin_pipeline._merge_permission', return_value=True),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=lambda _, f: checks[f['pr_number']]),
+              patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
+              patch.object(promotion, 'check_ci_tree') as ci_tree,
+              patch.object(promotion.gh, '_ready_for_review', side_effect=lambda *_: prs[8].update(draft=False)),
+              patch.object(promotion.gh, '_merge_exact', side_effect=merge_new) as merge):
+            submit(prepare, 'claim')
+            plan = stage(promotion.PREPARE, source_branch=self.source, target='develop')
+            self.assertTrue(success(prepare, plan)['accepted'])
+            self.version(plan['version'])
+            (self.work / 'shared.txt').write_text('combined\n')
+            old_head = self.commit('original reviewed candidate')
+            submit(verify, 'claim')
+            old_tests = stage(promotion.VERIFY)
+            old_publish_offer = stage(promotion.VERIFY, publish=True)
+            grant(verify, old_publish_offer)
+            self.git('push', 'origin', plan['branch'])
+            prs[7] = pr_for(7, old_tests)
+            old_verify = stage(promotion.VERIFY, pr_number=7)
+            self.assertTrue(success(verify, old_verify)['accepted'])
+
+            with self.assertRaisesRegex(ControlDenied, 'Claim land-promote'):
+                submit(land, 'revise', {'reason': 'fix review findings'})
+            submit(land, 'claim')
+            with self.assertRaisesRegex(ControlDenied, 'reason only'):
+                submit(land, 'revise', {'reason': ' '})
+            with self.assertRaisesRegex(ControlDenied, 'reason only'):
+                submit(verify, 'revise', {'reason': 'wrong stage'})
+            checks[7] = {'id': 1, 'status': 'completed', 'conclusion': 'success'}
+            old_merge_offer = stage(promotion.LAND, merge=True)
+            grant(land, old_merge_offer)
+
+            snap = read()
+            prs[7].update(state='closed', merged=True)
+            with self.assertRaisesRegex(WorkspaceError, 'previous PR is merged'):
+                submit(land, 'revise', {'reason': 'too late'})
+            self.assertEqual(read(), snap)
+            prs[7].update(state='open', merged=False)
+
+            # An exact write intent must win over a later Checkout even if no
+            # GitHub response is available. Test on a read-only fork of the snapshot.
+            uncertain = {**snap, 'decisions': snap['decisions'] + [
+                dict(kind='delivery_write_intent', tool_name=promotion.LAND, write_key='merge:' + old_head)]}
+            with patch.object(service, 'bound_run', return_value=uncertain):
+                with self.assertRaisesRegex(WorkspaceError, 'outstanding merge'):
+                    submit(land, 'revise', {'reason': 'unknown merge outcome'})
+            self.assertEqual(read(), snap)
+
+            self.git('switch', 'develop')
+            self.version('0.2.12')
+            (self.work / 'target-only.txt').write_text('new target content\n')
+            new_base = self.commit('another preview advanced the target')
+            self.git('push', 'origin', 'develop')
+            prs[7] = pr_for(7, {**old_tests, 'base_sha': new_base})
+            self.git('switch', plan['branch'])
+
+            transition = submit(land, 'revise', {'reason': 'fix review findings'})
+            self.assertEqual(transition['receipt']['task_states'], {verify: 'P', land: 'C'})
+            self.assertEqual(read()['workspace'], worktree)
+            self.assertEqual(read()['task_states'], {prepare: 'S', verify: 'P', land: 'C'})
+            self.assertEqual(read()['control']['claims'], {})
+            with self.assertRaises(ControlDenied):
+                stage(promotion.LAND)
+            submit(verify, 'claim')
+            self.assertFalse(success(verify, old_verify)['accepted'])
+            self.assertIn('revise=true', stage(promotion.VERIFY)['error'])
+            new_plan = stage(promotion.VERIFY, revise=True)
+            self.assertEqual(new_plan['state'], 'revision_prepared')
+            self.assertEqual(new_plan['start_sha'], old_head)
+            self.assertEqual(new_plan['source_sha'], self.heat)
+            self.assertEqual(new_plan['source_tag'], self.tag)
+            self.assertEqual((new_plan['base_sha'], new_plan['version']), (new_base, '0.2.13'))
+            self.assertNotEqual(new_plan['branch'], plan['branch'])
+            self.assertEqual(stage(promotion.VERIFY, revise=True)['branch'], new_plan['branch'])
+            self.assertIn('clean promotion branch', stage(promotion.VERIFY)['error'])
+            self.git('switch', '-c', new_plan['branch'], new_plan['start_sha'])
+            self.assertIn('pinned heat and target', stage(promotion.VERIFY)['error'])
+            self.git('merge', '--no-commit', '--no-ff', new_base)
+            self.version(new_plan['version'])
+            (self.work / 'shared.txt').write_text('corrected after review\n')
+            new_head = self.commit('address review')
+            self.assertIn('full suite', stage(promotion.VERIFY, publish=True)['error'])
+            revised = stage(promotion.VERIFY)
+            self.assertEqual(test.call_args_list, [call(self.work, old_head), call(self.work, new_head)])
+            self.assertIn('revised Draft', stage(promotion.VERIFY, pr_number=7)['error'])
+            offer = stage(promotion.VERIFY, publish=True)
+            self.assertEqual(offer['state'], 'publish_approval_required')
+            self.assertEqual(offer['authorization']['scope']['head_sha'], new_head)
+            self.assertEqual(self.git('ls-remote', 'origin', f"refs/heads/{revised['branch']}"), '')
+            grant(verify, offer)
+            new_verify = stage(promotion.VERIFY, publish=True)
+            self.assertEqual((new_verify['ready'], new_verify['pr_number']), (True, 8))
+            self.assertTrue(success(verify, new_verify)['accepted'])
+            submit(land, 'claim')
+            merge_offer = stage(promotion.LAND, merge=True)
+            self.assertEqual(merge_offer['authorization']['scope']['pr_number'], 8)
+            self.assertEqual(merge_offer['authorization']['scope']['head_sha'], new_head)
+            merge.assert_not_called()
+            grant(land, merge_offer)
+            checks[8] = checks[7].copy()
+            self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'awaiting_ready_release_ci')
+            self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'github_checks_pending_or_blocked')
+            merge.assert_not_called()
+            checks[8]['id'] += 1
+            self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'fixed_tag_pending')
+            merge.assert_called_once()
+            self.git('tag', revised['version'])
+            self.git('push', 'origin', revised['version'])
+            landed = stage(promotion.LAND)
+            self.assertTrue(success(land, landed)['accepted'])
+            self.assertEqual(landed['pr_number'], 8)
+            self.assertEqual({args[1]['head_sha'] for args, _ in ci_tree.call_args_list}, {new_head})
+        self.assertEqual(read()['run_id'], run_id)
+        self.assertEqual(set(read()['task_states'].values()), {'S'})
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + plan['branch']).split()[0], old_head)
+        self.assertEqual(prs[7], pr_for(7, {**old_tests, 'base_sha': new_base}))
+        self.assertEqual(promotion.tag_commit(self.work, self.tag), self.heat)
+        self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + self.source).split()[0], self.heat)
+
+    def test_publish_draft_pushes_exact_ref_after_scope_approval_and_reuses_pr(self):
+        facts = self.resolved_candidate()
+        auth = Mock()
+        head = facts['head_sha']
+        ref = f"refs/heads/{facts['branch']}"
+        with (patch.object(promotion, 'approval', return_value={'state': 'publish_approval_required'}),
+              patch.object(promotion.gh, '_gh', return_value=[])):
+            self.assertEqual(promotion.publish_draft({}, self.work, facts, auth)['state'], 'publish_approval_required')
+            self.assertEqual(self.git('ls-remote', 'origin', ref), '')
+            auth.assert_not_called()
+        with (patch.object(promotion, 'approval', return_value=None),
+              patch.object(promotion.gh, '_gh', side_effect=[[], {'number': 7}, [{'number': 7}]]) as gh):
+            self.assertEqual(promotion.publish_draft({}, self.work, facts, auth), 7)
+            self.assertEqual(promotion.publish_draft({}, self.work, facts, auth), 7)
+            self.assertEqual(gh.call_args_list[1].kwargs['body']['draft'], True)
+        self.assertEqual(auth.call_args_list, [call(reserve=True, write_key='push:' + head), call(reserve=True, write_key='draft:' + head)])
+        self.assertEqual(self.git('ls-remote', 'origin', ref).split()[0], head)
+
+    def test_land_direct_waits_for_new_ci_and_merges_exact_head(self):
+        facts = self.resolved_candidate()
+        pr = dict(state='open', node_id='PR_Node', draft=True, mergeable=True, mergeable_state='clean')
+        snapshot = {'decisions': []}
+        auth = Mock()
+        ready = lambda *_: pr.update(draft=False)
+        with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 9}, {'id': 9}, {'id': 10, 'conclusion': 'success'}]),
+              patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
+              patch.object(promotion, 'approval', return_value=None),
+              patch.object(promotion, 'pr_facts', return_value=pr),
+              patch.object(promotion, 'check_ci_tree') as check,
+              patch.object(promotion.gh, '_ready_for_review', side_effect=ready),
+              patch.object(promotion.gh, '_merge_exact', return_value={'merged': True}) as merge):
+            def land():
+                return promotion.land_direct(None, snapshot, self.work, facts, pr, auth)
+            self.assertEqual(land()['state'], 'awaiting_ready_release_ci')
+            snapshot['decisions'].append(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **auth.call_args.kwargs))
+            self.assertEqual(land()['state'], 'github_checks_pending_or_blocked')
+            merge.assert_not_called()
+            self.assertIsNone(land())
+            merge.assert_called_once_with(self.work, f"repos/{facts['repository']}/pulls/7", facts['head_sha'])
+            check.assert_called_once_with(self.work, facts, {'id': 10, 'conclusion': 'success'})
+
+    def test_check_ci_tree_requires_expected_step_tree_and_ordered_parents(self):
+        facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
+        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={facts['tree_sha']} parents={facts['base_sha']} {facts['head_sha']}"
+        with patch.object(promotion.subprocess, 'run', return_value=Mock(stdout=log)):
+            promotion.check_ci_tree(self.work, facts, {'id': 19})
+        for wrong in (log.replace('Record integration input', 'Untrusted step'), log.replace('c'*40, 'e'*40),
+                      log.replace('a'*40 + ' ' + 'b'*40, 'b'*40 + ' ' + 'a'*40)):
+            with patch.object(promotion.subprocess, 'run', return_value=Mock(stdout=wrong)):
+                with self.assertRaisesRegex(WorkspaceError, 'pinned integration tree'):
+                    promotion.check_ci_tree(self.work, facts, {'id': 19})
+
+    def test_wrong_heat_tag_refused(self):
+        self.git('tag', '-f', self.tag, self.base)
+        self.git('push', '--force', 'origin', self.tag)
+        with self.assertRaisesRegex(WorkspaceError, 'fixed heat tag'):
+            promotion.pin_heat(self.work, self.source)

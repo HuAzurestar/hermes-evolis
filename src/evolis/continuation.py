@@ -10,6 +10,7 @@ from .development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
 from .external_await import external_candidate
 from .github_delivery import smoke_merge_enabled
 from .run_events import continuation_revoked, read_observations, record_delivery
+from .run_store import RunConflictError
 from .session_binding import ControlDenied, _view, require_controller, require_execution
 
 PREFIX = '[Evolis continuation:'
@@ -34,10 +35,19 @@ def _checkout_material(history, node):
     return None
 
 
-def _candidate(snapshot, caller, observed=()):
+LOCAL_ROUTE = 'agent:main:local:dm:'
+
+
+def detached_local(control):
+    return ((control.get('session_ended') or {}).get('local_wake') is True
+            and not (control.get('binding') or {}).get('session_key'))
+
+
+def _candidate(snapshot, caller, observed=(), *, detached_external=False):
     control = require_controller(snapshot, caller)
     binding = control['binding']
-    if not caller.session_key or caller.session_key != binding['session_key']:
+    detached = detached_external and detached_local(control)
+    if not detached and (not caller.session_key or caller.session_key != binding['session_key']):
         return None, None
     if control['execution_allowed'] is not True:
         return None, None
@@ -51,7 +61,8 @@ def _candidate(snapshot, caller, observed=()):
     claim = control['claims'].get(task, {}).get('claim_id')
     if states[task] == 'R' and not claim:
         return None, None
-    require_execution(snapshot, caller, task_id=task, claim_id=claim)
+    if not detached:
+        require_execution(snapshot, caller, task_id=task, claim_id=claim)
     draft = None
     if states[task] == 'P':
         action, progress = 'claim', None
@@ -75,6 +86,9 @@ def _candidate(snapshot, caller, observed=()):
             progress = sorted({_fingerprint(d['experiment_result']) for d in history
                                if d['kind'] == 'task_tool_finished' and not d.get('late_after_stop')
                                and 'experiment_result' in d})
+    # Only a verified external completion can reconnect a detached session.
+    if detached and action not in ('external_review', 'external_role', 'child_result'):
+        return None, None
     candidate = {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
                  'action': action, 'progress': _fingerprint(progress)}
     if 'stop_revision' in control:
@@ -142,11 +156,27 @@ class Continuation:
         if not turn_id:
             return self._blocked()
         try:
-            snapshot = self.binding.bound_run(caller)
             store = self.binding.store
+            owned = self.binding._owned(caller)
+            if not owned:
+                return self._blocked()
+            snapshot = owned[0]
             observed = read_observations(store, snapshot)
+            control = snapshot['control']
+            if detached_local(control):
+                if not caller.session_key.startswith(LOCAL_ROUTE):
+                    return self._blocked()
+                detached_candidate, original = _candidate(snapshot, caller, observed, detached_external=True)
+                if (not detached_candidate or not original or original['delivery_id'] != match[1]
+                        or original['origin_turn_id'] == turn_id
+                        or any(e.get('delivery_id') == match[1] and e['kind'] == 'delivery_rejected' for e in observed)):
+                    return self._blocked()
+                control['binding']['session_key'] = caller.session_key
+                control.pop('session_ended', None)
+                snapshot = store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
+                                        decision={'kind': 'route_refresh', 'source': 'external_wake'}, control=control)
             candidate, draft = _candidate(snapshot, caller, observed)
-        except ControlDenied:
+        except (ControlDenied, RunConflictError):
             return self._blocked()
         if not candidate:
             return self._blocked()

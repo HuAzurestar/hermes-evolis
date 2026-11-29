@@ -1,0 +1,10 @@
+title: 验证晋级候选
+guide: |
+  在晋级分支解决冲突、写入拟定版本并提交。以空参数运行全量测试；用 publish: true 请求原生表单对精确候选授权并开 Draft Merge PR；也可对经授权发布者已开的同仓 PR 用 pr_number 回读绑定。
+  从 land-promote revise 返回时，先调用本工具传 revise: true 获取新分支计划。在原 Run 的隔离工作树从 start_sha 切出返回的 branch，纳入 base_sha 并设置计划版本，修复并提交。以空参数重跑全量测试，再用 publish: true 针对新 SHA 请求授权并创建新的晋级源分支及 Draft PR。修订轮不接受 pr_number，不复用旧候选的分支、PR、测试回执或授权。
+  仅以当前 ready 回执的 call_id Checkout。
+tools: [{ref: evolis_verify_promote}]
+acceptance: [{method: evolis.release_verify_promote}]
+checkout:
+  success:
+    metadata: {call_id: string}

@@ -28,8 +28,35 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "await_tool.py", "external_await.py", "external_wake_cli.py", "profile.py", "clarify.py", "multica_intake.py", "multica_integration.py", "github_delivery.py",
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
-         "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
-         "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
+         "math_pdf_candidate.py", "math_role_dispatch.py", "release_promotion.py", "release_policy.py", "trajectory.py",
+         "trajectory_business.py", "trajectory_hermes.py", "trajectory_multica.py", "__init__.py")
+# Published 0.2.11 plugin files (exact LF and CRLF bytes).
+POLA104_PARENT_PAYLOAD = {
+    'checkout.py': ('c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42', 'e82c6b9b3b3dea4be10fcb27f0aa9cd8514a034bcb14d6001846237488412749'),
+    'session_binding.py': ('59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c', '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'),
+    'task_tools.py': ('f1d48296e5c8c091892d0e005a4a393a8dc7e3ed0bc9c08a325335af9e7ecd02', '1bb73488b00cb0ce173beba55f7ea21339484b098bfbf8ea44e21c651199589f'),
+    '__init__.py': ('daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa', '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'),
+    'builtin_collaboration.py': ('559b416b6ba6f78d0393a6a3d12bef3cd97e43c92b112f1cbdebfa9696af4d24', 'bde1496d98ab939e8f1e05046e3f2d0e20c515522cf2cdd92c3af4b51369a3c6'),
+    'development_delivery.py': ('c9a557305a45c3abbff286eb268c574a07edbd5905835b436d79e9835a80c076', '13eefff0354077f75cb8d791286aa4bde23192d56e7cd2a0e3b1a45f56186bb3'),
+    'github_delivery.py': ('b1a96f2b2567c643b9ba60fb25e36ef80028ebbdcb4e55870ae94f5cb23ccf9e', '5b7190901f906f738dfed13ac58b5bfd6b25d920806d921783a185f9e603ec55'),
+    'math_role_dispatch.py': ('b430baba5e5a4dc46bc70c4278ed7442c86944782ac87e5807d2361d65133908', '8f1fab790c854ebcbe96b2811e1b6b24d623100ac9a159d551deca711aedb53a'),
+    'trajectory.py': ('3abbddb9958a806ed891ac6a5381f20596322b615d50464361ce47c2754f2812', '02442e71094d6a33bd5f53496614fce6cb433075d57500da028137fcae5dac49'),
+    'trajectory_business.py': ('681cd214b1b179905327a35fb9cee44cb9667cf7548a40b71d9b8ab8d1a9e134', '6c7b753bcd539ea4984c91f2e826d5fb6d61bf796331b47f7b4af4e6e302705e'),
+    'trajectory_hermes.py': ('525c1ca0e9b90080a399c967d661dde93ac7f2f7e276950570023fec60f66c88', 'b308f23b3770019915f9b2429aa42bdc1cd890e9fe28f10daee56528ef6fdc7a'),
+}
+# Files changed by release promotion; exact LF and CRLF of the 0.2.11 baseline.
+PROMOTE_0211_PAYLOAD = {
+    '__init__.py': {'daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa',
+                   '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'},
+    'session_binding.py': {'59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c',
+                           '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'},
+    'checkout.py': {'c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42',
+                    'e82c6b9b3b3dea4be10fcb27f0aa9cd8514a034bcb14d6001846237488412749'},
+    'task_tools.py': {'f1d48296e5c8c091892d0e005a4a393a8dc7e3ed0bc9c08a325335af9e7ecd02',
+                      '1bb73488b00cb0ce173beba55f7ea21339484b098bfbf8ea44e21c651199589f'},
+    'clarify.py': {'524df0c08a078ef1a0bf2da9c4c58ef1c2c42d6e495bce2b1febc02a80094893',
+                   '9dadd43f6b4c68ccf0e2fbad5e2a88e8c22db3b28d533d0a0e5eddf92bde4ffe'},
+}
 # Exact installed payloads from 0.2.9 and the POLA-102 #59 heat-test
 # tag 0.2.9.20261129035734.cb3 (a0a2aa6), LF and CRLF.
 POLA_102_BASE_PAYLOAD = {
@@ -461,32 +488,148 @@ POLA96_PROMOTION_PAYLOAD = {
 }
 
 
-def payload_state(name: str, installed: bytes, current: bytes) -> str:
+# Exact LF/CRLF bytes from 0.2.12 (08e8471) and POLA-99 heat (535eb2c).
+POLA99_UPGRADE_PAYLOAD = {
+    '__init__.py': (
+        '27f43930496cff08a14fb30fb4750728d87f1f2bd5d018c4ce8c23962307bfcf',
+        'b61ce0ddf3416703c90352b7fb7275103da27c88b93fa6694976f94bb007de80',
+        'c44153cbc00652396cd05a793baf495cfd92eaac11740c5476dcbba25e42b1ca',
+        'eedce7290dc3df9b48d5604419b676027ea2acd4fd50e9f0ad76bd23a5fb78be',
+    ),
+    'checkout.py': (
+        '0203f6519f8d4c90f6d570931428a1b42d8c8371b885ba79a274c8a8eca953cc',
+        '03e4760cff3ed2160ec7e2e63f51eff2e6c017d877fe69897f401bed2ab49b99',
+        'd0bfb371e5c216eed5b0ea809335051ec2789094888983339150e6bfc04cf555',
+        'f17d06cf63505aa06686a5b4113b4bc304e22a253cac846b650bc5cafa89f434',
+    ),
+    'continuation.py': (
+        '17f339a871490b41ffbe94a69a205dbc42bb8b25060d995a923f2bb8d4de71df',
+        '9791f1121b7b43e692fd963c30de690016db73fc66759a6ce1fa454a4f438b43',
+    ),
+    'development_entry.py': (
+        '6f8d4d74d62d1d59188ee4192a611ec89140844ab674f5368d4c309ee915e6be',
+        'cb9730a8a8d68103317b985aab0df27e5f76cc0c78d3f7a5b5b8383c76331f85',
+    ),
+    'external_await.py': (
+        '0ce9dc90e2bbcb1929f714b6cdd9f44ac4152b853ee41efe893be3c7f0b811b7',
+        '2fd048f27805d0ba9e450294df58a5de96889759f1b49b5d056bc6b162998b12',
+        '3cf4f97915609fe98602340e8d1dcc49c901de6ced80124d2dc92a0ab26ae7c5',
+        '4d404bf6b31aaf665e1d8a6065d8746b13c41e2907a8b827933bcd87aea7e79b',
+    ),
+    'multica_intake.py': (
+        'a18af844970313a3edf495947c319029095a4e331eedb99230d8650131b1d7cf',
+        'ebe0bd0e4359fba8d1d81a01d599eef3a715d9810d2d3d119d66c86d8f15ad28',
+    ),
+    'run_store.py': (
+        '4863c9d49a2256f2161cc6c5a5c9ca6015a4bdd0bcf5c04b261c4ddef7c603a7',
+        '93256b83f87b2cf05ffd7ed07d4ea508a8bd746a6e5c079e950cd9171948f76e',
+        'bb435758b50776c35d24459526c176fba7d4ad8cea5f26d112ebcb0407e03d15',
+        'eb047a74296ec0e7dbf93353b0130bd5374f0dec0435f4ca9564f518d62392ce',
+    ),
+    'session_binding.py': (
+        '23eb6cdde684095a998133c8b32117c4366cbeebb6013da191fed9022f6791d2',
+        'ae56aecef24efde576ae74aee05bb4b46b1998915d9639a3683113dd7a715618',
+        'e00957464fc670766663a8d5d42e2b208fa37b0eb9d13c1cec85b76bddb4277e',
+        'f4250866ee00c068492d6e6c58431812e36dd4e41ffd255ac8ca1293c4e75b1f',
+    ),
+}
+
+# Exact LF and CRLF plugin bytes from develop 0.2.12 (08e8471) and
+# the original POLA-104 heat release 0.2.11.20261129082045.702 (c7cd6af).
+POLA104_UPGRADE_PAYLOAD = {
+    '__init__.py': (
+        'c44153cbc00652396cd05a793baf495cfd92eaac11740c5476dcbba25e42b1ca',
+        'eedce7290dc3df9b48d5604419b676027ea2acd4fd50e9f0ad76bd23a5fb78be',
+        '9c344ee0221bd1145fda9c8e555038a2adc60ceccfd80c248c28d6ca074a1796',
+        'd8982bda79efed4f6c9478ea3682e106e39e544c03b08d30957031c5eec3e531',
+    ),
+    'checkout.py': (
+        '0203f6519f8d4c90f6d570931428a1b42d8c8371b885ba79a274c8a8eca953cc',
+        'd0bfb371e5c216eed5b0ea809335051ec2789094888983339150e6bfc04cf555',
+        'd2f889f285053618828b7b6208a633e0d42611bf49a24c4ab0da5a8292c6d391',
+        '711388ed5b412b95aaea4bee0c8143d82f45e68a67b087371ad74ff781606b56',
+    ),
+    'session_binding.py': (
+        '23eb6cdde684095a998133c8b32117c4366cbeebb6013da191fed9022f6791d2',
+        'ae56aecef24efde576ae74aee05bb4b46b1998915d9639a3683113dd7a715618',
+        '9386c9f6ae55cc6c2ff53c77109f938243bd823f89aa9d91cadaee1f76956ad9',
+        'b8185f27138a8efafc14458b92b988e2f74e0f84650ca109894ae8bdfd3bda1e',
+    ),
+    'task_tools.py': (
+        '6780b50227f46a36d078f18317de221f4b5a823e5441a86e7dfbe1031fb4188a',
+        '6f71418db7a701fb54f7dd32cec3a984650c064d95133ebd219099b7b9c61923',
+        '40902a6c3556a6ae65719d40fb12b1e911457f2bf49f18b6c78d87c51e01f2f4',
+        'f8c83cccc828a497629bb22c06dedcfa6cb123217b8600b13dc4116768e1c6a0',
+    ),
+}
+
+
+# Exact missing LF/CRLF variants from develop 0.2.13 (cab6383) and corrective heat (0beb8af).
+POLA99_PROMOTION_PARENT_PAYLOAD = {
+    '__init__.py': (
+        '40630e543276c1f35490c547e47ffe25e2d5741006563270b8c16feb1b9e1e36',
+        '8fc6353f1dd9c4d34891e7e4d41d5b797b47d8a7f0393dc27916ac382fcb525e',
+        'ccac466f3a976d5b45da0fdf39a70301b1b0c3ecaff9d75e5d74f4965bd7a0aa',
+        'd8d8b14852904177cdafba928041a89a1c2ecbfb85f43522ca5027c464477816',
+    ),
+    'checkout.py': (
+        '24a2e1d1e5f468a161e0c9c9f51b14f8e909bcbb0c5be52d91066b85f8d2f39e',
+        '4604289ab81ce47d2249b651970d00bf7906258bfe6f8c328f9490e80fc413c6',
+        '9d66f941a62855bc6b10dc2ebfbddce9e6d1257686abffda5489c9e6cd868079',
+        'fb20319cee6ffbde6301430c85bc67a428c8ee45a19eb257746f46b5a264ba0a',
+    ),
+    'session_binding.py': (
+        '54e029f4c1e59cb1bdc3fafff5d070b08d6150469afea9db9b070521e3ad4b65',
+        '5d5c9e6e2fad953df24b190b7b407a1ba1df235dcdc0421f9f4f05f906adb242',
+        'b73dd6572b53c3d71724ea5991776f62bc9bae8285485ec54f019a133ee88581',
+        'd299c19e6780ec498e7c1854014e3f37eecfaf8ef97376ef6906b9614aa80273',
+    ),
+}
+
+
+def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
     lf, crlf = sorted((installed, current), key=len)
     if installed == current or (b"\r" not in lf and lf.replace(b"\n", b"\r\n") == crlf):
         return "current"
+    if receipt is not None:
+        lf = _uniform_lf(installed)
+        if lf is not None and sha256(lf).hexdigest() == receipt['files'].get(name):
+            return "legacy"
+        return "foreign"
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
+            or digest in PROMOTE_0211_PAYLOAD.get(name, ())
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
+            or digest in POLA104_PARENT_PAYLOAD.get(name, ())
+            or digest in POLA104_UPGRADE_PAYLOAD.get(name, ())
+            or digest in POLA99_PROMOTION_PARENT_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
             or digest in MATH_PAPER_PARENT_PAYLOAD.get(name, ())
             or digest in POLA96_PROMOTION_PAYLOAD.get(name, ())
             or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())
-            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())):
+            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())
+            or digest in POLA99_UPGRADE_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 
 
-def _text_digest(data: bytes) -> str:
+def _uniform_lf(data: bytes) -> bytes | None:
     # Treat a uniform LF/CRLF conversion as equivalent, not mixed EOL or edits.
+    if b'\r' not in data:
+        return data
     lf = data.replace(b'\r\n', b'\n')
     if b'\r' not in lf and data == lf.replace(b'\n', b'\r\n'):
-        data = lf
-    return sha256(data).hexdigest()
+        return lf
+    return None
+
+
+def _text_digest(data: bytes) -> str:
+    lf = _uniform_lf(data)
+    return sha256(data if lf is None else lf).hexdigest()
 
 
 def _version(value):
@@ -508,51 +651,79 @@ def _plugin_files(plugin):
         if path.is_file():
             result[name] = path.read_bytes()
         elif path.exists():
-            raise LifecycleError(f'not a plugin file: {path}')
+            raise LifecycleError(f'modified or foreign plugin file: {path}')
+    return result
+
+
+def _receipt_filename(name):
+    # Older versions may list retired modules, but never paths, case aliases,
+    # or Windows device names. Only current FILES are lifecycle-managed.
+    return (name in FILES or
+            (re.fullmatch(r'[a-z_][a-z0-9_]*\.py', name) is not None
+             and not re.fullmatch(r'(?:con|prn|aux|nul|com[0-9]|lpt[0-9])\.py', name)))
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate JSON key')
+        result[key] = value
     return result
 
 
 def _plugin_receipt(path):
-    if path.exists() and not path.is_file():
-        raise LifecycleError('not an Evolis plugin version receipt file')
     try:
-        record = json.loads(path.read_bytes())
-    except FileNotFoundError:
-        return None
+        try:
+            mode = path.stat().st_mode
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(mode):
+            raise LifecycleError(f'not a regular Evolis plugin version receipt: {path}')
+        record = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise LifecycleError(f'could not read Evolis plugin version receipt: {path}') from exc
     if (not isinstance(record, dict) or record.keys() != {'schema', 'version', 'files'}
             or record['schema'] != 'evolis.plugin-version/v1' or _version(record['version']) is None
             or not isinstance(record['files'], dict) or not {'plugin.yaml', '__init__.py'} <= record['files'].keys()
-            or not all(name in FILES and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
+            or not all(_receipt_filename(name) and isinstance(digest, str) and re.fullmatch(r'[0-9a-f]{64}', digest)
                        for name, digest in record['files'].items())):
-        raise LifecycleError('unrecognized Evolis plugin version receipt')
+        raise LifecycleError(f'unrecognized Evolis plugin version receipt: {path}')
     return record
+
+
+def _payload_states(installed, shipped, receipt):
+    return {name: payload_state(name, installed[name], data, receipt) if name in installed else 'missing'
+            for name, data in shipped.items()}
 
 
 def _write_plugin_receipt(plugin, installed_version):
     if _version(installed_version) is None:
-        return
+        raise LifecycleError('cannot write Evolis plugin version receipt: package version is unknown or invalid')
+    path = child(plugin, PLUGIN_RECEIPT)
+    previous = _plugin_receipt(path)
+    # Record package bytes, not arbitrary on-disk content. Uniform EOL
+    # conversions have the same digest as the package bytes.
+    record = {'schema': 'evolis.plugin-version/v1', 'version': installed_version,
+              'files': {name: _text_digest(payload_bytes(name)) for name in FILES}}
     try:
-        path = child(plugin, PLUGIN_RECEIPT)
-        previous = _plugin_receipt(path)
-        record = {'schema': 'evolis.plugin-version/v1', 'version': installed_version,
-                  'files': {name: _text_digest(data) for name, data in _plugin_files(plugin).items()}}
         if previous != record:
             atomic_write(path, (json.dumps(record, sort_keys=True) + '\n').encode('utf-8'))
-    except (LifecycleError, OSError, ValueError, RuntimeError):
-        pass  # Advisory metadata must not change the installer's ownership or exit status.
+    except OSError as exc:
+        raise LifecycleError(f'could not write Evolis plugin version receipt: {path}: {exc}') from exc
 
 
 def _older_plugin(home, current):
     plugin = child(child(home, 'plugins'), PLUGIN_ID)
+    record = _plugin_receipt(child(plugin, PLUGIN_RECEIPT))
     installed = _plugin_files(plugin)
     if not {'plugin.yaml', '__init__.py'} <= installed.keys():
         return None
-    hashes = {name: _text_digest(data) for name, data in installed.items()}
     shipped = {name: payload_bytes(name) for name in FILES}
-    if hashes == {name: _text_digest(data) for name, data in shipped.items()}:
+    states = set(_payload_states(installed, shipped, record).values())
+    if 'legacy' not in states or 'foreign' in states:
         return None
-    record = _plugin_receipt(child(plugin, PLUGIN_RECEIPT))
-    if record is not None and hashes == record['files']:
+    if record is not None:
         previous = _version(record['version'])
         return str(previous) if previous < current else None
 
@@ -564,9 +735,7 @@ def _older_plugin(home, current):
                              ('0.2.6', PREVIEW_026_TRAJECTORY_PAYLOAD['__init__.py']),
                              ('0.2.7', PREVIEW_027_INTAKE_PAYLOAD['__init__.py'])):
         if entry in digests and _version(release) < current:
-            states = {payload_state(name, data, shipped[name]) for name, data in installed.items()}
-            if 'legacy' in states and 'foreign' not in states:
-                return release + '-era payload'
+            return release + '-era payload'
     return None
 
 
@@ -824,45 +993,45 @@ runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
         atomic_write(self.config, text.getvalue().encode('utf-8'))
         return True
 
-    def payload(self) -> tuple[str, str]:
+    def _payload_plan(self):
         if self.plugin.exists() and not self.plugin.is_dir():
-            return "CONFLICT", str(self.plugin)
-        missing = []
-        for name in FILES:
-            path = child(self.plugin, name)
-            if not path.exists():
-                missing.append(name)
-                continue
-            if not path.is_file():
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            state = payload_state(name, path.read_bytes(), payload_bytes(name))
-            if state == "current":
-                continue
-            if state == "foreign":
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            missing.append(f"{name} (upgrade required)")
+            raise LifecycleError(f'not a plugin directory: {self.plugin}')
+        receipt = _plugin_receipt(child(self.plugin, PLUGIN_RECEIPT))
+        shipped = {name: payload_bytes(name) for name in FILES}
+        states = _payload_states(_plugin_files(self.plugin), shipped, receipt)
+        for name, state in states.items():
+            if state == 'foreign':
+                raise LifecycleError(f'modified or foreign plugin file: {self.plugin / name}')
+        return shipped, states
+
+    def payload(self) -> tuple[str, str]:
+        try:
+            _, states = self._payload_plan()
+        except LifecycleError as exc:
+            return "CONFLICT", str(exc)
+        missing = [name if state == 'missing' else f'{name} (upgrade required)'
+                   for name, state in states.items() if state != 'current']
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
 
     def copy_payload(self) -> None:
+        shipped, states = self._payload_plan()
         self.plugin.mkdir(parents=True, exist_ok=True)
-        for name in FILES:
+        for name, state in states.items():
+            if state == 'current':
+                continue
             path = child(self.plugin, name)
-            data = payload_bytes(name)
-            if not path.exists():
+            data = shipped[name]
+            if state == 'missing':
                 with path.open("xb") as stream:
                     stream.write(data)
-            elif payload_state(name, path.read_bytes(), data) == "legacy":
+            else:
                 atomic_write(path, data)
 
     def remove_payload(self) -> None:
+        self._payload_plan()
         for name in FILES:
             child(self.plugin, name).unlink(missing_ok=True)
-        try:
-            receipt = child(self.plugin, PLUGIN_RECEIPT)
-            if _plugin_receipt(receipt) is not None:
-                receipt.unlink(missing_ok=True)
-        except (LifecycleError, OSError, ValueError, RuntimeError):
-            pass  # Do not remove unknown or redirected files.
+        child(self.plugin, PLUGIN_RECEIPT).unlink(missing_ok=True)
         # Never remove a whole directory: user additions and caches are not ours.
 
     def read_config(self):

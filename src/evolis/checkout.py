@@ -10,15 +10,16 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
+from . import release_promotion as promotion
 from .builtin_math_paper import PLAN as MATH_PAPER_PLAN
 from . import math_workflow
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
-from .run_store import RunConflictError
+from .run_store import RunConflictError, normalize_summary
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
-from .workspace import WorkspaceError
+from .workspace import WorkspaceError, bound_worktree
 
 ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
@@ -163,6 +164,8 @@ def _verification_passed(snapshot, _task, _claim, _metadata, values):
 
 
 BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
+                      **{f'evolis.release_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
+                         for tool, stage in promotion.STAGES.items()},
                       'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
                       **{f'evolis.math_paper_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
                          for tool, stage in math_workflow.STAGES.items()},
@@ -209,7 +212,10 @@ class Checkout:
         if missing:
             return {'recorded': False, 'missing': missing}
         decision = {'kind': 'checkout_evidence', 'task_name': task_name, 'claim_id': claim_id,
+                    'binding_id': control['binding']['binding_id'], 'tool_name': 'evolis_record_evidence',
                     'metadata': metadata, 'evidence': verified}
+        if turn_id is not None:
+            decision['turn_id'] = turn_id
         if file_digests:
             decision['evidence_file_digests'] = file_digests
         committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
@@ -263,6 +269,7 @@ class Checkout:
         missing, verified, error, question = [], {}, None, None
         file_digests = {}
         revision_states = None
+        promotion_revision = None
         if action == 'revise':
             # Retain the same Run, issue, worktree and branch. Old claims remain
             # auditable but can never qualify for a later candidate's gates.
@@ -273,6 +280,16 @@ class Checkout:
                 math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim['claim_id'],
                                              metadata, 'revision_required')
                 revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
+            elif snapshot['definition']['id'] == promotion.WORKFLOW:
+                if (task_name != promotion.STAGES[promotion.LAND] or set(metadata) != {'reason'}
+                        or evidence or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Promotion revision requires a current land-promote claim and a reason only.')
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim land-promote before requesting revision.')
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim['claim_id'])
+                cwd = bound_worktree(snapshot.get('workspace'), None)
+                promotion_revision = promotion.revision_candidate(snapshot, cwd)
+                revision_states = {promotion.STAGES[promotion.VERIFY]: 'P', task_name: 'C'}
             else:
                 if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
                         or set(metadata) != {'reason'} or evidence
@@ -355,15 +372,24 @@ class Checkout:
                     'from': before, 'to': after, 'task_states': states, 'binding_id': binding_id,
                     'claim_id': claim['claim_id'], 'call_id': call_id, 'turn_id': turn_id,
                     'metadata': metadata, 'evidence': verified, 'missing': missing}
+        if promotion_revision is not None:
+            decision['promotion_revision'] = promotion_revision
         if action == 'attempt' and after == 'R' and not missing and file_digests:
             decision['evidence_file_digests'] = file_digests
         if question is not None:
             decision['external_question'] = question
         if error:
             decision['error'] = error
+        summary = None
+        if task_name == 'intake' and action == 'success' and after == 'S' and not snapshot.get('summary'):
+            content = metadata.get('work_content')
+            if isinstance(content, str):
+                first_line = next((line for line in content.splitlines() if line.strip()), '')
+                summary = normalize_summary(first_line, truncate=True)
         try:
             committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
-                                                  task_states=states, decision=decision, control=control)
+                                                  task_states=states, decision=decision, control=control,
+                                                  summary=summary)
         except (RunConflictError, OSError):
             # Never replay the mutation. The caller can correlate by the original host call ID.
             return {'error': 'Checkout commit not confirmed.', 'run_id': snapshot['run_id'],

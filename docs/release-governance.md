@@ -22,7 +22,11 @@ PR 标题和合并提交文案只用于帮助审阅和整理日志，以下格�
 2. **`release-*` → `develop`。** 发布者从已验证的热测提交准备一个本仓库 `release-*` 晋级源分支（例如 `release-promote-develop-<时间戳>-<sha3>`），在该候选准备下一预览批次和冲突修复；不回写已经发布的热测分支和 tag。晋级源只作为 PR 的来源，不接收 PR。本次标题概括改动，如 `新功能快速发布`。单次发布日志关联热测 PR/快照、实测与限制、实际 `develop` 合并 SHA、固定批次及 `preview` 复测。
 3. **`release-*` → `main`。** 发布者从已审 `develop` 候选准备一个本仓库 `release-*` 晋级源分支（例如 `release-promote-main-<时间戳>-<sha3>`），在该候选写入稳定包版本，**不从 `develop` 直接向 `main` 开 PR**。PR 标题可用 `deploy vx.x`，合并时可保留 GitHub 默认标题。汇总上个稳定 tag 后实际进入 `develop` 的单次日志，去重并写清兼容性、迁移和限制；从实际 `main` 合并提交发固定 tag 和 `latest`，再用该固定 tag 创建题为 `vx.x` 的 GitHub Release。
 
+**晋级冲突不是新开发。** 已验热测遇到目标分支前进或合并冲突时，在 `release-promote-develop-*` / `release-promote-main-*` 上合并实时目标、解决冲突、写入下一合法未占用版本、重跑实际合并树测试，再开 Merge PR。不得仅因冲突或基线落后重开七阶段开发 Run 或重发 `.post` 热测；超出原热测的新功能才另走开发流程。
+
 发布者创建晋级源分支时一次性提供带版本的完整候选，不直接更新已建立的受保护分支。若候选在开 PR 后需改动且源受保护，重新准备新的 `release-*` 晋级源并送审；仅保留一条有效的晋级 PR。热测分支允许更新的是 PR 的源，不是已建立的热测目标。
+
+在 `evolis-release-promote` 中，若晋级 PR 被要求修改且尚未发起合并、也未在平台上合并，可在有效的 `land-promote` claim 中提交带原因的 `revise`，回到同一 Run 的 `verify-promote`。原热测来源与目标不变。提交修正后重测，针对新的完整候选 SHA 取得发布授权，再创建新的 `release-promote-<目标>-<UTC 时间戳>-<sha3>` 源分支和 Draft PR。旧候选不再是 Run 的有效候选；不复用旧测试回执或审批，不改写旧晋级分支、原热测分支或固定 tag。
 
 ## 稳定发布后回流 `main` → `develop`
 

@@ -61,7 +61,12 @@ def _owns(snapshot, op, state):
     control = snapshot['control']
     binding = control.get('binding') or {}
     claim = control['claims'].get(op['task_name']) or {}
-    return (control.get('execution_allowed') is True and control.get('stop_revision') == op.get('stop_revision')
+    fence = control.get('stop_revision')
+    waiting = control.get('await') or {}
+    provider_resumed = (state == 'Q' and fence is not None
+                        and waiting.get('provider_resume_fence') == fence
+                        and waiting.get('operation_id') == op.get('operation_id'))
+    return (control.get('execution_allowed') is True and (fence == op.get('stop_revision') or provider_resumed)
             and binding.get('binding_id') == op['binding_id'] and binding.get('session_id') == op['session_id']
             and claim.get('binding_id') == op['binding_id'] and claim.get('claim_id') == op['claim_id']
             and snapshot['task_states'].get(op['task_name']) == state and _current(snapshot, op['task_name']))
@@ -193,9 +198,11 @@ class ExternalAwait:
                 LOG.debug('External Await reconciliation deferred (%s)', type(exc).__name__)
 
     def _reconcile(self, snapshot):
+        from .continuation import detached_local
         control = snapshot.get('control') or {}
         waiting = (control.get('await') or {}).get('operation_id')
-        if not waiting or control.get('execution_allowed') is not True:
+        if (not waiting or control.get('execution_allowed') is not True
+                or (control.get('session_ended') and not detached_local(control))):
             return
         op = next((x for x in reversed(snapshot['decisions']) if x['kind'] == 'external_operation_started'
                    and x.get('operation_id') == waiting), None)
@@ -210,22 +217,24 @@ class ExternalAwait:
         # CAS against the exact revision that authorized the provider read.
         # The result, unchanged claim, R and durable wake ID publish together.
         fid = uuid4().hex
-        finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid)
+        finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
+                      stop_revision=control.get('stop_revision'))
         control.pop('await')
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                           task_states={op['task_name']: 'R'}, decision=finish, control=control)
 
     def _wake(self, snapshot):
-        from .continuation import _candidate, _message
+        from .continuation import LOCAL_ROUTE, _candidate, _message, detached_local
         from .session_binding import Caller
         control = snapshot.get('control') or {}
         binding = control.get('binding') or {}
-        if (not binding.get('session_key') or control.get('execution_allowed') is not True
+        offline = detached_local(control)
+        if ((not binding.get('session_key') and not offline) or control.get('execution_allowed') is not True
                 or not any(row.get('delivery_id') and row['kind'] in ('external_operation_finished', 'await_operation')
                            for row in snapshot['decisions'])):
             return
         caller = Caller(binding['session_id'], binding['session_key'])
-        candidate, finish = _candidate(snapshot, caller)
+        candidate, finish = _candidate(snapshot, caller, detached_external=offline)
         if not candidate or not finish or candidate['action'] not in ('external_review', 'external_role', 'child_result'):
             return
         # A retired smoke policy or changed connection must not wake an old
@@ -268,22 +277,24 @@ class ExternalAwait:
                 previous_delay = min(WAKE_MAX_SECONDS, max(previous_delay, before))
         latest = self.store.read(snapshot['run_id'])
         if (self.stopped.is_set() or not self.available() or latest['revision'] != snapshot['revision']
-                or _candidate(latest, caller)[0] != candidate):
+                or _candidate(latest, caller, detached_external=offline)[0] != candidate):
             return
         message = _message(did)
         failure = None
-        try:
-            scheduled = self.deliver(message, session_key=binding['session_key']) is True
-        except Exception:
-            scheduled = False
-            failure = 'native_injection_error'
-        channel = 'native'
+        scheduled = False
+        if not offline:
+            try:
+                scheduled = self.deliver(message, session_key=binding['session_key']) is True
+            except Exception:
+                failure = 'native_injection_error'
+        channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
-            failure = 'native_refused'
-            if binding['session_key'].startswith('agent:main:local:dm:'):
+            failure = 'detached_local_session' if offline else 'native_refused'
+            if offline or binding['session_key'].startswith(LOCAL_ROUTE):
                 current = self.store.read(snapshot['run_id'])
                 if (not self.stopped.is_set() and self.available() and current['revision'] == snapshot['revision']
-                        and _candidate(current, caller, read_observations(self.store, current))[0] == candidate):
+                        and _candidate(current, caller, read_observations(self.store, current),
+                                       detached_external=offline)[0] == candidate):
                     fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                     if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                         channel = 'cli_resume'

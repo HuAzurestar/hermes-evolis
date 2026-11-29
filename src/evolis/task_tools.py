@@ -2,12 +2,13 @@
 
 from contextlib import nullcontext
 import re
+from subprocess import TimeoutExpired
 from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
 from . import builtin_math_paper as math_paper
-from . import math_workflow
+from . import math_workflow, release_promotion as promotion
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
                               execute as execute_delivery, push_retry_of)
@@ -24,7 +25,8 @@ TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
                       **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
                       **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role,
                       **dict.fromkeys(pipeline.STAGES, pipeline.execute), math_paper.PLAN: math_paper.execute_plan,
-                      **dict.fromkeys(math_workflow.STAGES, math_workflow.execute)}
+                      **dict.fromkeys(math_workflow.STAGES, math_workflow.execute),
+                      **dict.fromkeys(promotion.STAGES, promotion.execute)}
 
 
 def _experiment_scope_error(workflow_id, task_name, tool_name):
@@ -49,6 +51,9 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     if tool_name in math_workflow.STAGES and (workflow_id != math_paper.WORKFLOW
                                              or task_name != math_workflow.STAGES[tool_name]):
         return 'Tool is scoped to its math-paper stage.'
+    if tool_name in promotion.STAGES and (workflow_id != promotion.WORKFLOW
+                                         or task_name != promotion.STAGES[tool_name]):
+        return 'Tool is scoped to its release promotion stage.'
     stages = {**builtin.STAGES, **pipeline.STAGES}
     if tool_name in stages and (workflow_id not in pipeline.WORKFLOWS or task_name != stages[tool_name]):
         return 'Tool is scoped to its bundled development stage.'
@@ -57,6 +62,24 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
             return 'Workflow 缺少 workspace: git'
         return _experiment_scope_error(workflow_id, task_name, tool_name)
     return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
+
+
+def _failure_kind(exc):
+    """Keep a fixed category from trusted exceptions, not their messages."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ControlDenied):
+            return 'control_denied'
+        if (isinstance(exc, (TimeoutError, TimeoutExpired))
+                or isinstance(exc, (GitCommandFailure, MulticaReadFailure)) and exc.facts.get('kind') == 'timeout'):
+            return 'timeout_or_hang'
+        if (isinstance(exc, (ConnectionError, FileNotFoundError))
+                or isinstance(exc, GitCommandFailure) and exc.facts.get('kind') == 'spawn'
+                or isinstance(exc, MulticaReadFailure) and exc.facts.get('kind') == 'spawn_error'):
+            return 'env_or_network'
+        exc = exc.__cause__
+    return 'tool_exec_error'
 
 
 def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None, external=None):
@@ -82,7 +105,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     full = snapshot['definition']['id'] == development.WORKFLOW and tool_name in development.TASKS
     bundled = tool_name in pipeline.STAGES
     math_stage = tool_name in math_workflow.STAGES
-    delivery = tool_name in DELIVERY_TOOLS or full or bundled or math_stage
+    promote = tool_name in promotion.STAGES
+    delivery = tool_name in DELIVERY_TOOLS or full or bundled or math_stage or promote
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
@@ -96,6 +120,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
+    if turn_id is not None:
+        call['turn_id'] = turn_id
     # Compare-and-swap is the admission point: no handler runs if the claim
     # or other persisted state changed after our read. Do not replay the call.
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
@@ -118,11 +144,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not (full or bundled or math_stage) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled or math_stage or promote) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts['write_key'] = write_key
             if ready_after is not None:
-                if (tool_name != pipeline.LAND or not write_key or not write_key.startswith('ready:')
+                if (tool_name not in (pipeline.LAND, promotion.LAND) or not write_key or not write_key.startswith('ready:')
                         or type(ready_after) is not int or ready_after < 0):
                     raise ControlDenied('Invalid Ready CI checkpoint.')
                 facts['ready_after'] = ready_after
@@ -146,6 +172,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         with lock:
             reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after)
 
+    error_kind = None
+    result: dict
     try:
         if experiment:
             result = execute(tool_name, snapshot, cwd, args)
@@ -157,26 +185,29 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
                       else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
-            handler = (math_workflow.execute if math_stage else pipeline.execute if bundled
+            handler = (promotion.execute if promote else math_workflow.execute if math_stage else pipeline.execute if bundled
                        else development.execute if full else execute_delivery)
-            result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
+            result = (handler(service.profile_root, snapshot, cwd, tool_name, args, require_live, store=store)
+                      if promote else handler(service.profile_root, snapshot, cwd, tool_name, args, require_live))
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
-    except PublishFailure as exc:
-        result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'
-    except MulticaReadFailure as exc:
-        result, status = {'error': str(exc), 'multica_failure': exc.facts}, 'error'
-    except GitCommandFailure as exc:
-        result, status = {'error': str(exc), 'git_failure': exc.facts}, 'error'
-    except (WorkspaceError, ControlDenied) as exc:
-        result, status = {'error': str(exc)}, 'error'
-    except Exception:
-        result, status = {'error': 'Workspace tool execution failed.'}, 'error'
+    except Exception as exc:
+        status = 'error'
+        error_kind = _failure_kind(exc)
+        result = {'error': str(exc) if isinstance(exc, (WorkspaceError, ControlDenied))
+                  else 'Workspace tool execution failed.'}
+        for failure, key in ((PublishFailure, 'experiment_failure'), (MulticaReadFailure, 'multica_failure'),
+                             (GitCommandFailure, 'git_failure')):
+            if isinstance(exc, failure):
+                result[key] = exc.facts
+                break
 
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
+    if error_kind is not None:
+        receipt['error_kind'] = error_kind
     if status == 'ok':
         receipt['experiment_result' if experiment else 'result'] = (
             {k: v for k, v in result.items() if k not in ('issue_content', 'transient_review_feedback')})
@@ -227,6 +258,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 except ControlDenied as exc:
                     finished.pop('result', None)
                     finished['status'] = 'error'
+                    finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
             waiting = None
             if external is not None and tool_name in math_workflow.ROLES and not args:

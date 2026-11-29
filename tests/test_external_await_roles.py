@@ -12,6 +12,7 @@ from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.continuation import Continuation
 from evolis.external_await import MATH_ROLES, ExternalAwait, WAKE_MAX_SECONDS
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
+from evolis.run_events import read_observations
 from evolis.task_tools import dispatch_task_tool
 
 
@@ -183,6 +184,75 @@ class RoleAwaitTests(unittest.TestCase):
         self.assertNotIn('desktop-owner-a', first)
         with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-b'}):
             self.assertNotEqual(first, _wake_transport_scope(manager))
+
+    def test_detached_local_wait_wakes_original_session_once_without_native_injection(self):
+        service, caller, rid = self.fixture('pdf-builder')
+        deliver = Mock(return_value=False)
+        resumed = Caller(caller.session_id, 'agent:main:local:dm:resumed')
+        continuation = Continuation(service, deliver)
+
+        def cli_resume(root, session_id, message):
+            self.assertEqual((root, session_id), (service.profile_root, caller.session_id))
+            snapshot = service.store.read(rid)
+            self.assertEqual(snapshot['control']['binding']['session_key'], '')
+            self.assertEqual(continuation.consume(resumed, 'invalid-turn', '[Evolis continuation:' + '0' * 32 + ']'),
+                             Continuation._blocked())
+            self.assertEqual(continuation.consume(Caller('wrong-session', resumed.session_key), 'wrong-turn', message),
+                             Continuation._blocked())
+            self.assertEqual(service.store.read(rid)['revision'], snapshot['revision'])
+            self.assertIn('accepted continuation', continuation.consume(resumed, 'wake-turn', message)['context'])
+            self.assertEqual(continuation.consume(resumed, 'replay-turn', message), Continuation._blocked())
+            return {'status': 'scheduled'}
+
+        resume = Mock(side_effect=cli_resume)
+        worker = ExternalAwait(service, deliver, lambda: True, resume=resume)
+        self.dispatch_fixture(service, caller, 'pdf-builder', worker)
+        service.finalize_session(caller.session_id, reason='exit')
+        waiting = service.store.read(rid)
+        with self.assertRaisesRegex(ControlDenied, 'cannot transfer'):
+            service.takeover(rid, 'different-session', expected_revision=waiting['revision'])
+        self.assertEqual(service.store.read(rid), waiting)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}) as observe:
+            worker.sweep()
+            worker.sweep()
+        observe.assert_called_once()
+        resume.assert_called_once()
+        deliver.assert_not_called()
+        snapshot = service.store.read(rid)
+        completion, = [d for d in snapshot['decisions'] if d['kind'] == 'external_operation_finished']
+        consumed, = [e for e in read_observations(service.store, snapshot) if e['kind'] == 'delivery_consumed']
+        self.assertEqual(consumed['delivery_id'], completion['delivery_id'])
+        self.assertEqual(completion['operation_id'], waiting['control']['await']['operation_id'])
+        self.assertEqual(snapshot['task_states']['pdf-builder'], 'R')
+        self.assertEqual(snapshot['control']['binding']['binding_id'], waiting['control']['binding']['binding_id'])
+
+    def test_operator_resume_reconciles_same_provider_wait_under_new_fence(self):
+        service, caller, rid = self.fixture('writer')
+        deliver = Mock(return_value=True)
+        worker = ExternalAwait(service, deliver, lambda: True)
+        original, _ = self.dispatch_fixture(service, caller, 'writer', worker)
+        stopped = service.store.set_execution(rid, allowed=False)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}) as observe:
+            worker.sweep()
+            observe.assert_not_called()
+            deliver.assert_not_called()
+            self.assertEqual(service.store.read(rid)['task_states']['writer'], 'Q')
+            service.store.set_execution(rid, allowed=True)
+            worker.sweep()
+            observe.assert_called_once()
+        snapshot = service.store.read(rid)
+        started, = [d for d in snapshot['decisions'] if d['kind'] == 'external_operation_started']
+        finished, = [d for d in snapshot['decisions'] if d['kind'] == 'external_operation_finished']
+        self.assertEqual(finished['operation_id'], started['operation_id'])
+        self.assertEqual(finished['target']['dispatch_call_id'], original['call_id'])
+        self.assertEqual(finished['stop_revision'], stopped['revision'])
+        self.assertEqual(snapshot['task_states']['writer'], 'R')
+        continuation = Continuation(service, deliver)
+        message = deliver.call_args.args[0]
+        self.assertIn('Do not dispatch again', continuation.consume(caller, 'wake-turn', message)['context'])
+        self.assertEqual(continuation.consume(caller, 'replay-turn', message), Continuation._blocked())
+        worker.sweep()
+        deliver.assert_called_once()
 
     def test_local_refusal_attempts_cli_and_reports_channel(self):
         service, caller, rid = self.fixture('pdf-builder')

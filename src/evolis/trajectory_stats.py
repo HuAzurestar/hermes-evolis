@@ -4,10 +4,29 @@ from collections import Counter
 from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 
-from .trajectory import DIMENSIONS, OUTCOMES, TOKEN_FIELDS
+from .trajectory import INDEX_DIMENSIONS, OUTCOMES, TOKEN_FIELDS
 
 BILLABLE = TOKEN_FIELDS[:-1]  # Reasoning is a reported subset of output, not priced twice.
 _MILLION = Decimal(1_000_000)
+ANNOTATION = 'rsi.annotation'
+CACHE_FIELDS = ('input_tokens', 'cache_read_tokens', 'cache_write_tokens')
+WASTED_OUTCOMES = frozenset(('error', 'denied', 'interrupted'))
+
+
+def checkout_action(event, resolve_payload=None):
+    """Return only the known action of an observed, published checkout."""
+    if (event['track'], event['kind']) != ('evolis', 'task.checkout'):
+        return None
+    known = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
+    indexed = event.get('checkout_action')
+    if indexed in known:
+        return indexed
+    payload = event.get('payload')
+    if 'payload_ref' in event and resolve_payload is not None:
+        payload = resolve_payload(event)
+    decision = payload.get('decision') if isinstance(payload, Mapping) else None
+    action = decision.get('action') if isinstance(decision, Mapping) else None
+    return action if action in known else None
 
 
 def _decimal(value):
@@ -53,8 +72,24 @@ class _Rollup:
         self.durations = []
         self.usage_count = self.priced = 0
         self.usd = Decimal(0)
+        self.checkouts = self.checkout_actions = self.rework = 0
+        self.wasted = self.tool_finishes = self.tool_outcomes = 0
+        self.cache_rows = self.cache_read = self.cache_input = 0
+        self.feedback = dict.fromkeys(sorted(OUTCOMES), 0)
 
-    def add(self, event, outcome_kind, pricing):
+    def add(self, event, outcome_kind, pricing, action):
+        kind, track, outcome = event['kind'], event['track'], event.get('outcome')
+        if (track, kind) == ('evolis', 'task.checkout'):
+            self.checkouts += 1
+            self.checkout_actions += action is not None
+            self.rework += action == 'revise'
+        if (track, kind) == ('evolis', ANNOTATION) and outcome in OUTCOMES:
+            self.feedback[outcome] += 1
+        # Count host calls, not their projected business tool events a second time.
+        if (track, kind) == ('agent', 'tool.finished'):
+            self.tool_finishes += 1
+            self.tool_outcomes += outcome in OUTCOMES
+            self.wasted += outcome in WASTED_OUTCOMES
         if event['kind'] == outcome_kind and event.get('outcome') in OUTCOMES:
             self.outcomes[event['outcome']] += 1
             if event['duration_ms'] is not None:
@@ -63,6 +98,12 @@ class _Rollup:
         # hold usage in their raw payload; that is not an independent bill.
         if event['kind'] == 'llm.usage' and event['track'] == 'agent':
             self.usage_count += 1
+            # Only use complete rows; absence of a bucket is not a reported zero.
+            inputs = [event['usage'].get(key) for key in CACHE_FIELDS]
+            if all(value is not None for value in inputs):
+                self.cache_rows += 1
+                self.cache_read += inputs[1]
+                self.cache_input += sum(inputs)
             self.providers[event.get('provider')] += 1
             self.models[event.get('model')] += 1
             self.runtimes[event.get('agent_runtime')] += 1
@@ -96,24 +137,41 @@ class _Rollup:
             'cost': {'priced_usage_events': self.priced, 'unpriced_usage_events': self.usage_count - self.priced,
                      'usd': format(usd, 'f') if usd is not None else None,
                      'cny': format(usd * rate, 'f') if usd is not None and rate is not None else None},
+            'rework_count': self.rework, 'wasted_tool_calls': self.wasted,
+            'cache_hit_rate': self.cache_read / self.cache_input if self.cache_input else None,
+            'process_coverage': {
+                'checkout_events': self.checkouts, 'known_checkout_actions': self.checkout_actions,
+                'tool_finishes': self.tool_finishes, 'known_tool_outcomes': self.tool_outcomes,
+                'cache_usage_events': self.cache_rows, 'cache_input_tokens': self.cache_input,
+            },
+            'manual_outcomes': self.feedback,
         }
 
 
-def summarize(events, *, outcome_kind, group_by=(), pricing=None):
+def summarize(events, *, outcome_kind, group_by=(), pricing=None, resolve_payload=None):
     """One outcome denominator per requested terminal event kind; gaps are visible."""
     group_by = tuple(group_by)
-    if not outcome_kind or set(group_by) - set(DIMENSIONS) or len(set(group_by)) != len(group_by):
+    if not outcome_kind or set(group_by) - set(INDEX_DIMENSIONS) or len(set(group_by)) != len(group_by):
         raise ValueError('a terminal event kind and unique supported group dimensions are required')
     total = _Rollup()
     groups = {}
+    visible_groups = {}
     for event in events:
-        total.add(event, outcome_kind, pricing)
+        action = checkout_action(event, resolve_payload)
+        total.add(event, outcome_kind, pricing, action)
         if group_by and ((event['kind'] == outcome_kind and event.get('outcome') in OUTCOMES) or
-                         (event['kind'] == 'llm.usage' and event['track'] == 'agent')):
+                         (event['kind'] in ('llm.usage', 'tool.finished') and event['track'] == 'agent') or
+                         (event['kind'] in ('task.checkout', ANNOTATION) and event['track'] == 'evolis')):
             key = tuple(event.get(name) for name in group_by)
             if key not in groups:
                 groups[key] = _Rollup()
-            groups[key].add(event, outcome_kind, pricing)
+            groups[key].add(event, outcome_kind, pricing, action)
+            if ((event['kind'] == outcome_kind and event.get('outcome') in OUTCOMES) or
+                    (event['kind'] == 'llm.usage' and event['track'] == 'agent') or action == 'revise' or
+                    (event['kind'] == 'tool.finished' and event['track'] == 'agent' and
+                     event.get('outcome') in WASTED_OUTCOMES) or
+                    (event['kind'] == ANNOTATION and event['track'] == 'evolis')):
+                visible_groups[key] = groups[key]
     return {**total.result(pricing), 'outcome_kind': outcome_kind,
             'groups': [{'dimensions': dict(zip(group_by, key)), **value.result(pricing)}
-                       for key, value in groups.items()]}
+                       for key, value in visible_groups.items()]}
