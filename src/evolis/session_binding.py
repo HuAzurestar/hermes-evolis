@@ -313,13 +313,17 @@ class SessionBinding:
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
         from .development_entry import WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
+        from .project_context import freeze_project_context, load_projects, project_route
         workflow = args.get('workflow_name')
         selection = scope = None
         if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
+            projects = load_projects(self.profile_root) if 'issue_url' in args else None
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=args.get('repository'), expected_issue=expected_issue)
+                repository=args.get('repository'), expected_issue=expected_issue, projects=projects)
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
+            if projects is not None and (project := project_route(projects, issue)) is not None:
+                scope['project_context'] = freeze_project_context(projects, project, workflow, repo)
             if issue:
                 # Retain the old route for existing intake/Checkout readers.
                 control['development_issue'] = issue

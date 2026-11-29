@@ -3,7 +3,8 @@ import re
 
 from .multica_integration import _UUID
 from .multica_intake import BINDING_FIELDS, _ISSUE_IDENTIFIER, _issue_ref, _settings as _multica_settings, resolve_issue
-from .workspace import (EVOLIS, EVOLIS_REPO, GENERIC, WORKFLOWS, WorkspaceError, repository_registry,
+from .project_context import load_projects, project_repository, project_route
+from .workspace import (EVOLIS, EVOLIS_REPO, GENERIC, WORKFLOWS, WorkspaceError, github_repository, repository_registry,
                         select_repository, workflow_for)
 
 _REF = re.compile(rf'(?<![\w./@%#-])(?:{_UUID.pattern}|{_ISSUE_IDENTIFIER.pattern})'
@@ -54,13 +55,22 @@ def configured_origin(root, repository=None):
     return repo, slug
 
 
-def _issue_repository(root, link, repository, *, entries, expected_issue):
+def _issue_repository(root, link, repository, *, entries, expected_issue, projects):
     identity = ({'issue_id': link} if _issue_ref(link)
                 else {'issue_url': link})
     issue = resolve_issue(root, identity)
     if expected_issue is not None and not same_issue(issue, expected_issue):
         raise WorkspaceError('The confirmed Multica issue changed. Provide its full link again.')
     if 'connection' in issue:
+        project = project_route(projects, issue)
+        if project is not None:
+            options = {slug.casefold(): slug for slug in projects[1][project]['repositories'].values()}
+            if entries is None or not options.keys() <= entries.keys():
+                raise WorkspaceError('A mapped project references an unregistered repository.')
+            selected = project_repository(projects, project, repository)
+            if selected is None and len(options) > 1:
+                raise RepositoryChoice(issue, options.values())
+            return selected or next(iter(options.values())), issue
         configured = issue.get('repository')
         if (entries is None and configured is not None and repository is not None
                 and configured.casefold() != repository.casefold()):
@@ -89,14 +99,19 @@ def _issue_repository(root, link, repository, *, entries, expected_issue):
     return repository, issue
 
 
-def development_selection(root, *, workflow_name=None, issue_url=None, repository=None, expected_issue=None):
+def development_selection(root, *, workflow_name=None, issue_url=None, repository=None, expected_issue=None,
+                          projects=None):
     """Return (workflow id, GitHub slug, resolved path pair, optional issue binding)."""
     entries = repository_registry(root)
     issue = None
-    selected = select_repository(root, entries, repository) if repository is not None else None
+    selected = None
     if issue_url is not None:
-        repository, issue = _issue_repository(root, issue_url, repository, entries=entries, expected_issue=expected_issue)
-    slug, selection, default = selected if selected is not None else select_repository(root, entries, repository)
+        projects = load_projects(root) if projects is None else projects
+        if repository is not None and (github_repository(repository) or not projects[1]):
+            selected = select_repository(root, entries, repository)
+        repository, issue = _issue_repository(root, issue_url, repository, entries=entries,
+                                               expected_issue=expected_issue, projects=projects)
+    slug, selection, default = selected or select_repository(root, entries, repository)
     workflow = workflow_name if workflow_name is not None else (default or workflow_for(slug))
     if workflow in WORKFLOWS and workflow != workflow_for(slug):
         raise WorkspaceError('The selected workflow does not match the configured repository.')
