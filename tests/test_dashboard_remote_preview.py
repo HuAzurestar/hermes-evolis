@@ -111,7 +111,17 @@ class RemotePreviewTests(unittest.TestCase):
         navigation = (('Sec-Fetch-Site', 'same-site'), ('Sec-Fetch-Mode', 'navigate'),
                       ('Sec-Fetch-Dest', 'document'), ('Sec-Fetch-User', '?1'))
         self.assertEqual(self.request(extra=navigation)[0], 200)
-        self.assertEqual(self.request(extra=navigation[:-1])[0], 403)
+        self.assertEqual(self.request(extra=navigation[:-1])[0], 200)
+        cross_site = (('Sec-Fetch-Site', 'cross-site'), *navigation[1:-1])
+        self.assertEqual(self.request(extra=cross_site)[0], 200)
+        self.assertEqual(self.request(extra=cross_site + (('Cookie', 'qa=fixture'),))[0], 200)
+        for denied in (
+            (cross_site[0], cross_site[1], ('Sec-Fetch-Dest', 'iframe')),
+            (cross_site[0], ('Sec-Fetch-Mode', 'cors'), ('Sec-Fetch-Dest', 'empty')),
+            cross_site + (('Sec-Fetch-Dest', 'document'),),
+            cross_site + (('Origin', 'https://other.example.ts.net'),),
+        ):
+            self.assertEqual(self.request(extra=denied)[0], 403)
         self.assertEqual(self.request(method='POST', extra=navigation)[0], 403)
         self.assertEqual(self.request(extra=navigation + (('Origin', 'https://other.example.ts.net'),))[0], 403)
         self.assertEqual(self.request(headers=REQUIRED | {'Tailscale-User-Login': 'other@example.test'},
