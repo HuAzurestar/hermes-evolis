@@ -6,7 +6,7 @@ import unittest
 from evolis.checkout import Checkout
 from evolis.session_binding import Caller, SessionBinding
 from evolis.trajectory import TrajectoryStore
-from evolis.trajectory_business import tags
+from evolis.trajectory_business import claim_tags
 from evolis.trajectory_hermes import HermesTrajectory
 from evolis.trajectory_stats import summarize
 from evolis.workflow import CapabilityRegistry
@@ -27,10 +27,8 @@ class TrajectoryRunSmoke(unittest.TestCase):
             service = SessionBinding(root)
             acceptance = {'smoke.failure': lambda metadata, _: [] if metadata.get('failed') is True else ['not failed']}
             checkout = Checkout(service, acceptance)
-            observer = HermesTrajectory(root, binding_tags=lambda session: {
-                'run_id': service.bound_run(Caller(session, 'route'))['run_id'],
-                **tags(service.bound_run(Caller(session, 'route')), 'capture'),
-            })
+            observer = HermesTrajectory(root, binding_tags=lambda session: claim_tags(
+                service.bound_run(Caller(session, 'route'))))
             try:
                 for verdict, outcome in [('success', 'ok'), ('fail', 'error')]:
                     caller = Caller(verdict, 'route')
@@ -40,7 +38,12 @@ class TrajectoryRunSmoke(unittest.TestCase):
                                      user_message='完整输入 token=fake-example-secret')
                     observer.observe('post_api_request', session_id=verdict, turn_id='turn',
                                      model='smoke', usage={'input_tokens': 5, 'output_tokens': 0})
-                    result = checkout.submit(caller, 'capture', verdict, metadata={'failed': verdict == 'fail'})
+                    ids = dict(session_id=verdict, turn_id='turn', tool_call_id='checkout',
+                               tool_name='evolis_checkout')
+                    observer.observe('pre_tool_call', **ids)
+                    result = checkout.submit(caller, 'capture', verdict, metadata={'failed': verdict == 'fail'},
+                                             call_id='checkout', turn_id='turn')
+                    observer.observe('post_tool_call', **ids, status='ok')
                     self.assertTrue(result['accepted'], result)
                     self.assertEqual(service.store.read(run['run_id'])['task_states']['capture'],
                                      'S' if outcome == 'ok' else 'F')
@@ -57,4 +60,8 @@ class TrajectoryRunSmoke(unittest.TestCase):
                 self.assertEqual(store.resolve_payload(event)['user_message'], '完整输入 token=[REDACTED]')
                 matching = list(store.events(run_id=event['run_id'], workflow=event['workflow'], task=event['task']))
                 self.assertEqual({row['track'] for row in matching}, {'agent', 'evolis'})
+                correlated = list(store.events(run_id=event['run_id'], turn_id='turn', tool_call_id='checkout',
+                                               claim_id=event['claim_id']))
+                self.assertEqual({row['kind'] for row in correlated}, {'tool.started', 'task.checkout', 'tool.finished'})
+                self.assertEqual({row['fingerprints']['guide'] for row in correlated}, {event['fingerprints']['guide']})
             self.assertNotIn(b'fake-example-secret', store.log.read_bytes())

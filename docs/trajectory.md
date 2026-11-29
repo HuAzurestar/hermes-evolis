@@ -15,6 +15,15 @@ Hermes 行为轨默认关闭。通过 `plugins.entries.evolis.settings.trajector
 evolis trajectory timeline --run-id "$RUN_ID"
 evolis trajectory timeline --event-id "$EVENT_ID" --raw --json
 evolis trajectory stats --outcome-kind task.checkout --group-by run_id --pricing ./pricing.json
+evolis trajectory annotate --run-id "$RUN_ID" --outcome-label guide_mismatch
+evolis trajectory annotate --run-id "$RUN_ID"
+evolis trajectory export-case "$RUN_ID" > before.json
+evolis trajectory export-case "$NEW_RUN_ID" > after.json
+evolis trajectory compare before.json after.json
 ```
+
+大于 8 KiB 的载荷默认外置；重复的 LLM 历史消息以内容寻址复用，未修改 v1 原日志。索引可以重建。Multica 子执行仅在已核实的终态写入 `child.span`，没有上报的指标不补零。
+
+标注附带的备注和标注者只用于本地查询。`export-case` 是结构化统计基准，不是可重放的原始提示词包：只导出事件分类、上下文指纹、基线指标与断言占位，不导出任意自由文本或备注。`compare` 显示缺失与不匹配的样本；费用需提供相同计价输入。
 
 Dashboard 的 Trajectory 默认展示摘要和关键标签；需要核对时可显式打开原文详情。含原文的 Profile 目录仅用于本地受控查看，不应共享给未经授权的读者。`test_trajectory_run_smoke.py` 在临时 Profile 中使用真实 Evolis Checkout 验证成功和失败两种路径，但 Hermes Hook 使用回放，不代表已完成真实模型调用的端到端验收。

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import evolis.github_delivery as g
 import evolis.workspace as workspace
 from evolis.run_store import RunStore
+from evolis.trajectory import TrajectoryStore
 from evolis.workspace import _git
 import test_guides
 
@@ -418,6 +419,7 @@ class DeliveryTests(unittest.TestCase):
         worker.sweep()
         self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
         self.assertEqual(self.host.host.sent, [])
+        self.assertEqual(list(TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)), [])
         worker.close()
         self.runs[0].update(id=self.review_id, status='completed')
         supervisor().sweep()  # New supervisor, persisted Q, no fresh user turn or request.
@@ -444,6 +446,8 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(rejected['ready'])
         self.accept('review', rejected, success=False)
         self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual((span['payload']['role_run_id'], span['outcome']), (self.review_id, 'ok'))
 
     def test_external_await_fences_stop_during_provider_read(self):
         q = self.queue_await()

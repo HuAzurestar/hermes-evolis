@@ -45,7 +45,8 @@ class HermesTrajectoryTests(unittest.TestCase):
                                                    request_messages=object())),
             ('api_request_error', 'llm.error', dict(provider, api_request_id='failed', retryable=True,
                                                    api_duration=0.5, error={'type': 'RateLimit', 'message': 'retry'})),
-            ('post_api_request', 'llm.usage', dict(provider, api_duration=0.124, response={'text': 'wire reply'},
+            ('post_api_request', 'llm.usage', dict(provider, api_duration=0.124, response_model='m-snapshot',
+                                                  response={'text': 'wire reply'},
                                                   assistant_message=object(), usage={'input_tokens': 7,
                                                   'output_tokens': 4, 'cache_read_tokens': 30,
                                                   'cache_write_tokens': 0, 'prompt_tokens': 37})),
@@ -78,14 +79,18 @@ class HermesTrajectoryTests(unittest.TestCase):
         self.assertEqual(rows['turn.finished']['outcome'], 'ok')
         self.assertEqual(rows['tool.finished']['outcome'], 'blocked')
         self.assertEqual(rows['tool.finished']['duration_ms'], 0)
-        self.assertEqual(rows['llm.error']['error_kind'], 'RateLimit')
+        self.assertEqual(rows['llm.error']['error_kind'], 'env_or_network')
+        self.assertEqual(rows['llm.error']['payload']['error']['type'], 'RateLimit')
         self.assertEqual(rows['llm.usage']['duration_ms'], 124)
+        self.assertEqual(rows['llm.usage']['fingerprints']['model'], 'm-snapshot')
+        self.assertNotIn('model', rows['llm.request']['fingerprints'])
         self.assertEqual(rows['approval.resolved']['outcome'], 'denied')
         self.assertEqual(rows['subagent.finished']['outcome'], 'error')
         self.assertEqual(rows['subagent.finished']['payload']['child_session_id'], 'child')
         self.assertEqual(rows['subagent.finished']['turn_id'], 't')
         for kind in ('llm.request', 'llm.usage', 'tool.started', 'tool.finished'):
             self.assertEqual(rows[kind]['payload']['api_request_id'], 'opaque/attempt')
+            self.assertEqual(rows[kind]['api_request_id'], 'opaque/attempt')
         self.assertEqual(rows['human_input.requested']['payload']['request_id'],
                          rows['human_input.resolved']['payload']['request_id'])
         self.assertEqual(rows['tool.started']['payload']['args']['api_key'], '[REDACTED]')
@@ -93,6 +98,10 @@ class HermesTrajectoryTests(unittest.TestCase):
         raw = self.store.log.read_text()
         for omitted in ('omit command', 'omit answer', 'omit lease', 'key-value', 'ABCDEF'):
             self.assertNotIn(omitted, raw)
+        summaries = '\n'.join(event['summary'] for event in events)
+        self.assertIn('request text', rows['turn.started']['summary'])
+        for omitted in ('wire reply', 'question', 'ABCDEF', 'opaque/attempt'):
+            self.assertNotIn(omitted, summaries)
         stats = summarize(events, outcome_kind='turn.finished')
         self.assertEqual(stats['terminal_events'], 1)
         self.assertEqual(stats['usage_events'], 1)
@@ -112,6 +121,62 @@ class HermesTrajectoryTests(unittest.TestCase):
         observed = [event.get('skill') for event in self.store.events()]
         self.assertEqual(observed, [f'canonical@sha256:{sha256(item).hexdigest()}'
                                     for item in (b'original', b'changed')] + [None, None])
+
+    def test_active_skills_use_session_evidence_and_clear_on_compaction(self):
+        observer = self.adapter()
+        observer.observe('pre_llm_call', session_id='s', turn_id='turn', active_skills=['preloaded name'])
+        observer.observe('post_tool_call', session_id='s', turn_id='turn', tool_name='skill_view', status='ok',
+                         result={'success': True, 'name': 'served', 'content': 'skill body'})
+        observer.observe('post_api_request', session_id='child', turn_id='turn')
+        observer.observe('post_api_request', session_id='s', turn_id='next-turn')
+        observer.observe('post_compaction', session_id='new-s', old_session_id='s')
+        observer.observe('post_api_request', session_id='s', turn_id='next-turn')
+        observer.observe('post_api_request', session_id='new-s', turn_id='next-turn')
+        observer.close()
+        rows = list(self.store.events())
+        skill = f'served@sha256:{sha256(b"skill body").hexdigest()}'
+        self.assertEqual(rows[1]['fingerprints']['skill'], skill)
+        self.assertEqual([r.get('active_skills') for r in rows], [None, [skill], None, [skill], None, None, None])
+
+    def test_structured_errors_are_separate_from_redacted_originals(self):
+        observer = self.adapter()
+        cases = [
+            ('evolis_task_tool', 'error', {'error': 'The task has no current claim.'}, 'control_denied'),
+            ('evolis_checkout', 'error', {'error': 'Evolis controlled operations are paused until a model request restores the current Guide.'}, 'guide_mismatch'),
+            ('patch', 'error', {'error': 'old_string not found. password=do-not-retain'}, 'patch_conflict'),
+            ('terminal', 'error', {'error': 'Unexpected failure'}, 'tool_exec_error'),
+            ('terminal', 'error', {'error': 'Connection refused'}, 'env_or_network'),
+            ('terminal', 'ok', {'hermes_timed_out': True}, 'timeout_or_hang'),
+            ('evolis_task_tool', 'ok', {'state': 'changes_requested'}, 'review_rejected'),
+            ('read_file', 'ok', {'content': 'patch conflict: quoted text only'}, None),
+        ]
+        for tool, status, result, _ in cases:
+            observer.observe('post_tool_call', session_id='s', tool_name=tool, status=status, result=json.dumps(result))
+        observer.observe('post_approval_response', session_id='s', choice='deny', answer='do-not-retain')
+        observer.close()
+        rows = list(self.store.events())
+        self.assertEqual([event['error_kind'] for event in rows], [case[-1] for case in cases] + ['human_rejected'])
+        self.assertIn('old_string not found. password=[REDACTED]', rows[2]['payload']['result'])
+        self.assertNotIn('old_string', rows[2]['summary'])
+        self.assertNotIn('do-not-retain', self.store.log.read_text())
+
+    def test_tool_result_json_string_preserves_nonsecret_fields(self):
+        observer = self.adapter()
+        ids = dict(session_id='s', tool_name='read_file', status='ok')
+        original = '{ "content" : "line 1\\nline 2" }'
+        observer.observe('post_tool_call', **ids, result=original)
+        observer.observe('post_tool_call', **ids, result=json.dumps({
+            'headers': {'Authorization': 'Basic example-not-retained', 'Cookie': 'session=hidden-value'},
+            'content': 'line 1\nline 2',
+        }))
+        observer.close()
+        unchanged, scrubbed = list(self.store.events())
+        self.assertEqual(unchanged['payload']['result'], original)
+        self.assertEqual(json.loads(scrubbed['payload']['result']), {
+            'headers': {'Authorization': '[REDACTED]', 'Cookie': '[REDACTED]'}, 'content': 'line 1\nline 2',
+        })
+        self.assertNotIn('example-not-retained', self.store.log.read_text())
+        self.assertNotIn('hidden-value', self.store.log.read_text())
 
     def test_failures_and_unknowns_are_not_success(self):
         observer = self.adapter()
@@ -133,7 +198,9 @@ class HermesTrajectoryTests(unittest.TestCase):
     def test_opt_in_plugin_uses_bound_business_fingerprints_at_observation(self):
         ctx = Host()
         snapshot = {'run_id': 'r1', 'task_states': {'build': 'R'}, 'definition': {'id': 'wf', 'tasks': [
-            {'id': 'build', 'task': {'id': 'build'}, 'prompt': 'do it'}]}}
+            {'id': 'build', 'task': {'id': 'build', 'title': 'Build', 'guide': 'Build it', 'tools': []},
+             'prompt': 'do it'}]}, 'control': {'execution_allowed': True, 'binding': {'binding_id': 'binding'},
+                                             'claims': {'build': {'binding_id': 'binding', 'claim_id': 'c1'}}}}
         fake_constants = SimpleNamespace(get_hermes_home=lambda: self.root)
         with patch.object(ctx, 'get_config', side_effect=lambda key: key == 'trajectory_enabled'), \
                 patch.dict('sys.modules', hermes_constants=fake_constants), \
@@ -151,8 +218,25 @@ class HermesTrajectoryTests(unittest.TestCase):
         self.assertEqual(bound['run_id'], 'r1')
         for key, value in tags(snapshot, 'build').items():
             self.assertEqual(bound[key], value)
+        self.assertEqual(bound['claim_id'], 'c1')
+        self.assertTrue(bound['fingerprints']['guide'].startswith('build@sha256:'))
+        self.assertIn('wf / build', bound['summary'])
         self.assertEqual(unbound['trajectory_id'], 'other')
         self.assertIsNone(unbound.get('run_id'))
+
+    def test_matched_request_and_tool_finishes_keep_admission_claim(self):
+        state = {'run_id': 'r', 'claim_id': 'before'}
+        observer = self.adapter(binding_tags=lambda _: dict(state))
+        ids = dict(session_id='s', turn_id='t', api_request_id='req')
+        tool = dict(ids, tool_name='evolis_checkout', tool_call_id='tok')
+        observer.observe('pre_api_request', **ids)
+        observer.observe('pre_tool_call', **tool)
+        state['claim_id'] = 'after'
+        observer.observe('post_tool_call', **tool, status='ok')
+        observer.observe('post_api_request', **ids)
+        observer.observe('post_tool_call', **{**tool, 'session_id': 'other'}, status='ok')
+        observer.close()
+        self.assertEqual([row['claim_id'] for row in self.store.events()], ['before'] * 4 + ['after'])
 
     def test_slow_or_broken_sink_does_not_veto_hooks(self):
         observer = self.adapter(queue_size=1)
