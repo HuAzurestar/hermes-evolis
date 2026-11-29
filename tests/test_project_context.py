@@ -1,10 +1,12 @@
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from evolis.development_entry import RepositoryChoice, development_selection
+import evolis.github_delivery as gh
+from evolis.development_entry import RepositoryChoice, development_selection, issue_entities
 from evolis.project_context import (PROJECTS, freeze_project_context, load_projects,
                                     project_route)
 from evolis.session_binding import Caller, SessionBinding
@@ -64,6 +66,16 @@ class ProjectContextTests(unittest.TestCase):
         self.read_issue.return_value.update(project_id=None)
         self.assertEqual(development_selection(self.root, issue_url='TEST-10')[1], PAPER)
 
+    def test_host_input_alias_is_explicit_and_exact(self):
+        for text in ('TEST-10 repo:APP', '仓库：APP TEST-10', 'TEST-10 repository=APP'):
+            refs, repos, _ = issue_entities(text)
+            self.assertEqual(refs, ('TEST-10',))
+            self.assertEqual(repos, {'app'})
+            self.assertEqual(development_selection(self.root, issue_url=next(iter(refs)),
+                                                   repository=next(iter(repos)))[1], EV)
+        self.assertEqual(issue_entities('TEST-10 `repo:app`')[1], set())
+        self.assertEqual(issue_entities('TEST-10 repo:example/paper')[1], {PAPER})
+
     def test_session_captures_resolved_references_before_run_creation(self):
         self.read_issue.return_value.update(project_id=B)
         session = SessionBinding(self.root)
@@ -79,6 +91,31 @@ class ProjectContextTests(unittest.TestCase):
         self.assertEqual(project_route(registry, tracker(B)), 'paper')
         self.assertEqual(freeze_project_context(registry, 'paper', 'generic-pr-development', PAPER)
                          ['resources']['hosts'], 'next-host')
+
+    def test_api_auth_uses_only_the_selected_project_reference(self):
+        one, two = 'EVOLIS_GITHUB_TOKEN_ONE', 'EVOLIS_GITHUB_TOKEN_TWO'
+        self.data['projects']['evolis']['repository_auth'] = {EV.casefold(): one}
+        self.data['projects']['paper']['repository_auth'] = {PAPER: two}
+        self.save()
+        registry = load_projects(self.root)
+        snapshots = [{'execution_scope': {'project_context': freeze_project_context(registry, project, 'flow', repo)}}
+                     for project, repo in (('evolis', EV), ('paper', PAPER), ('paper', EXTRA))]
+        with patch.dict(os.environ, {one: 'fixture-one', two: 'fixture-two', 'GH_TOKEN': 'ambient'}, clear=True), \
+             patch.object(gh.subprocess, 'run') as run:
+            run.return_value.stdout = b'{}'
+            for snapshot, expected in zip(snapshots, ('fixture-one', 'fixture-two', 'ambient')):
+                with gh.project_github_scope(snapshot):
+                    gh._gh(self.root, '/user')
+                env = run.call_args.kwargs['env']
+                self.assertEqual(env['GH_TOKEN'], expected)
+                self.assertNotIn(one, env)
+                self.assertNotIn(two, env)
+            with gh.project_github_scope(snapshots[0]):
+                del os.environ[one]
+                with self.assertRaisesRegex(WorkspaceError, 'reference is unavailable'):
+                    gh._gh(self.root, '/user')
+            self.assertEqual(run.call_count, 3)
+        self.assertNotIn('fixture-', json.dumps(snapshots))
 
     def test_invalid_registry_is_redacted_and_no_route_can_be_duplicate(self):
         self.data['projects']['paper']['multica'] = [tracker(A)]

@@ -13,6 +13,8 @@ _URL = re.compile(r'(?:\[[^\[\]\n]*\]\()?([a-z][a-z0-9+.-]*://[^\s<>"“”‘�
 _ISSUE_PATH = re.compile(rf'/issues/(?:{_UUID.pattern}|{_ISSUE_IDENTIFIER.pattern})$')
 _QUOTED = re.compile(r'```[\s\S]*?(?:```|\Z)|`[^`\n]*(?:`|$)|^\s*>[^\n]*', re.M)
 _REPO = re.compile(r'(?<![\w./@%#-])([a-z0-9_.-]+/[a-z0-9_.-]+)(?![\w./@%#-])', re.I | re.ASCII)
+_ALIAS = re.compile(r'(?<![\w./@%#-])(?:repo(?:sitory)?|仓库)[=:：]\s*([a-z0-9][a-z0-9_-]{0,63})'
+                    r'(?![\w/@%#-]|\.[\w.])', re.I | re.ASCII)
 _RELEASE = re.compile(r'(?<!\S)release_branch=(release-\d{14}-[a-f0-9]{3})(?!\S)')
 
 
@@ -33,7 +35,7 @@ def issue_entities(text):
 
     plain = _URL.sub(take_url, text)
     refs = dict.fromkeys([*links, *(m[0] for m in _REF.finditer(plain))])
-    repos = frozenset(m[1].rstrip('.').casefold() for m in _REPO.finditer(plain))
+    repos = frozenset(m[1].rstrip('.').casefold() for pattern in (_REPO, _ALIAS) for m in pattern.finditer(plain))
     releases = set(_RELEASE.findall(plain))
     return tuple(refs), repos, releases.pop() if len(releases) == 1 else None
 

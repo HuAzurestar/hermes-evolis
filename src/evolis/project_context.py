@@ -11,6 +11,12 @@ from .workspace import WorkspaceError, _unique_keys, github_repository
 PROJECTS = Path('evolis/projects.json')
 _KEY = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
 _RESOURCES = ('repositories', 'collaboration', 'trackers', 'hosts')
+GITHUB_TOKEN_PREFIX = 'EVOLIS_GITHUB_TOKEN_'
+_GITHUB_TOKEN_REF = re.compile(GITHUB_TOKEN_PREFIX + r'[A-Z][A-Z0-9_]{0,63}', re.ASCII)
+
+
+def github_token_reference(value):
+    return isinstance(value, str) and bool(_GITHUB_TOKEN_REF.fullmatch(value))
 
 
 def _key(value):
@@ -86,7 +92,8 @@ def _parse(payload):
     for project, row in projects.items():
         _key(project)
         if not isinstance(row, dict) or row.keys() - {
-                'repositories', 'defaults', 'multica', 'workflow_configs', 'hosts', 'multica_inventory'}:
+                'repositories', 'defaults', 'multica', 'workflow_configs', 'hosts', 'multica_inventory',
+                'repository_auth'}:
             raise ValueError('Invalid project entry.')
         _hosts(row.get('hosts', {}))
         repos = row.get('repositories')
@@ -96,6 +103,11 @@ def _parse(payload):
             _key(alias)
             if not github_repository(slug):
                 raise ValueError('Invalid registered repository slug.')
+        auth = row.get('repository_auth', {})
+        registered = {slug.casefold(): slug for slug in repos.values()}
+        if not isinstance(auth, dict) or any(key not in registered or not github_repository(registered[key])
+                                             or not github_token_reference(ref) for key, ref in auth.items()):
+            raise ValueError('Invalid repository authentication reference.')
 
         defaults = _context(row.get('defaults', {}))
         overrides = row.get('workflow_configs', {})
@@ -167,10 +179,11 @@ def project_repository(registry, project, selection=None):
         selection = row.get('defaults', {}).get('repositories', global_defaults.get('repositories'))
         if selection is None:
             return next(iter(repos.values())) if len(repos) == 1 else None
+    selection = selection.casefold()
     if selection in repos:
         return repos[selection]
     for slug in repos.values():
-        if slug.casefold() == selection.casefold():
+        if slug.casefold() == selection:
             return slug
     raise WorkspaceError('The repository is not in the mapped project.')
 
@@ -184,6 +197,8 @@ def freeze_project_context(registry, project, workflow_config, repository):
     # The authorized launch selection is the final authority for the repository.
     defaults['repositories'] = repository
     snapshot = {'project': project, 'workflow_config': workflow_config, 'resources': deepcopy(defaults)}
+    if ref := row.get('repository_auth', {}).get(repository.casefold()):
+        snapshot['github_token_ref'] = ref
     if host := row.get('hosts', {}).get(defaults.get('hosts')):
         # Keep the rule itself frozen; status is a live observation, not part of policy.
         snapshot['host_policy'] = deepcopy(host)

@@ -40,8 +40,13 @@ not passwords, tokens, provider account configuration, or permission to execute.
   A trusted named Multica connection, workspace and project must all match. A
   project restricts selection to its own registered repositories; with no
   configured default, multiple distinct repositories require a choice. An
-  unmapped issue retains its previous routing. The native launch surface still
-  requires a registered slug for an explicit user selection.
+  unmapped issue retains its previous routing. Explicit selections can use a
+  registered slug or a mapped project alias, for example `POLA-100 仓库：app`.
+- For bundled GitHub delivery API calls, `repository_auth` can map a lowercase
+  `owner/repo` to an environment variable named `EVOLIS_GITHUB_TOKEN_*`. The
+  variable name is frozen, never its value. Each scoped API subprocess receives
+  only that credential; a missing reference is an error, not an ambient-account
+  fallback. Git transport retains the checkout's separately managed credentials.
 - Project defaults overlay global defaults. Workflow-ID overrides overlay those
   values for the snapshot; explicit authorized intake routing remains authoritative
   for the repository. New Runs freeze those references and the selected Host
