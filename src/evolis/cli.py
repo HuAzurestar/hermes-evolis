@@ -438,6 +438,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
     dashboard_modes = dashboard.add_mutually_exclusive_group()
+    dashboard.add_argument('--pricing', type=Path, help='Offline trajectory pricing JSON for Dashboard Insights')
     dashboard_modes.add_argument("--profile", help="Deprecated and ignored; choose a Profile in the Dashboard")
     dashboard_modes.add_argument("--profile-root", type=Path, help="Offline mode for a specific Profile directory")
     dashboard_modes.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
@@ -534,6 +535,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 serve_remote_preview(root, args.port, origin, base, users, direct=direct)
                 return 0
             dashboard_serve = serve if source_dir is None else partial(serve, running_version=package_version(source_dir))
+            if args.pricing is not None:
+                from .trajectory_stats import Pricing
+                dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
             if args.hooks_only:
                 if args.platform_preview:
                     dashboard.error("--platform-preview is not available with --hooks-only")
