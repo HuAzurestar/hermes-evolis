@@ -180,7 +180,7 @@ class TrajectoryCLITest(unittest.TestCase):
                           side_effect=TrajectoryStore.resolve_payload) as resolve:
             code, output, error = self.invoke('export', '--selection', 'rework', '--outcome-kind', 'turn.finished')
             self.assertEqual((code, error), (0, ''))
-            self.assertEqual([call.args[1]['kind'] for call in resolve.call_args_list], ['task.checkout'])
+            resolve.assert_not_called()
         for marker in markers:
             self.assertNotIn(marker, output)
         self.assertNotIn('payload', output)

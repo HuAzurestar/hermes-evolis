@@ -6,13 +6,62 @@ import unittest
 from evolis.checkout import Checkout
 from evolis.session_binding import Caller, SessionBinding
 from evolis.trajectory import TrajectoryStore
-from evolis.trajectory_business import claim_tags
+from evolis.trajectory_business import claim_tags, record_revision
 from evolis.trajectory_hermes import HermesTrajectory
 from evolis.trajectory_stats import summarize
 from evolis.workflow import CapabilityRegistry
 
 
 class TrajectoryRunSmoke(unittest.TestCase):
+    def test_business_projection_preserves_known_turns_and_distinguishes_failures(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            snapshot = {'run_id': 'r1', 'revision': 1, 'task_states': {'capture': 'R'},
+                        'definition': {'id': 'smoke', 'tasks': [
+                            {'id': 'capture', 'task': {'title': 'Capture', 'guide': 'Capture it', 'tools': []}}]},
+                        'control': {'binding': {'binding_id': 'b', 'session_id': 's'}}}
+            records = [
+                {'kind': 'await_operation', 'origin_turn_id': 'await-turn'},
+                {'kind': 'external_operation_started', 'turn_id': 'direct-turn', 'origin_turn_id': 'origin'},
+                {'kind': 'external_operation_finished', 'origin_turn_id': 'origin'},
+                {'kind': 'external_operation_started', 'origin_turn_id': 'external-turn'},
+                {'kind': 'await_operation'},
+                {'kind': 'checkout', 'action': 'blocked', 'from': 'R', 'to': 'B',
+                 'metadata': {'reason': 'Operation timed out'}},
+                {'kind': 'checkout', 'action': 'success', 'from': 'R', 'to': 'E', 'error_kind': 'env_or_network'},
+                {'kind': 'checkout', 'action': 'success', 'from': 'R', 'to': 'R', 'missing': ['evidence']},
+                {'kind': 'task_tool_finished', 'status': 'error', 'error_kind': 'control_denied'},
+                {'kind': 'task_tool_finished', 'status': 'error', 'git_failure': {'kind': 'timeout'}},
+                {'kind': 'task_tool_finished', 'status': 'error', 'multica_failure': {'kind': 'spawn_error'}},
+                {'kind': 'task_tool_finished', 'status': 'error', 'git_failure': {'kind': 'exit', 'exit_code': 2}},
+                {'kind': 'task_tool_finished', 'status': 'ok', 'result': {'state': 'changes_requested'}},
+                {'kind': 'task_tool_finished', 'status': 'ok', 'result': {'stdout': 'operation timed out'}},
+                {'kind': 'checkout', 'action': 'fail', 'from': 'R', 'to': 'F'},
+                {'kind': 'checkout', 'action': 'success', 'from': 'R', 'to': 'E',
+                 'error': 'Acceptance method verify could not run or returned an invalid result.'},
+            ]
+            for revision, decision in enumerate(records, 1):
+                record_revision(root, {**snapshot, 'revision': revision},
+                                {'task_name': 'capture', 'claim_id': 'c', 'call_id': 'id', **decision})
+            store = TrajectoryStore(root)
+            rows = list(store.events(run_id='r1'))
+            self.assertEqual(len(rows), len(records))
+            self.assertEqual([row['turn_id'] for row in rows[:5]],
+                             ['await-turn', 'direct-turn', 'origin', 'external-turn', None])
+            self.assertEqual([(row['outcome'], row['error_kind']) for row in rows[5:]], [
+                ('blocked', None), ('error', 'env_or_network'), (None, None), ('error', 'control_denied'),
+                ('error', 'timeout_or_hang'), ('error', 'env_or_network'), ('error', 'tool_exec_error'),
+                ('ok', 'review_rejected'), ('ok', None), ('error', None), ('error', 'tool_exec_error'),
+            ])
+            for row in rows:
+                self.assertEqual(row['tool_call_id'], 'id' if row['kind'] == 'task.checkout' else None)
+            for row in rows:
+                task_digest = row['task'].split('@sha256:')[1]
+                self.assertEqual(len(task_digest), 64)
+                self.assertEqual(row['fingerprints']['task'], row['task'])
+                self.assertIn(f'capture#{task_digest[:8]}', row['summary'])
+                self.assertNotIn(task_digest, row['summary'])
+
     def test_real_run_and_replayed_host_observations_share_frozen_tags(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

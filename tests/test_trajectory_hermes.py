@@ -84,6 +84,7 @@ class HermesTrajectoryTests(unittest.TestCase):
         self.assertEqual(rows['llm.usage']['duration_ms'], 124)
         self.assertEqual(rows['llm.usage']['fingerprints']['model'], 'm-snapshot')
         self.assertNotIn('model', rows['llm.request']['fingerprints'])
+        self.assertNotIn('system_guide', rows['llm.request']['fingerprints'])
         self.assertEqual(rows['approval.resolved']['outcome'], 'denied')
         self.assertEqual(rows['subagent.finished']['outcome'], 'error')
         self.assertEqual(rows['subagent.finished']['payload']['child_session_id'], 'child')
@@ -136,6 +137,7 @@ class HermesTrajectoryTests(unittest.TestCase):
         rows = list(self.store.events())
         skill = f'served@sha256:{sha256(b"skill body").hexdigest()}'
         self.assertEqual(rows[1]['fingerprints']['skill'], skill)
+        self.assertIn(f'served#{skill.rsplit(":", 1)[1][:8]}', rows[1]['summary'])
         self.assertEqual([r.get('active_skills') for r in rows], [None, [skill], None, [skill], None, None, None])
 
     def test_structured_errors_are_separate_from_redacted_originals(self):
@@ -147,6 +149,8 @@ class HermesTrajectoryTests(unittest.TestCase):
             ('terminal', 'error', {'error': 'Unexpected failure'}, 'tool_exec_error'),
             ('terminal', 'error', {'error': 'Connection refused'}, 'env_or_network'),
             ('terminal', 'ok', {'hermes_timed_out': True}, 'timeout_or_hang'),
+            ('evolis_task_tool', 'error', {'git_failure': {'kind': 'timeout'}}, 'timeout_or_hang'),
+            ('evolis_task_tool', 'error', {'multica_failure': {'kind': 'spawn_error'}}, 'env_or_network'),
             ('evolis_task_tool', 'ok', {'state': 'changes_requested'}, 'review_rejected'),
             ('read_file', 'ok', {'content': 'patch conflict: quoted text only'}, None),
         ]
@@ -207,10 +211,11 @@ class HermesTrajectoryTests(unittest.TestCase):
                 patch.object(plugin, '_host_caller', side_effect=[('s', 'live-route'), PermissionError()]), \
                 patch('evolis.session_binding.SessionBinding.bound_run', return_value=snapshot):
             plugin.register(ctx)
+            system_digest = sha256(ctx.sections['evolis.system-guide'].encode('utf-8')).hexdigest()
             observer = ctx.hooks['post_api_request'][0].func.__self__
             self.addCleanup(observer.close)
             for session in ('s', 'other'):
-                ctx.hooks['post_api_request'][0](session_id=session, usage={'input_tokens': 1})
+                ctx.hooks['post_api_request'][0](session_id=session, model='requested-alias', usage={'input_tokens': 1})
             snapshot['task_states']['build'] = 'S'
         observer.close()
         bound, unbound = list(self.store.events())
@@ -220,7 +225,16 @@ class HermesTrajectoryTests(unittest.TestCase):
             self.assertEqual(bound[key], value)
         self.assertEqual(bound['claim_id'], 'c1')
         self.assertTrue(bound['fingerprints']['guide'].startswith('build@sha256:'))
-        self.assertIn('wf / build', bound['summary'])
+        system_guide = f'evolis.system-guide@sha256:{system_digest}'
+        self.assertEqual(bound['fingerprints']['system_guide'], system_guide)
+        self.assertEqual(unbound['fingerprints']['system_guide'], system_guide)
+        self.assertNotIn('guide', unbound['fingerprints'])
+        self.assertEqual(bound['model'], 'requested-alias')
+        self.assertNotIn('model', bound['fingerprints'])
+        self.assertIn(f'wf#{bound["workflow"].rsplit(":", 1)[1][:8]} / '
+                      f'build#{bound["task"].rsplit(":", 1)[1][:8]}', bound['summary'])
+        self.assertNotIn(bound['task'], bound['summary'])
+        self.assertNotIn(ctx.sections['evolis.system-guide'], self.store.log.read_text())
         self.assertEqual(unbound['trajectory_id'], 'other')
         self.assertIsNone(unbound.get('run_id'))
 

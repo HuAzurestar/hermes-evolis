@@ -27,7 +27,7 @@ def tags(snapshot, task_name=None):
 
 
 def fingerprints(asset_tags, **versions):
-    return {key: value for key in ('workflow', 'task', 'prompt', 'guide', 'skill', 'model')
+    return {key: value for key in ('workflow', 'task', 'prompt', 'guide', 'system_guide', 'skill', 'model')
             if (value := versions.get(key, asset_tags.get(key)))}
 
 
@@ -86,17 +86,41 @@ def structured_error(*, source=None, detail=None, timed_out=False):
             'old_string not found', 'old_string is not unique', 'patch does not apply',
             'patch failed:', 'patch conflict', 'could not find a match for', 'could not find the exact text'))):
         return 'patch_conflict'
-    if (code in ('env_or_network', 'connectionerror', 'apiconnectionerror', 'network_error',
+    if (code in ('env_or_network', 'spawn', 'spawn_error', 'connectionerror', 'apiconnectionerror', 'network_error',
                  'filenotfounderror', 'ratelimit', 'ratelimiterror', 'serviceunavailableerror')
             or message.startswith(('connection refused', 'could not resolve host', 'network is unreachable',
                                    'command not found', 'no such file or directory'))):
         return 'env_or_network'
-    return None
+    return 'tool_exec_error' if code == 'tool_exec_error' else None
+
+
+def receipt_error(record, result):
+    """Read typed failure facts without interpreting user reasons or tool output."""
+    for row in (record, result):
+        kind = structured_error(source=row.get('error_kind'), timed_out=row.get('hermes_timed_out') is True)
+        if kind:
+            return kind
+        for field in ('git_failure', 'multica_failure', 'experiment_failure'):
+            failure = row.get(field)
+            if isinstance(failure, dict) and (kind := structured_error(source=failure.get('kind'))):
+                return kind
+    return (structured_error(source=result.get('state'), detail=record.get('error'))
+            or structured_error(detail=result.get('error')))
 
 
 def short_label(value):
     # Labels, not prose or clipped error bodies. Never copy commands or prompts.
     return value if isinstance(value, str) and re.fullmatch(r'[\w./:@+-]{1,80}', value) else None
+
+
+def version_label(value):
+    """A compact display label, never an identity or an index key."""
+    if not isinstance(value, str):
+        return None
+    name, _, digest = value.rpartition('@sha256:')
+    if (label := short_label(name)) and re.fullmatch(r'[0-9a-f]{64}', digest):
+        return f'{label}#{digest[:8]}'
+    return short_label(value)
 
 
 def _decision_session(snapshot, record, binding):
@@ -112,6 +136,16 @@ def _decision_session(snapshot, record, binding):
     # A late finish belongs to its admitted controller, not the new owner.
     # No matching saved generation: leave it unknown.
     return None
+
+
+def _decision_turn(record):
+    if not record:
+        return None
+    turn_id = record.get('turn_id')
+    if turn_id is None and record.get('kind') in ('await_operation', 'external_operation_started',
+                                                 'external_operation_finished'):
+        return record.get('origin_turn_id')
+    return turn_id
 
 
 def record_revision(profile, snapshot, record=None):
@@ -139,9 +173,13 @@ def record_revision(profile, snapshot, record=None):
             text = f'{short_label(record.get("tool_name")) or kind}: {outcome or "recorded"}'
         result = record.get('result')
         result = result if isinstance(result, dict) else {}
-        error_kind = structured_error(source=record.get('error_kind') or result.get('state'),
-                                      detail=record.get('error') or result.get('error'))
-        if source == 'task_tool_finished' and outcome == 'error' and not error_kind:
+        # A committed block is a wait state, not a verifier or execution error.
+        # Its human-supplied reason is not a structured error signal.
+        if source != 'checkout' or outcome == 'error':
+            error_kind = receipt_error(record, result)
+        if not error_kind and outcome == 'error' and (
+                source == 'task_tool_finished' or source == 'checkout' and record.get('to') == 'E'):
+            # E is a verifier execution error; F is an adjudicated failure.
             error_kind = 'tool_exec_error'
     payload = {'revision': revision, 'task_states': snapshot['task_states']}
     if record is not None:
@@ -149,9 +187,13 @@ def record_revision(profile, snapshot, record=None):
     try:
         assets = tags(snapshot, task_name)
         node = next((node for node in snapshot['definition']['tasks'] if node['id'] == task_name), None)
+        versions = fingerprints(assets, guide=guide_fingerprint(node) if node else None)
+        labels = [label for key in ('workflow', 'task') if (label := version_label(assets.get(key)))]
+        if labels:
+            text += ' — ' + ' / '.join(labels)
         TrajectoryStore(profile).append(
             track='evolis', kind=kind, trajectory_id=run_id, run_id=run_id,
-            session_id=_decision_session(snapshot, record, binding), turn_id=(record or {}).get('turn_id'),
+            session_id=_decision_session(snapshot, record, binding), turn_id=_decision_turn(record),
             claim_id=(record or {}).get('claim_id'),
             # Checkout's call ID is supplied by Hermes. A task_tool decision's
             # call_id is an Evolis operation UUID, not a host tool call ID.
@@ -159,7 +201,7 @@ def record_revision(profile, snapshot, record=None):
             tool=(record or {}).get('tool_name'), outcome=outcome, error_kind=error_kind,
             observed_at=snapshot.get('created_at') if record is None else None,
             payload=payload, summary=text,
-            fingerprints=fingerprints(assets, guide=guide_fingerprint(node) if node else None), **assets,
+            fingerprints=versions, **assets,
         )
     except Exception:
         # Do not copy raw payloads or exception messages into operational logs.

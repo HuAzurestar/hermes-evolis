@@ -837,7 +837,7 @@ def _register_run_tools(ctx):
             return claim_tags(snapshot)
 
         try:
-            trajectory = HermesTrajectory(root, binding_tags=binding_tags)
+            trajectory = HermesTrajectory(root, binding_tags=binding_tags, system_guide=SYSTEM_GUIDE)
         except RuntimeError:
             LOG.warning('Could not start the Hermes trajectory writer.')
         else:

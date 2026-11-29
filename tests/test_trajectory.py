@@ -210,6 +210,13 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual(event['fingerprints'], raw_event['fingerprints'])
         self.assertEqual(event['active_skills'], ['skill@sha256:ef'])
         self.assertNotIn('payload_ref', event)
+        with patch.object(self.store, '_read_blob', side_effect=AssertionError('summary loaded payload')):
+            raw_stats = summarize([raw_event], outcome_kind='task.checkout',
+                                  resolve_payload=self.store.resolve_payload)
+            metadata_stats = summarize([event], outcome_kind='task.checkout')
+        for result in (raw_stats, metadata_stats):
+            self.assertEqual(result['rework_count'], 1)
+            self.assertEqual(result['process_coverage']['known_checkout_actions'], 1)
 
     def test_failed_migration_leaves_legacy_sqlite_and_log_unchanged(self):
         store = self.store

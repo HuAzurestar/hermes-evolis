@@ -17,12 +17,16 @@ def checkout_action(event, resolve_payload=None):
     """Return only the known action of an observed, published checkout."""
     if (event['track'], event['kind']) != ('evolis', 'task.checkout'):
         return None
+    known = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
+    indexed = event.get('checkout_action')
+    if indexed in known:
+        return indexed
     payload = event.get('payload')
     if 'payload_ref' in event and resolve_payload is not None:
         payload = resolve_payload(event)
     decision = payload.get('decision') if isinstance(payload, Mapping) else None
     action = decision.get('action') if isinstance(decision, Mapping) else None
-    return action if action in ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise') else None
+    return action if action in known else None
 
 
 def _decimal(value):

@@ -24,7 +24,7 @@ from queue import Empty, Full, Queue
 from threading import Event, Lock, Thread
 
 from .trajectory import TOKEN_FIELDS, TrajectoryStore, redact
-from .trajectory_business import fingerprints, short_label, structured_error
+from .trajectory_business import fingerprints, receipt_error, short_label, structured_error, version_label
 
 LOG = logging.getLogger(__name__)
 
@@ -151,8 +151,7 @@ def _redact_result_text(raw, parsed):
 
 def _error_kind(hook, facts, result, outcome):
     if hook == 'post_tool_call':
-        kind = structured_error(source=result.get('state'), detail=facts.get('error_message') or result.get('error'),
-                                timed_out=result.get('hermes_timed_out') is True)
+        kind = receipt_error({'error': facts.get('error_message')}, result)
         if not kind:
             kind = next((mapped for source in (facts.get('error_type'), result.get('status'), facts.get('status'))
                          if (mapped := structured_error(source=source))), None)
@@ -260,9 +259,13 @@ def _normalize(hook, facts):
 
 
 class HermesTrajectory:
-    def __init__(self, profile_home, *, binding_tags, queue_size=256):
+    def __init__(self, profile_home, *, binding_tags, queue_size=256, system_guide=None):
         self.store = TrajectoryStore(profile_home)
         self.binding_tags = binding_tags
+        # Record the version registered by this plugin instance, not a whole
+        # provider system prompt or a claim that every request contained it.
+        self._system_guide_version = (f'evolis.system-guide@sha256:{sha256(system_guide.encode("utf-8")).hexdigest()}'
+                                      if system_guide else None)
         self._queue = Queue(maxsize=queue_size)
         self._closed = Event()
         self._lock = Lock()
@@ -353,14 +356,14 @@ class HermesTrajectory:
         event.update(tags)
         if event.get('run_id'):
             event['trajectory_id'] = event['run_id']
-            labels = [label for key in ('workflow', 'task')
-                      if (label := short_label((event.get(key) or '').split('@sha256:', 1)[0]))]
-            if labels:
-                event['summary'] += ' — ' + ' / '.join(labels)
+        labels = [label for key in ('workflow', 'task', 'skill') if (label := version_label(event.get(key)))]
+        if labels:
+            event['summary'] += ' — ' + ' / '.join(labels)
         # response_model is what the host actually observed; a requested alias
         # alone is not an observed model revision. Do not infer one by pattern.
         event['fingerprints'] = fingerprints(event, **{
             **event.get('fingerprints', {}),
+            'system_guide': self._system_guide_version,
             'model': _text(facts.get('response_model')) if kind == 'llm.usage' else None,
         })
 
