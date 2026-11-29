@@ -212,7 +212,10 @@ class Checkout:
         if missing:
             return {'recorded': False, 'missing': missing}
         decision = {'kind': 'checkout_evidence', 'task_name': task_name, 'claim_id': claim_id,
+                    'binding_id': control['binding']['binding_id'], 'tool_name': 'evolis_record_evidence',
                     'metadata': metadata, 'evidence': verified}
+        if turn_id is not None:
+            decision['turn_id'] = turn_id
         if file_digests:
             decision['evidence_file_digests'] = file_digests
         committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],

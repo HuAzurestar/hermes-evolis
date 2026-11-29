@@ -29,7 +29,21 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
          "math_pdf_candidate.py", "math_role_dispatch.py", "release_promotion.py", "release_policy.py", "trajectory.py",
-         "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
+         "trajectory_business.py", "trajectory_hermes.py", "trajectory_multica.py", "__init__.py")
+# Published 0.2.11 plugin files (exact LF and CRLF bytes).
+POLA104_PARENT_PAYLOAD = {
+    'checkout.py': ('c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42', 'e82c6b9b3b3dea4be10fcb27f0aa9cd8514a034bcb14d6001846237488412749'),
+    'session_binding.py': ('59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c', '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'),
+    'task_tools.py': ('f1d48296e5c8c091892d0e005a4a393a8dc7e3ed0bc9c08a325335af9e7ecd02', '1bb73488b00cb0ce173beba55f7ea21339484b098bfbf8ea44e21c651199589f'),
+    '__init__.py': ('daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa', '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'),
+    'builtin_collaboration.py': ('559b416b6ba6f78d0393a6a3d12bef3cd97e43c92b112f1cbdebfa9696af4d24', 'bde1496d98ab939e8f1e05046e3f2d0e20c515522cf2cdd92c3af4b51369a3c6'),
+    'development_delivery.py': ('c9a557305a45c3abbff286eb268c574a07edbd5905835b436d79e9835a80c076', '13eefff0354077f75cb8d791286aa4bde23192d56e7cd2a0e3b1a45f56186bb3'),
+    'github_delivery.py': ('b1a96f2b2567c643b9ba60fb25e36ef80028ebbdcb4e55870ae94f5cb23ccf9e', '5b7190901f906f738dfed13ac58b5bfd6b25d920806d921783a185f9e603ec55'),
+    'math_role_dispatch.py': ('b430baba5e5a4dc46bc70c4278ed7442c86944782ac87e5807d2361d65133908', '8f1fab790c854ebcbe96b2811e1b6b24d623100ac9a159d551deca711aedb53a'),
+    'trajectory.py': ('3abbddb9958a806ed891ac6a5381f20596322b615d50464361ce47c2754f2812', '02442e71094d6a33bd5f53496614fce6cb433075d57500da028137fcae5dac49'),
+    'trajectory_business.py': ('681cd214b1b179905327a35fb9cee44cb9667cf7548a40b71d9b8ab8d1a9e134', '6c7b753bcd539ea4984c91f2e826d5fb6d61bf796331b47f7b4af4e6e302705e'),
+    'trajectory_hermes.py': ('525c1ca0e9b90080a399c967d661dde93ac7f2f7e276950570023fec60f66c88', 'b308f23b3770019915f9b2429aa42bdc1cd890e9fe28f10daee56528ef6fdc7a'),
+}
 # Files changed by release promotion; exact LF and CRLF of the 0.2.11 baseline.
 PROMOTE_0211_PAYLOAD = {
     '__init__.py': {'daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa',
@@ -474,6 +488,36 @@ POLA96_PROMOTION_PAYLOAD = {
 }
 
 
+# Exact LF and CRLF plugin bytes from develop 0.2.12 (08e8471) and
+# the original POLA-104 heat release 0.2.11.20261129082045.702 (c7cd6af).
+POLA104_UPGRADE_PAYLOAD = {
+    '__init__.py': (
+        'c44153cbc00652396cd05a793baf495cfd92eaac11740c5476dcbba25e42b1ca',
+        'eedce7290dc3df9b48d5604419b676027ea2acd4fd50e9f0ad76bd23a5fb78be',
+        '9c344ee0221bd1145fda9c8e555038a2adc60ceccfd80c248c28d6ca074a1796',
+        'd8982bda79efed4f6c9478ea3682e106e39e544c03b08d30957031c5eec3e531',
+    ),
+    'checkout.py': (
+        '0203f6519f8d4c90f6d570931428a1b42d8c8371b885ba79a274c8a8eca953cc',
+        'd0bfb371e5c216eed5b0ea809335051ec2789094888983339150e6bfc04cf555',
+        'd2f889f285053618828b7b6208a633e0d42611bf49a24c4ab0da5a8292c6d391',
+        '711388ed5b412b95aaea4bee0c8143d82f45e68a67b087371ad74ff781606b56',
+    ),
+    'session_binding.py': (
+        '23eb6cdde684095a998133c8b32117c4366cbeebb6013da191fed9022f6791d2',
+        'ae56aecef24efde576ae74aee05bb4b46b1998915d9639a3683113dd7a715618',
+        '9386c9f6ae55cc6c2ff53c77109f938243bd823f89aa9d91cadaee1f76956ad9',
+        'b8185f27138a8efafc14458b92b988e2f74e0f84650ca109894ae8bdfd3bda1e',
+    ),
+    'task_tools.py': (
+        '6780b50227f46a36d078f18317de221f4b5a823e5441a86e7dfbe1031fb4188a',
+        '6f71418db7a701fb54f7dd32cec3a984650c064d95133ebd219099b7b9c61923',
+        '40902a6c3556a6ae65719d40fb12b1e911457f2bf49f18b6c78d87c51e01f2f4',
+        'f8c83cccc828a497629bb22c06dedcfa6cb123217b8600b13dc4116768e1c6a0',
+    ),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -489,6 +533,8 @@ def payload_state(name: str, installed: bytes, current: bytes, receipt=None) -> 
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
             or digest in PROMOTE_0211_PAYLOAD.get(name, ())
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
+            or digest in POLA104_PARENT_PAYLOAD.get(name, ())
+            or digest in POLA104_UPGRADE_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
