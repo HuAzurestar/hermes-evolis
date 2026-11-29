@@ -3,17 +3,39 @@
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
+from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import logging
+import os
 from queue import Full, Queue
 import re
 from threading import Lock, Thread
+from uuid import uuid4
 
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
 UNKNOWN = "unknown"
+_WAKE_PROCESS_ID = uuid4().hex
+
+
+def _wake_transport_scope(manager):
+    routes = [name for name in ('gateway', 'tui')
+              if getattr(manager, f'has_{name}_message_injector', False)]
+    if not routes:
+        return None
+    # Hermes exposes transport capabilities, not a durable host identity.
+    # A launcher can supply a stable ID unique to one logical host, never
+    # shared by peers. Without it, a new process cannot inherit a refusal.
+    instance = os.environ.get('EVOLIS_WAKE_HOST_ID', '')
+    if re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', instance):
+        identity = 'host:' + sha256(instance.encode('ascii')).hexdigest()
+    else:
+        identity = f'process:{os.getpid()}:{_WAKE_PROCESS_ID}'
+    return '+'.join(routes) + ':' + identity
+
+
 # Whole-message commands only: do not infer intent from a mention, quote,
 # negation, question, forwarded text, or a command with extra targets.
 _REOPEN = re.compile(r'(?:(?:请\s*)?(?:重开(?:\s*(?:Run|运行))?|用原工单新建\s*Run)|'
@@ -253,14 +275,8 @@ def _register_run_tools(ctx):
 
     await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None), wake_available=external_available)
 
-    def transport_scope():
-        manager = getattr(ctx, '_manager', None)
-        routes = [name for name in ('gateway', 'tui')
-                  if getattr(manager, f'has_{name}_message_injector', False)]
-        return '+'.join(routes) or None
-
     external = ExternalAwait(service, getattr(ctx, 'inject_message', None), external_available,
-                             transport_scope=transport_scope)
+                             transport_scope=lambda: _wake_transport_scope(getattr(ctx, '_manager', None)))
     if callable(getattr(ctx, 'on_unload', None)):
         ctx.on_unload(external.close)
         external.supervise()

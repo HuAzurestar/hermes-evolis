@@ -1,10 +1,13 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import os
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis._plugin import _wake_transport_scope
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.continuation import Continuation
 from evolis.external_await import MATH_ROLES, ExternalAwait, WAKE_MAX_SECONDS
@@ -146,6 +149,38 @@ class RoleAwaitTests(unittest.TestCase):
         ExternalAwait(service, alternate, lambda: True, clock=lambda: now[0],
                       transport_scope=lambda: 'tui').sweep()
         alternate.assert_called_once()
+
+    def test_same_type_tui_hosts_do_not_share_refusal(self):
+        service, caller, rid = self.fixture('lean')
+        manager = SimpleNamespace(has_tui_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': ''}):
+            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-a'):
+                first_scope = _wake_transport_scope(manager)
+            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-b'):
+                second_scope = _wake_transport_scope(manager)
+        self.assertNotEqual(first_scope, second_scope)
+        refuse, accept = Mock(return_value=False), Mock(return_value=True)
+        first = ExternalAwait(service, refuse, lambda: True, clock=lambda: 100,
+                              transport_scope=lambda: first_scope, resume=lambda *a: {'status': 'disabled'})
+        self.dispatch_fixture(service, caller, 'lean', first)
+        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+            first.sweep()
+        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 220)
+        ExternalAwait(service, accept, lambda: True, clock=lambda: 101,
+                      transport_scope=lambda: second_scope).sweep()
+        accept.assert_called_once()
+
+    def test_configured_host_scope_survives_process_restart_without_exposing_id(self):
+        manager = SimpleNamespace(has_tui_message_injector=True)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-a'}):
+            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-a'), patch('os.getpid', return_value=1):
+                first = _wake_transport_scope(manager)
+            with patch('evolis._plugin._WAKE_PROCESS_ID', 'process-b'), patch('os.getpid', return_value=2):
+                self.assertEqual(first, _wake_transport_scope(manager))
+        assert first is not None
+        self.assertNotIn('desktop-owner-a', first)
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'desktop-owner-b'}):
+            self.assertNotEqual(first, _wake_transport_scope(manager))
 
     def test_local_refusal_attempts_cli_and_reports_channel(self):
         service, caller, rid = self.fixture('pdf-builder')
