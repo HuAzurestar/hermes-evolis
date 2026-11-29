@@ -589,10 +589,22 @@ def verify_intake(snapshot, task, claim, metadata, _values):
 
 def verify_develop(snapshot, _task, _claim, metadata, values):
     try:
-        prepared = _ready(snapshot, PREPARE)
-        head = _branch(bound_worktree(snapshot['workspace'], None), prepared)
+        workspace = snapshot['workspace']
+        cwd = bound_worktree(workspace, None)
+        if snapshot['definition']['id'] == 'local-git-workspace':
+            base = workspace['base_sha']
+            gh._require(workspace.get('repository_kind') == 'local'
+                        and _git(cwd, 'rev-parse', '--abbrev-ref', 'HEAD', local_only=True) == 'HEAD'
+                        and not _git(cwd, 'status', '--porcelain=v1', '--untracked-files=all', local_only=True),
+                        'Use the clean detached local Run worktree.')
+            _git(cwd, 'merge-base', '--is-ancestor', base, 'HEAD', local_only=True)
+            head = _git(cwd, 'rev-parse', 'HEAD', local_only=True)
+        else:
+            prepared = _ready(snapshot, PREPARE)
+            base = prepared['base_sha']
+            head = _branch(cwd, prepared)
         report = _read(values['verification_report'])
-        if (head != prepared['base_sha'] and head == metadata['head_sha'] == report['head_sha']
+        if (head != base and head == metadata['head_sha'] == report['head_sha']
                 and type(report['exit_code']) is int and report['exit_code'] == 0 and _text(report['command'])):
             return []
     except (WorkspaceError, KeyError, TypeError):

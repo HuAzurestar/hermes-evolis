@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import os
 import subprocess
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 import evolis.workspace as workspace
 from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.session_binding import Caller, SessionBinding
 
 
@@ -58,6 +60,31 @@ class LocalWorkspaceTests(unittest.TestCase):
         self.assertEqual(snapshot['workspace']['repository_kind'], 'local')
         self.assertEqual(snapshot['workspace']['base_sha'], self.head)
         self.assertEqual(set(snapshot['task_states']), {'intake', 'develop'})
+        checkout = Checkout(binding, BUILTIN_ACCEPTANCE)
+        self.assertTrue(checkout.submit(caller, 'intake', 'claim')['accepted'])
+        self.assertTrue(checkout.submit(caller, 'intake', 'success', {'work_content': 'Fixture change'})['accepted'])
+        self.assertTrue(checkout.submit(caller, 'develop', 'claim')['accepted'])
+        tree = Path(snapshot['workspace']['worktree'])
+        report = self.profile / 'evolis' / 'evidence' / view['run_id'] / 'verification.json'
+        report.parent.mkdir(parents=True, exist_ok=True)
+
+        def submit(head, reported, exit_code=0):
+            report.write_text(json.dumps(dict(head_sha=reported, command='fixture test', exit_code=exit_code)))
+            return checkout.submit(caller, 'develop', 'success', {'head_sha': head},
+                                   {'verification_report': {'kind': 'file', 'ref': report.name}})['accepted']
+
+        self.assertFalse(submit(self.head, self.head))
+        (tree / 'notes.txt').write_text('updated')
+        self.git(tree, 'add', 'notes.txt')
+        self.git(tree, 'commit', '-qm', 'local change')
+        head = self.git(tree, 'rev-parse', 'HEAD')
+        self.assertFalse(submit(head, self.head))
+        self.assertFalse(submit(head, head, 1))
+        (tree / 'untracked').touch()
+        self.assertFalse(submit(head, head))
+        (tree / 'untracked').unlink()
+        self.assertTrue(submit(head, head))
+        self.assertEqual(binding.store.read(view['run_id'])['task_states']['develop'], 'S')
 
     def test_originless_source_provisions_distinct_pinned_detached_worktrees(self):
         self.register(self.local)
