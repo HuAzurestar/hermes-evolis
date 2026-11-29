@@ -240,8 +240,9 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=p
         run_id = run['run_id']
         values = list(run['task_states'].values())
         title = run.get('summary') or run['workflow_id']
+        badge = f'<mark>{text(run["clarify_status"])}</mark>' if run.get('clarify_status') else ''
         rows.append(f'<article class="run-row"><h2>{link(scope + run_path(run_id), title)}</h2>'
-                    f'<p>State: {text(run.get("display_status", run["state"]))}</p><p>Created: {time_label(created)}</p>'
+                    f'<p>State: {text(run.get("display_status", run["state"]))} {badge}</p><p>Created: {time_label(created)}</p>'
                     f'<p>Workflow: {text(run["workflow_id"])} · {text(run_id[:8])}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
                     f'Successful tasks: {values.count("S")} / {len(values)}</p></article>')
@@ -341,12 +342,14 @@ class ProfileViews:
         scoped.preview_profiles = profiles
         return scoped, path
 
-    def render(self, path, query='', *, feedback_token=None, pricing=None, allow_trajectory=True):
+    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True):
         from .dashboard_preview import HOME
 
+        if not path.startswith('/p/'):
+            action_token = None  # Only canonical scoped pages expose POST controls.
         scoped, path = self.resolve(path)
-        return scoped.render(HOME if path == '/' else path, query, feedback_token=feedback_token, pricing=pricing,
-                             allow_trajectory=allow_trajectory)
+        return scoped.render(HOME if path == '/' else path, query, action_token=action_token,
+                             feedback_token=feedback_token, pricing=pricing, allow_trajectory=allow_trajectory)
 
 
 class RunViews:
@@ -389,7 +392,7 @@ class RunViews:
                                  active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
-    def render(self, path, query='', *, feedback_token=None, pricing=None, allow_trajectory=True):
+    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
             name, _, tail = path[3:].partition('/')
             root = self.preview_profiles.get(name)
@@ -431,8 +434,16 @@ class RunViews:
                 return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'),
                                           recorded=parts[5] == 'recorded-evidence')
             return self.task(run_id, name, params, feedback_token=feedback_token)
-        run, events = self.queries.run_detail(run_id)
+        from .dashboard_clarify import clarify_form
         from .dashboard_narrative import ANCHOR, render_run_narrative
+        from .dashboard_wake import wake_panel
+
+        def run_controls(snapshot):
+            profile = self.profile or (self.queries.root.name if self.queries.root.parent.name == 'profiles' else 'default')
+            wake = wake_panel(self.queries.store, snapshot, profile, action_token)
+            return (clarify_form(snapshot, action_token) if action_token and self.profile is not None else '') + wake
+
+        run, events, controls = self.queries.run_detail_with(run_id, run_controls)
         from .dashboard_preview import run_badge, status_badge
 
         tasks = []
@@ -446,7 +457,7 @@ class RunViews:
         permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body += run_diagnostics(run, self.scope)
+        body = controls + body + run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
                            or bool({'source', 'type', 'task', 'page'} & params.keys()))

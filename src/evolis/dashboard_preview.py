@@ -64,6 +64,8 @@ def status_badge(state):
 
 
 def run_badge(run):
+    if run.get('clarify_status'):
+        return f'<span class="status wait">{text(run["clarify_status"])}</span>'
     if run.get('control_state', 'active') == 'active' or not run.get('display_status'):
         return status_badge(run['state'])
     return f'<span class="status idle">{text(run["display_status"])}</span>'
