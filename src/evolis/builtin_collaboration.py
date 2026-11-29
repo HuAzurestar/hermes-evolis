@@ -14,6 +14,7 @@ from . import builtin_development as dev, github_delivery as gh
 from .development_delivery import _issue_row
 from .multica_integration import _load
 from .multica_intake import _git_scopes, _repo, _settings, _uuid, binding
+from .trajectory_multica import record_child_span
 from .workspace import WorkspaceError
 
 _RUN_ID = re.compile(r'[0-9a-f]{32}')
@@ -116,6 +117,7 @@ def review(root, snapshot, cwd, facts, authorize):
     runs = gh._review_runs(command, cwd, issue, trigger, reviewer)
     if len(runs) != 1 or not _uuid(runs[0].get('id')):
         return result
+    record_child_span(root, snapshot, 'review', runs[0])
     review_id = runs[0]['id']
     status = runs[0].get('status')
     result['review_run_id'] = review_id

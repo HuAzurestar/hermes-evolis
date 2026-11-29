@@ -822,10 +822,10 @@ def _register_run_tools(ctx):
 
     if ctx.get_config('trajectory_enabled') is True:
         if __package__ == 'evolis._plugin':
-            from ..trajectory_business import tags
+            from ..trajectory_business import claim_tags
             from ..trajectory_hermes import HermesTrajectory
         else:
-            from .trajectory_business import tags
+            from .trajectory_business import claim_tags
             from .trajectory_hermes import HermesTrajectory
 
         def binding_tags(session_id):
@@ -834,11 +834,10 @@ def _register_run_tools(ctx):
                 snapshot = service.bound_run(caller)
             except (PermissionError, ControlDenied):
                 return None
-            active = [name for name, state in snapshot['task_states'].items() if state == 'R']
-            return {'run_id': snapshot['run_id'], **tags(snapshot, active[0] if len(active) == 1 else None)}
+            return claim_tags(snapshot)
 
         try:
-            trajectory = HermesTrajectory(root, binding_tags=binding_tags)
+            trajectory = HermesTrajectory(root, binding_tags=binding_tags, system_guide=SYSTEM_GUIDE)
         except RuntimeError:
             LOG.warning('Could not start the Hermes trajectory writer.')
         else:

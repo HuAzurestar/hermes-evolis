@@ -6,11 +6,12 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
 
+from evolis.multica_intake import MulticaReadFailure
 from evolis.run_store import RunConflictError, _publish
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.task_tools import dispatch_task_tool
 from evolis.workflow import CapabilityRegistry
-from evolis.workspace import WORKSPACE_TOOLS, WorkspaceError
+from evolis.workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -65,8 +66,8 @@ class WorkspaceTests(unittest.TestCase):
         return store.commit(run_id, expected_revision=snapshot['revision'], task_states={name: 'R', **other_states},
                             decision={'kind': 'test_checkout_fixture'}, control=control)
 
-    def dispatch(self, *, name='a', tool='evolis_git_status', args=None, caller=None):
-        return dispatch_task_tool(self.service, caller or self.main, name, tool, args or {})
+    def dispatch(self, *, name='a', tool='evolis_git_status', args=None, caller=None, turn_id=None):
+        return dispatch_task_tool(self.service, caller or self.main, name, tool, args or {}, turn_id=turn_id)
 
     def test_isolation_and_dotenv_drift(self):
         a, b = self.create(), self.create(self.other)
@@ -116,6 +117,30 @@ class WorkspaceTests(unittest.TestCase):
         facts = [d for d in snapshot['decisions'] if d['kind'].startswith('task_tool_')]
         self.assertEqual([d['kind'] for d in facts], ['task_tool_started', 'task_tool_finished'])
         self.assertEqual(facts[0]['call_id'], facts[1]['call_id'])
+        self.assertTrue(all('turn_id' not in d and 'error_kind' not in d for d in facts))
+
+    def test_tool_receipts_store_safe_failure_categories(self):
+        run_id = self.create()['run_id']
+        self.claim(run_id)
+        failures = (
+            (ControlDenied('fixture-sensitive-value'), 'control_denied'),
+            (GitCommandFailure('push', subprocess.TimeoutExpired(['fixture-sensitive-value'], 1)), 'timeout_or_hang'),
+            (MulticaReadFailure('spawn_error', errno=2), 'env_or_network'),
+            (WorkspaceError('command timed out: fixture-sensitive-value'), 'tool_exec_error'),
+            (RuntimeError('fixture-sensitive-value'), 'tool_exec_error'),
+        )
+        for exc, kind in failures:
+            with self.subTest(exception=type(exc).__name__), patch.dict(
+                WORKSPACE_TOOLS, {'evolis_git_status': Mock(side_effect=exc)},
+            ):
+                reply = self.dispatch(turn_id='failure-turn')
+                start, finish = self.service.store.read(run_id)['decisions'][-2:]
+                self.assertEqual(start['call_id'], reply['call_id'])
+                self.assertEqual(finish['call_id'], reply['call_id'])
+                self.assertEqual([row['turn_id'] for row in (start, finish)], ['failure-turn'] * 2)
+                self.assertNotIn('error_kind', start)
+                self.assertEqual((finish['status'], finish['error_kind']), ('error', kind))
+                self.assertNotIn('fixture-sensitive-value', str(finish))
 
     def test_in_flight_tool_result_is_readable_after_takeover(self):
         run_id = self.create()['run_id']
@@ -128,8 +153,11 @@ class WorkspaceTests(unittest.TestCase):
             return {'status': 'fixture'}
 
         with patch.dict(WORKSPACE_TOOLS, {'evolis_git_status': handler}):
-            outcome = self.dispatch()
+            outcome = self.dispatch(turn_id='original-turn')
         self.assertTrue(outcome['late_after_takeover'])
+        finish = store.read(run_id)['decisions'][-1]
+        self.assertEqual(finish['turn_id'], 'original-turn')
+        self.assertEqual(finish['tool_name'], 'evolis_git_status')
         service = SessionBinding(self.profile)
         service.run(self.other, {'run_id': run_id}, self.registry)
         result = service.operation(self.other, outcome['call_id'])

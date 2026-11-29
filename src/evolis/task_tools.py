@@ -2,6 +2,7 @@
 
 from contextlib import nullcontext
 import re
+from subprocess import TimeoutExpired
 from uuid import uuid4
 
 from . import builtin_development as builtin, builtin_pipeline as pipeline
@@ -59,6 +60,24 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
 
 
+def _failure_kind(exc):
+    """Keep a fixed category from trusted exceptions, not their messages."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, ControlDenied):
+            return 'control_denied'
+        if (isinstance(exc, (TimeoutError, TimeoutExpired))
+                or isinstance(exc, (GitCommandFailure, MulticaReadFailure)) and exc.facts.get('kind') == 'timeout'):
+            return 'timeout_or_hang'
+        if (isinstance(exc, (ConnectionError, FileNotFoundError))
+                or isinstance(exc, GitCommandFailure) and exc.facts.get('kind') == 'spawn'
+                or isinstance(exc, MulticaReadFailure) and exc.facts.get('kind') == 'spawn_error'):
+            return 'env_or_network'
+        exc = exc.__cause__
+    return 'tool_exec_error'
+
+
 def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None, external=None):
     snapshot = service.bound_run(caller)
     control = snapshot['control']
@@ -96,6 +115,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
+    if turn_id is not None:
+        call['turn_id'] = turn_id
     # Compare-and-swap is the admission point: no handler runs if the claim
     # or other persisted state changed after our read. Do not replay the call.
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
@@ -146,6 +167,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         with lock:
             reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after)
 
+    error_kind = None
+    result: dict
     try:
         if experiment:
             result = execute(tool_name, snapshot, cwd, args)
@@ -163,20 +186,22 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         else:
             result = WORKSPACE_TOOLS[tool_name](cwd, args)
         status = 'ok'
-    except PublishFailure as exc:
-        result, status = {'error': str(exc), 'experiment_failure': exc.facts}, 'error'
-    except MulticaReadFailure as exc:
-        result, status = {'error': str(exc), 'multica_failure': exc.facts}, 'error'
-    except GitCommandFailure as exc:
-        result, status = {'error': str(exc), 'git_failure': exc.facts}, 'error'
-    except (WorkspaceError, ControlDenied) as exc:
-        result, status = {'error': str(exc)}, 'error'
-    except Exception:
-        result, status = {'error': 'Workspace tool execution failed.'}, 'error'
+    except Exception as exc:
+        status = 'error'
+        error_kind = _failure_kind(exc)
+        result = {'error': str(exc) if isinstance(exc, (WorkspaceError, ControlDenied))
+                  else 'Workspace tool execution failed.'}
+        for failure, key in ((PublishFailure, 'experiment_failure'), (MulticaReadFailure, 'multica_failure'),
+                             (GitCommandFailure, 'git_failure')):
+            if isinstance(exc, failure):
+                result[key] = exc.facts
+                break
 
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
+    if error_kind is not None:
+        receipt['error_kind'] = error_kind
     if status == 'ok':
         receipt['experiment_result' if experiment else 'result'] = (
             {k: v for k, v in result.items() if k not in ('issue_content', 'transient_review_feedback')})
@@ -227,6 +252,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 except ControlDenied as exc:
                     finished.pop('result', None)
                     finished['status'] = 'error'
+                    finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
             waiting = None
             if external is not None and tool_name in math_workflow.ROLES and not args:

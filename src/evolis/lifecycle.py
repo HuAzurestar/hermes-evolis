@@ -29,7 +29,21 @@ FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_
          "development_delivery.py", "builtin_development.py", "development_entry.py",
          "builtin_pipeline.py", "builtin_collaboration.py", "builtin_math_paper.py", "math_workflow.py",
          "math_pdf_candidate.py", "math_role_dispatch.py", "trajectory.py",
-         "trajectory_business.py", "trajectory_hermes.py", "__init__.py")
+         "trajectory_business.py", "trajectory_hermes.py", "trajectory_multica.py", "__init__.py")
+# Published 0.2.11 plugin files (exact LF and CRLF bytes).
+POLA104_PARENT_PAYLOAD = {
+    'checkout.py': ('c388c02d2a949ac83808dbd773512a456e7f4d3ac3bd79e2d78fc12775a6ab42', 'e82c6b9b3b3dea4be10fcb27f0aa9cd8514a034bcb14d6001846237488412749'),
+    'session_binding.py': ('59809c6a10ec6804129cd35e7f13d94b8072462a6cd5bad906115de6d96d417c', '8afd3a6f5db760bbcd1200a12725c7097104fe0cde0519402c84ee009c1a96f4'),
+    'task_tools.py': ('f1d48296e5c8c091892d0e005a4a393a8dc7e3ed0bc9c08a325335af9e7ecd02', '1bb73488b00cb0ce173beba55f7ea21339484b098bfbf8ea44e21c651199589f'),
+    '__init__.py': ('daded157955d0794da193086dc437bfa356c71b3321bc7f0e4d80f2e5cf535fa', '9b4a4c473e9ee93411773f3f15c845e1b7dd242540e55e7bd32a0d022072bee2'),
+    'builtin_collaboration.py': ('559b416b6ba6f78d0393a6a3d12bef3cd97e43c92b112f1cbdebfa9696af4d24', 'bde1496d98ab939e8f1e05046e3f2d0e20c515522cf2cdd92c3af4b51369a3c6'),
+    'development_delivery.py': ('c9a557305a45c3abbff286eb268c574a07edbd5905835b436d79e9835a80c076', '13eefff0354077f75cb8d791286aa4bde23192d56e7cd2a0e3b1a45f56186bb3'),
+    'github_delivery.py': ('b1a96f2b2567c643b9ba60fb25e36ef80028ebbdcb4e55870ae94f5cb23ccf9e', '5b7190901f906f738dfed13ac58b5bfd6b25d920806d921783a185f9e603ec55'),
+    'math_role_dispatch.py': ('b430baba5e5a4dc46bc70c4278ed7442c86944782ac87e5807d2361d65133908', '8f1fab790c854ebcbe96b2811e1b6b24d623100ac9a159d551deca711aedb53a'),
+    'trajectory.py': ('3abbddb9958a806ed891ac6a5381f20596322b615d50464361ce47c2754f2812', '02442e71094d6a33bd5f53496614fce6cb433075d57500da028137fcae5dac49'),
+    'trajectory_business.py': ('681cd214b1b179905327a35fb9cee44cb9667cf7548a40b71d9b8ab8d1a9e134', '6c7b753bcd539ea4984c91f2e826d5fb6d61bf796331b47f7b4af4e6e302705e'),
+    'trajectory_hermes.py': ('525c1ca0e9b90080a399c967d661dde93ac7f2f7e276950570023fec60f66c88', 'b308f23b3770019915f9b2429aa42bdc1cd890e9fe28f10daee56528ef6fdc7a'),
+}
 # Exact installed payloads from 0.2.9 and the POLA-102 #59 heat-test
 # tag 0.2.9.20261129035734.cb3 (a0a2aa6), LF and CRLF.
 POLA_102_BASE_PAYLOAD = {
@@ -470,6 +484,7 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
     digest = sha256(installed).hexdigest()
     if (digest == RELEASE_CRLF.get(name) or digest in LEGACY_PAYLOAD.get(name, ())
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
+            or digest in POLA104_PARENT_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
