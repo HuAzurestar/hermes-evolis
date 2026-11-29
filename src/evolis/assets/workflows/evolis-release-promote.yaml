@@ -1,0 +1,13 @@
+schema: evolis.workflow/v1
+id: evolis-release-promote
+workspace: git
+tasks:
+  - id: prepare-promote
+    uses: release-prepare-promote
+    rely: []
+  - id: verify-promote
+    uses: release-verify-promote
+    rely: [prepare-promote]
+  - id: land-promote
+    uses: release-land-promote
+    rely: [verify-promote]

@@ -313,12 +313,19 @@ class SessionBinding:
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
         from .development_entry import WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
+        from .release_promotion import WORKFLOW as PROMOTION
+        from .workspace import EVOLIS_REPO
         workflow = args.get('workflow_name')
+        repository = args.get('repository')
+        if workflow == PROMOTION:
+            if repository not in (None, EVOLIS_REPO):
+                raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
+            repository = EVOLIS_REPO
         selection = scope = None
-        if workflow in WORKFLOWS or 'issue_url' in args or 'repository' in args:
+        if workflow in WORKFLOWS or 'issue_url' in args or repository is not None:
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=args.get('repository'), expected_issue=expected_issue)
+                repository=repository, expected_issue=expected_issue)
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
             if issue:
                 # Retain the old route for existing intake/Checkout readers.
