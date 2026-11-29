@@ -107,8 +107,8 @@ class PreviewTests(unittest.TestCase):
                     self.assertNotIn(run, empty)
                 self.assertIn('切换 Profile，当前 default', get('/p/default' + HOME))
                 self.assertIn(f'action="{scope}/runs"', get(scope + '/runs?q=' + run))
-                self.assertIn('Run details', get(scope + '/runs/' + run))
-                self.assertIn('Task details', get(scope + '/runs/' + run + '/tasks/a'))
+                self.assertIn('<h1>flow</h1>', get(scope + '/runs/' + run))
+                self.assertIn('<h1>任务详情 · a</h1>', get(scope + '/runs/' + run + '/tasks/a'))
                 self.assertIn('evolisdeliverywin card', get(scope + CARDS + '/card'))
                 for path in ('/p/no-such' + HOME, '/p/%2e%2e' + HOME, '/p/unrelated/runs/' + run,
                              '/p/evolis/runs/' + run):
@@ -158,7 +158,10 @@ checkout:
             (root / 'task/bad.yaml').write_text('title: []\n', encoding='utf8')
             preview = RunViews(root, platform_preview=True)
             before = {p: p.read_bytes() for p in root.rglob('*.yaml')}
-            workflow = preview.render(WORKFLOWS).decode()
+            landing = preview.render(WORKFLOWS).decode()
+            self.assertIn('<h1>another</h1>', landing)
+            self.assertEqual(landing.count('<ol class="step-list">'), 1)
+            workflow = preview.render(WORKFLOWS + '/flow').decode()
             self.assertIn('&lt;em&gt;goal&lt;/em&gt;', workflow)
             self.assertNotIn('<em>goal</em>', workflow)
             self.assertIn('step only', workflow)
@@ -170,7 +173,9 @@ checkout:
             self.assertIn(f'href="{CARDS}/shared" aria-current="page"', shared)
             catalog = preview.render(CARDS).decode()
             self.assertIn('Standalone card', catalog)
-            self.assertEqual(catalog.count('>Shared card<'), 1)
+            self.assertIn('<h1>Shared card</h1>', catalog)
+            self.assertNotIn('<h1>Standalone card</h1>', catalog)
+            self.assertEqual(catalog.count('class="references"'), 1)
             self.assertIn('无法读取任务卡', catalog)
             card = preview.render(CARDS + '/standalone').decode()
             self.assertIn('&lt;script&gt;guide&lt;/script&gt;', card)

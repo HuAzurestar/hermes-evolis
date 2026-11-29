@@ -3,19 +3,15 @@
 from urllib.parse import unquote
 
 from .dashboard import INTEGRATIONS
-from .dashboard_layout import LAYOUT_CSS
+from .dashboard_layout import LAYOUT_CSS, STATE
 from .dashboard_runs import link, run_path, segment, text, timestamp, time_label
 from .query import QueryNotFound
-from .workflow import WorkflowLoadError, WorkflowNotFoundError
+from .workflow import WorkflowLoadError
 
 HOME = '/platform-preview'
 WORKFLOWS = HOME + '/workflows'
 CARDS = WORKFLOWS + '/tasks'
 
-
-STATE = {'P': ('待认领', 'idle'), 'C': ('等待前序', 'idle'), 'R': ('执行中', 'active'),
-         'Q': ('等待委派', 'wait'), 'B': ('等待输入', 'wait'), 'E': ('执行异常', 'fail'),
-         'F': ('验收失败', 'fail'), 'S': ('已通过', 'good')}
 
 
 PROFILE_CSS = """
@@ -32,13 +28,8 @@ def _nav(path, label, selected):
     return f'<a href="{text(path)}"{current}>{text(label)}</a>'
 
 
-def _tabs(cards, scope):
-    return ('<nav class="subnav" aria-label="工作流目录">' + _nav(scope + WORKFLOWS, '流程列表', not cards)
-            + _nav(scope + CARDS, '任务卡', cards) + '</nav>')
-
-
 def _instruction(label, value):
-    return f'<dt>{label}</dt><dd><pre>{text(value)}</pre></dd>' if value else ''
+    return f'<dt>{label}</dt><dd><div class="guide">{text(value)}</div></dd>' if value else ''
 
 
 def _workflow_index(queries):
@@ -55,82 +46,86 @@ def _workflow_detail(workflow_id, definition, scope):
     if definition is None:
         return f'<p>{text(workflow_id)} · 无法读取定义；请检查 YAML 或缺失的任务卡。</p>'
     items = []
-    for node in definition['tasks']:
+    for index, node in enumerate(definition['tasks'], 1):
         instructions = _instruction('Prompt', node['prompt']) + _instruction('Hint', node['hint'])
         detail = f'<details><summary>步骤指令</summary><dl>{instructions}</dl></details>' if instructions else ''
         target = scope + CARDS + '/' + segment(node['uses'])
-        items.append(f'<li><strong>{text(node["task"]["title"])}</strong> · <code>{text(node["id"])}</code>'
-                     f' · {link(target, "任务卡：" + node["uses"])} · 依赖步骤：{_refs(node["rely"], "无")}{detail}</li>')
+        items.append(f'<li><div class="step-caption"><strong><span class="step-index mono">{index:02}</span>'
+                     f'{text(node["task"]["title"])} · <code>{text(node["id"])}</code></strong>'
+                     f'<small>依赖步骤：{_refs(node["rely"], "起点")}</small></div>'
+                     f'<div class="step-card">{link(target, "任务卡：" + node["uses"])}</div>{detail}</li>')
     workspace = 'Git 工作区' if definition.get('workspace') == 'git' else '无需 Git 工作区'
-    return f'<p>已安装 · {len(items)} 个步骤 · {workspace}</p><ol>{"".join(items)}</ol>'
+    return f'<p class="page-meta">已安装 · {len(items)} 个步骤 · {workspace}</p><ol class="step-list">{"".join(items)}</ol>'
 
 
-def _workflows(definitions, scope):
-    rows = [f'<details class="workflow"><summary>{text(key)}</summary>'
-            f'<p>{link(scope + WORKFLOWS + "/" + segment(key), "查看详情")}</p>'
-            f'{_workflow_detail(key, definition, scope)}</details>' for key, definition in definitions.items()]
-    return _tabs(False, scope) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有工作流定义。</p>') + '</div>'
+def status_badge(state):
+    label, tone = STATE.get(state, ('未知状态', 'idle'))
+    return f'<span class="status {tone}">{text(state)} · {label}</span>'
 
 
-def run_items(queries, scope, selected=None):
+def recent_runs(queries):
     def creation_key(run):
         created = timestamp(run['created_at'])
         return created is not None, created
 
-    ordered = sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
+    return sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
+
+
+def _item(target, selected, label, *, badge='', caption=''):
+    current = ' aria-current="page"' if selected else ''
+    return (f'<li><a href="{text(target)}"{current}><span class="item-caption"><strong>{text(label)}</strong>'
+            f'{badge}</span>{caption}</a></li>')
+
+
+def run_items(queries, scope, selected=None, *, runs=None):
+    ordered = recent_runs(queries) if runs is None else runs
     rows = []
     for run in ordered:
         name = run['current_task']
         run_id = run['run_id']
-        label, tone = STATE.get(run['state'], ('未知状态', 'idle'))
+
         task = ('当前步骤：' + text(name)) if name is not None else '全部步骤通过'
         permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
         target = scope + run_path(run_id)
-        rows.append(f'<article class="run-row"><div class="run-head"><h3>{_nav(target, run["workflow_id"], run_id == selected)}</h3>'
-                    f'<span class="status {tone}">{label}</span></div>'
-                    f'<p class="muted">{task}{permission}</p><p class="mono muted">'
-                    f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</p></article>')
+        caption = (f'<small>{task}{permission}</small><small class="mono">'
+                   f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</small>')
+        rows.append(_item(target, run_id == selected, run['workflow_id'], badge=status_badge(run['state']), caption=caption))
     if not rows:
-        return ('<div class="box"><h2>还没有运行记录</h2><p class="muted">目前从 Hermes 会话发起运行。</p>'
-                f'<p>{link(scope + WORKFLOWS, "查看工作流")}</p></div>')
-    return '<div class="stack">' + ''.join(rows) + '</div>'
+        return '<p class="empty muted">还没有运行记录</p>'
+    return '<ul class="item-list">' + ''.join(rows) + '</ul>'
 
 
 def _refs(values, empty='未配置'):
     return '、'.join(f'<code>{text(v)}</code>' for v in values) or empty
 
 
-def _card_detail(card_id, card, workflows, scope):
+def _card_detail(card_id, card, references, partial, scope):
     rules = []
     for action, spec in card['checkout']:
         requirements = [f'{name}: {kind}' for name, kind in (*spec['metadata'], *spec['evidence'])]
         rules.append(f'<li>{text(action)}：{_refs([*requirements, *spec["methods"]])}</li>')
-    refs = [link(scope + WORKFLOWS + '/' + segment(key), key) for key, definition in workflows.items()
-            if definition and any(node['uses'] == card_id for node in definition['tasks'])]
-    partial = any(definition is None for definition in workflows.values())
-    usage = ('<ul>' + ''.join(f'<li>{ref}</li>' for ref in refs) + '</ul>' if refs else
+    refs = [link(scope + WORKFLOWS + '/' + segment(key), key) for key in references]
+    usage = ('<ul class="reference-list">' + ''.join(f'<li>{ref}</li>' for ref in refs) + '</ul>' if refs else
              '<p>未发现引用</p>' if partial else '<p>未被使用</p>')
     if partial:
         usage += '<p>部分 Workflow 无法读取，引用结果可能不完整。</p>'
-    return (f'<article class="box card"><h2>{text(card["title"])}</h2><p>已安装 · <code>{text(card_id)}</code></p>'
-            f'<section><h2>引用此任务卡的 Workflow</h2>{usage}</section><dl>'
-            f'{_instruction("Task Guide", card["guide"])}<dt>工具引用</dt><dd>{_refs(card["tools"])}</dd>'
+    return (f'<article><p class="page-meta">已安装 · <code>{text(card_id)}</code></p>'
+            f'<section class="references"><h2>引用此任务卡的 Workflow <span class="item-count">{len(refs)}</span></h2>'
+            f'{usage}</section><dl>{_instruction("任务指南", card["guide"])}</dl><dl class="key-values">'
+            f'<dt>工具引用</dt><dd>{_refs(card["tools"])}</dd>'
             f'<dt>验收器</dt><dd>{_refs(card["acceptance"])}</dd><dt>Checkout 规则</dt>'
             f'<dd>{"<ul>" + "".join(rules) + "</ul>" if rules else "未配置"}</dd></dl>'
             '<p class="muted">仅展示声明，未验证工具和验收器在 Hermes 中可用。</p></article>')
 
 
-def _card_index(queries, scope):
-    rows = []
+def _card_index(queries):
+    cards = {}
     for card_id in queries.task_card_list()['task_cards']:
         try:
-            card = queries.task_card_show(card_id)['definition']
+            cards[card_id] = queries.task_card_show(card_id)['definition']
         except WorkflowLoadError:
-            rows.append(f'<p class="box"><strong>{text(card_id)}</strong> · 无法读取任务卡，请检查本机 YAML。</p>')
-            continue
-        target = scope + CARDS + '/' + segment(card_id)
-        rows.append(f'<article class="box"><h2>{link(target, card["title"])}</h2><small>{text(card_id)} · 已安装</small></article>')
-    return _tabs(True, scope) + '<div class="stack">' + (''.join(rows) or '<p class="empty">还没有任务卡。</p>') + '</div>'
+            cards[card_id] = None
+    return cards
 
 
 def profile_switcher(current, profiles, target=HOME):
@@ -144,24 +139,37 @@ def profile_switcher(current, profiles, target=HOME):
             + ''.join(rows) + '</ul></details>')
 
 
-def _asset_items(ids, base, selected=None):
-    return '<ul>' + ''.join(f'<li>{_nav(base + "/" + segment(key), key, key == selected)}</li>' for key in ids) + '</ul>' if ids else '<p>无条目</p>'
+def _asset_items(definitions, base, selected, refs=None, partial=False):
+    rows = []
+    for key, definition in definitions.items():
+        if definition is None:
+            label, caption = key, '无法读取任务卡' if refs is not None else '无法读取工作流'
+        elif refs is not None:
+            label = definition['title']
+            count = len(refs.get(key, ()))
+            summary = f'{count} 项引用' if count or partial else '未被使用'
+            caption = f'{key} · {summary}'
+        else:
+            label, caption = key, f'{len(definition["tasks"])} 个步骤'
+        rows.append(_item(base + '/' + segment(key), key == selected, label, caption=f'<small>{text(caption)}</small>'))
+    return '<ul class="item-list">' + ''.join(rows) + '</ul>' if rows else '<p class="empty muted">无条目</p>'
 
 
 def platform_page(title, body, *, scope, profiles, current, unified, items, item_title,
-                  active='runs', switch_to=HOME, crumbs=''):
+                  active='runs', switch_to=HOME, crumbs='', count=0, badge=''):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
     mode = '只读' if unified else '只读预览'
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{text(title)} · Evolis</title><style>{LAYOUT_CSS}{PROFILE_CSS}</style></head>
-<body><div class="frame"><aside class="rail"><div class="brand">Evolis</div>
-{profile_switcher(current, profiles, switch_to)}
-<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}{_nav(scope + WORKFLOWS, '资产', active == 'workflows')}</nav>
+<body><div class="frame"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
+{profile_switcher(current, profiles, switch_to)}</div>
+<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
 <nav aria-label="辅助入口" class="secondary">{link(scope + '/trajectory', '轨迹')}{link(scope + INTEGRATIONS, '集成配置') if unified else ''}<a href="/requests">诊断（服务级）</a><a href="/updates">版本更新</a></nav></aside>
-<main class="main"><div class="top">
-<span class="tag">{mode}{demo}</span></div><header><h1>{text(title)}</h1>{crumbs}</header>{body}</main>
-<aside class="items" aria-labelledby="items-title"><h2 id="items-title">{text(item_title)}</h2>{items}</aside></div></body></html>'''.encode('utf-8')
+<main class="main"><details class="drawer-items"><summary>{text(item_title)} · {count}</summary>{items}</details>
+<header class="page-heading"><span class="eyebrow">{text(item_title)} / {mode}{demo}</span>
+<h1>{text(title)}</h1>{badge}{crumbs}</header>{body}</main>
+<aside class="items" aria-labelledby="items-title"><h2 id="items-title">{text(item_title)}<span class="item-count">{count}</span></h2>{items}</aside></div></body></html>'''.encode('utf-8')
 
 
 def render_preview(queries, path, *, scope='', profiles=(), profile=None):
@@ -170,33 +178,50 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None):
                              unified=profile is not None, **kwargs)
 
     if path in (HOME, HOME + '/profiles'):  # The former entry shows the Runs page, not a separate Profiles page.
-        body = '<p>从运行列表选择记录，查看当前步骤、等待原因和 Checkout。</p>'
+        runs = recent_runs(queries)
+        blocked = [run for run in runs if run['state'] in ('B', 'Q')]
+        body = (f'<section><h2>运行概览</h2><div class="overview"><div><strong>{len(runs)}</strong>全部运行</div>'
+                f'<div><strong>{len(blocked)}</strong>等待处理</div></div></section>')
+        focus = (blocked or runs)[:1]
+        if focus:
+            run = focus[0]
+            body += ('<section><h2>' + ('优先查看' if blocked else '最近运行') + '</h2><p>'
+                     + link(scope + run_path(run['run_id']), run['workflow_id']) + ' · ' + status_badge(run['state'])
+                     + f'</p><p class="muted">当前任务：{text(run["current_task"] or "已完成")}</p></section>')
+        else:
+            body += '<p>还没有运行记录；可先浏览已安装的工作流。</p>' + link(scope + WORKFLOWS, '查看工作流')
         if profile is not None:
             body += f'<p>{link(scope + "/runs", "筛选运行记录")}</p>'
-        return page('运行', body, items=run_items(queries, scope), item_title='运行列表')
+        return page('运行', body, items=run_items(queries, scope, runs=runs), item_title='运行列表', count=len(runs))
     cards = path == CARDS or path.startswith(CARDS + '/')
     base = CARDS if cards else WORKFLOWS
     if path != base and not path.startswith(base + '/'):
         raise QueryNotFound('Page not found')
     key = None if path == base else unquote(path.removeprefix(base + '/'))
-    title = '任务卡' if cards else '工作流'
-    ids = queries.task_card_list()['task_cards'] if cards else queries.workflow_list()['workflows']
-    if key is not None and key not in ids:
+    category = '任务卡' if cards else '工作流'
+    workflows = _workflow_index(queries)
+    definitions = _card_index(queries) if cards else workflows
+    if key is not None and key not in definitions:
         raise QueryNotFound('Asset not found')
+    key = key or next((name for name, definition in definitions.items() if definition is not None),
+                      next(iter(definitions), None))
+    refs = {}
+    if cards:
+        for name, definition in workflows.items():
+            if definition is not None:
+                for card_id in dict.fromkeys(node['uses'] for node in definition['tasks']):
+                    refs.setdefault(card_id, []).append(name)
+    partial = any(definition is None for definition in workflows.values())
+    title = key or category
     if key is None:
-        body = _card_index(queries, scope) if cards else _workflows(_workflow_index(queries), scope)
-    elif cards:
-        try:
-            card = queries.task_card_show(key)['definition']
-        except WorkflowNotFoundError as exc:
-            raise QueryNotFound('Task card not found') from exc
-        except WorkflowLoadError:
-            detail = '<p>无法读取任务卡，请检查本机 YAML。</p>'
-        else:
-            detail = _card_detail(key, card, _workflow_index(queries), scope)
-        body = _tabs(True, scope) + detail
+        body = f'<p>还没有{"任务卡" if cards else "工作流定义"}。</p>'
+    elif not cards:
+        body = _workflow_detail(key, definitions[key], scope)
+    elif definitions[key] is None:
+        body = '<p>无法读取任务卡，请检查本机 YAML。</p>'
     else:
-        body = (_tabs(False, scope) + f'<h2>{text(key)}</h2>'
-                + _workflow_detail(key, _workflow_index(queries).get(key), scope))
-    return page(title, body, active='workflows', switch_to=base,
-                items=_asset_items(ids, scope + base, key), item_title=title + '列表')
+        title = definitions[key]['title']
+        body = _card_detail(key, definitions[key], refs.get(key, ()), partial, scope)
+    return page(title, body, active='cards' if cards else 'workflows', switch_to=base,
+                items=_asset_items(definitions, scope + base, key, refs if cards else None, partial),
+                item_title=category + '列表', count=len(definitions))

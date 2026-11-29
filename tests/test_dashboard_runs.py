@@ -64,11 +64,14 @@ class DashboardRunTests(unittest.TestCase):
         with serving(self.root, platform_preview=True) as url:
             path = f'/runs/{run}'
             result = self.get(url, path + '?source=hermes')
-            summary = result.split('class="run-summary"', 1)[1].split('</section>', 1)[0]
+            marker = 'class="run-summary wait"'
+            summary = result.split(marker, 1)[1].split('</section>', 1)[0]
             self.assertIn(f'href="{path}/tasks/A"', summary)
             self.assertIn('Need &lt;fixture&gt; confirmation', summary)
             self.assertIn('A · blocked · R → B · r2', summary)
-            self.assertLess(result.index('class="run-summary"'), result.index('id="timeline"'))
+            self.assertLess(result.index(marker), result.index('id="timeline"'))
+            self.assertLess(result.index('<h2>步骤进度</h2>'), result.index('<summary>运行元数据</summary>'))
+            self.assertIn('<details class="drawer-items"><summary>运行列表 · 1</summary>', result)
             self.assertIn(f'href="{path}" aria-current="page"', result)
             self.assertIn('No matching events recorded.', result)
 
