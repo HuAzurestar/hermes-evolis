@@ -53,8 +53,13 @@ class BindingTests(unittest.TestCase):
         self.assertEqual(reloaded.store.read(run_id), old)
         self.assertEqual(reloaded.run(Caller('main', 'new-route'), {'run_id': run_id}, self.registry), created)
         self.assertEqual(reloaded.store.read(run_id)['control']['binding']['session_key'], 'new-route')
-        self.assertEqual(reloaded.logout(self.main), {'run_id': run_id, 'unbound': True})
+        self.assertEqual(reloaded.logout(self.main, turn_id='logout-turn'), {'run_id': run_id, 'unbound': True})
         committed = reloaded.store.read(run_id)
+        decision = committed['decisions'][-1]
+        self.assertEqual(decision['kind'], 'logout')
+        self.assertEqual(decision['turn_id'], 'logout-turn')
+        self.assertEqual(decision['binding_id'], old['control']['binding']['binding_id'])
+        self.assertNotIn('session_key', decision)
         self.assertEqual(committed['task_states'], old['task_states'])
         self.assertEqual(committed['control'], {'binding': None, 'execution_allowed': False, 'claims': {}})
         with self.assertRaises(ControlDenied):

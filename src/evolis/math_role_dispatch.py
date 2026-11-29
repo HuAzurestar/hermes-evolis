@@ -15,6 +15,7 @@ from .builtin_collaboration import _context, _report_text
 from .builtin_math_paper import REVISION_REASON_MAX, ROLE_ORDER, preflight
 from .development_delivery import _issue_row
 from .github_delivery import REVIEW_TERMINAL, _MulticaCommand, _multica_cli, _require
+from .trajectory_multica import record_child_span
 from .multica_intake import _SLUG, _issue_ref, _settings, _uuid, binding
 from .workspace import bound_worktree
 
@@ -233,6 +234,8 @@ def verify_completed(root, snapshot, cwd, plan, role, round_number, handoff, rec
                                         receipt, attempt_number)
     _require(row.get('status') == 'done', 'The original role child is not done.')
     run = _direct_run(result, command, cwd)
+    if run is not None:
+        record_child_span(root, snapshot, role, run)
     _require(run is not None and run.get('status') == 'completed',
              'The dispatched Agent has not completed its original direct run.')
     assert run is not None  # narrowed by the required check above
@@ -244,6 +247,8 @@ def inspect_attempt(root, snapshot, cwd, plan, role, round_number, handoff, rece
     result, command, row = _read_attempt(root, snapshot, cwd, plan, role, round_number, handoff,
                                         receipt, attempt_number)
     run = _direct_run(result, command, cwd, allow_missing=True)
+    if run is not None:
+        record_child_span(root, snapshot, role, run)
     status = run and run.get('status')
     return {**result, **(_run_identity(run) if run else {}),
             'provider_status': status if isinstance(status, str) and status in REVIEW_TERMINAL else None,

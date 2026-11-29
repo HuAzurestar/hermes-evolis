@@ -424,8 +424,11 @@ class SessionBinding:
                 raise ControlDenied('Submit the running task result before logging out.')
             control = snapshot['control']
             binding = control['binding']
+            decision = {'kind': 'logout', 'binding_id': binding['binding_id'], 'tool_name': 'evolis_logout'}
+            if turn_id is not None:
+                decision['turn_id'] = turn_id
             committed = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
-                                          decision={'kind': 'logout'},
+                                          decision=decision,
                                           control={**control, 'binding': None, 'execution_allowed': False, 'claims': {}})
             self._logged_out.pop(caller.session_id, None)
             if (turn_id and binding['session_key'] == caller.session_key

@@ -170,7 +170,8 @@ def _published(snapshot):
         return gh._receipt(snapshot, PUBLISH, accepted=True)
 
 
-def _review_round(snapshot, cwd, tool, authorize, facts, prepared):
+def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
+    from .trajectory_multica import record_child_span
     issue, policy, url, command, _ = facts
     published = _published(snapshot)
     head, base, number = (published[k] for k in ('head_sha', 'base_sha', 'pr_number'))
@@ -211,6 +212,7 @@ def _review_round(snapshot, cwd, tool, authorize, facts, prepared):
     if len(matches) != 1 or not _uuid(matches[0].get('id')):
         return {**result, 'ready': False, 'state': 'review_run_unconfirmed'}
     review_id, status = matches[0]['id'], matches[0].get('status')
+    record_child_span(root, snapshot, 'review', matches[0])
     result.update(review_run_id=review_id, review_status=status)
     if tool == gh.REQUEST:
         return {**result, 'ready': status in gh.REVIEW_ACTIVE or status == 'completed'}
@@ -305,7 +307,7 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         require(gh._remote(cwd, ref) == head, 'Pushed branch did not read back.')
         return _pr_info(cwd, policy, snapshot, issue, prepared, head, authorize)
     if tool in (gh.REQUEST, gh.REVIEW):
-        return _review_round(snapshot, cwd, tool, authorize, facts, prepared)
+        return _review_round(root, snapshot, cwd, tool, authorize, facts, prepared)
     if tool == UPDATE:
         last = _published(snapshot)
         feedback = gh._receipt(snapshot, gh.REVIEW, allow_pending=True)
