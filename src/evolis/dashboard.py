@@ -77,7 +77,7 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
 
 class DashboardServer(HTTPServer):
     def __init__(self, port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-                 data_root=None, initial_profile='default', running_version=None):
+                 data_root=None, initial_profile='default', running_version=None, pricing=None):
         self.run_views = None
         if data_root is not None:
             from .dashboard_runs import ProfileViews
@@ -88,6 +88,8 @@ class DashboardServer(HTTPServer):
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self.integration_token = token_urlsafe(32)
         self.run_action_token = token_urlsafe(32)
+        self.feedback_token = token_urlsafe(32)
+        self.pricing = pricing
         public_origin = os.environ.get('EVOLIS_DASHBOARD_ACTION_ORIGIN', '')
         proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
         if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
@@ -209,6 +211,10 @@ class RemotePreviewServer(TCPServer):
         return connection, address
 
 
+_RSI_ROUTE = r'/runs/([0-9a-f]{32})(?:/tasks/([^/]+))?/rsi/(feedback|benchmark)'
+_RSI_ENDPOINT = re.compile(r'(?:/p/[^/]+)?' + _RSI_ROUTE)
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     timeout = 5
 
@@ -220,14 +226,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # Request URLs can contain private data; never print them to the console.
         pass
 
-    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None):
+    def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
+               location: str | None = None, filename: str | None = None):
         prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
         if prefix:
             body = _mount_operator(body, prefix.encode('ascii'))
             if refresh and refresh.startswith('/') and not refresh.startswith('//'):
                 refresh = prefix + refresh
         self.send_response(status)
-        self.send_header("Content-Type", ("text/html" if html else "text/plain") + "; charset=utf-8")
+        self.send_header("Content-Type", ("application/json" if filename else "text/html" if html else "text/plain") + "; charset=utf-8")
+        if filename:
+            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
+        if location:
+            self.send_header('Location', location)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -308,6 +319,59 @@ class DashboardHandler(BaseHTTPRequestHandler):
                                            origin=self.dashboard.url, query=query, data=data)
         self._reply(status, body, html=bool(body))
 
+    def _rsi(self, path, query, data=None):
+        from urllib.parse import unquote, urlencode
+        from .dashboard_rsi import (BENCHMARK_FILENAME, MAX_FORM_BYTES, AnnotationError, FeedbackForbidden,
+                                   benchmark_bytes, render_bad_case_preview, submit_feedback)
+        from .dashboard_runs import ProfileViews, run_path, task_path
+        from .query import QueryNotFound
+
+        try:
+            views = self.dashboard.run_views
+            if isinstance(views, ProfileViews):
+                if not path.startswith('/p/'):
+                    raise QueryNotFound('Explicit Profile required')
+                views, path = views.resolve(path)
+            match = re.fullmatch(_RSI_ROUTE, path)
+            if views is None or not views.integrations_enabled or not match:
+                raise QueryNotFound('Page not found')
+            run_id, task, action = match.groups()
+            task = unquote(task, errors='strict') if task else None
+            target = views.scope + (task_path(run_id, task) if task else run_path(run_id))
+            if data is not None and action == 'feedback':
+                if (self.headers.get_all('Origin') != [self.dashboard.url]
+                        or self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['same-origin'])):
+                    raise FeedbackForbidden('Same origin required')
+                if query or len(data) > MAX_FORM_BYTES or len(self.headers.get_all('Content-Type', [])) != 1:
+                    raise AnnotationError('Invalid feedback form')
+                if self.headers.get_content_type() != 'application/x-www-form-urlencoded':
+                    self._reply(HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+                    return
+                submit_feedback(views.queries.root, run_id, data, token=self.dashboard.feedback_token, task=task)
+                self._reply(HTTPStatus.SEE_OTHER, location=target + '#rsi-feedback')
+            elif data is None and action == 'benchmark':
+                params = parse_qs(query, max_num_fields=2, keep_blank_values=True, strict_parsing=True) if query else {}
+                if set(params) - {'selection', 'download'} or any(len(values) != 1 for values in params.values()):
+                    raise AnnotationError('Invalid benchmark query')
+                choice = params.get('selection', ['failed'])[0]
+                result = benchmark_bytes(views.queries.root, run_id, selection=choice, task=task)
+                if params.get('download') == ['1']:
+                    self._reply(HTTPStatus.OK, result, filename=BENCHMARK_FILENAME)
+                else:
+                    download = target + '/rsi/benchmark?' + urlencode({'selection': choice, 'download': '1'})
+                    body = render_bad_case_preview(result, download_path=download)
+                    self._reply(HTTPStatus.OK, views._page('RSI Benchmark', body, selected=run_id), html=True)
+            else:
+                self._reply(HTTPStatus.METHOD_NOT_ALLOWED)
+        except FeedbackForbidden:
+            self._reply(HTTPStatus.FORBIDDEN)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+        except ValueError:
+            self._reply(HTTPStatus.BAD_REQUEST)
+        except (OSError, sqlite3.Error):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+
     def do_GET(self):
         if not self._local_request():
             return
@@ -348,14 +412,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 self.dashboard.update_check.check(params.get('test') == ['1'])
             self._updates_page(scoped)
             return
-        # Trajectory pages can contain captured conversation and tool data.
+        # Insights and the inline Run narrative share captured conversation data.
         if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
-                re.match(r'^(?:/p/[^/]+)?/trajectory(?:/|$)', path)):
+                re.match(r'^(?:/p/[^/]+)?/(?:trajectory(?:/|$)|runs/[0-9a-f]{32}(?:/|$))', path)):
             self._reply(HTTPStatus.FORBIDDEN)
+            return
+        if _RSI_ENDPOINT.fullmatch(path):
+            self._rsi(path, query)
             return
         try:
             action_token = self.dashboard.run_action_token if self._operator_request() else None
-            body = views.render(path, query, action_token=action_token)
+            body = views.render(path, query, action_token=action_token,
+                                feedback_token=self.dashboard.feedback_token, pricing=self.dashboard.pricing)
             summary_path = '/' + path.split('/', 3)[-1] if path.startswith('/p/') else path
             if summary_path in PROFILE_SUMMARY_PATHS:
                 body = self._profile_summary(views, path, body)
@@ -395,6 +463,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|wake)', path):
             self._run_action(path, action[1], action[2], query, data)
+            return
+        if _RSI_ENDPOINT.fullmatch(path):
+            self._rsi(path, query, data)
             return
         if path == '/updates/install' and self.dashboard.run_views is not None:
             from .dashboard_updates import install_request
@@ -596,7 +667,7 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.NOT_FOUND)
             return
         try:
-            body = self.preview.run_views.render(path, query)
+            body = self.preview.run_views.render(path, query, allow_trajectory=False)
         except QueryNotFound:
             self._reply(HTTPStatus.NOT_FOUND)
         except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
@@ -608,8 +679,9 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
 
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-          data_root=None, initial_profile='default', running_version=None) -> None:
+          data_root=None, initial_profile='default', running_version=None, pricing=None) -> None:
     with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots,
-                         data_root=data_root, initial_profile=initial_profile, running_version=running_version) as server:
+                         data_root=data_root, initial_profile=initial_profile, running_version=running_version,
+                         pricing=pricing) as server:
         print(f"{server.url}/", flush=True)
         server.serve_forever()

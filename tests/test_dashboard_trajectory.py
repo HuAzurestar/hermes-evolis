@@ -62,14 +62,15 @@ class DashboardTrajectoryTests(unittest.TestCase):
         with serving(self.root) as url:
             with patch.object(TrajectoryStore, 'resolve_payload', side_effect=AssertionError('payload loaded')):
                 html = self.get(url, '/trajectory')
-            self.assertLess(html.index('Tool finished'), html.index('Task finished'))
-            self.assertLess(html.index('Task finished'), html.index('LLM usage'))
+            events = html.split('id="insights-events"', 1)[1]
+            self.assertLess(events.index('LLM usage'), events.index('Task finished'))
+            self.assertLess(events.index('Task finished'), events.index('Tool finished'))
             for value in ('>Agent<', '>Evolis<', '2026-04-01 00:00:00.000 UTC', 'Outcome: ok', '0 ms',
                           'Checked &lt;draft&gt; &amp; passed', 'Tool: validate@v1', 'Task: verify@main',
                           'Run ID: run-1', 'Input tokens: 0', 'Output tokens: 4', f'/trajectory/{earlier}'):
                 self.assertIn(value, html)
             for value in ('inline-raw-marker', 'blob-raw-marker', 'payload_ref', 'Cache read tokens', '<draft>'):
-                self.assertNotIn(value, html)
+                self.assertNotIn(value, events)
             filtered = self.get(url, '/trajectory?track=evolis&run_id=run-1&kind=task.finished')
             self.assertIn(f'/trajectory/{later}', filtered)
             self.assertNotIn('Tool finished', filtered)
@@ -89,9 +90,10 @@ class DashboardTrajectoryTests(unittest.TestCase):
             second = self.get(url, '/trajectory' + query + '&page=2')
             self.assertIn('Showing events 26–27', second)
             self.assertNotIn('Task finished', second)
-            self.assertIn(f'href="/trajectory/{last}{html_query}&amp;page=2"', second)
-            detail = self.get(url, f'/trajectory/{last}' + query + '&page=2')
-            self.assertIn(f'href="/trajectory{html_query}&amp;page=2"', detail)
+            self.assertIn(f'href="/trajectory/{last}{html_query}&amp;view=insights"', first)
+            self.assertNotIn(f'/trajectory/{last}', second)
+            detail = self.get(url, f'/trajectory/{last}' + query + '&view=insights')
+            self.assertIn(f'href="/trajectory{html_query}"', detail)
             self.assertIn('No events on this page.', self.get(url, '/trajectory' + query + '&page=3'))
 
     def test_raw_detail_escapes_inline_and_full_verified_blob(self):

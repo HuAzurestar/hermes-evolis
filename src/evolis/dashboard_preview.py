@@ -170,7 +170,7 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
     mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active == 'integrations'
             else '只读' if unified else '只读预览')
     service_scope = scope if unified else ''
-    aux = _nav(scope + '/trajectory', '轨迹', active == 'trajectory')
+    aux = _nav(scope + '/trajectory', '轨迹与统计', active == 'trajectory')
     if unified:
         aux += _nav(scope + INTEGRATIONS, '集成配置', active == 'integrations')
     aux += _nav(service_scope + '/requests', '诊断（服务级）', active == 'requests')

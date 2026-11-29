@@ -66,7 +66,9 @@ class DashboardClarifyTests(unittest.TestCase):
             self.assertIn('Confirm &lt;fixture&gt;?', html)
             self.assertIn(f'action="{run}/clarify"', html)
             self.assertIn(f'href="/evolis{path}/tasks/A"', html)
-            fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', html))
+            form = re.search(rf'<form\b[^>]*action="{run}/clarify"[^>]*>(.*?)</form>', html, re.DOTALL)
+            self.assertIsNotNone(form)
+            fields = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', form.group(1)))
             self.assertIn('待确认', http('GET', '/p/default/runs')[1])
             fields['answer_0'] = 'private-clarify-fixture'
             for key, bad, status in [('csrf', 'bad', 403), ('revision', '0', 409), ('call_id', 'old', 409),
