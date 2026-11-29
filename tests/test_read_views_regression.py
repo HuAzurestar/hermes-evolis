@@ -179,7 +179,7 @@ class ReadViewsRegressionTests(unittest.TestCase):
                 with patch.object(store, 'read', side_effect=after_read):
                     html = self.get(url)
                 self.assertIn('<dt>Revision</dt><dd>1</dd>', html)
-                self.assertIn('<dt>State</dt><dd>R</dd>', html)
+                self.assertIn('<dt>State</dt><dd>' + ('R' if suffix else '执行中') + '</dd>', html)
                 self.assertNotIn('latest revision 2', html)
                 self.assertNotIn('newer-turn', html)
                 self.assertEqual(calls, [1])
@@ -187,5 +187,5 @@ class ReadViewsRegressionTests(unittest.TestCase):
                 fresh = self.get(url)
                 self.assertIn('<dt>Revision</dt><dd>2</dd>', fresh)
                 self.assertIn('latest revision 2', fresh)
-                self.assertIn('<dt>State</dt><dd>' + ('S' if suffix else 'P') + '</dd>', fresh)
+                self.assertIn('<dt>State</dt><dd>' + ('S' if suffix else '待认领') + '</dd>', fresh)
                 self.assertEqual(self.tree(), frozen)

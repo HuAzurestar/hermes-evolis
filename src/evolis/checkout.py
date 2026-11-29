@@ -17,7 +17,7 @@ from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
-from .run_store import RunConflictError
+from .run_store import RunConflictError, normalize_summary
 from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
 from .workspace import WorkspaceError
 
@@ -367,9 +367,16 @@ class Checkout:
             decision['external_question'] = question
         if error:
             decision['error'] = error
+        summary = None
+        if task_name == 'intake' and action == 'success' and after == 'S' and not snapshot.get('summary'):
+            content = metadata.get('work_content')
+            if isinstance(content, str):
+                first_line = next((line for line in content.splitlines() if line.strip()), '')
+                summary = normalize_summary(first_line, truncate=True)
         try:
             committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
-                                                  task_states=states, decision=decision, control=control)
+                                                  task_states=states, decision=decision, control=control,
+                                                  summary=summary)
         except (RunConflictError, OSError):
             # Never replay the mutation. The caller can correlate by the original host call ID.
             return {'error': 'Checkout commit not confirmed.', 'run_id': snapshot['run_id'],

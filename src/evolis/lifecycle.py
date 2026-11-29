@@ -488,6 +488,52 @@ POLA96_PROMOTION_PAYLOAD = {
 }
 
 
+# Exact LF/CRLF bytes from 0.2.12 (08e8471) and POLA-99 heat (535eb2c).
+POLA99_UPGRADE_PAYLOAD = {
+    '__init__.py': (
+        '27f43930496cff08a14fb30fb4750728d87f1f2bd5d018c4ce8c23962307bfcf',
+        'b61ce0ddf3416703c90352b7fb7275103da27c88b93fa6694976f94bb007de80',
+        'c44153cbc00652396cd05a793baf495cfd92eaac11740c5476dcbba25e42b1ca',
+        'eedce7290dc3df9b48d5604419b676027ea2acd4fd50e9f0ad76bd23a5fb78be',
+    ),
+    'checkout.py': (
+        '0203f6519f8d4c90f6d570931428a1b42d8c8371b885ba79a274c8a8eca953cc',
+        '03e4760cff3ed2160ec7e2e63f51eff2e6c017d877fe69897f401bed2ab49b99',
+        'd0bfb371e5c216eed5b0ea809335051ec2789094888983339150e6bfc04cf555',
+        'f17d06cf63505aa06686a5b4113b4bc304e22a253cac846b650bc5cafa89f434',
+    ),
+    'continuation.py': (
+        '17f339a871490b41ffbe94a69a205dbc42bb8b25060d995a923f2bb8d4de71df',
+        '9791f1121b7b43e692fd963c30de690016db73fc66759a6ce1fa454a4f438b43',
+    ),
+    'development_entry.py': (
+        '6f8d4d74d62d1d59188ee4192a611ec89140844ab674f5368d4c309ee915e6be',
+        'cb9730a8a8d68103317b985aab0df27e5f76cc0c78d3f7a5b5b8383c76331f85',
+    ),
+    'external_await.py': (
+        '0ce9dc90e2bbcb1929f714b6cdd9f44ac4152b853ee41efe893be3c7f0b811b7',
+        '2fd048f27805d0ba9e450294df58a5de96889759f1b49b5d056bc6b162998b12',
+        '3cf4f97915609fe98602340e8d1dcc49c901de6ced80124d2dc92a0ab26ae7c5',
+        '4d404bf6b31aaf665e1d8a6065d8746b13c41e2907a8b827933bcd87aea7e79b',
+    ),
+    'multica_intake.py': (
+        'a18af844970313a3edf495947c319029095a4e331eedb99230d8650131b1d7cf',
+        'ebe0bd0e4359fba8d1d81a01d599eef3a715d9810d2d3d119d66c86d8f15ad28',
+    ),
+    'run_store.py': (
+        '4863c9d49a2256f2161cc6c5a5c9ca6015a4bdd0bcf5c04b261c4ddef7c603a7',
+        '93256b83f87b2cf05ffd7ed07d4ea508a8bd746a6e5c079e950cd9171948f76e',
+        'bb435758b50776c35d24459526c176fba7d4ad8cea5f26d112ebcb0407e03d15',
+        'eb047a74296ec0e7dbf93353b0130bd5374f0dec0435f4ca9564f518d62392ce',
+    ),
+    'session_binding.py': (
+        '23eb6cdde684095a998133c8b32117c4366cbeebb6013da191fed9022f6791d2',
+        'ae56aecef24efde576ae74aee05bb4b46b1998915d9639a3683113dd7a715618',
+        'e00957464fc670766663a8d5d42e2b208fa37b0eb9d13c1cec85b76bddb4277e',
+        'f4250866ee00c068492d6e6c58431812e36dd4e41ffd255ac8ca1293c4e75b1f',
+    ),
+}
+
 # Exact LF and CRLF plugin bytes from develop 0.2.12 (08e8471) and
 # the original POLA-104 heat release 0.2.11.20261129082045.702 (c7cd6af).
 POLA104_UPGRADE_PAYLOAD = {
@@ -518,6 +564,29 @@ POLA104_UPGRADE_PAYLOAD = {
 }
 
 
+# Exact missing LF/CRLF variants from develop 0.2.13 (cab6383) and corrective heat (0beb8af).
+POLA99_PROMOTION_PARENT_PAYLOAD = {
+    '__init__.py': (
+        '40630e543276c1f35490c547e47ffe25e2d5741006563270b8c16feb1b9e1e36',
+        '8fc6353f1dd9c4d34891e7e4d41d5b797b47d8a7f0393dc27916ac382fcb525e',
+        'ccac466f3a976d5b45da0fdf39a70301b1b0c3ecaff9d75e5d74f4965bd7a0aa',
+        'd8d8b14852904177cdafba928041a89a1c2ecbfb85f43522ca5027c464477816',
+    ),
+    'checkout.py': (
+        '24a2e1d1e5f468a161e0c9c9f51b14f8e909bcbb0c5be52d91066b85f8d2f39e',
+        '4604289ab81ce47d2249b651970d00bf7906258bfe6f8c328f9490e80fc413c6',
+        '9d66f941a62855bc6b10dc2ebfbddce9e6d1257686abffda5489c9e6cd868079',
+        'fb20319cee6ffbde6301430c85bc67a428c8ee45a19eb257746f46b5a264ba0a',
+    ),
+    'session_binding.py': (
+        '54e029f4c1e59cb1bdc3fafff5d070b08d6150469afea9db9b070521e3ad4b65',
+        '5d5c9e6e2fad953df24b190b7b407a1ba1df235dcdc0421f9f4f05f906adb242',
+        'b73dd6572b53c3d71724ea5991776f62bc9bae8285485ec54f019a133ee88581',
+        'd299c19e6780ec498e7c1854014e3f37eecfaf8ef97376ef6906b9614aa80273',
+    ),
+}
+
+
 def payload_state(name: str, installed: bytes, current: bytes) -> str:
     # Recognize the current build across checkout styles without accepting mixed
     # EOL, bare CR, or any edits. Never normalize an unknown legacy file to hash it.
@@ -530,13 +599,15 @@ def payload_state(name: str, installed: bytes, current: bytes) -> str:
             or digest in POLA_102_BASE_PAYLOAD.get(name, ())
             or digest in POLA104_PARENT_PAYLOAD.get(name, ())
             or digest in POLA104_UPGRADE_PAYLOAD.get(name, ())
+            or digest in POLA99_PROMOTION_PARENT_PAYLOAD.get(name, ())
             or digest in DRAFT41_PAYLOAD.get(name, ()) or digest in PREVIEW_024_PAYLOAD.get(name, ())
             or digest in POLA94_PREVIEW_PAYLOAD.get(name, ())
             or digest in PROMOTION_PARENT_PAYLOAD.get(name, ())
             or digest in MATH_PAPER_PARENT_PAYLOAD.get(name, ())
             or digest in POLA96_PROMOTION_PAYLOAD.get(name, ())
             or digest in PREVIEW_026_TRAJECTORY_PAYLOAD.get(name, ())
-            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())):
+            or digest in PREVIEW_027_INTAKE_PAYLOAD.get(name, ())
+            or digest in POLA99_UPGRADE_PAYLOAD.get(name, ())):
         return "legacy"
     return "foreign"
 
