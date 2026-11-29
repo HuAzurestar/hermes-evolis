@@ -1,6 +1,7 @@
 """One reviewed GitHub candidate per Run, with Multica handoff and safe cleanup."""
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -22,7 +23,9 @@ REVIEW = 'evolis_multica_review_read'
 REVIEW_AWAIT = 'evolis_multica_review_await'
 UPLOAD_WORKFLOW = 'multica-github-upload'
 REVIEW_ACTIVE = frozenset(('queued', 'dispatched', 'running', 'waiting_local_directory'))
-REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out'))
+REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out', 'timeout', 'terminated'))
+REVIEW_UNCONFIRMED = 'review_run_unconfirmed'
+REVIEW_AMBIGUOUS = 'review_run_ambiguous'
 LANDED = 'evolis_github_verify_merge'
 CLEANUP = 'evolis_github_cleanup'
 STAGES = {'prepare': PREPARE, 'develop': CANDIDATE, 'publish': DRAFT, 'review': REVIEW, 'merge': LANDED, 'cleanup': CLEANUP}
@@ -259,6 +262,62 @@ def _review_runs(command, cwd, issue, trigger, reviewer):
             and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
 
 
+def _failure_time(row):
+    for field in ('created_at', 'started_at', 'completed_at', 'finished_at'):
+        value = row.get(field)
+        if isinstance(value, str) and len(value) <= 64:
+            try:
+                stamp = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+                if stamp.utcoffset() is not None:
+                    return stamp.astimezone(timezone.utc)
+            except (ValueError, OverflowError):
+                pass
+    return None
+
+
+def _select_review_run(rows, *, pinned_id=None):
+    """Select from scope-checked execution history without trusting replies.
+
+    A prior execution ID anchors the history; it cannot break a tie or be
+    replaced by a response in which it is missing.
+    """
+    ids = set()
+    active, completed = [], []
+    for row in rows:
+        run_id, status = row.get('id'), row.get('status')
+        if (not _uuid(run_id) or run_id in ids or not isinstance(status, str)
+                or (status not in REVIEW_ACTIVE and status not in REVIEW_TERMINAL)):
+            return REVIEW_UNCONFIRMED, None
+        ids.add(run_id)
+        if status in REVIEW_ACTIVE:
+            active.append(row)
+        elif status == 'completed':
+            completed.append(row)
+    if not rows or (pinned_id is not None and (not _uuid(pinned_id) or pinned_id not in ids)):
+        return REVIEW_UNCONFIRMED, None
+    candidates = active or completed
+    if len(candidates) > 1:
+        return REVIEW_AMBIGUOUS, None
+    if candidates:
+        return None, candidates[0]
+    # Compare execution timestamps when available. With missing timestamps
+    # or ties, the CLI's documented full-history order is newest first.
+    timestamps = [(i, stamp) for i, row in enumerate(rows) if (stamp := _failure_time(row)) is not None]
+    if len(timestamps) == len(rows):
+        index, _ = max(timestamps, key=lambda pair: pair[1])
+        return None, rows[index]
+    return None, rows[0]
+
+
+def _review_pin(snapshot, trigger, head, *, fallback=None):
+    for decision in reversed(snapshot['decisions']):
+        if decision['kind'] == 'external_operation_finished' and decision.get('task_name') == 'review':
+            result = decision['result']
+            if result.get('trigger_comment_id') == trigger and result.get('head_sha') == head:
+                return result.get('review_run_id') or decision.get('target', {}).get('review_run_id') or fallback
+    return fallback
+
+
 def review_wait_target(root, snapshot, task, claim, call_id):
     from .session_binding import ControlDenied
     owner = snapshot['control']['binding']['binding_id']
@@ -318,14 +377,16 @@ def observe_review(root, snapshot, target):
     cwd = bound_worktree(snapshot['workspace'], None)
     command = _multica(root, cwd, issue)
     rows = _review_runs(command, cwd, issue, target['trigger_comment_id'], target['reviewer_id'])
-    if (len(rows) != 1 or not _uuid(rows[0].get('id'))
-            or target['review_run_id'] not in (None, rows[0]['id'])):
+    state, selected = _select_review_run(rows, pinned_id=target['review_run_id'])
+    if state == REVIEW_AMBIGUOUS:
+        return {**target, 'review_run_id': None, 'review_status': 'ambiguous', 'state': state}
+    if selected is None:
         return None
-    record_child_span(root, snapshot, 'review', rows[0])
-    status = rows[0].get('status')
-    if isinstance(status, str) and status in REVIEW_TERMINAL:
+    status = selected['status']
+    if status in REVIEW_TERMINAL:
+        record_child_span(root, snapshot, 'review', selected)
         # Provider completion wakes the reviewer read. It is deliberately not an acceptance receipt.
-        return {**target, 'review_run_id': rows[0]['id'], 'review_status': status}
+        return {**target, 'review_run_id': selected['id'], 'review_status': status}
     return None
 
 
@@ -343,6 +404,7 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
                'Please independently review only this exact head. Do not modify the PR or issue. '
                f'Reply directly with `PASS {head}` on its own line and a separate `Evidence: <verification>` line.')
     command = _multica(root, cwd, issue)
+    pinned_id = None
     if tool == REQUEST:
         rows = _comments(command, cwd, issue, '--roots-only', '--full')
         matches = [r['id'] for r in rows if r.get('parent_id') is None and r.get('content') == request]
@@ -356,39 +418,37 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
             matches = [reply['id']]
         trigger = matches[0]
     else:
-        trigger = _receipt(snapshot, REQUEST, allow_pending=True)['trigger_comment_id']
+        prior = _receipt(snapshot, REQUEST, allow_pending=True)
+        _require(prior['head_sha'] == head, 'The current candidate needs its own review request.')
+        trigger = prior['trigger_comment_id']
+        pinned_id = _review_pin(snapshot, trigger, head, fallback=prior.get('review_run_id'))
     rows = _comments(command, cwd, issue, '--thread', trigger, '--full')
     _require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
              'The original review request could not be read back.')
     matches = _review_runs(command, cwd, issue, trigger, reviewer)
     facts = {'trigger_comment_id': trigger, 'head_sha': head}
-    if len(matches) != 1 or not _uuid(matches[0].get('id')):
-        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
-    review_id, status = matches[0]['id'], matches[0].get('status')
-    if tool == REVIEW:
-        finishes = [d['result']['review_run_id'] for d in snapshot['decisions']
-                    if d['kind'] == 'external_operation_finished' and d.get('task_name') == 'review']
-        if finishes and finishes[-1] != review_id:
-            return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
-    record_child_span(root, snapshot, 'review', matches[0])
+    state, selected = _select_review_run(matches, pinned_id=pinned_id)
+    if selected is None:
+        return {'ready': False, 'state': state, **facts}
+    review_id, status = selected['id'], selected['status']
+    record_child_span(root, snapshot, 'review', selected)
     facts.update(review_run_id=review_id, review_status=status)
-    if not isinstance(status, str) or (status not in REVIEW_ACTIVE and status != 'completed'):
+    if status in REVIEW_TERMINAL and status != 'completed':
         return {'ready': False, 'state': 'review_run_not_successful', **facts}
     if tool == REQUEST:
         return {'ready': True, **facts}
     if status in REVIEW_ACTIVE:
         return {'ready': False, 'state': 'review_in_progress', **facts}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
-               and r.get('author_id') == reviewer and _uuid(r.get('source_task_id'))]
+               and r.get('author_id') == reviewer and r.get('source_task_id') == review_id]
     verdict = f'PASS {head}'
     if len(replies) != 1 or not isinstance(content := replies[0].get('content'), str):
         return {'ready': False, 'state': 'waiting_or_ambiguous', **facts}
     lines = [line.strip() for line in content.splitlines() if line.strip()]
-    if (lines.count(verdict) != 1 or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines)
-            or any(line.startswith(('FAIL', 'BLOCKED')) for line in lines)):
+    if (not lines or lines[0] != verdict
+            or any(re.match(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b', line) for line in lines[1:])
+            or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines[1:])):
         return {'ready': False, 'state': 'not_approved', **facts}
-    if replies[0]['source_task_id'] != review_id:
-        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
     return {'ready': True, 'reply_comment_id': replies[0]['id'], 'reviewer_id': reviewer, **facts}
 
 

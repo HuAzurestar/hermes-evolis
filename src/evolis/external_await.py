@@ -64,9 +64,9 @@ def _owns(snapshot, op, state):
     fence = control.get('stop_revision')
     waiting = control.get('await') or {}
     provider_resumed = (state == 'Q' and fence is not None
-                        and waiting.get('provider_resume_fence') == fence
-                        and waiting.get('operation_id') == op.get('operation_id'))
+                        and waiting.get('provider_resume_fence') == fence)
     return (control.get('execution_allowed') is True and (fence == op.get('stop_revision') or provider_resumed)
+            and (state != 'Q' or waiting.get('operation_id') == op.get('operation_id'))
             and binding.get('binding_id') == op['binding_id'] and binding.get('session_id') == op['session_id']
             and claim.get('binding_id') == op['binding_id'] and claim.get('claim_id') == op['claim_id']
             and snapshot['task_states'].get(op['task_name']) == state and _current(snapshot, op['task_name']))

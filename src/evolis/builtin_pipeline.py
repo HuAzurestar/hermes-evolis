@@ -501,13 +501,9 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         if binding(snapshot):
             gh._require('operation_id' not in args, 'A bound issue must be reviewed in its original Multica thread.')
             from .builtin_collaboration import review
-            result = review(root, snapshot, cwd, facts, authorize)
-            observed = next((d['result'] for d in reversed(snapshot['decisions'])
-                             if d['kind'] == 'external_operation_finished'
-                             and d.get('target', {}).get('trigger_comment_id') == result['trigger_comment_id']), None)
-            gh._require(observed is None or observed['review_run_id'] == result.get('review_run_id'),
-                        'Multica review Run changed after completion.')
-            return {**facts, **result}
+            # The shared selector checks the observed run against the scoped
+            # history without treating a failed observation as an immutable pin.
+            return {**facts, **review(root, snapshot, cwd, facts, authorize)}
         if not args.get('operation_id'):
             return {**facts, 'ready': False, 'state': 'hermes_review_required'}
         return _child_review(snapshot, facts, args['operation_id'])

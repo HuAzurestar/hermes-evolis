@@ -56,6 +56,7 @@ def _summary(run):
                 created_at=run.get('created_at'), current_task=active, task_states=states,
                 session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
                 execution_allowed=control.get('execution_allowed'),
+                **({'waiting_operation_id': (control.get('await') or {}).get('operation_id')} if state == 'Q' else {}),
                 **({'clarify_status': clarify_status} if clarify_status else {}),
                 **({'summary': run['summary']} if 'summary' in run else {}))
 
@@ -188,6 +189,9 @@ class Queries:
                 details = {key: decision[key] for key in _CLARIFY_EVENT_FIELDS if key in decision}
             elif kind == 'human_reply_resumed':
                 details = {key: decision[key] for key in ('turn_id', 'blocked_call_id', 'from', 'to')}
+            elif kind == 'run_abort_wait':
+                keys = ('source', 'operation_id', 'from', 'to', 'status', 'reason', 'provider', 'remote_outcome')
+                details = {key: decision[key] for key in keys if key in decision}
             elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
                           'external_wake_attempt', 'await_late', 'delivery_write_intent'):
                 keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of',
