@@ -1,10 +1,13 @@
 from contextlib import contextmanager
+from http.client import HTTPConnection
+import json
 from pathlib import Path
 import re
 import tempfile
 import threading
 import unittest
 from unittest.mock import patch
+from urllib.parse import urlencode, urlsplit
 from urllib.request import urlopen
 from uuid import UUID
 
@@ -14,6 +17,7 @@ from evolis.query import Queries
 from evolis.run_events import record_hook
 from evolis.run_store import _publish
 from evolis.session_binding import Caller, SessionBinding
+from evolis.trajectory import TrajectoryStore
 from evolis.workflow import CapabilityRegistry
 import test_workspace
 
@@ -56,6 +60,48 @@ class DashboardRunTests(unittest.TestCase):
         run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
         return actor, run
 
+    def test_narrative_and_rsi_round_trip_through_http(self):
+        actor, run = self.create(0)
+        self.assertTrue(self.checkout.submit(actor, 'A', 'claim')['accepted'])
+        store = TrajectoryStore(self.root)
+        event = store.append(track='agent', kind='tool.finished', trajectory_id='local', run_id=run,
+                             task='A@fixture', payload={'label': 'rendered-inline'})
+        base = f'/runs/{run}'
+        task = base + '/tasks/A'
+        with serving(self.root) as url:
+            narrative = self.get(url, base)
+            self.assertIn('id="narrative-timeline"', narrative)
+            self.assertNotIn('rendered-inline', narrative)
+            self.assertIn('rendered-inline', self.get(url, base + '?narrative_raw=' + event))
+            html = self.get(url, task)
+            form_token = re.search(r'name="token" value="([^"]+)"', html)
+            assert form_token is not None
+            token = form_token[1]
+            conn = HTTPConnection(urlsplit(url).netloc, timeout=5)
+            self.addCleanup(conn.close)
+
+            def send(method, path, *, body=None, headers=None):
+                conn.request(method, path, body=body, headers=headers or {})
+                response = conn.getresponse()
+                return response.status, dict(response.getheaders()), response.read()
+
+            headers = {'Origin': url, 'Content-Type': 'application/x-www-form-urlencoded'}
+            valid = urlencode({'token': token, 'label': 'ui_quality', 'note': 'fixture feedback'})
+            invalid = urlencode({'token': 'invalid', 'label': 'ui_quality'})
+            self.assertEqual(send('POST', task + '/rsi/feedback', body=invalid, headers=headers)[0], 403)
+            status, reply_headers, _ = send('POST', task + '/rsi/feedback', body=valid, headers=headers)
+            self.assertEqual(status, 303)
+            self.assertEqual(reply_headers['Location'], task + '#rsi-feedback')
+            self.assertIn('fixture feedback', self.get(url, task))
+            self.assertNotIn('fixture feedback', self.get(url, base))
+            status, reply_headers, data = send('GET', base + '/rsi/benchmark?selection=run&download=1')
+            self.assertEqual(status, 200)
+            self.assertIn('attachment;', reply_headers['Content-Disposition'])
+            self.assertIn('cases', json.loads(data))
+            self.assertNotIn(b'rendered-inline', data)
+        with serving(self.root, platform_preview=True) as url:
+            self.assertNotIn('Save feedback', self.get(url, task))
+
     def test_blocked_run_summary_is_above_filtered_timeline(self):
         actor, run = self.create(0)
         self.checkout.submit(actor, 'A', 'claim')
@@ -85,7 +131,7 @@ class DashboardRunTests(unittest.TestCase):
         before = {p: p.read_bytes() for p in self.root.rglob('*') if p.is_file()}
         path = f'/runs/{run}'
         with serving(self.root) as url:
-            first = self.get(url, path)
+            first = self.get(url, path + '?view=legacy')
             self.assertIn('Showing 1–25 of 33 events', first)
             self.assertEqual(first.count('class="event-summary"'), 25)
             self.assertIn('Jump to latest', first)

@@ -341,11 +341,11 @@ class ProfileViews:
         scoped.preview_profiles = profiles
         return scoped, path
 
-    def render(self, path, query=''):
+    def render(self, path, query='', *, feedback_token=None, pricing=None):
         from .dashboard_preview import HOME
 
         scoped, path = self.resolve(path)
-        return scoped.render(HOME if path == '/' else path, query)
+        return scoped.render(HOME if path == '/' else path, query, feedback_token=feedback_token, pricing=pricing)
 
 
 class RunViews:
@@ -388,7 +388,7 @@ class RunViews:
                                  active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
-    def render(self, path, query=''):
+    def render(self, path, query='', *, feedback_token=None, pricing=None):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
             name, _, tail = path[3:].partition('/')
             root = self.preview_profiles.get(name)
@@ -396,8 +396,11 @@ class RunViews:
                 raise QueryNotFound('Preview Profile not found')
             scoped = RunViews(root, platform_preview=True, scope='/p/' + name)
             scoped.preview_profiles = self.preview_profiles
-            return scoped.render('/' + tail, query)
+            return scoped.render('/' + tail, query, pricing=pricing)
         params = {key: values[-1] for key, values in parse_qs(query, keep_blank_values=True).items()}
+        if path == '/trajectory' and params.get('view') != 'legacy':
+            from .dashboard_trajectory import render_insights
+            return render_insights(self.queries.root, self.scope + '/trajectory', params, self._page, pricing=pricing)
         if path == '/trajectory' or path.startswith('/trajectory/'):
             from .dashboard_trajectory import render_trajectory
             return render_trajectory(self.queries.root, self.scope + '/trajectory', path, params, self._page)
@@ -426,8 +429,9 @@ class RunViews:
                     raise QueryNotFound('Page not found')
                 return self.open_evidence(run_id, name, unquote(parts[6], errors='strict'),
                                           recorded=parts[5] == 'recorded-evidence')
-            return self.task(run_id, name, params)
+            return self.task(run_id, name, params, feedback_token=feedback_token)
         run, events = self.queries.run_detail(run_id)
+        from .dashboard_narrative import ANCHOR, render_run_narrative
         from .dashboard_preview import run_badge, status_badge
 
         tasks = []
@@ -437,23 +441,38 @@ class RunViews:
             target = link(self.scope + task_path(run_id, key), node['task']['title'])
             tasks.append(f'<li{focus}><div class="step-caption"><span><span class="step-index mono">{index:02}</span>'
                          f'{target} · <code>{text(key)}</code></span>{status_badge(run["task_states"][key])}</div></li>')
-        trajectory = self.scope + '/trajectory?' + urlencode({'run_id': run_id})
+
         permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
         body += run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
-        body += ('<p>' + link('#timeline', '跳转到时间线') + ' · ' + link(trajectory, '运行轨迹') + '</p>')
+        legacy_timeline = params.get('view') == 'legacy' or bool({'source', 'type', 'task', 'page'} & params.keys())
+        anchor = 'timeline' if legacy_timeline else ANCHOR
+        body += '<p>' + link('#' + anchor, '跳转到时间线') + '</p>'
         body += ('<details><summary>运行元数据</summary>'
                  + facts(Run=run_id, Workflow=run['workflow_id'], State=run.get('display_status', run['state']),
                          Revision=run['revision'],
                          Session=run['session_id'], **{'Base SHA': run['base_sha']}) + '</details>')
         body += milestones(events)
-        body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
+        if legacy_timeline:
+            body += section('Run timeline', timeline(events, self.scope + run_path(run_id), params), anchor='timeline')
+        else:
+            body += render_run_narrative(run, events, self.scope + run_path(run_id), {**params, '_inline_payload': True},
+                                         profile_root=self.queries.root, trajectory_path=self.scope + '/trajectory')
+        body += self._rsi(run_id, feedback_token)
         body += f'<details><summary>Frozen Workflow definition</summary>{dump(run["definition"])}</details>'
         return self._page(run.get('summary') or run['workflow_id'], body, selected=run_id, badge=run_badge(run))
 
-    def task(self, run_id, name, params):
+    def _rsi(self, run_id, token, task=None):
+        if not token or not self.integrations_enabled:
+            return ''
+        from .dashboard_rsi import render_bad_case_links, render_feedback
+        path = self.scope + (run_path(run_id) if task is None else task_path(run_id, task))
+        return (render_feedback(self.queries.root, run_id, action=path + '/rsi/feedback', token=token, task=task)
+                + render_bad_case_links(path + '/rsi/benchmark'))
+
+    def task(self, run_id, name, params, *, feedback_token=None):
         task, events = self.queries.task_detail(run_id, name)
         body = '<p>' + link('#timeline', 'Jump to timeline') + '</p>'
         body += facts(Run=run_id, Task=name, State=task['state'], Revision=task['revision'],
@@ -466,6 +485,7 @@ class RunViews:
         body += section('Checkout decisions', dump(checkouts or None))
         body += milestones(events)
         body += section('Task timeline', timeline(events, self.scope + task_path(run_id, name), params), anchor='timeline')
+        body += self._rsi(run_id, feedback_token, task=name)
         crumb = '<p class="page-meta">' + link(self.scope + run_path(run_id), '运行 / ' + run_id[:8]) + '</p>'
         return self._page('任务详情 · ' + name, body, crumb, selected=run_id)
 
