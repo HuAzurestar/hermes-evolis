@@ -23,6 +23,7 @@ EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted'
                 'human_reply_resumed': 'Task resumed by chat reply',
                 'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
                 'run_resume': 'Run execution permitted',
+                'stalled_alert': 'Run stalled', 'stalled_alert_cleared': 'Stalled alert cleared',
                 'await_operation': 'Child Await', 'await_late': 'Late Await result',
                 'external_operation_started': 'External Await started',
                 'external_operation_finished': 'External Await finished',
@@ -133,6 +134,8 @@ def event_row(event):
         state = f"{decision['from']} → {decision['to']}"
     elif kind == 'clarify_resolved':
         state = decision['outcome']
+    elif kind == 'stalled_alert' and (alert := decision.get('stalled_alert')):
+        state = f"{alert['consecutive_idle_turns']} consecutive idle turns"
     at = timestamp(event.get('observed_at'))
     summary = f'<strong>{text(title)}</strong>'
     if event.get('task_name') is not None:
@@ -309,6 +312,20 @@ def run_diagnostics(run, scope):
             f'<div class="reason"><dt>等待 / 阻塞原因</dt><dd>{text(reason)}</dd></div></dl></section>')
 
 
+def stalled_notice(run, scope):
+    if not (alert := run.get('stalled_alert')):
+        return ''
+    task = alert['task_name']
+    target = link(scope + task_path(run['run_id'], task), task)
+    return ('<section class="run-summary wait" aria-labelledby="stalled-title">'
+            '<h2 id="stalled-title">Run stalled</h2>'
+            f'<p>{target} · {text(alert["consecutive_idle_turns"])} consecutive idle turns · '
+            f'{time_label(timestamp(alert["timestamp"]))}</p>'
+            '<p>Automatic continuation stopped making progress. In the controlling Hermes TUI session, '
+            'send a message to continue or give a specific next step, or stop the Run to pause execution.</p>'
+            '</section>')
+
+
 def _decode_preview(data):
     """Decode whole characters inside the limit; validate any split character."""
     decoder = getincrementaldecoder('utf-8')()
@@ -458,7 +475,7 @@ class RunViews:
         permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body = controls + body + run_diagnostics(run, self.scope)
+        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
                            or bool({'source', 'type', 'task', 'page'} & params.keys()))

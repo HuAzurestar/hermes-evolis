@@ -8,6 +8,7 @@ from urllib.parse import parse_qs
 from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.clarify import Clarify, question_contract
+from evolis.continuation import Continuation
 from evolis.multica_intake import BIND, DETAILS
 from evolis.session_binding import ControlDenied
 from evolis.workspace import WorkspaceError
@@ -135,6 +136,15 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.assertTrue(prepared.get('ready'), prepared)
             self.assertIsNone(prepared['policy']['base_branch'])
             self.submit('prepare', 'success', {'call_id': prepared['call_id']})
+        sent = []
+
+        def deliver(message, **_):
+            sent.append(message)
+            return True
+
+        continuation = Continuation(self.binding, deliver)
+        continuation.finish(self.caller, 'before-develop', user_message='Start development')
+        stale_offer, = sent
         self.submit('develop', 'claim')
         (self.cwd / 'change.txt').write_text('new candidate\n')
         git(self.cwd, 'commit', '-qam', 'work anchor')
@@ -179,6 +189,12 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                              'release_target_bound')
         self.submit('review', 'success', {'call_id': bound['call_id']}, accepted=False)
         self.submit('review', 'revise', {'reason': 'Small adjustment'})
+        self.assertEqual(continuation.consume(self.caller, 'stale', stale_offer)['action'], 'block')
+        continuation.finish(self.caller, 'after-revise', user_message='Address review')
+        self.assertEqual(len(sent), 2)
+        self.assertNotEqual(sent[-1], stale_offer)
+        self.assertIn('Claim the current Task "develop"', continuation.consume(
+            self.caller, 'revised-claim', sent[-1])['context'])
         final = self.binding.store.read(self.run_id)
         self.assertEqual(pipeline.release_target(final), target)
         self.assertEqual([row['release_target'] for row in final['decisions'] if 'release_target' in row], [target])

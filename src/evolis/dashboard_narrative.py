@@ -41,6 +41,7 @@ _MIRRORS = {
         'run_unblock', 'clarify_wait', 'clarify_resolved', 'clarify_result', 'human_reply_resumed',
         'await_operation', 'external_operation_started', 'external_operation_finished',
         'external_wake_attempt', 'await_late', 'delivery_write_intent',
+        'stalled_alert', 'stalled_alert_cleared',
     )},
 }
 _DELEGATION = frozenset(('await_operation', 'external_operation_started', 'external_operation_finished',
