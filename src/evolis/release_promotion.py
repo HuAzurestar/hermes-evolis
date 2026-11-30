@@ -1,4 +1,5 @@
 """Pinned Git inputs and version selection for an already published heat test."""
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 import time
@@ -422,6 +423,15 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     return number
 
 
+class _CIIntegrationMismatch(WorkspaceError):
+    pass
+
+
+@dataclass(frozen=True)
+class _DirectLanding:
+    release_ci: dict
+
+
 def check_ci_tree(cwd, facts, run):
     args = ['gh', 'run', 'view', str(run['id']), '--repo', facts['repository'], '--log']
     env = gh.cli_environment('gh')
@@ -431,8 +441,19 @@ def check_ci_tree(cwd, facts, run):
         raise WorkspaceError('Could not verify Release CI integration log.') from exc
     identity = f'tree={facts["tree_sha"]} parents={facts["base_sha"]} {facts["head_sha"]}'
     pattern = re.compile(r'\bcommit=[a-f0-9]{40} ' + re.escape(identity) + r'\s*$')
-    gh._require(any(line.split('\t', 2)[1:2] == ['Record integration input'] and pattern.search(line)
-                    for line in result.stdout.splitlines()), 'Release CI did not log the pinned integration tree and parents.')
+    if not any(line.split('\t', 2)[1:2] == ['Record integration input'] and pattern.search(line)
+               for line in result.stdout.splitlines()):
+        raise _CIIntegrationMismatch('Release CI did not log the pinned integration tree and parents.')
+
+
+def _matches_ci_tree(cwd, facts, run):
+    # A mismatch can be an older run for the same head and a different base.
+    # Transport failures still fail closed rather than looking like a mismatch.
+    try:
+        check_ci_tree(cwd, facts, run)
+    except _CIIntegrationMismatch:
+        return False
+    return True
 
 
 def land_direct(root, snapshot, cwd, facts, pr, authorize):
@@ -460,7 +481,7 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize):
         return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
     run = _release_ci(cwd, facts)
     if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
-            or run.get('id', 0) <= checkpoint or run.get('conclusion') != 'success'
+            or run.get('id', 0) <= checkpoint or run.get('status') != 'completed' or run.get('conclusion') != 'success'
             or not _evolis_checks(cwd, facts, ready_after=checkpoint)):
         return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked'}
     check_ci_tree(cwd, facts, run)
@@ -472,7 +493,7 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize):
     authorize(reserve=True, write_key='merge:' + head)
     result = gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head)
     gh._require(isinstance(result, dict) and result.get('merged') is True, 'Merge outcome unconfirmed; read back this PR.')
-    return None
+    return _DirectLanding(run)
 
 
 def _origin(snapshot, cwd):
@@ -557,15 +578,23 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         plan = facts  # The verified receipt pins the fresh branch and refreshed base.
     head, base = facts['head_sha'], facts['base_sha']
     pr = pr_facts(cwd, plan, head, facts['pr_number'])
+    run = None
     if merge and pr.get('merged') is not True:
         outcome = land_direct(root, snapshot, cwd, facts, pr, authorize)
-        if isinstance(outcome, dict) and 'state' in outcome:
+        if not isinstance(outcome, _DirectLanding):
             return outcome
+        run = outcome.release_ci
         pr = pr_facts(cwd, plan, head, facts['pr_number'])
-    run = _release_ci(cwd, facts)
+    already_verified = True
+    if run is None:
+        merged_pr = pr.get('merged') is True
+        run = (_release_ci(cwd, facts, verify_unlinked=lambda candidate: _matches_ci_tree(cwd, facts, candidate))
+               if merged_pr else _release_ci(cwd, facts))
+        already_verified = merged_pr and run.get('pull_requests') == []
     if run.get('status') != 'completed' or run.get('conclusion') != 'success':
         return {**facts, 'ready': False, 'state': 'release_ci_pending_or_failed'}
-    check_ci_tree(cwd, facts, run)
+    if not already_verified:
+        check_ci_tree(cwd, facts, run)
     if pr.get('merged') is not True:
         return {**facts, 'ready': False, 'state': 'authorized_publisher_required'}
     merged = pr.get('merge_commit_sha')

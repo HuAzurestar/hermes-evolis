@@ -298,7 +298,7 @@ class ReleasePromotionTests(unittest.TestCase):
               patch.object(promotion.gh, '_origin'), patch.object(promotion.gh, '_gh', side_effect=github),
               patch.object(promotion, 'test_candidate') as test,
               patch('evolis.builtin_pipeline._merge_permission', return_value=True),
-              patch('evolis.builtin_pipeline._release_ci', side_effect=lambda _, f: checks[f['pr_number']]),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=lambda _, f, **kw: checks[f['pr_number']]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'check_ci_tree') as ci_tree,
               patch.object(promotion.gh, '_ready_for_review', side_effect=lambda *_: prs[8].update(draft=False)),
@@ -440,8 +440,9 @@ class ReleasePromotionTests(unittest.TestCase):
         snapshot = {'decisions': []}
         auth = Mock()
         ready = lambda *_: pr.update(draft=False)
+        verified_ci = {'id': 10, 'status': 'completed', 'conclusion': 'success'}
         with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
-              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 9}, {'id': 9}, {'id': 10, 'conclusion': 'success'}]),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 9}, {'id': 9}, verified_ci]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'approval', return_value=None),
               patch.object(promotion, 'pr_facts', return_value=pr),
@@ -454,9 +455,74 @@ class ReleasePromotionTests(unittest.TestCase):
             snapshot['decisions'].append(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **auth.call_args.kwargs))
             self.assertEqual(land()['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
-            self.assertIsNone(land())
+            self.assertEqual(land(), promotion._DirectLanding(verified_ci))
             merge.assert_called_once_with(self.work, f"repos/{facts['repository']}/pulls/7", facts['head_sha'])
-            check.assert_called_once_with(self.work, facts, {'id': 10, 'conclusion': 'success'})
+            check.assert_called_once_with(self.work, facts, verified_ci)
+
+    def test_landing_reconciles_ci_when_github_clears_pr_links(self):
+        facts: dict = self.resolved_candidate()
+        facts['policy'] = {key: facts[key] for key in ('repository', 'base_branch')}
+        head, base, tree = (facts[key] for key in ('head_sha', 'base_sha', 'tree_sha'))
+        merge_sha = 'e' * 40
+        pr = dict(state='open', merged=False, draft=False, mergeable=True, mergeable_state='clean')
+        linked = dict(number=facts['pr_number'], head={'sha': head}, base={'sha': base, 'ref': facts['base_branch']})
+        ci = dict(id=7, head_sha=head, event='pull_request', status='completed', conclusion='success', pull_requests=[])
+        newer = dict(ci, id=8)
+        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={tree} parents={base} {head}"
+        logs = {7: log, 8: log.replace(f'parents={base}', f"parents={'f'*40}")}
+        reads = []
+        runs = [ci]
+
+        def release_runs(_cwd, url):
+            self.assertIn('/actions/workflows/release-ci.yml/runs?', url)
+            reads.append(pr['merged'])
+            return {'workflow_runs': runs}
+
+        def read_log(args, **_):
+            return Mock(stdout=logs[int(args[3])])
+
+        def merge(*_):
+            pr.update(state='closed', merged=True, merge_commit_sha=merge_sha)
+            runs[:] = [ci, newer, dict(ci, id=12, event='push'), dict(ci, id=11, head_sha='0'*40),
+                       dict(ci, id=10, conclusion='failure'), dict(ci, id=9, status='in_progress')]
+            return {'merged': True}
+
+        tag = Mock(return_value=None)
+        authorize = Mock()
+        with (patch.object(promotion, '_origin'), patch.object(promotion, 'prior', return_value=facts),
+              patch.object(promotion, 'pr_facts', side_effect=lambda *_: pr.copy()),
+              patch.object(promotion, 'approval', return_value=None),
+              patch.object(promotion, 'validate_head', return_value=(head, tree)),
+              patch('evolis.builtin_pipeline._merge_permission', return_value=True),
+              patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
+              patch.object(promotion.gh, '_gh', side_effect=release_runs),
+              patch.object(promotion.subprocess, 'run', side_effect=read_log) as log_read,
+              patch.object(promotion.gh, '_merge_exact', side_effect=merge) as merge_write,
+              patch.object(promotion, '_git', side_effect=['', merge_sha, f'{base} {head}', tree] * 3),
+              patch.object(promotion, 'ancestor', return_value=True),
+              patch.object(promotion, 'check_source'), patch.object(promotion, 'tag_commit', tag)):
+            def land(**args):
+                return promotion.execute(None, {'decisions': []}, self.work, promotion.LAND, args, authorize)
+
+            # Unmerged PRs must not read logs for unlinked runs.
+            self.assertEqual(land()['state'], 'release_ci_pending_or_failed')
+            log_read.assert_not_called()
+            runs[:] = [dict(ci, pull_requests=[linked])]
+            reads.clear()
+            self.assertEqual(land(merge=True)['state'], 'fixed_tag_pending')
+            self.assertEqual(reads, [False])
+            self.assertEqual([c.args[0][3] for c in log_read.call_args_list], ['7'])
+            merge_write.assert_called_once()
+
+            # A fresh readback (including manual merges) must reject unrelated runs
+            # and try the older successful run when the newest log has a wrong base.
+            log_read.reset_mock()
+            tag.side_effect = lambda _, name: merge_sha if name == facts['version'] else None
+            self.assertEqual(land()['state'], 'landing_verified')
+            self.assertEqual([c.args[0][3] for c in log_read.call_args_list], ['8', '7'])
+            logs[7] = log.replace(f'tree={tree}', f"tree={'0'*40}")
+            self.assertEqual(land()['state'], 'release_ci_pending_or_failed')
+            merge_write.assert_called_once()
 
     def test_check_ci_tree_requires_expected_step_tree_and_ordered_parents(self):
         facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
