@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from typing import NamedTuple
 
 from dotenv import dotenv_values
@@ -67,11 +68,51 @@ def require_github_origin(cwd, url):
             raise WorkspaceError('GitHub delivery requires the exact configured HTTPS origin for fetch and push.')
 
 
+_REMOTE_READS = {'ls-remote', 'fetch'}  # Fetch can update local refs, but never writes remote refs.
+_GIT_READ_BACKOFF = 0.25
+_TRANSIENT_GIT_READ_FAILURES = {'timeout', 'proxy_or_network'}
+_GIT_READ_DIAGNOSTICS = (
+    # Recognize permanent failures first, even if cleanup also reports a disconnect.
+    ('auth', re.compile(r"authentication failed|permission denied|access denied|"
+                        r"could not read (?:username|password)|proxy authentication required|"
+                        r"returned error: (?:401|403|407)\b|connect tunnel failed, response 407\b")),
+    ('ref_not_found', re.compile(r"couldn't find remote ref|no such ref was fetched|"
+                                 r"not our ref|unadvertised object")),
+    ('timeout', re.compile(r"\btimed out\b|\btimeout was reached\b")),
+    ('proxy_or_network', re.compile(r"could not resolve (?:proxy|host)|"
+                                    r"failed to connect|couldn't connect to server|"
+                                    r"connection (?:reset|refused|closed)|network is unreachable|"
+                                    r"proxy connect aborted|connect tunnel failed|"
+                                    r"remote end hung up unexpectedly|unexpected disconnect|"
+                                    r"returned error: (?:502|503|504)\b")),
+)
+
+
+def _git_read_failure_category(exc, no_match_exit):
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return 'timeout'
+    if isinstance(exc, subprocess.CalledProcessError):
+        if no_match_exit and exc.returncode == 2:
+            return 'ref_not_found'
+        stderr = exc.stderr or ''
+        if isinstance(stderr, bytes):
+            stderr = stderr.decode('utf-8', errors='replace')
+        stderr = stderr.lower()
+        for category, pattern in _GIT_READ_DIAGNOSTICS:
+            if pattern.search(stderr):
+                return category
+    return 'unknown'
+
+
 class GitCommandFailure(WorkspaceError):
     """Safe diagnostics; never publish argv, stdout, stderr or credentials."""
 
-    def __init__(self, command, exc):
-        super().__init__(f'Git {command} failed in the configured repository/worktree.')
+    def __init__(self, command, exc, *, no_match_exit=False):
+        safe_command = command if command in _REMOTE_READS or command == 'push' else 'git'
+        label = 'Git' if safe_command == 'git' else f'Git {safe_command}'
+        category = _git_read_failure_category(exc, no_match_exit) if command in _REMOTE_READS else None
+        detail = f' ({category})' if category is not None else ''
+        super().__init__(f'{label} failed in the configured repository/worktree{detail}.')
         if isinstance(exc, subprocess.TimeoutExpired):
             self.facts = {'kind': 'timeout'}
         elif isinstance(exc, subprocess.CalledProcessError):
@@ -79,7 +120,9 @@ class GitCommandFailure(WorkspaceError):
         else:
             self.facts = {'kind': 'spawn', **{key: getattr(exc, key) for key in ('errno', 'winerror')
                                              if type(getattr(exc, key, None)) is int}}
-        self.facts['command'] = command if command in ('push', 'ls-remote', 'fetch') else 'git'
+        self.facts['command'] = safe_command
+        if category is not None:
+            self.facts['category'] = category
 
 
 def _git(cwd, *args, local_only=False, config=()):
@@ -94,12 +137,23 @@ def _git(cwd, *args, local_only=False, config=()):
         env['GIT_NO_LAZY_FETCH'] = '1'
     # Git for Windows ships /dev/null in its path namespace, too.
     command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', *config, *args]
-    try:
-        result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
-                                encoding='utf-8', errors='replace', check=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise GitCommandFailure(args[0], exc) from exc
-    return result.stdout.rstrip('\r\n')
+    can_retry = args[0] in _REMOTE_READS and not local_only
+    if can_retry:
+        env['LC_ALL'] = 'C'  # Keep Git's diagnostics matchable across locales.
+    no_match_exit = args[0] == 'ls-remote' and '--exit-code' in args[1:]
+    while True:
+        try:
+            result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
+                                    encoding='utf-8', errors='replace', check=True, timeout=30)
+            return result.stdout.rstrip('\r\n')
+        except (OSError, subprocess.SubprocessError) as exc:
+            failure = GitCommandFailure(args[0], exc, no_match_exit=no_match_exit)
+        # Raise outside the handler so the subprocess exception, which can
+        # contain argv and raw output, is not attached to our safe diagnostic.
+        if not can_retry or failure.facts['category'] not in _TRANSIENT_GIT_READ_FAILURES:
+            raise failure
+        can_retry = False
+        time.sleep(_GIT_READ_BACKOFF)
 
 
 def _identity(path):

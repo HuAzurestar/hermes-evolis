@@ -18,23 +18,15 @@
 
 每个角色单独绑定 staged 子卡。先验证实时父卡、scope 和角色；派发时保存写入意图和子卡身份，遇到不确定结果按原请求回读，不再开一张重复卡。不要在上一阶段交付尚未核验时启动下一角色。
 
-### 跨机器 Git Identity Handoff 与 GH007
+### 跨机器 checkout、提交身份与 GH007
 
-Plan 从论文仓库在 `evolis/repositories.json` 的对应条目读取 `git_author_name` 与 `git_author_email`，不读取派发机的全局 Git 身份。操作方应先通过 `gh api user` 确认预期 GitHub 账号的数字 ID 和登录名，再登记其公开显示名及 `ID+LOGIN@users.noreply.github.com` 地址。接受 Plan 后，这对值固定；修改注册表不会改变已派发子卡或重试的信息。旧 Plan 无此字段时，继续按旧子卡的原文回读；不要把缺少交接当成写权限。
+新派发只依赖 `multica repo checkout https://github.com/OWNER/REPO.git` 与普通 Git，不要求角色机器安装 Evolis 或接收发件机的 Git 身份。角色须核对派发范围与实际 checkout 的 origin。Lean 发布工作分支并报告分支及完整提交；Writer 核对已接受的 Lean 提交，发布 PR 源分支并报告 PR 和完整 head。PDF Builder 从同仓库 checkout 已接受的 Writer head，只编译，不改 Git 配置、提交、改写或推送。
 
-Lean 与 Writer 子卡在普通交付数据之前包含 `Git Identity Handoff v1 (JSON)`。这是由 Evolis 派发的单行 JSON，含 `version: 1`、`mode: "validate-only"`、`scope`（仓库、Run、工作区、父卡、Agent、角色、轮次、尝试次数）及 `git_identity`（`name` 与 `email`，未配置时为 `null`）。JSON 中的转义应由解析器还原。PDF Builder 收到 `mode: "read-only"`，不携带姓名或地址，不改 Git 配置、提交、改写历史或推送。交接不包含令牌、保护邮箱或派发机器路径，不证明账号控制权，也不授权任何写入。
+Lean 与 Writer 使用接收端已有的工作区或用户 Git 身份，写入前用 `git var GIT_AUTHOR_IDENT` 与 `git var GIT_COMMITTER_IDENT` 检查实际生效的身份。身份不可用时停止提交和推送，由操作方另行授权精确目标 worktree 的覆写；不要改全局或共享配置，不要关闭邮箱隐私。若推送遭 `GH007` 拒绝，不自动重试或改写历史。先报告仓库、目标 ref、完整 HEAD 与受影响提交（不贴保护地址或完整远端错误），再取得对这些精确提交和目标 ref 的改写及发布授权。配置授权不等于改写或推送授权。
 
-接收方须从可信派发记录独立核验 scope，不得从待验证 JSON 抄入预期值。从实际接收 checkout 根目录，用已安装候选包运行下列只读检查；`identity.json` 中只保存上述 JSON 行。它核验精确 GitHub HTTPS origin（含实际 fetch/push URL）及当前配置下的 author 与 committer，不做网络请求，不写配置：
+Plan 可从 `evolis/repositories.json` 对应条目冻结 `git_author_name` 与 `git_author_email`（GitHub 的 `ID+LOGIN@users.noreply.github.com`），不读取派发机的全局身份，也不把这对值写入新子卡。宿主先验证报告归属，再从绑定仓库核验实时分支、精确提交及 Git author／committer 元数据；若 Plan 配置了这对值，两项身份都必须匹配。未配置时不要求与某一固定身份匹配。Writer 还须通过原 PR、精确 head 和 Lean 提交的祖先检查。
 
-```sh
-python -m evolis.math_git_identity --cwd "$CHECKOUT" \
-  --repository "$REPOSITORY" --run-id "$RUN_ID" \
-  --workspace-id "$WORKSPACE_ID" --parent-issue-id "$PARENT_ID" \
-  --agent-id "$AGENT_ID" --role "$ROLE" \
-  --round-number "$ROUND" --attempt-number "$ATTEMPT" < identity.json
-```
-
-身份缺失、scope 不符或 author/committer 不匹配时，停止提交和发布。操作方为精确目标 worktree 和该公开身份授权后，可在校验命令中显式加 `--apply-worktree-override`；它只接受已启用 `worktreeConfig` 的独立链接工作树，不改全局或共享配置，不提交或推送。PDF Builder 不允许覆写。若已有提交的推送遭 GitHub `GH007` 拒绝，仅修改配置不会改变既有提交。不要关闭邮箱隐私、自动改写历史或自动重试推送。先报告仓库、目标 ref、完整 HEAD 和受影响提交（不贴保护地址或完整远端错误）；另行取得对这些精确提交、目标 ref 和操作的改写及发布授权。配置授权不等于改写或推送授权。
+已保留写入意图的旧子卡（包括含 `Git Identity Handoff v1 (JSON)` 的卡）仍按冻结 Plan 和旧版原文精确回读；不编辑、重启或重复建卡。旧辅助命令 `python -m evolis.math_git_identity` 保留兼容，新派发不依赖它。
 
 新版资产在有宿主唤醒权限时，把派发回执和 `Q` 等待一次落盘。成功路径要求原子卡 `done`、对应 direct Run `completed`，并可读到符合契约的报告，前两个信号顺序不限；direct Run 明确失败，或已经结束却没有有效报告时，也会唤醒原会话。唤醒不等于交付验收。用 `dispatch_call_id` 读取已认证的报告候选，再传原回执和准确的 `report_comment_id` 验收。仅在 `retryable_failure` 时，使用 `retry_dispatch_call_id` 记录原子卡、Run 和故障事实，再用空参数启动下一次。保留所有历史，不处理尚未确认的远端写入；每角色每修订轮最多五次（含第一次）。
 

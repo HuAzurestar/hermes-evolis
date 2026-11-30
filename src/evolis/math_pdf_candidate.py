@@ -29,6 +29,7 @@ def _read_exact_head(cwd, identity):
             or not _pr_side(pr, 'base', repository)
             or _pr_side(pr, 'head', repository).get('sha') != identity['head_sha']):
         raise WorkspaceError('GitHub did not verify an open PR at the exact head in the bound paper repository.')
+    return pr
 
 
 def require_proof_ancestor(cwd, repository, proof_head, writer_head):
