@@ -39,7 +39,7 @@ from .lifecycle_legacy import (
 from .lifecycle_payload import (
     FILES, PAYLOAD as PAYLOAD, PLUGIN_RECEIPT, LifecycleError, atomic_write, child,
     payload_bytes as payload_bytes, payload_state as payload_state,
-    _older_plugin, _version, _write_plugin_receipt, copy_payload, payload_plan, remove_payload,
+    _older_plugin, _text_digest, _version, _write_plugin_receipt, copy_payload, payload_plan, remove_payload,
 )
 
 PERMISSION = "allow_gateway_injection"
