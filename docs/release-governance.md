@@ -66,6 +66,8 @@ uv tool install 'git+https://github.com/HuAzurestar/hermes-evolis.git@latest'
 
 ## GitHub 一次性配置
 
-- 在 **Settings → Rules → Rulesets** 导入 `.github/rulesets/main-develop.json`（仅 Merge）和 `.github/rulesets/release.json`（仅 Squash）。两者都要求 PR、非作者审批、会话解决、撤销旧审批、目标基线最新及必需检查 `release-integration`（来源选 GitHub Actions），禁止强推和删除，无默认 bypass。仓库层必须允许 Merge 和 Squash；不能以全局只开一种方式替代这两个 ruleset。审核 workflow、检查脚本和 ruleset 配置的变更，不接受候选放宽自身门禁。
-- 可额外限制发布者之外的身份创建 `release-*`，并保护固定 tag 不被更新或删除（排除 `latest` / `preview`）。同仓库 `release-*` 的来源要求由 CI 验证；需在 GitHub 将检查设为必需才能阻止合并。
-- 回读所有 active ruleset、匹配分支、允许的合并方式及必需检查。私有仓库套餐不支持时保持私有，不能把规则 JSON 和 CI 绿灯写成服务端已强制。确认允许的 PR 通过，非 `release-*` 来源、错版本与不合规方式不能合并；只在合并和发布均授权后打 tag。
+- 在 **Settings → Rules → Rulesets** 导入 `.github/rulesets/` 下的三份模板。`main-develop.json` 对 `main` / `develop` 仅允许 Merge commit；`release.json` 对 `release-*` 仅允许 Squash。两条规则都禁止删除和强推，要求 PR、解决审查会话、目标基线最新及 GitHub Actions 提供的 `release-integration` 检查，无 bypass。必需审批数为 0，避免仓库所有者无法合并自己发起的合规 PR；独立审查仍按发布流程执行。仓库层保留 Merge commit 与 Squash，关闭 **Allow rebase merging**。
+- `owner-only-merge.json` 独立限制三个目标范围的分支更新。只有 Repository admin（角色 ID `5`）可以在 PR 场景绕过这条更新限制，不能绕过另两条规则或直推。该例外按角色授予，不绑定用户名；只在仓库所有者是唯一管理员时才是「仅 Owner」。Agent 若与 Owner 共用凭据，GitHub 无法区分两者；要由服务端限制 Agent，必须使用独立非 Admin 身份。
+- `release-promote-*` 和 `release-sync-*` 也是 `release-*`，保留防删、防强推及更新限制，不配置自动删源分支，也不回写已有 ref。这两类是一次性 PR 来源，不是热测目标；`release-integration` 拒绝将其作为热测目标。需要修订时创建新源分支。上述规则不限制创建分支，也不保护固定 tag；如需限制创建或保护固定 tag（排除 `latest` / `preview`），另行配置。
+- 私有仓库若不支持 Rulesets，模板和 CI 通过都不代表服务端已保护。优先在支持 Rulesets 的私有状态启用并验证；公开前须检查公开范围内的分支、标签和可达历史、README 与许可证，处理敏感内容并单独确认公开。不得把切换可见性当成常规配置步骤。
+- 启用后回读三条规则的 `active` 状态和实际匹配结果：检查 `main`、`develop`、热测分支和两类临时源分支，核对 PR-only 例外、合并方式、必需检查的来源及仓库合并设置。在隔离分支或等价测试仓验证：管理员的合规 PR 能合并，非管理员不能合并；两类身份均不能直推、强推或删除，错误来源、版本、合并方式或未通过 CI 的 PR 均不能合并。不要用生产分支做破坏性实验；仅在服务端验证及对应晋级审批完成后合入和发版。
