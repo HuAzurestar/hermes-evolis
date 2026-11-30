@@ -113,6 +113,58 @@ checkout:
         self.cli('workflow', 'show', 'demo', code=3)
         self.assertEqual({p: p.read_bytes() if p.is_file() else None for p in self.root.rglob('*')}, before)
 
+    def test_stalled_alert_history_and_current_scope(self):
+        run = self.binding.run(self.actor, {'workflow_name': 'demo'}, self.registry)['run_id']
+        store = self.binding.store
+        started = '2026-11-30T12:34:56+00:00'
+
+        def record(kind, task='A', **extra):
+            snapshot = store.read(run)
+            control = snapshot['control']
+            scope = dict(task_name=task, binding_id=control['binding']['binding_id'],
+                         claim_id=control['claims'].get(task, {}).get('claim_id'),
+                         stop_revision=control.get('stop_revision'))
+            return store.commit(run, expected_revision=snapshot['revision'], task_states={},
+                                decision=dict(kind=kind, **{**scope, **extra}))['revision']
+
+        alert = dict(task_name='A', consecutive_idle_turns=2, fingerprint='a' * 64, timestamp=started)
+        first = record('stalled_alert', stalled_alert={**alert, 'secret_signal': 'do-not-project'},
+                       origin_turn_id='private-origin', created_at='2026-11-30T00:00:00+00:00')
+        snapshot_path = self.root / 'evolis/runs' / run / 'run.json'
+        before = snapshot_path.read_bytes()
+        shown, timeline = self.queries.run_detail(run)
+        self.assertEqual(shown['state'], 'P')
+        self.assertEqual(shown['stalled_alert'], {**alert, 'revision': first})
+        self.assertEqual(self.queries.run_list()['runs'][0]['stalled_alert'], shown['stalled_alert'])
+        self.assertEqual(self.cli('run', 'show', run)['stalled_alert'], shown['stalled_alert'])
+        event = timeline['events'][-1]
+        self.assertEqual((event['kind'], event['observed_at'], event['revision']), ('stalled_alert', started, first))
+        self.assertEqual(event['decision']['stalled_alert'], alert)
+        self.assertEqual(self.queries.events(run, 'A')['events'][-1], event)
+        self.assertEqual(self.queries.events(run, 'B')['events'], [])
+        for secret in ('do-not-project', 'private-origin'):
+            self.assertNotIn(secret, json.dumps((shown, timeline, self.queries.task_show(run, 'A'))))
+        self.assertEqual(snapshot_path.read_bytes(), before)
+
+        self.assertTrue(self.checkout.submit(self.actor, 'A', 'claim')['accepted'])
+        self.assertNotIn('stalled_alert', self.queries.run_show(run))
+        active = record('stalled_alert', stalled_alert=alert)
+        record('stalled_alert_cleared', claim_id='stale-claim')
+        self.assertEqual(self.queries.run_show(run)['stalled_alert']['revision'], active)
+        cleared = record('stalled_alert_cleared')
+        self.assertNotIn('stalled_alert', self.queries.run_show(run))
+        self.assertEqual(self.queries.events(run, 'A')['events'][-1]['revision'], cleared)
+
+        record('stalled_alert', stalled_alert=alert)
+        store.set_execution(run, allowed=False)
+        store.set_execution(run, allowed=True)
+        self.assertNotIn('stalled_alert', self.queries.run_show(run))
+        record('stalled_alert', stalled_alert=alert)
+        self.assertTrue(self.checkout.submit(self.actor, 'A', 'success')['accepted'])
+        advanced = self.queries.run_show(run)
+        self.assertEqual(advanced['current_task'], 'B')
+        self.assertNotIn('stalled_alert', advanced)
+
     def test_workflow_show_reports_yaml_date_location_without_reading_run_records(self):
         original = self.definition.read_text(encoding='utf-8')
         self.definition.write_text(original.replace('rely: []', 'rely: [], prompt: 2026-02-30'), encoding='utf-8')

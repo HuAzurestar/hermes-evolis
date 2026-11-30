@@ -155,6 +155,41 @@ class DashboardRunTests(unittest.TestCase):
             self.assertIn(f'href="{path}" aria-current="page"', result)
             self.assertIn('No matching events recorded.', result)
 
+    def test_stalled_notice_and_timeline_follow_committed_clear(self):
+        actor, run = self.create(0)
+        self.assertTrue(self.checkout.submit(actor, 'A', 'claim')['accepted'])
+        store = self.binding.store
+        snapshot = store.read(run)
+        scope = {'task_name': 'A', **snapshot['control']['claims']['A']}
+        alert = dict(task_name='A', consecutive_idle_turns=2, fingerprint='a' * 64,
+                     timestamp='2026-11-30T12:34:56+00:00')
+        current = store.commit(run, expected_revision=snapshot['revision'], task_states={},
+                               decision=dict(kind='stalled_alert', stalled_alert=alert, **scope))
+        path = f'/p/default/runs/{run}'
+        marker = 'id="stalled-title"'
+        with serving(data_root=self.root) as url:
+            page = self.get(url, path)
+            self.assertLess(page.index(marker), page.index('id="run-summary-title"'))
+            self.assertIn('Run stalled', page.split('id="narrative-timeline"', 1)[1])
+            notice = page.split(marker, 1)[1].split('</section>', 1)[0]
+            self.assertIn(f'href="{path}/tasks/A"', notice)
+            self.assertIn('2 consecutive idle turns', notice)
+            self.assertIn('2026-11-30 12:34:56.000 UTC', notice)
+            self.assertIn('controlling Hermes TUI session', notice)
+            self.assertNotIn('<form', notice)
+            legacy = self.get(url, path + '?type=stalled_alert')
+            self.assertIn('<strong>Run stalled</strong>', legacy)
+            self.assertIn('<strong>Run stalled</strong>', self.get(url, path + '/tasks/A'))
+
+            store.commit(run, expected_revision=current['revision'], task_states={},
+                         decision=dict(kind='stalled_alert_cleared', **scope))
+            page = self.get(url, path)
+            self.assertNotIn(marker, page)
+            self.assertIn('Stalled alert cleared', page.split('id="narrative-timeline"', 1)[1])
+            legacy = self.get(url, path + '?type=stalled_alert')
+            self.assertIn('<strong>Run stalled</strong>', legacy)
+            self.assertNotIn('<strong>Stalled alert cleared</strong>', legacy)
+
     def test_timeline_pages_filter_and_preserve_records(self):
         actor, run = self.create(0)
         self.checkout.submit(actor, 'A', 'claim')

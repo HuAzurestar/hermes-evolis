@@ -12,6 +12,8 @@ from queue import Full, Queue
 import re
 from threading import Lock, Thread
 
+from .host_signals import TurnToolProgress, edit_fingerprint, native_async_active, notify_stalled
+
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
@@ -63,11 +65,13 @@ SYSTEM_GUIDE = (
     'After claiming, use evolis_task_tool with the current task_name for its listed task_tools '
     'in the bound workspace. Never bypass a denied task operation through native tools. '
     'Use evolis_checkout to submit the result and its required metadata and evidence. '
-    'After a successful transition, the Checkout result supplies the new current Task Guide; '
-    'you can claim that task in the same Turn. A hint is advisory and applies only to its task. '
+    'After Checkout unlocks a Pending successor, promptly claim it under the new current Task Guide '
+    'in the same Turn when possible, otherwise on a verified Evolis continuation. A continuation or claim '
+    'does not authorize protected writes, approval, merge, or release. A hint is advisory and applies only to its task. '
     'Do not end a Turn by merely reporting a claimed Task as stalled. Continue it if possible; '
     'otherwise call evolis_checkout with action=blocked and metadata.reason describing the obstacle. '
     'Use a declared Await for an actual outstanding operation, not Blocked or a text summary. '
+    'When native asynchronous delegation already owns the next Turn, wait for its completion rather than dispatching again. '
     'For next=wait_for_human_reply, ask once in chat if input is needed; do not open a confirmation form. '
     'Hermes resumes ordinary blockers on a confirmed new user reply. Continue the same claim in that turn; '
     'check whether the prerequisite is now satisfied. A reply is not authorization to merge, release or make another protected write. '
@@ -269,6 +273,7 @@ def _register_run_tools(ctx):
     clarify = Clarify(service)
     inject = getattr(ctx, 'inject_message', None)
     continuation = Continuation(service, inject)
+    tool_progress = TurnToolProgress()
 
     def external_available():
         manager = getattr(ctx, '_manager', None)
@@ -434,8 +439,22 @@ def _register_run_tools(ctx):
                     pass
             raise ControlDenied(GUIDE_PAUSED)
 
+    def observe_tool_progress(*, session_id=None, turn_id=None, tool_call_id=None, parent_session_id=None,
+                              tool_name=None, status=None, args=None, result=None, **_facts):
+        turn_id = _host_text(turn_id)
+        if (parent_session_id or turn_id == UNKNOWN or turn_id.endswith(':side_question')
+                or _host_text(tool_call_id) == UNKNOWN):
+            return
+        try:
+            caller = Caller(*_host_caller(session_id, root))
+            if caller.session_key and (signal := edit_fingerprint(tool_name, status, args, result)):
+                tool_progress.record(caller, turn_id, signal)
+        except (PermissionError, ImportError):
+            pass
+
     def finish_turn(*, session_id=None, turn_id=None, parent_session_id=None, user_message=None, **_facts):
-        if parent_session_id or _host_text(turn_id) == UNKNOWN:
+        turn_id = _host_text(turn_id)
+        if parent_session_id or turn_id == UNKNOWN or turn_id.endswith(':side_question'):
             return
         try:
             caller = Caller(*_host_caller(session_id, root))
@@ -447,7 +466,10 @@ def _register_run_tools(ctx):
             with recovery_lock:
                 if (staged := reply_turns.get(caller.session_id)) and staged[0] == turn_id:
                     reply_turns.pop(caller.session_id, None)
-            continuation.finish(caller, turn_id, user_message=user_message)
+            continuation.finish(caller, turn_id, user_message=user_message,
+                                native_async_active=native_async_active(root, caller),
+                                tool_progress=tool_progress.take(caller, turn_id),
+                                on_stalled=lambda _alert: notify_stalled(root, caller))
         except (ControlDenied, PermissionError):
             pass
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):
@@ -535,6 +557,7 @@ def _register_run_tools(ctx):
     ctx.register_system_prompt_section('evolis.system-guide', SYSTEM_GUIDE)
     ctx.register_hook('pre_llm_call', deliver_guide)
     ctx.register_hook('post_llm_call', finish_turn)
+    ctx.register_hook('post_tool_call', observe_tool_progress)
     ctx.register_hook('post_compaction', mark_compaction)
     ctx.register_middleware('llm_request', restore_guide)
 
@@ -658,6 +681,7 @@ def _register_run_tools(ctx):
                     require_recovered(caller)
                 result = execute(caller, args)
                 if name == 'evolis_logout':
+                    tool_progress.clear_session(caller.session_id)
                     with recovery_lock:
                         recovered.pop(caller.session_id, None)
                         reply_turns.pop(caller.session_id, None)
@@ -889,6 +913,8 @@ def _register_run_tools(ctx):
             if (parent_session_id or is_delegated_child_process_context()
                     or get_hermes_home().resolve() != root):
                 return
+            if _host_text(session_id) != UNKNOWN:
+                tool_progress.clear_session(session_id)
             service.finalize_session(session_id, reason=reason)
         except (ImportError, OSError, ValueError):
             LOG.warning('Could not record Evolis Run session finalization.')
