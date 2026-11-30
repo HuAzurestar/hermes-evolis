@@ -3,6 +3,7 @@
 from ast import literal_eval
 from copy import deepcopy
 from dataclasses import dataclass
+from hashlib import sha256
 from io import StringIO
 import os
 from pathlib import Path

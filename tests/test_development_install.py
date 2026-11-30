@@ -135,7 +135,7 @@ class DevelopmentInstallTests(unittest.TestCase):
         # This file did not change after the pinned release. Supply a newer packaged
         # version at the resource boundary to exercise the actual legacy upgrade path.
         actual_payload = installer.payload_bytes
-        with patch.object(installer, 'payload_bytes', side_effect=lambda name: (
+        with patch('evolis.lifecycle_payload.payload_bytes', side_effect=lambda name: (
             new if name == 'plugin.yaml' else actual_payload(name)
         )):
             for foreign in (old.replace(b'\r\n', b'\n', 1), old.replace(b'\r\n', b'\r', 1),
