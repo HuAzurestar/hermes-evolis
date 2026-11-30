@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -10,10 +11,10 @@ from evolis import _plugin as plugin
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.clarify import Clarify, question_contract, result_decision, retry_form
-from evolis.continuation import Continuation, _message, clarify_wake_offer, pending_clarify_wake
+from evolis.continuation import Continuation, _candidate, _message, clarify_wake_offer, pending_clarify_wake
 from evolis.dashboard_wake import ATTEMPT, WakeRetry
 from evolis.external_await import ExternalAwait
-from evolis.run_events import read_observations
+from evolis.run_events import read_observations, record_delivery
 from evolis.session_binding import Caller, ControlDenied, SessionBinding, require_current_turn
 
 
@@ -59,7 +60,7 @@ class ClarifyContinuationTests(unittest.TestCase):
                           decision=result, followup=offer)
         return _message(offer['delivery_id'])
 
-    def test_current_session_later_turn_one_receipt_no_form_or_finish_chain(self):
+    def test_current_session_later_turn_one_receipt_no_form_and_resumes_running(self):
         message = self.publish(development_declined='private-approval-receipt')
         before = self.read()
         self.cont.finish(self.caller, 'original-turn')
@@ -77,9 +78,119 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.assertNotIn('private-approval-receipt', guidance)
         self.assertEqual(self.cont.consume(self.caller, 'replay', message)['action'], 'block')
         self.cont.finish(self.caller, 'later', user_message=message)
-        self.deliver.assert_not_called()
-        self.assertEqual(self.read(), before)
-        self.assertEqual([(e['kind'], e['turn_id']) for e in self.observed()], [('delivery_consumed', 'later')])
+        self.deliver.assert_called_once()
+        after = self.read()
+        self.assertEqual(after['decisions'][:-1], before['decisions'])
+        self.assertEqual(after['task_states'], before['task_states'])
+        self.assertEqual(after['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
+        self.assertEqual([(e['kind'], e['turn_id']) for e in self.observed()],
+                         [('delivery_consumed', 'later'), ('delivery_accepted', 'later')])
+
+    def test_queue_lost_at_session_exit_is_replaced_after_reconnect(self):
+        self.cont.finish(self.caller, 'start', user_message='Start')
+        stale = self.deliver.call_args.args[0]
+        self.binding.finalize_session(self.caller.session_id, reason='exit')
+        self.binding.run(self.caller, {'run_id': self.run_id}, CAPABILITIES)
+        self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
+        self.cont.finish(self.caller, 'reconnected', user_message='Continue')
+        self.assertEqual(self.deliver.call_count, 2)
+        self.assertIn('accepted continuation', self.cont.consume(
+            self.caller, 'resumed', self.deliver.call_args.args[0])['context'])
+
+    def test_unconsumed_queue_can_be_replaced_after_human_unblocks_same_claim(self):
+        self.cont.finish(self.caller, 'start', user_message='Start')
+        stale = self.deliver.call_args.args[0]
+        checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)
+        self.assertTrue(checkout.submit(self.caller, 'intake', 'blocked',
+                                        {'reason': 'Need a fixture answer'})['accepted'])
+        self.assertEqual(self.cont.consume(self.caller, 'while-blocked', stale)['action'], 'block')
+        self.binding.resume_human_reply(self.caller, 'human', 'submission')
+        self.assertEqual(self.read()['task_states']['intake'], 'R')
+        self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
+        self.cont.finish(self.caller, 'human', user_message='Here is the answer')
+        self.assertEqual(self.deliver.call_count, 2)
+        self.assertIn('accepted continuation', self.cont.consume(
+            self.caller, 'resumed', self.deliver.call_args.args[0])['context'])
+
+    def test_consumed_clarify_can_bridge_pending_successor(self):
+        message = self.publish()
+        self.assertIn('context', self.cont.consume(self.caller, 'wake', message))
+        result = Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(
+            self.caller, 'intake', 'success', metadata={'work_content': 'fixture'})
+        self.assertTrue(result['accepted'], result)
+        self.cont.finish(self.caller, 'wake', user_message=message)
+        offer = self.read()['decisions'][-1]
+        self.assertEqual(offer['candidate']['action'], 'claim')
+        self.assertNotEqual(offer['task_name'], 'intake')
+        self.assertEqual(self.read()['task_states'][offer['task_name']], 'P')
+
+    def test_candidate_refuses_locked_dependency_even_in_invalid_future_snapshot(self):
+        snapshot = self.read()
+        intake = snapshot['definition']['tasks'][0]
+        successor = next(node for node in snapshot['definition']['tasks']
+                         if intake['id'] in node['rely'])
+        snapshot['task_states'][intake['id']] = 'C'
+        snapshot['task_states'][successor['id']] = 'P'
+        self.assertEqual(_candidate(snapshot, self.caller), (None, None))
+        with self.assertRaisesRegex(ValueError, 'conflicts with its dependencies'):
+            self.store.commit(self.run_id, expected_revision=snapshot['revision'],
+                              task_states={successor['id']: 'P'}, decision={'kind': 'invalid_fixture'})
+
+    def test_consumed_external_wakes_bridge_the_successor_in_math_paper(self):
+        for index, action in enumerate(('external_review', 'external_role', 'child_result')):
+            with self.subTest(action=action):
+                if index:
+                    # Separate Run, caller and local Profile for each external path.
+                    self.setUp()
+                before = self.read()
+                candidate, _ = _candidate(before, self.caller)
+                offer = {'delivery_id': f'{index + 1:032x}', 'candidate': dict(candidate, action=action)}
+                self.assertTrue(record_delivery(self.store, before, offer, 'delivery_consumed', 'external-wake'))
+                result = Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(
+                    self.caller, 'intake', 'success', metadata={'work_content': 'fixture'})
+                self.assertTrue(result['accepted'], result)
+                self.cont.finish(self.caller, 'external-wake', user_message=_message(offer['delivery_id']))
+                self.deliver.assert_called_once()
+                bridge = self.read()['decisions'][-1]
+                self.assertEqual(bridge['candidate']['action'], 'claim')
+                self.assertEqual(self.read()['task_states'][bridge['task_name']], 'P')
+
+    def test_real_worktree_edits_and_commit_reset_continuation_idle(self):
+        def git(*args):
+            subprocess.run(['git', '-C', str(self.root), *args], check=True, capture_output=True)
+
+        git('init', '-q')
+        git('config', 'user.name', 'Fixture')
+        git('config', 'user.email', 'fixture@example.test')
+        (self.root / '.git/info/exclude').write_text('*\n!tracked.txt\n', encoding='utf-8')
+        tracked = self.root / 'tracked.txt'
+        tracked.write_text('baseline', encoding='utf-8')
+        git('add', 'tracked.txt')
+        git('commit', '-m', 'baseline')
+        self.cont.finish(self.caller, 'manual', user_message='Proceed')
+
+        def consume(turn):
+            message = self.deliver.call_args.args[0]
+            self.assertIn('context', self.cont.consume(self.caller, turn, message))
+            return message
+
+        def finish(turn, message, expected):
+            self.cont.finish(self.caller, turn, user_message=message)
+            self.assertEqual(self.read()['decisions'][-1]['motion']['consecutive_idle_turns'], expected)
+
+        finish('idle-1', consume('idle-1'), 1)
+        token = consume('first-edit')
+        tracked.write_text('first edit', encoding='utf-8')
+        finish('first-edit', token, 0)
+        finish('idle-2', consume('idle-2'), 1)
+        token = consume('second-edit')
+        tracked.write_text('second edit to the same dirty path', encoding='utf-8')
+        finish('second-edit', token, 0)
+        finish('idle-3', consume('idle-3'), 1)
+        token = consume('commit')
+        git('add', 'tracked.txt')
+        git('commit', '-m', 'commit edit')
+        finish('commit', token, 0)
 
     def test_stop_fences_pending_and_consumed_turns(self):
         stale = self.publish()
