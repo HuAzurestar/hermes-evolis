@@ -36,10 +36,10 @@ def _question(row):
     if (kind not in ('single_select', 'multi_select', 'text_input') or not isinstance(choices, list)
             or (kind == 'text_input' and choices) or (kind != 'text_input' and not 1 <= len(choices) <= 4)):
         raise ValueError('Invalid question kind or choices.')
-    choices = [_text(word) for word in choices]
+    choices = [_text(word).strip() for word in choices]
     if len(set(choices)) != len(choices):
         raise ValueError('Duplicate choices.')
-    return dict(question=_text(row.get('question')), kind=kind, choices=choices, required=_flag(row, 'required', True),
+    return dict(question=_text(row.get('question')).strip(), kind=kind, choices=choices, required=_flag(row, 'required', True),
                 allow_other=_flag(row, 'allow_other', True), placeholder=_text(row.get('placeholder', ''), empty=True),
                 multiline=_flag(row, 'multiline', False))
 

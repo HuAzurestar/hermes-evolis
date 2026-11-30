@@ -60,6 +60,26 @@ class PluginInteractionTests(TestCase):
                 dict(question='Which?', choices_offered=['first', 'second'], status='answered', user_response='first')]))
             self.assertEqual(store.read(run)['decisions'][-1]['status'], 'superseded_in_place')
 
+    def test_native_and_dashboard_share_canonical_question_labels(self):
+        self.call('evolis_run', workflow_name='demo')
+        self.checkout('A', 'claim')
+        surface = Mock()
+
+        def clarify(form, callback):
+            [row] = form
+            self.assertEqual(row['choices'], ['one', 'two'])
+            self.assertTrue(row['question'].endswith(' Which?'))
+            return json.dumps(dict(outcome='submitted', responses=[dict(
+                question=row['question'], choices_offered=row['choices'], status='answered', user_response='two')]))
+
+        with patch.object(_plugin, '_host_call_ids', return_value=dict(turn_id='turn', call_id='call')), \
+                patch('evolis._plugin.ask.foreground', return_value=surface), \
+                patch.dict(sys.modules, {'tools.clarify_tool': SimpleNamespace(clarify_tool=clarify)}):
+            result = self.call('evolis_ask', task_name='A', reason='Select a target', mode='question',
+                               questions=[dict(question='  Which?  ', kind='single_select', choices=[' one ', 'two '])])
+        self.assertEqual(result, dict(outcome='submitted', responses=[dict(
+            question='Which?', choices_offered=['one', 'two'], status='answered', user_response='two')]))
+
     def test_masked_input_never_enters_question_callback_or_receipt(self):
         from evolis import env_secrets
         run = self.call('evolis_run', workflow_name='demo')['run_id']

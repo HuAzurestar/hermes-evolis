@@ -6,13 +6,13 @@ from .live_wait import LiveWaitBridge, foreground, tag
 
 if __package__ == 'evolis._plugin':
     from ..run_store import RunConflictError
-    from ..interaction import begin_interaction, resolve_interaction
+    from ..interaction import begin_interaction, normalize_spec, resolve_interaction
     from ..continuation import pending_clarify_wake
     from ..run_events import read_observations
     from ..session_binding import require_execution
 else:
     from .run_store import RunConflictError
-    from .interaction import begin_interaction, resolve_interaction
+    from .interaction import begin_interaction, normalize_spec, resolve_interaction
     from .continuation import pending_clarify_wake
     from .run_events import read_observations
     from .session_binding import require_execution
@@ -98,10 +98,12 @@ class Ask:
         return self.receipt()
 
     def native_form(self):
+        spec = (self.wait['interaction_spec'] if self.wait else
+                normalize_spec(self.args['reason'], self.args['mode'], self.args.get('questions')))
         return [dict(question=tag(self.marker, i) + q['question'],
                      **({'choices': q['choices']} if q.get('choices') else {}),
                      **({'multi_select': True} if q['kind'] == 'multi_select' else {}))
-                for i, q in enumerate(self.args['questions'])]
+                for i, q in enumerate(spec['questions'])]
 
     def native_answers(self, result):
         try:
