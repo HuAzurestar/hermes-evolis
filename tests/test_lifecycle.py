@@ -20,7 +20,7 @@ class LifecycleTests(unittest.TestCase):
         for name, digests in POLA99_UPGRADE_PAYLOAD.items():
             self.assertIn(name, FILES)
             for digest in digests:
-                with self.subTest(name=name, digest=digest), patch('evolis.lifecycle.sha256') as sha:
+                with self.subTest(name=name, digest=digest), patch('evolis.lifecycle_payload.sha256') as sha:
                     sha.return_value.hexdigest.return_value = digest
                     self.assertEqual(payload_state(name, b'old fixture', payload_bytes(name)), 'legacy')
                     self.assertEqual(payload_state('unmanaged.py', b'old fixture', b'new fixture'), 'foreign')
@@ -237,8 +237,10 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         prior = {'__init__.py': b'# prior entry\n# second line\n', 'workspace.py': b'# prior workspace\n'}
         # Use the installer to generate the original receipt; these files have
         # never been in the hard-coded compatibility tables.
-        with patch('evolis.lifecycle.payload_bytes', side_effect=lambda name: (
-                prior[name] if name in prior else payload_bytes(name))):
+        def read_prior(name):
+            return prior[name] if name in prior else payload_bytes(name)
+
+        with patch('evolis.lifecycle_payload.payload_bytes', side_effect=read_prior):
             self.assertEqual(self.invoke('install')[0], 0)
         self.target.running_version = '0.2.13'
         return self.target.plugin / PLUGIN_RECEIPT, prior
@@ -366,7 +368,7 @@ assert external_await._resume_local(plugin.parent, '', '') == {
                 raise PermissionError('test permission denied')
             atomic_write(path, data)
 
-        with patch('evolis.lifecycle.atomic_write', side_effect=denied):
+        with patch('evolis.lifecycle_payload.atomic_write', side_effect=denied):
             with self.assertRaisesRegex(LifecycleError, 'could not write Evolis plugin version receipt'):
                 self.invoke('install')
         self.assertEqual(receipt.read_bytes(), before)

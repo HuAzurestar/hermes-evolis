@@ -237,7 +237,7 @@ def _register_run_tools(ctx):
         from ..checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from ..clarify import Clarify, question_contract, retry_form
         from ..continuation import PREFIX, Continuation, pending_clarify_wake
-        from ..dashboard_wake import WakeRetry
+        from ..clarify_wake import WakeRetry
         from ..development_entry import RepositoryChoice, issue_entities
         from ..external_await import ExternalAwait, MATH_ROLE_AWAIT
         from ..github_delivery import REVIEW_AWAIT
@@ -252,7 +252,7 @@ def _register_run_tools(ctx):
         from .checkout import ACTIONS, BUILTIN_ACCEPTANCE, RECOVERY, Checkout
         from .clarify import Clarify, question_contract, retry_form
         from .continuation import PREFIX, Continuation, pending_clarify_wake
-        from .dashboard_wake import WakeRetry
+        from .clarify_wake import WakeRetry
         from .development_entry import RepositoryChoice, issue_entities  # type: ignore[import-not-found]
         from .external_await import ExternalAwait, MATH_ROLE_AWAIT
         from .github_delivery import REVIEW_AWAIT
