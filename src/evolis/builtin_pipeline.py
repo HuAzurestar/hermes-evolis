@@ -412,20 +412,30 @@ def _merge_permission(root, workflow, repository):
     return isinstance(slug, str) and slug.casefold() == repository.casefold() and config.get('allow_merge') is True
 
 
-def _release_ci(cwd, facts):
+def _release_ci(cwd, facts, *, verify_unlinked=None):
     policy, number = facts['policy'], facts['pr_number']
     repo, head, base = policy['repository'], facts['head_sha'], facts['base_sha']
     query = urlencode({'event': 'pull_request', 'head_sha': head, 'per_page': 50})
     checks = gh._gh(cwd, f'repos/{repo}/actions/workflows/release-ci.yml/runs?{query}')
     gh._require(isinstance(checks, dict) and isinstance(checks.get('workflow_runs'), list),
                 'GitHub did not return the Release CI Runs.')
-    runs = [run for run in checks['workflow_runs'] if type(run.get('id')) is int and run.get('event') == 'pull_request'
-            and run.get('head_sha') == head and any(pr.get('number') == number
+    candidates = sorted((run for run in checks['workflow_runs'] if isinstance(run, dict)
+                         and type(run.get('id')) is int and run['id'] > 0
+                         and run.get('event') == 'pull_request' and run.get('head_sha') == head),
+                        key=lambda run: run['id'], reverse=True)
+    for run in candidates:
+        if any(pr.get('number') == number
                 and pr.get('head', {}).get('sha') == head
                 and pr.get('base', {}).get('sha') == base
                 and pr.get('base', {}).get('ref') == policy['base_branch']
-                for pr in run.get('pull_requests', []))]
-    return max(runs, key=lambda run: run['id'], default={})
+                for pr in run.get('pull_requests', [])):
+            return run
+    if verify_unlinked is not None:
+        for run in candidates:
+            if (run.get('pull_requests') == [] and run.get('status') == 'completed'
+                    and run.get('conclusion') == 'success' and verify_unlinked(run)):
+                return run
+    return {}
 
 
 def _evolis_checks(cwd, facts, *, ready_after):
