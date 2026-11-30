@@ -7,7 +7,7 @@ from .builtin_pipeline import _current_receipt, _text
 from .development_delivery import _issue_row
 from .math_pdf_candidate import read_candidate, _read_exact_head, require_proof_ancestor
 from .math_role_dispatch import (MAX_ATTEMPTS, dispatch, inspect_attempt, observe_math_role_await,
-                                 verify_completed)
+                                 read_role_reports, verify_completed)
 from .multica_intake import _uuid
 from .workspace import WorkspaceError, bound_worktree
 
@@ -73,6 +73,19 @@ def validate_role_result(snapshot, role, result):
         gh._require(not any(r.get('ready') is True and r.get('round_number') == round_number
                             and r.get('attempt_number', 1) == attempt for r in _role_results(snapshot, role)),
                     'The current role attempt already has a verified deliverable.')
+    if result.get('ready') is True:
+        claim = snapshot['control']['claims'][role]['claim_id']
+        binding = (snapshot['control'].get('binding') or {}).get('binding_id')
+        for row in snapshot['decisions']:
+            if (row.get('kind') != 'task_tool_finished' or row.get('status') != 'ok'
+                    or row.get('claim_id') != claim or row.get('binding_id') != binding
+                    or row.get('task_name') != role or ROLES.get(row.get('tool_name')) != role
+                    or row.get('late_after_stop') or row.get('late_after_takeover')):
+                continue
+            prior = row['result']
+            gh._require(prior.get('ready') is not True
+                        or (prior.get('round_number'), prior.get('attempt_number', 1)) != (round_number, attempt),
+                        f'The role deliverable was already verified; use receipt {row.get("call_id")}.')
 
 
 def _dispatch_receipt(snapshot, tool, role, claim, call_id):
@@ -117,13 +130,6 @@ def _handoff(snapshot, role):
     return ''.join(c if c.isprintable() else json.dumps(c)[1:-1] for c in data)
 
 
-def _authenticated_reports(root, snapshot, cwd, plan, completed, *filters):
-    _, command = _context(root, snapshot, cwd, plan['repository'])
-    child = {'issue_id': completed['child_issue_id']}
-    return [row for row in gh._comments(command, cwd, child, *filters, '--full')
-            if row.get('author_type') == 'agent' and row.get('author_id') == completed['agent_id']
-            and row.get('source_task_id') == completed['role_run_id']]
-
 
 def _report_contract(snapshot, role, content):
     """Validate the report data only; dependency/provider reads are separate."""
@@ -164,9 +170,12 @@ def _report_contract(snapshot, role, content):
 
 
 def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
-    matches = [row for row in _authenticated_reports(root, snapshot, cwd, plan, completed, '--thread', comment)
-               if row['id'] == comment]
-    gh._require(len(matches) == 1, 'Expected an authenticated JSON report by the original role Run on its child issue.')
+    _, command = _context(root, snapshot, cwd, plan['repository'])
+    child = {'issue_id': completed['child_issue_id']}
+    matches = [row for row in gh._comments(command, cwd, child, '--thread', comment, '--full')
+               if row['id'] == comment and row.get('author_type') == 'agent'
+               and row.get('author_id') == completed['agent_id'] and row.get('source_task_id') == completed['role_run_id']]
+    gh._require(len(matches) == 1, 'Expected the exact authenticated role report on its child issue.')
     report = _report_contract(snapshot, role, matches[0].get('content'))
     head = report['head_sha']
     if role == 'lean':
@@ -189,16 +198,18 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
 
 
 def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt):
-    facts = inspect_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receipt,
-                            attempt_number=attempt)
+    facts, direct, followups = inspect_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receipt,
+                                               attempt_number=attempt)
     status = facts['provider_status']
     if status is None:
         return {**facts, 'state': 'awaiting_direct_run'}
-    if status != 'completed':
-        return {**facts, 'state': 'retryable_failure', 'failure_reason': 'provider_' + status}
-    reports = _authenticated_reports(root, snapshot, cwd, plan, facts)
+    assert direct is not None  # Only an identified direct run has a terminal status.
+    reports, pending = [], False
+    if status == 'completed' or followups:
+        _, command = _context(root, snapshot, cwd, plan['repository'])
+        reports, pending = read_role_reports(command, cwd, facts, direct, followups)
     candidates = set()
-    for report in reports:
+    for report, _ in reports:
         try:
             _report_contract(snapshot, role, report.get('content'))
         except InvalidRoleReport:
@@ -207,8 +218,10 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
     if candidates:
         return {**facts, 'state': 'reports_found' if facts['child_done'] else 'awaiting_child_done',
                 'report_comment_ids': sorted(candidates)[:20]}
-    return {**facts, 'state': 'retryable_failure',
-            'failure_reason': 'invalid_role_report' if reports else 'missing_role_report'}
+    if pending:
+        return {**facts, 'state': 'awaiting_continuation'}
+    reason = ('invalid_role_report' if reports else 'missing_role_report') if status == 'completed' else 'provider_' + status
+    return {**facts, 'state': 'retryable_failure', 'failure_reason': reason}
 
 
 def _verified_plan(root, snapshot, cwd):
@@ -280,9 +293,11 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     gh._require(args.keys() == {'dispatch_call_id', 'report_comment_id'} and _uuid(args['report_comment_id']),
                 'Supply the current dispatch receipt and exact role report comment ID.')
     receipt = _dispatch_receipt(snapshot, tool, stage, current, args['dispatch_call_id'])
-    completed = verify_completed(root, snapshot, cwd, plan, stage, count, handoff, receipt, attempt_number=attempt)
-    deliverable = _role_payload(root, snapshot, cwd, plan, stage, completed, args['report_comment_id'])
-    return {**completed, 'deliverable': deliverable, 'report_comment_id': args['report_comment_id'], 'ready': True}
+    comment = args['report_comment_id']
+    completed = verify_completed(root, snapshot, cwd, plan, stage, count, handoff, receipt,
+                                 attempt_number=attempt, report_comment_id=comment)
+    deliverable = _role_payload(root, snapshot, cwd, plan, stage, completed, comment)
+    return {**completed, 'deliverable': deliverable, 'report_comment_id': comment, 'ready': True}
 
 
 def _enter_review(root, snapshot, cwd, plan, authorize):
