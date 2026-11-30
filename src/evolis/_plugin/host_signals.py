@@ -102,7 +102,7 @@ class TurnToolProgress:
                     self._turns.pop(key)
 
 
-def notify_stalled(root, caller):
+def notify_stalled(root, caller, *, active=True):
     """Present a read-only notice to the calling TUI; never inject a turn."""
     try:
         from gateway.session_context import _bound_session_value
@@ -118,8 +118,11 @@ def notify_stalled(root, caller):
                     or getattr(agent, 'session_id', None) != caller.session_id
                     or (home is not None and Path(home).resolve() != root)):
                 return
-            emit = getattr(agent, 'notice_callback', None)
+            emit = getattr(agent, 'notice_callback' if active else 'notice_clear_callback', None)
         if callable(emit):
+            if not active:
+                emit('evolis.stalled')
+                return
             from agent.credits_tracker import AgentNotice
             emit(AgentNotice(text='Evolis paused automatic continuation after turns without progress. '
                                  'The Task is unchanged. Check the current Run before continuing.',

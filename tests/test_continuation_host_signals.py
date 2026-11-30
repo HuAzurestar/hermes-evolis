@@ -47,8 +47,10 @@ class HostSignalsTests(unittest.TestCase):
         self.route = 'route'
         self.child = False
         self.notices = []
+        self.cleared = []
         record = {'session_key': 'route', 'profile_home': str(self.root),
-                  'agent': SimpleNamespace(session_id='main', notice_callback=self.notices.append)}
+                  'agent': SimpleNamespace(session_id='main', notice_callback=self.notices.append,
+                                           notice_clear_callback=self.cleared.append)}
         modules = {
             'hermes_constants': SimpleNamespace(get_hermes_home=lambda: self.root),
             'agent.delegation_context': SimpleNamespace(is_delegated_child_process_context=lambda: self.child),
@@ -192,3 +194,24 @@ class HostSignalsTests(unittest.TestCase):
         self.assertIn('paused automatic continuation', notice.text)
         self.assertNotIn('private', notice.text)
         self.assertEqual(host.sent, [])
+
+    def test_committed_recovery_clears_sticky_notice_in_bound_tui(self):
+        host, _ = self.host()
+        (self.root / 'workflow').mkdir()
+        (self.root / 'task').mkdir()
+        (self.root / 'workflow/demo.yaml').write_text(
+            'schema: evolis.workflow/v1\nid: demo\ntasks:\n  - {id: A, uses: a, rely: []}\n', encoding='utf-8')
+        (self.root / 'task/a.yaml').write_text('title: a\nguide: demo\ntools: []\nacceptance: []\n', encoding='utf-8')
+        run = json.loads(host.tools['evolis_run']({'workflow_name': 'demo'}, session_id='main'))['run_id']
+        self.fire(host, 'post_llm_call', turn_id='start', user_message='Start')
+        for turn in ('idle-1', 'idle-2'):
+            token = host.sent[-1][0]
+            for callback in host.hooks['pre_llm_call']:
+                callback(session_id='main', turn_id=turn, user_message=token)
+            self.fire(host, 'post_llm_call', turn_id=turn, user_message=token)
+        self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
+        self.assertEqual(self.cleared, [])
+        self.fire(host, 'post_llm_call', turn_id='human', user_message='Continue')
+        snapshot = RunStore(self.root).read(run)
+        self.assertEqual(snapshot['decisions'][-2]['kind'], 'stalled_alert_cleared')
+        self.assertEqual(self.cleared, ['evolis.stalled'])

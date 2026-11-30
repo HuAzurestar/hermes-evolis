@@ -469,7 +469,8 @@ def _register_run_tools(ctx):
             continuation.finish(caller, turn_id, user_message=user_message,
                                 native_async_active=native_async_active(root, caller),
                                 tool_progress=tool_progress.take(caller, turn_id),
-                                on_stalled=lambda _alert: notify_stalled(root, caller))
+                                on_stalled=lambda _alert: notify_stalled(root, caller),
+                                on_recovered=lambda: notify_stalled(root, caller, active=False))
         except (ControlDenied, PermissionError):
             pass
         except (OSError, ValueError, KeyError, TypeError, RuntimeError):

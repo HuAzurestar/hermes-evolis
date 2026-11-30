@@ -86,6 +86,32 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.assertEqual([(e['kind'], e['turn_id']) for e in self.observed()],
                          [('delivery_consumed', 'later'), ('delivery_accepted', 'later')])
 
+    def test_queue_lost_at_session_exit_is_replaced_after_reconnect(self):
+        self.cont.finish(self.caller, 'start', user_message='Start')
+        stale = self.deliver.call_args.args[0]
+        self.binding.finalize_session(self.caller.session_id, reason='exit')
+        self.binding.run(self.caller, {'run_id': self.run_id}, CAPABILITIES)
+        self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
+        self.cont.finish(self.caller, 'reconnected', user_message='Continue')
+        self.assertEqual(self.deliver.call_count, 2)
+        self.assertIn('accepted continuation', self.cont.consume(
+            self.caller, 'resumed', self.deliver.call_args.args[0])['context'])
+
+    def test_unconsumed_queue_can_be_replaced_after_human_unblocks_same_claim(self):
+        self.cont.finish(self.caller, 'start', user_message='Start')
+        stale = self.deliver.call_args.args[0]
+        checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)
+        self.assertTrue(checkout.submit(self.caller, 'intake', 'blocked',
+                                        {'reason': 'Need a fixture answer'})['accepted'])
+        self.assertEqual(self.cont.consume(self.caller, 'while-blocked', stale)['action'], 'block')
+        self.binding.resume_human_reply(self.caller, 'human', 'submission')
+        self.assertEqual(self.read()['task_states']['intake'], 'R')
+        self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
+        self.cont.finish(self.caller, 'human', user_message='Here is the answer')
+        self.assertEqual(self.deliver.call_count, 2)
+        self.assertIn('accepted continuation', self.cont.consume(
+            self.caller, 'resumed', self.deliver.call_args.args[0])['context'])
+
     def test_consumed_clarify_can_bridge_pending_successor(self):
         message = self.publish()
         self.assertIn('context', self.cont.consume(self.caller, 'wake', message))

@@ -81,6 +81,22 @@ def _same_scope(row, candidate):
                for key in ('task_name', 'binding_id', 'claim_id', 'stop_revision'))
 
 
+def _offer_scope_current(snapshot, offer):
+    # Equality of the current candidate is not enough: an intervening lifecycle
+    # transition can leave and re-enter the same claim or Pending state.
+    for row in reversed(snapshot['decisions']):
+        if row.get('delivery_id') == offer['delivery_id'] and row['kind'] == 'continuation_offer':
+            return True
+        if (row['kind'] in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
+                            'run_stop', 'run_resume', 'human_reply_resumed', 'run_unblock')
+                or (row.get('task_name') == offer['task_name'] and row.get('from') is not None
+                    and row.get('to') is not None and row['from'] != row['to'])
+                or (row['kind'] == 'checkout' and row.get('action') == 'revise'
+                    and offer['task_name'] in row.get('task_states', {}))):
+            return False
+    return False
+
+
 def _checkout_material(history, node):
     rule = dict(node['task'].get('checkout', ())).get('success', {})
     for record in reversed(history):
@@ -220,7 +236,7 @@ class Continuation:
         self.deliver = deliver
 
     def finish(self, caller, turn_id, *, user_message=None, native_async_active=False,
-               tool_progress=(), on_stalled=None):
+               tool_progress=(), on_stalled=None, on_recovered=None):
         if not callable(self.deliver):
             return
         snapshot = self.binding.bound_run(caller)
@@ -234,6 +250,13 @@ class Continuation:
         if native_async_active or pending_clarify_wake(snapshot, observed):
             return  # A live child callback or the supervisor owns the next turn.
         candidate, _ = _candidate(snapshot, caller, observed)
+        alert_row = next((d for d in reversed(snapshot['decisions']) if d['kind'] in (
+            'stalled_alert', 'stalled_alert_cleared')), {})
+        active_alert = alert_row.get('kind') == 'stalled_alert'
+        if (active_alert and alert_row.get('binding_id') == binding_id
+                and (not candidate or not _same_scope(alert_row, candidate)
+                     or candidate['action'] in _WAIT_ACTIONS) and callable(on_recovered)):
+            on_recovered()
         if not candidate or candidate['action'] in _WAIT_ACTIONS:
             return  # External completion is delivered by the durable supervisor.
         consumed = next((e for e in observed if e['kind'] == 'delivery_consumed'
@@ -250,19 +273,20 @@ class Continuation:
         if any(d.get('origin_turn_id') == turn_id and d['kind'] in (
                'continuation_offer', 'stalled_alert') for d in decisions):
             return
-        previous = next((d for d in reversed(decisions) if d['kind'] == 'continuation_offer'), None)
+        previous = next((d for d in reversed(decisions) if d['kind'] == 'continuation_offer'), {})
         # Do not queue a second delivery while the latest valid one is in flight.
-        if (previous and previous['candidate'] == candidate and not any(
+        previous_current = previous and _offer_scope_current(snapshot, previous)
+        if (previous_current and previous['candidate'] == candidate and not any(
                 e.get('delivery_id') == previous['delivery_id']
                 and e['kind'] in ('delivery_consumed', 'delivery_rejected') for e in observed)):
             return
-        motion = (previous or {}).get('motion') or {}
+        motion = previous.get('motion') or {}
         revision = _progress_revision(snapshot)
         worktree = (_worktree_fingerprint(snapshot.get('workspace'))
                     if candidate['action'] != 'claim' else None)
         # A failed probe is unknown, not progress (nor a change to the baseline).
         worktree = worktree if worktree is not None else motion.get('worktree')
-        automatic = bool(consumed and previous and motion
+        automatic = bool(consumed and previous_current and motion
                          and consumed['delivery_id'] == previous['delivery_id']
                          and _same_scope(previous['candidate'], candidate))
         tool_signals = set(tool_progress)
@@ -272,10 +296,8 @@ class Continuation:
         fresh_input = not automatic and (bool(consumed) or bool(message and PREFIX not in message))
         progress = not automatic or changed
         idle = 0 if progress else motion['consecutive_idle_turns'] + 1
-        alert_row = next((d for d in reversed(decisions) if d['kind'] in (
-            'stalled_alert', 'stalled_alert_cleared')), None)
-        active_alert = alert_row and alert_row['kind'] == 'stalled_alert' and _same_scope(alert_row, candidate)
-        if previous and previous['candidate'] == candidate and not changed and not fresh_input:
+        active_alert = active_alert and _same_scope(alert_row, candidate)
+        if previous_current and previous['candidate'] == candidate and not changed and not fresh_input:
             if active_alert or any(e['kind'] == 'delivery_rejected'
                                    and e['delivery_id'] == previous['delivery_id'] for e in observed):
                 return
@@ -303,8 +325,11 @@ class Continuation:
         clear = {'kind': 'stalled_alert_cleared', **scope, 'origin_turn_id': turn_id} if active_alert else None
         committed = store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                  task_states={}, decision=clear or offer, followup=offer if clear else None)
+        if clear and callable(on_recovered):
+            on_recovered()
         latest = store.read(snapshot['run_id'])
-        if _candidate(latest, caller, read_observations(store, latest))[0] != candidate:
+        if (not _offer_scope_current(latest, offer)
+                or _candidate(latest, caller, read_observations(store, latest))[0] != candidate):
             return
         accepted = self.deliver(_message(offer['delivery_id']), session_key=caller.session_key) is True
         record_delivery(store, committed, offer, 'delivery_accepted' if accepted else 'delivery_rejected', turn_id)
@@ -353,6 +378,8 @@ class Continuation:
                      'origin_turn_id': draft['origin_turn_id']}
         else:
             offer = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'continuation_offer'), None)
+            if offer and not _offer_scope_current(snapshot, offer):
+                return self._blocked()
         if (not offer or offer['delivery_id'] != match[1] or offer['candidate'] != candidate
                 or offer['origin_turn_id'] == turn_id
                 or any(e.get('delivery_id') == match[1] and e['kind'] in ('delivery_consumed', 'delivery_rejected')

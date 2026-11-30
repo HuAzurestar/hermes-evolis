@@ -170,7 +170,7 @@ class DashboardRunTests(unittest.TestCase):
         with serving(data_root=self.root) as url:
             page = self.get(url, path)
             self.assertLess(page.index(marker), page.index('id="run-summary-title"'))
-            self.assertIn('Run stalled', page.split('id="narrative-timeline"', 1)[1])
+            self.assertEqual(page.split('id="narrative-timeline"', 1)[1].count('<strong>Run stalled</strong>'), 1)
             notice = page.split(marker, 1)[1].split('</section>', 1)[0]
             self.assertIn(f'href="{path}/tasks/A"', notice)
             self.assertIn('2 consecutive idle turns', notice)
@@ -185,7 +185,9 @@ class DashboardRunTests(unittest.TestCase):
                          decision=dict(kind='stalled_alert_cleared', **scope))
             page = self.get(url, path)
             self.assertNotIn(marker, page)
-            self.assertIn('Stalled alert cleared', page.split('id="narrative-timeline"', 1)[1])
+            narrative = page.split('id="narrative-timeline"', 1)[1]
+            self.assertEqual(narrative.count('<strong>Run stalled</strong>'), 1)
+            self.assertEqual(narrative.count('<strong>Stalled alert cleared</strong>'), 1)
             legacy = self.get(url, path + '?type=stalled_alert')
             self.assertIn('<strong>Run stalled</strong>', legacy)
             self.assertNotIn('<strong>Stalled alert cleared</strong>', legacy)
