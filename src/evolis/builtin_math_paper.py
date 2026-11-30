@@ -85,8 +85,8 @@ def execute_plan(root, snapshot, cwd, args):
     if args:
         raise WorkspaceError('Math-paper planning reads only operator configuration; use empty arguments.')
     plan = configured_plan(root, snapshot, cwd)
-    # Freeze the optional operator policy in the accepted receipt. Dispatch
-    # and reconciliation must not regenerate child text from mutable config.
+    # Freeze optional host-side acceptance policy, also used to reconstruct
+    # existing v1 child descriptions. Never source it from recipient reports.
     return {**plan, IDENTITY: planned_identity(root, plan['repository']), 'ready': True}
 
 
