@@ -1,7 +1,7 @@
 """Local Run snapshots. The committed JSON file is the only read source."""
 
 from collections.abc import Mapping
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import asdict
 from datetime import datetime, timezone
 import errno
@@ -417,7 +417,7 @@ class RunStore:
         raise RunConflictError(f'Run {run_id} changed repeatedly; {action} was not committed.')
 
     def commit(self, run_id: str, *, expected_revision: int,
-               task_states: Mapping[str, str], decision: dict, control=None, followup=None, summary=None) -> dict:
+               task_states: Mapping[str, str], decision: dict, control=None, followup=None, summary=None, publication=None) -> dict:
         """Append a decision and optional linked decision with atomic state changes.
 
         Callers adjudicate against a read revision. On RunConflictError, re-read
@@ -441,6 +441,11 @@ class RunStore:
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError(f'Run {run_id}: expected revision {expected_revision}, '
                                        f'found {snapshot["revision"]}')
+            entering_block = [task for task, state in task_states.items()
+                              if state == 'B' and snapshot['task_states'].get(task) != 'B']
+            if entering_block:
+                from .interaction import validate_block_transition
+                validate_block_transition(snapshot, entering_block, records[0])
             previous_states = dict(snapshot['task_states'])
             snapshot['task_states'].update(task_states)
             _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])
@@ -450,7 +455,17 @@ class RunStore:
                 snapshot['control'] = control
             if summary is not None:
                 snapshot['summary'] = summary
-            _publish(path, snapshot)
+            from .session_binding import terminal_state
+            if terminal_state(snapshot) or snapshot.get('status') == 'cancelled':
+                # Fail closed: never publish terminal state while run credentials remain usable.
+                from .env_secrets import cleanup_run_secrets
+                cleanup_run_secrets(self._profile, run_id)
+            # Run writer -> vault writer. Admission precedes any credential write;
+            # audit projections run after the authoritative files are published.
+            with ExitStack() as transaction:
+                if publication is not None:
+                    transaction.enter_context(publication(records[0]))
+                _publish(path, snapshot)
             from .trajectory_business import record_revision
             for index, record in enumerate(records, start=1):
                 view = (snapshot if index == len(records) else {**snapshot, 'revision': expected_revision + index,

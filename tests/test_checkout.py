@@ -201,15 +201,12 @@ acceptance: []
         with self.assertRaises(ControlDenied):
             fresh.receipt(Caller('child', 'route'), 'A', 'call-2')
 
-    def test_wait_requires_a_concrete_question_and_records_it(self):
+    def test_external_question_cannot_block_or_modify_claim(self):
         self.submit('claim')
-        self.assertEqual(self.submit('attempt', {'external_question': ' '})['receipt']['to'], 'R')
-        result = self.submit('attempt', {'external_question': 'Which build should be checked?'})
-        self.assertTrue(result['accepted'])
-        self.assertEqual(self.read()['task_states'], {'A': 'B', 'B': 'C'})
-        self.assertEqual(self.read()['decisions'][-1]['external_question'], 'Which build should be checked?')
-        with self.assertRaises(ControlDenied):
-            self.submit('success')
+        before = self.read()
+        with self.assertRaisesRegex(ValueError, 'evolis_ask'):
+            self.submit('attempt', {'external_question': 'Which build?'})
+        self.assertEqual(self.read(), before)
 
     def test_failure_requires_task_verifier_to_confirm(self):
         self.submit('claim')

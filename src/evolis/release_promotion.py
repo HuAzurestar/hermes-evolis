@@ -9,6 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
+from .child_env import generic_child_env
 from .release_policy import PolicyError, release_plan
 from .workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 
@@ -191,7 +192,8 @@ def test_candidate(cwd, head):
         _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
         _git(directory, 'checkout', '--quiet', '--detach', head)
         try:
-            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600)
+            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600,
+                           env=generic_child_env())
         except subprocess.CalledProcessError as exc:
             raise WorkspaceError(f'Full promotion test suite failed (exit {exc.returncode}).') from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -338,10 +340,15 @@ def approval_context(snapshot, task, claim, presentation):
         if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
                 and row.get('tool_name') in (VERIFY, LAND) and row.get('task_name') == task
                 and row.get('claim_id') == claim and row.get('binding_id') == binding
-                and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                and form == presentation):
-            return row['call_id']
+                and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
+            return row['call_id'] if form == presentation else None
     return None
+
+
+def offer_retired(snapshot, task, claim, binding, call_id):
+    return any(row.get('kind') == 'interaction_expired_recovered'
+               and (row.get('task_name'), row.get('claim_id'), row.get('binding_id'), row.get('expired_offer_call_id'))
+               == (task, claim, binding, call_id) for row in snapshot['decisions'])
 
 
 def approval(snapshot, action, facts):
@@ -353,24 +360,40 @@ def approval(snapshot, action, facts):
     scope = {k: facts[k] for k in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
-    now = int(time.time())
-    for row in reversed(snapshot['decisions']):
+    now = time.time()
+    decisions = snapshot['decisions']
+    for index in range(len(decisions) - 1, -1, -1):
+        row = decisions[index]
         result = row.get('result') or {}
         grant = result.get('authorization') or {}
-        if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
-                and row.get('task_name') == task and row.get('claim_id') == claim and row.get('binding_id') == binding
-                and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                and grant.get('action') == action and grant.get('scope') == scope and grant['expires'] > now):
-            for record in reversed(snapshot['decisions']):
-                if (record.get('kind') == 'clarify_result' and record.get('task_name') == task
-                        and record.get('claim_id') == claim and record.get('binding_id') == binding
-                        and record.get('stop_revision') == control.get('stop_revision')):
-                    if record.get('development_approval') == row['call_id']:
+        if (row.get('kind') != 'task_tool_finished' or row.get('status') != 'ok'
+                or row.get('tool_name') != (VERIFY if action == 'publish' else LAND)
+                or row.get('task_name') != task or row.get('claim_id') != claim or row.get('binding_id') != binding
+                or row.get('late_after_stop') or row.get('late_after_takeover') or grant.get('action') != action):
+            continue
+        # Never revive an older offer after a replacement candidate or deadline.
+        expires = grant.get('expires')
+        if (grant.get('scope') != scope or not isinstance(expires, (float, int)) or isinstance(expires, bool)
+                or offer_retired(snapshot, task, claim, binding, row['call_id'])):
+            break
+        for record in reversed(decisions[index + 1:]):
+            if (record.get('kind') in ('interaction_result', 'clarify_result') and record.get('task_name') == task
+                    and record.get('claim_id') == claim and record.get('binding_id') == binding
+                    and record.get('stop_revision') == control.get('stop_revision')):
+                if record.get('development_approval') == row['call_id']:
+                    approved = record.get('approved_at')
+                    if (isinstance(approved, (float, int)) and not isinstance(approved, bool)
+                            and expires - 24 * 3600 <= approved < expires
+                            and approved <= now < approved + 30 * 60):
                         return None
-                    if record.get('development_declined') == row['call_id']:
-                        raise WorkspaceError('The requested action was declined for this candidate.')
-            return result
-    expires = now + 15 * 60
+                    break  # Missing, expired or invalid approval: issue a fresh request.
+                if record.get('development_declined') == row['call_id'] and now < expires:
+                    raise WorkspaceError('The requested action was declined for this candidate.')
+        else:
+            if now < expires:
+                return result
+        break
+    expires = now + 24 * 3600
     deadline = datetime.fromtimestamp(expires, timezone.utc).isoformat()
     label = 'push a new candidate ref and open a Draft Merge PR' if action == 'publish' else (
         f'mark PR #{facts["pr_number"]} Ready and merge it by Merge commit after checks')

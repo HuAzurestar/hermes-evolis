@@ -9,6 +9,7 @@ from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
 from . import builtin_math_paper as math_paper
 from . import math_workflow, release_promotion as promotion
+from . import secret_executor
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
                               execute as execute_delivery, project_github_scope, push_retry_of)
@@ -20,6 +21,7 @@ from .workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, bound
 
 
 TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
+                      secret_executor.GITHUB_CHECK: secret_executor.execute,
                       **dict.fromkeys(MULTICA_TOOLS, execute_multica),
                       **dict.fromkeys(development.TOOLS, development.execute),
                       **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
@@ -39,7 +41,7 @@ def _experiment_scope_error(workflow_id, task_name, tool_name):
 
 def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
     """Check the static requirements of the task-tool route, not caller authority."""
-    if tool_name in MULTICA_TOOLS:
+    if tool_name in MULTICA_TOOLS or tool_name == secret_executor.GITHUB_CHECK:
         return None  # Frozen Task capabilities and Run binding scope the adapter.
     if tool_name in development.TOOLS or (workflow_id == development.WORKFLOW and tool_name in DELIVERY_TOOLS):
         if workflow_id != development.WORKFLOW or development.TASKS.get(tool_name) != task_name:
@@ -112,11 +114,14 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
         raise WorkspaceError('cwd must be an absolute worktree path.')
     workspace, requested = snapshot.get('workspace'), args.pop('cwd', None)
+    secret_check = tool_name == secret_executor.GITHUB_CHECK
+    if secret_check and tool_args:
+        raise ControlDenied('Credential verification accepts no arguments.')
     recovery = (cleanup_recovery_source(snapshot, tool=development.CLEANUP if full else CLEANUP)
                 if tool_name in (CLEANUP, development.CLEANUP, development.CLOSE) and workspace and requested is None else None)
     if tool_name == development.CLOSE and recovery is None:
         raise WorkspaceError('Close requires the original worktree to have been cleaned.')
-    cwd = recovery or (None if (multica or tool_name == builtin.ROLE) and not workspace and requested is None else bound_worktree(workspace, requested))
+    cwd = recovery or (None if secret_check or (multica or tool_name == builtin.ROLE) and not workspace and requested is None else bound_worktree(workspace, requested))
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
@@ -175,7 +180,10 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     error_kind = None
     result: dict
     try:
-        if experiment:
+        if secret_check:
+            require_live()
+            result = secret_executor.execute(service.profile_root, run_id, tool_name, args)
+        elif experiment:
             result = execute(tool_name, snapshot, cwd, args)
         elif multica:
             result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)

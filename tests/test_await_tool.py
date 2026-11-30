@@ -1,4 +1,5 @@
 from contextlib import redirect_stderr, redirect_stdout
+from legacy_block_fixture import seed_historical
 from contextvars import ContextVar
 from io import StringIO
 import json
@@ -183,7 +184,7 @@ class AwaitTests(unittest.TestCase):
     def test_abort_does_not_unlock_native_clarify(self):
         running = self.read()
         store = self.binding.store
-        blocked = store.commit(self.run_id, expected_revision=running['revision'], task_states={'A': 'B'},
+        blocked = seed_historical(store, self.run_id, expected_revision=running['revision'], task_states={'A': 'B'},
                                decision={'kind': 'clarify_wait', 'task_name': 'A', 'to': 'B',
                                          **running['control']['claims']['A']})
         with self.assertRaises(ValueError):

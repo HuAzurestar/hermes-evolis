@@ -1,4 +1,5 @@
 from hashlib import sha256
+from legacy_block_fixture import seed_historical
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from legacy_block_fixture import legacy_block
 from unittest.mock import patch
 
 from evolis import _plugin as plugin
@@ -118,8 +120,7 @@ tasks:
                   [{'type': 'image_url', 'image_url': {'url': 'private-image'}}])]
         for index, (action, metadata, content) in enumerate(cases):
             with self.subTest(action=action):
-                self.assertTrue(self.call('evolis_checkout', task_name='A', action=action,
-                                         metadata=metadata)['accepted'])
+                self.assertTrue(legacy_block(RunStore(self.root), run, 'A', action, metadata)['accepted'])
                 self.assertEqual(self.current_context()['next'], 'wait_for_human_reply')
                 self.assertNotIn('arguments', self.current_context()['blocker'])
                 turn = f'reply-{index}'
@@ -147,7 +148,7 @@ tasks:
         self.checkout('A', 'claim')
         store = RunStore(self.root)
         def block():
-            self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need fixture'})
+            legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need fixture'})
             return store.read(run)
 
         blocked = block()
@@ -169,7 +170,7 @@ tasks:
     def test_headless_and_unknown_admissions_do_not_resume(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
-        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need a fixture'})
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need a fixture'})
         store = RunStore(self.root)
         blocked = store.read(run)
         for index, (finite, unattended) in enumerate(((True, False), (True, True), (False, True), (None, False))):
@@ -180,7 +181,7 @@ tasks:
     def test_human_reply_only_commits_when_main_request_is_prepared(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
-        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'Need a fixture'})
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need a fixture'})
         store = RunStore(self.root)
         blocked = store.read(run)
         self.viewer_reply('vetoed', 'fixture', send=False)  # Hermes does not build a request after a veto.
@@ -207,7 +208,7 @@ tasks:
     def test_legacy_question_offers_explicit_revision_bound_operator_recovery(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
-        self.call('evolis_checkout', task_name='A', action='attempt', metadata={'external_question': 'Which fixture?'})
+        legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': 'Which fixture?'})
         store = RunStore(self.root)
         before = store.read(run)
         guide = self.hook(turn_id='legacy', user_message='fixture')
@@ -223,12 +224,12 @@ tasks:
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         store = RunStore(self.root)
-        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'first'})
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'first'})
         initial = store.read(run)
         self.viewer_reply('stale-reply', 'first answer', send=False)
         self.assertEqual(store.read(run), initial)
         store.unblock(run, 'A', expected_revision=initial['revision'])
-        self.call('evolis_checkout', task_name='A', action='blocked', metadata={'reason': 'different issue'})
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'different issue'})
         replaced = store.read(run)
         result = self.wire({'messages': []}, turn_id='stale-reply')
         self.assertIn('different issue', result['request']['messages'][0]['content'])
@@ -256,7 +257,7 @@ tasks:
             run.assert_called_once()
             self.assertEqual(run.call_args.args[1], {'issue_url': card, 'repository': 'owner/repo'})
 
-    def test_native_clarify_matches_call_and_required_answers(self):
+    def test_legacy_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context
 
         turn = ContextVar('turn', default='turn')
@@ -300,6 +301,16 @@ tasks:
             run = self.call('evolis_run', workflow_name='demo')['run_id']
             self.checkout('A', 'claim')
             store = RunStore(self.root)
+            # Historical clarify_wait retains its retry contract. New R claims
+            # use the unified interaction suite in test_plugin_interactions.py.
+            from evolis.clarify import question_contract
+            old = store.read(run)
+            claim = old['control']['claims']['A']
+            contract = question_contract(normalize(args['questions'])[0])
+            seed_historical(store, run, expected_revision=old['revision'], task_states={'A': 'B'}, decision={
+                'kind': 'clarify_wait', 'task_name': 'A', 'from': 'R', 'to': 'B', **claim,
+                'request_id': 'historical', 'call_id': 'historical', 'turn_id': 'old', 'stop_revision': None,
+                'questions': contract, 'required_question_ids': ['q0', 'q1'], 'retry_form': args['questions']})
             state = lambda: store.read(run)['task_states']['A']
             before = store.read(run)
             call.set('blocked-before-form')
@@ -619,8 +630,12 @@ tasks:
         for state in ('Q', 'B', 'E'):
             with self.subTest(state=state):
                 before = store.read(run)
-                store.commit(run, expected_revision=before['revision'], task_states={'A': state},
-                             decision={'kind': 'fixture_wait_or_error'})
+                if state == 'B':
+                    seed_historical(store, run, expected_revision=before['revision'], task_states={'A': 'B'},
+                                    decision={'kind': 'historical_wait'})
+                else:
+                    store.commit(run, expected_revision=before['revision'], task_states={'A': state},
+                                 decision={'kind': 'fixture_wait_or_error'})
                 store.set_execution(run, allowed=False)
                 store.set_execution(run, allowed=True)
                 self.finish(state)
@@ -692,8 +707,7 @@ tasks:
     def test_waiting_terminal_and_revoked_do_not_send(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
-        waiting = self.call('evolis_checkout', task_name='A', action='attempt',
-                            metadata={'external_question': 'Need a human answer'})
+        waiting = legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': 'Need a human answer'})
         self.assertEqual(waiting['current']['state'], 'B')
         self.finish('waiting')
         self.assertEqual(self.host.sent, [])
@@ -706,7 +720,7 @@ tasks:
         self.finish('terminal')
         self.assertEqual(self.host.sent, [])
 
-    def test_plain_running_task_continues_without_hint_and_can_checkout_blocked(self):
+    def test_plain_running_task_points_to_ask_and_legacy_block_remains_recoverable(self):
         workflow = self.root / 'workflow/demo.yaml'
         workflow.write_text(workflow.read_text().replace(', hint: advisory-A', ''), encoding='utf-8')
         card = self.root / 'task/a.yaml'
@@ -723,10 +737,9 @@ tasks:
         token, route = self.host.sent[0]
         self.assertEqual(route, 'route')
         context = self.hook(turn_id='continuation', user_message=token)
-        self.assertIn('action=blocked', context or '')
+        self.assertIn('evolis_ask', context or '')
         self.assertIn('Continue this same Task', context or '')
-        result = self.call('evolis_checkout', task_name='A', action='blocked',
-                           metadata={'reason': 'The fixture has no authorized input.'})
+        result = legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'The fixture has no authorized input.'})
         self.assertTrue(result['accepted'])
         self.assertEqual((result['receipt']['from'], result['receipt']['to']), ('R', 'B'))
         self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
@@ -745,7 +758,7 @@ tasks:
         self.checkout('A', 'claim')
         self.finish('origin')
         token = self.host.sent[0][0]
-        self.assertIn('action=blocked', self.hook(turn_id='continuation', user_message=token) or '')
+        self.assertIn('evolis_ask', self.hook(turn_id='continuation', user_message=token) or '')
         self.finish('continuation')
         self.assertEqual(len(self.host.sent), 2)
         self.hook(turn_id='second-idle', user_message=self.host.sent[-1][0])
@@ -776,8 +789,7 @@ tasks:
         self.checkout('A', 'claim')
         store = RunStore(self.root)
         claimed = store.read(run)['control']['claims']['A']
-        self.assertTrue(self.call('evolis_checkout', task_name='A', action='blocked',
-                                 metadata={'reason': 'Explicit permission to retry the pending operation is missing.'})['accepted'])
+        self.assertTrue(legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Explicit permission to retry the pending operation is missing.'})['accepted'])
         blocked = store.read(run)
         self.finish('generic-retry')
         self.assertEqual(store.read(run), blocked)
@@ -833,8 +845,7 @@ tasks:
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         question = 'Which fixture input should be used?'
-        self.assertTrue(self.call('evolis_checkout', task_name='A', action='attempt',
-                                 metadata={'external_question': question})['accepted'])
+        self.assertTrue(legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': question})['accepted'])
         context = self.current_context()
         self.assertEqual(context['next'], 'wait_for_human_reply')
         self.assertEqual(context['blocker'], {'kind': 'human_reply', 'question': question})
