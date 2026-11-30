@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from .builtin_collaboration import _context, _report_text
 from .builtin_math_paper import REVISION_REASON_MAX, ROLE_ORDER, preflight
 from .development_delivery import _issue_row
-from .github_delivery import REVIEW_ACTIVE, REVIEW_TERMINAL, _MulticaCommand, _comments, _multica_cli, _require
+from .github_delivery import REVIEW_TERMINAL, _MulticaCommand, _comments, _multica_cli, _require
 from .math_git_identity import IDENTITY, encode, envelope
 from .trajectory_multica import record_child_span
 from .multica_intake import _SLUG, _issue_ref, _settings, _uuid, binding
@@ -287,10 +287,16 @@ def _run_identity(run):
 
 
 def _timestamp(value):
+    if not isinstance(value, str):
+        return None
     try:
+        value = value[:-1] + '+00:00' if value.endswith('Z') else value
+        # Multica emits RFC3339Nano; Python 3.10 expects 3 or 6 fractional digits.
+        value = re.sub(r'(?<=\d{2}:\d{2}:\d{2})\.(\d+)(?=[+-])',
+                       lambda match: '.' + match[1][:6].ljust(6, '0'), value)
         result = datetime.fromisoformat(value)
-        return result if result.tzinfo is not None else None
-    except (TypeError, ValueError):
+        return result if result.utcoffset() is not None else None
+    except (ValueError, OverflowError):
         return None
 
 
@@ -299,23 +305,24 @@ def read_role_reports(command, cwd, facts, direct, followups):
     comments = {r['id']: r for r in rows}
     _require(len(rows) == len(comments), 'Ambiguous Multica role comments.')
     runs = {direct['id']: direct}
-    ended = _timestamp(direct.get('completed_at'))
+    # A member can queue a follow-up while the original is still running.
+    # Anchor it to the original dispatch, not to a possibly absent end time.
+    dispatched = (_timestamp(direct.get('created_at')) or _timestamp(direct.get('dispatched_at'))
+                  or _timestamp(direct.get('completed_at')) or _timestamp(direct.get('finished_at')))
     for run in followups:
         # A member's comment can resume the role under a new provider task ID.
         trigger = comments.get(run['trigger_comment_id'], {})
         requested = _timestamp(trigger.get('created_at'))
         started = _timestamp(run.get('created_at'))
         if (trigger.get('author_type') == 'member' and _uuid(trigger.get('author_id'))
-                and ended and requested and started and ended <= requested <= started):
+                and dispatched and requested and started and dispatched <= requested <= started):
             _require(run['id'] not in runs, 'Ambiguous Multica role execution ID.')
             runs[run['id']] = run
     reports = [(row, runs[row['source_task_id']]) for row in rows
                if row.get('author_type') == 'agent' and row.get('author_id') == facts['agent_id']
                and _uuid(row.get('source_task_id')) and row['source_task_id'] in runs
                and runs[row['source_task_id']].get('status') == 'completed']
-    pending = any(isinstance(r.get('status'), str) and r['status'] not in REVIEW_TERMINAL
-                  and r['status'] in REVIEW_ACTIVE for r in runs.values())
-    return reports, pending
+    return reports, list(runs.values())
 
 
 def verify_completed(root, snapshot, cwd, plan, role, round_number, handoff, receipt, *, attempt_number=1,

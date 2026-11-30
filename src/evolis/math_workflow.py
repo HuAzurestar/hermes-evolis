@@ -9,6 +9,7 @@ from .math_pdf_candidate import read_candidate, _read_exact_head, require_proof_
 from .math_role_dispatch import (MAX_ATTEMPTS, dispatch, inspect_attempt, observe_math_role_await,
                                  read_role_reports, verify_completed)
 from .multica_intake import _uuid
+from .trajectory_multica import record_child_span
 from .workspace import WorkspaceError, bound_worktree
 
 ROLES = {f'evolis_math_{role.replace("-", "_")}': role for role in paper.ROLE_ORDER}
@@ -204,10 +205,16 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
     if status is None:
         return {**facts, 'state': 'awaiting_direct_run'}
     assert direct is not None  # Only an identified direct run has a terminal status.
-    reports, pending = [], False
+    reports, runs = [], [direct]
     if status == 'completed' or followups:
         _, command = _context(root, snapshot, cwd, plan['repository'])
-        reports, pending = read_role_reports(command, cwd, facts, direct, followups)
+        reports, runs = read_role_reports(command, cwd, facts, direct, followups)
+    statuses = [run.get('status') for run in runs]
+    pending = any(not isinstance(value, str) or value not in gh.REVIEW_TERMINAL for value in statuses)
+    for run in runs:
+        value = run.get('status')
+        if run['id'] != direct['id'] and isinstance(value, str) and value in gh.REVIEW_TERMINAL:
+            record_child_span(root, snapshot, role, run)
     candidates = set()
     for report, _ in reports:
         try:
@@ -220,7 +227,7 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
                 'report_comment_ids': sorted(candidates)[:20]}
     if pending:
         return {**facts, 'state': 'awaiting_continuation'}
-    reason = ('invalid_role_report' if reports else 'missing_role_report') if status == 'completed' else 'provider_' + status
+    reason = ('invalid_role_report' if reports else 'missing_role_report') if 'completed' in statuses else 'provider_' + status
     return {**facts, 'state': 'retryable_failure', 'failure_reason': reason}
 
 
@@ -293,6 +300,7 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     gh._require(args.keys() == {'dispatch_call_id', 'report_comment_id'} and _uuid(args['report_comment_id']),
                 'Supply the current dispatch receipt and exact role report comment ID.')
     receipt = _dispatch_receipt(snapshot, tool, stage, current, args['dispatch_call_id'])
+    validate_role_result(snapshot, stage, {'round_number': count, 'attempt_number': attempt, 'ready': True})
     comment = args['report_comment_id']
     completed = verify_completed(root, snapshot, cwd, plan, stage, count, handoff, receipt,
                                  attempt_number=attempt, report_comment_id=comment)
