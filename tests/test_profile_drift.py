@@ -31,7 +31,7 @@ class ProfileDriftTests(unittest.TestCase):
             data = payload_bytes(name)
             return data + b'\n# prior payload\n' if name == '__init__.py' else data
 
-        with patch('evolis.lifecycle.payload_bytes', side_effect=old_payload):
+        with patch('evolis.lifecycle_payload.payload_bytes', side_effect=old_payload):
             self.command('install')
         entry = self.target.plugin / '__init__.py'
         self.assertNotIn('WARNING:', self.command('start'))  # Equal versions.

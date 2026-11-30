@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from evolis.lifecycle import (FILES, PLUGIN_RECEIPT, Installation, LEGACY_PAYLOAD, LifecycleError,
                               OWNER, PAYLOAD, POLA99_UPGRADE_PAYLOAD, atomic_write, lifecycle,
-                              payload_bytes, payload_state)
+                              payload_bytes, payload_state, resolve_root)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -20,7 +20,7 @@ class LifecycleTests(unittest.TestCase):
         for name, digests in POLA99_UPGRADE_PAYLOAD.items():
             self.assertIn(name, FILES)
             for digest in digests:
-                with self.subTest(name=name, digest=digest), patch('evolis.lifecycle.sha256') as sha:
+                with self.subTest(name=name, digest=digest), patch('evolis.lifecycle_payload.sha256') as sha:
                     sha.return_value.hexdigest.return_value = digest
                     self.assertEqual(payload_state(name, b'old fixture', payload_bytes(name)), 'legacy')
                     self.assertEqual(payload_state('unmanaged.py', b'old fixture', b'new fixture'), 'foreign')
@@ -103,6 +103,16 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         self.assertEqual(self.invoke('doctor')[0], 1)
         self.assertEqual(self.invoke('uninstall')[0], 0)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_resolve_root_decodes_runtime_probe_output(self):
+        expected = self.root / 'Hermes data'
+        output = 'runtime startup notice\n' + json.dumps(str(expected)) + '\n'
+        python = Path(sys.executable)
+        env = {'PATH': str(python.parent)}
+        with patch('evolis.lifecycle.subprocess.run', return_value=CompletedProcess([], 0, output, '')) as run:
+            self.assertEqual(resolve_root(python, env), expected)
+        self.assertEqual(run.call_args.args[0][:3], [str(python), '-I', '-c'])
+        self.assertEqual(run.call_args.kwargs['env'], env)
 
     def test_uses_native_profile_creation_without_cloning(self):
         def native(command, **kwargs):
@@ -237,8 +247,10 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         prior = {'__init__.py': b'# prior entry\n# second line\n', 'workspace.py': b'# prior workspace\n'}
         # Use the installer to generate the original receipt; these files have
         # never been in the hard-coded compatibility tables.
-        with patch('evolis.lifecycle.payload_bytes', side_effect=lambda name: (
-                prior[name] if name in prior else payload_bytes(name))):
+        def read_prior(name):
+            return prior[name] if name in prior else payload_bytes(name)
+
+        with patch('evolis.lifecycle_payload.payload_bytes', side_effect=read_prior):
             self.assertEqual(self.invoke('install')[0], 0)
         self.target.running_version = '0.2.13'
         return self.target.plugin / PLUGIN_RECEIPT, prior
@@ -270,9 +282,11 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         for name in set(FILES) - {unchanged.name}:
             self.assertEqual((plugin / name).read_bytes(), payload_bytes(name), name)
         self.assertEqual(self.invoke('doctor')[0], 0)
-        with patch('evolis.lifecycle.atomic_write') as write:
+        with patch('evolis.lifecycle.atomic_write') as config_write, \
+                patch('evolis.lifecycle_payload.atomic_write') as payload_write:
             self.assertEqual(self.invoke('install')[0], 0)
-            write.assert_not_called()
+            config_write.assert_not_called()
+            payload_write.assert_not_called()
 
     def test_receipt_does_not_authorize_edited_or_nonuniform_bytes(self):
         receipt, prior = self.install_prior_payload()
@@ -366,7 +380,7 @@ assert external_await._resume_local(plugin.parent, '', '') == {
                 raise PermissionError('test permission denied')
             atomic_write(path, data)
 
-        with patch('evolis.lifecycle.atomic_write', side_effect=denied):
+        with patch('evolis.lifecycle_payload.atomic_write', side_effect=denied):
             with self.assertRaisesRegex(LifecycleError, 'could not write Evolis plugin version receipt'):
                 self.invoke('install')
         self.assertEqual(receipt.read_bytes(), before)
