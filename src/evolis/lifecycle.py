@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from io import StringIO
+import json
 import os
 from pathlib import Path
 import subprocess
