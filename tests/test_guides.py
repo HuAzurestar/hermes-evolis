@@ -379,9 +379,10 @@ tasks:
             self.assertEqual(store.read(run), committed)
             self.assertNotIn('private answer sentinel', json.dumps(committed))
 
-    def finish(self, turn_id):
+    def finish(self, turn_id, *, user_message=None):
         for hook in self.host.hooks['post_llm_call']:
-            self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, assistant_response='DONE!'))
+            self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, user_message=user_message,
+                                   assistant_response='DONE!'))
 
     def record(self, ref='https://example.test/read-only', **metadata):
         return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
@@ -499,7 +500,7 @@ tasks:
             for hook in self.host.hooks['pre_llm_call'])))
         self.assertTrue(self.checkout('A', 'success')['accepted'])
 
-    def test_later_turn_consumes_then_real_checkout_unlocks_b_without_claiming(self):
+    def test_repair_checkout_queues_successor_claim_without_claiming_for_the_agent(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         payload = self.record(value='read marker')
@@ -517,10 +518,11 @@ tasks:
         result = self.call('evolis_checkout', **arguments)
         self.assertTrue(result['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(len(self.host.sent), 2)
         snapshot = store.read(run)
         self.assertEqual(snapshot['task_states'], {'A': 'S', 'B': 'P'})
-        events = {e['kind']: e for e in read_observations(store, snapshot) if 'delivery_id' in e}
+        events = {e['kind']: e for e in read_observations(store, snapshot)
+                  if e.get('task_name') == 'A' and 'delivery_id' in e}
         self.assertEqual(events['delivery_accepted']['delivery_id'], events['delivery_consumed']['delivery_id'])
         self.assertEqual((events['delivery_accepted']['turn_id'], events['delivery_consumed']['turn_id']),
                          ('original', 'repair'))
@@ -672,25 +674,20 @@ tasks:
         self.assertEqual(start['call_id'], receipt['call_id'])
         self.assertTrue(receipt['late_after_stop'])
 
-    def test_no_progress_ignores_own_hint_and_repeated_payload(self):
+    def test_committed_evidence_resets_idle_without_experiment_result(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         self.finish('execute')
         self.assertIn('next-step hint', self.hook(turn_id='retry', user_message=self.host.sent[0][0]) or '')
         self.finish('retry')
-        self.assertEqual(len(self.host.sent), 1)
-        self.record()
-        self.finish('evidence')
-        self.assertEqual(len(self.host.sent), 2)
-        self.record(value='changed metadata is not new evidence')
-        self.finish('no-progress')
         self.assertEqual(len(self.host.sent), 2)
         store = RunStore(self.root)
-        snapshot = store.read(run)
-        self.assertEqual(sum(e['kind'] == 'continuation_paused' for e in read_observations(store, snapshot)), 2)
-        self.record(ref='https://example.test/another')
+        self.assertEqual(store.read(run)['decisions'][-1]['motion']['consecutive_idle_turns'], 1)
+        self.hook(turn_id='new-evidence', user_message=self.host.sent[-1][0])
+        self.record()
         self.finish('new-evidence')
         self.assertEqual(len(self.host.sent), 3)
+        self.assertEqual(store.read(run)['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
 
     def test_waiting_terminal_and_revoked_do_not_send(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
@@ -750,13 +747,20 @@ tasks:
         token = self.host.sent[0][0]
         self.assertIn('action=blocked', self.hook(turn_id='continuation', user_message=token) or '')
         self.finish('continuation')
-        self.finish('later')
+        self.assertEqual(len(self.host.sent), 2)
+        self.hook(turn_id='second-idle', user_message=self.host.sent[-1][0])
+        self.finish('second-idle')
+        self.finish('unattributed')
         state = RunStore(self.root).read(run)
         self.assertEqual(state['task_states'], {'A': 'R', 'B': 'C'})
-        self.assertEqual(state['decisions'][-1]['kind'], 'continuation_offer')
-        paused = [e for e in read_observations(RunStore(self.root), state) if e['kind'] == 'continuation_paused']
-        self.assertEqual([e['turn_id'] for e in paused], ['continuation'])
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(state['decisions'][-1]['kind'], 'stalled_alert')
+        self.assertEqual(state['decisions'][-1]['stalled_alert']['consecutive_idle_turns'], 2)
+        self.assertEqual(len(self.host.sent), 2)
+        self.finish('human', user_message='Continue')
+        self.assertEqual(len(self.host.sent), 3)
+        state = RunStore(self.root).read(run)
+        self.assertEqual(state['decisions'][-2]['kind'], 'stalled_alert_cleared')
+        self.assertEqual(state['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
 
     def test_scoped_review_authorization_requires_native_recovery(self):
         scoped = patch('evolis.session_binding._review_target', return_value=(
@@ -897,7 +901,7 @@ tasks:
         self.assertEqual(args, dict(task_name='A', action='success', metadata=metadata, evidence=evidence))
         self.assertTrue(self.call('evolis_checkout', **args)['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 2)
+        self.assertEqual(len(self.host.sent), 3)
         self.assertEqual(RunStore(self.root).read(run)['task_states'], {'A': 'S', 'B': 'P'})
 
     def test_changed_file_at_same_ref_counts_only_after_committed_evidence(self):
@@ -985,7 +989,7 @@ tasks:
         self.assertEqual(restored[1:], [user])
         self.assertTrue(self.call('evolis_checkout', **json.loads(context.split('Arguments: ', 1)[1]))['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(len(self.host.sent), 2)
 
     def test_checkout_delivers_frozen_successor_and_preserves_tool_authority(self):
         self.assertEqual(self.host.sections, {'evolis.system-guide': plugin.SYSTEM_GUIDE})
