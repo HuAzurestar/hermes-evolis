@@ -17,7 +17,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from typing import cast
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote
 
 
 HOST = "127.0.0.1"
@@ -96,11 +96,9 @@ class DashboardServer(HTTPServer):
         proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
         if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
             raise ValueError('Dashboard actions require both an HTTPS origin and a private operator proxy token.')
-        if public_origin:
-            parsed = urlsplit(public_origin)
-            if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
-                    or public_origin != f'https://{parsed.netloc}'):
-                raise ValueError('EVOLIS_DASHBOARD_ACTION_ORIGIN must be an HTTPS origin without a path.')
+        from .dashboard_interaction import secure_origin
+        if public_origin and not secure_origin(public_origin):
+            raise ValueError('Dashboard action origin must be HTTPS or literal loopback HTTP without a path.')
         self.public_action_origin = public_origin
         self.operator_proxy_token = proxy_token
         self.operator_base_path = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_BASE_PATH', '')
@@ -466,7 +464,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if section := _settings_path(path):
             self._profile_settings(path, section, query, data)
             return
-        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|wake)', path):
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|wake)', path):
             self._run_action(path, action[1], action[2], query, data)
             return
         if _RSI_ENDPOINT.fullmatch(path):
@@ -504,6 +502,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _run_action(self, path, run_id, action, query, data):
         from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
+        from .dashboard_interaction import submit_interaction
         from .dashboard_runs import ProfileViews
         from .dashboard_wake import detached_retry, request_retry
         from .query import QueryNotFound
@@ -536,16 +535,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             fields.pop('csrf')
-            handler = submit_clarify if action == 'clarify' else request_retry
+            handler = {'clarify': submit_clarify, 'interaction': submit_interaction, 'wake': request_retry}[action]
             committed = handler(scoped.queries.store, run_id, fields)
         except (StaleClarify, RunConflictError):
-            self._reply(HTTPStatus.CONFLICT, b'The Run changed; reload its current form.\n')
+            self._reply(HTTPStatus.CONFLICT, b'The form changed, expired, or was answered. The first answer is retained. Reload the Run.\n')
             return
         except (ValueError, KeyError):
             self._reply(HTTPStatus.BAD_REQUEST)
             return
         except FileNotFoundError:
             self._reply(HTTPStatus.NOT_FOUND)
+            return
+        except (ImportError, OSError):
+            # A missing kernel/secure store must never fall back to recording the form body.
+            self._reply(HTTPStatus.SERVICE_UNAVAILABLE)
             return
         self.send_response(HTTPStatus.SEE_OTHER)
         self.send_header('Location', '../' + run_id)

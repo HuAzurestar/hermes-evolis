@@ -63,7 +63,9 @@ def wake_panel(store, snapshot, profile, token):
     if last:
         channel = {'native': '原生注入', 'cli_resume': 'CLI 恢复'}.get(last['channel'], '唤醒')
         status = ('已恢复原会话' if last['consumed'] else
-                  {'scheduled': '已调度，等待会话确认', 'refused': '失败', 'reserved': '正在尝试'}.get(
+                  {'scheduled': '已调度，等待会话确认', 'refused': '失败', 'reserved': '正在尝试',
+                   'superseded_in_place': '已由原会话原地接管', 'stale': '已失效（任务状态已变更）',
+                   'rejected': '已拒收（令牌已失效）'}.get(
                       last['status'], '未完成'))
         reason = f' · <code>{escape(last["reason"])}</code>' if last['reason'] else ''
         items.append(f'<p>{channel}：{status}{reason}</p>')

@@ -5,7 +5,7 @@ import re
 from time import time
 from uuid import uuid4
 
-from .continuation import LOCAL_ROUTE, _message, detached_local
+from .continuation import LOCAL_ROUTE, _message, detached_local, in_place_takeover
 from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate
 from .external_wake_cli import resume_local_session
 from .run_events import read_observations, record_delivery
@@ -87,9 +87,11 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
     if not active:
         for task, state in snapshot['task_states'].items():
             finish = external_candidate(snapshot, task) if state == 'R' else None
-            if finish and finish.get('delivery_id') and (finish['delivery_id'], 'delivery_consumed') not in observation_keys:
+            if finish and finish.get('delivery_id') and not any(
+                    (finish['delivery_id'], kind) in observation_keys for kind in ('delivery_consumed', 'delivery_rejected')):
                 current_delivery = finish['delivery_id']
                 break
+    taken_over = {row.get('delivery_id') for row in snapshot['decisions'] if in_place_takeover(row)}
     completed = set()
     attempts = []
     current_attempt = None
@@ -115,6 +117,12 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
             'accepted': bool(did and (did, 'delivery_accepted') in observation_keys),
             'consumed': bool(did and (did, 'delivery_consumed') in observation_keys),
         }
+        if did in taken_over:
+            item['status'] = 'superseded_in_place'
+        elif (did, 'delivery_rejected') in observation_keys and not item['consumed']:
+            item['status'] = 'rejected'
+        elif did != current_delivery and not item['consumed'] and item['status'] in ('scheduled', 'reserved'):
+            item['status'] = 'stale'
         if did and did == current_delivery and current_attempt is None:
             current_attempt = item
             if not active and item['status'] == 'refused':

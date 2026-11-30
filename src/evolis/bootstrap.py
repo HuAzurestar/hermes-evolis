@@ -16,7 +16,7 @@ def usable(directory: Path) -> bool:
     if not (directory / 'pyvenv.cfg').is_file() or not python.is_file():
         return False
     try:
-        return subprocess.run([str(python), '-I', '-c', 'import dotenv, ruamel.yaml'],
+        return subprocess.run([str(python), '-I', '-c', 'import dotenv, ruamel.yaml, cryptography, keyring'],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
     except OSError:
         return False
