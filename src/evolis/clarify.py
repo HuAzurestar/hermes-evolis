@@ -158,6 +158,7 @@ class Clarify:
         except (ValueError, RecursionError):
             payload = None
         reason = 'form_not_submitted'
+        rows = None
         if resolved['outcome'] == 'submitted':
             rows = payload.get('responses') if isinstance(payload, dict) and payload.get('outcome') == 'submitted' else None
             questions = pending['questions']
@@ -173,16 +174,22 @@ class Clarify:
                 reason = 'recovery_not_confirmed'
             else:
                 reason = 'sufficient'
-        approval = {}
-        if reason == 'sufficient' and pending.get('development_approval_call'):
-            choice = rows[0].get('user_response')
-            offered = pending['questions'][0]['choices_digest']
-            if choice in (APPROVE, APPROVE_PUBLISH) and _digest(choice) in offered:
-                approval['development_approval'] = pending['development_approval_call']
-            elif choice in (DECLINE, DECLINE_PUBLISH) and _digest(choice) in offered:
-                approval['development_declined'] = pending['development_approval_call']
-            else:
-                reason = 'verification_choice_required'
-        state = 'R' if reason == 'sufficient' else 'B'
-        self._commit(snapshot, dict(facts, kind='clarify_result', request_id=resolved['request_id'],
-                                    reason=reason, **approval, **{'from': 'B', 'to': state}), {pending['task_name']: state})
+        decision, states = result_decision(pending, facts, reason, rows if reason == 'sufficient' else None)
+        self._commit(snapshot, decision, states)
+
+
+def result_decision(pending, facts, reason, rows):
+    """Apply the same exact-choice approval rule to authenticated form results."""
+    approval = {}
+    if reason == 'sufficient' and pending.get('development_approval_call'):
+        choice = rows[0].get('user_response')
+        offered = pending['questions'][0]['choices_digest']
+        if choice in (APPROVE, APPROVE_PUBLISH) and _digest(choice) in offered:
+            approval['development_approval'] = pending['development_approval_call']
+        elif choice in (DECLINE, DECLINE_PUBLISH) and _digest(choice) in offered:
+            approval['development_declined'] = pending['development_approval_call']
+        else:
+            reason = 'verification_choice_required'
+    state = 'R' if reason == 'sufficient' else 'B'
+    return (dict(facts, kind='clarify_result', request_id=pending['request_id'], reason=reason,
+                 **approval, **{'from': 'B', 'to': state}), {pending['task_name']: state})

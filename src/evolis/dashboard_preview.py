@@ -64,6 +64,8 @@ def status_badge(state):
 
 
 def run_badge(run):
+    if run.get('clarify_status'):
+        return f'<span class="status wait">{text(run["clarify_status"])}</span>'
     if run.get('control_state', 'active') == 'active' or not run.get('display_status'):
         return status_badge(run['state'])
     return f'<span class="status idle">{text(run["display_status"])}</span>'
@@ -168,7 +170,7 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
     mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects')
             else '只读' if unified else '只读预览')
     service_scope = scope if unified else ''
-    aux = _nav(scope + '/trajectory', '轨迹', active == 'trajectory')
+    aux = _nav(scope + '/trajectory', '轨迹与统计', active == 'trajectory')
     if unified:
         aux += _nav(scope + PROJECTS_PATH, '项目', active == 'projects')
         aux += _nav(scope + INTEGRATIONS, '集成配置', active == 'integrations')

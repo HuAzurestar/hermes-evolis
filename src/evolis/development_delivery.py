@@ -193,6 +193,7 @@ def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
                'merge-commit strategy and exact-head protection. Before merging re-read live base and head; '
                'do not bypass checks, force or delete branches. Reply directly after GitHub verifies merge '
                f'with `MERGED {head} <full merge SHA>` and a separate `Evidence: ...` line. Queueing is not merge.')
+    pinned_id = None
     if tool == gh.REQUEST:
         require(live.get('merged') is not True, 'PR already merged; reconcile the original review receipt.')
         _update_issue(snapshot, tool, 'mark-review', command, cwd, issue,
@@ -204,18 +205,22 @@ def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
         prior = gh._receipt(snapshot, gh.REQUEST, allow_pending=True)
         require(prior['head_sha'] == head, 'The current candidate needs its own review request.')
         trigger = prior['trigger_comment_id']
+        pinned_id = gh._review_pin(snapshot, trigger, head, fallback=prior.get('review_run_id'))
     rows = gh._comments(command, cwd, issue, '--thread', trigger, '--full')
     require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
             'Original review thread was not verified.')
     matches = gh._review_runs(command, cwd, issue, trigger, reviewer)
     result = {'trigger_comment_id': trigger, 'head_sha': head}
-    if len(matches) != 1 or not _uuid(matches[0].get('id')):
-        return {**result, 'ready': False, 'state': 'review_run_unconfirmed'}
-    review_id, status = matches[0]['id'], matches[0].get('status')
-    record_child_span(root, snapshot, 'review', matches[0])
+    state, selected = gh._select_review_run(matches, pinned_id=pinned_id)
+    if selected is None:
+        return {**result, 'ready': False, 'state': state}
+    review_id, status = selected['id'], selected['status']
+    record_child_span(root, snapshot, 'review', selected)
     result.update(review_run_id=review_id, review_status=status)
     if tool == gh.REQUEST:
-        return {**result, 'ready': status in gh.REVIEW_ACTIVE or status == 'completed'}
+        if status in gh.REVIEW_ACTIVE or status == 'completed':
+            return {**result, 'ready': True}
+        return {**result, 'ready': False, 'state': 'review_not_successful'}
     if status != 'completed':
         return {**result, 'ready': False, 'state': 'review_in_progress' if status in gh.REVIEW_ACTIVE else 'review_not_successful'}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent' and

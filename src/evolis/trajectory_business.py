@@ -183,7 +183,8 @@ def record_revision(profile, snapshot, record=None):
             error_kind = 'tool_exec_error'
     payload = {'revision': revision, 'task_states': snapshot['task_states']}
     if record is not None:
-        payload['decision'] = record
+        payload['decision'] = {key: value for key, value in record.items()
+                               if key not in ('dashboard_response', 'retry_form')}
     try:
         assets = tags(snapshot, task_name)
         node = next((node for node in snapshot['definition']['tasks'] if node['id'] == task_name), None)

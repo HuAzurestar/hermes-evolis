@@ -137,7 +137,7 @@ class BuiltinCollaborationTests(unittest.TestCase):
         for field in ('workspace_id', 'issue_id', 'trigger_comment_id', 'agent_id', 'id'):
             self.runs[0] = {**row, field: uid(90) if field != 'id' else 'not-a-uuid'}
             self.assertEqual(self.review()['state'], 'review_run_unconfirmed')
-        self.runs[:] = [row, {**row, 'id': uid(99)}]
+        self.runs[:] = [row, dict(row)]
         self.assertEqual(self.review()['state'], 'review_run_unconfirmed')
         self.assertEqual(list(store.events(kind='child.span')), [])
 
@@ -203,7 +203,25 @@ class BuiltinCollaborationTests(unittest.TestCase):
         self.replies[:] = [good, {**good, 'id': uid(99)}]
         self.assertEqual(self.review()['state'], 'review_reply_missing_or_ambiguous')
         self.runs.append({**self.runs[0], 'id': uid(98)})
-        self.assertEqual(self.review()['state'], 'review_run_unconfirmed')
+        self.assertEqual(self.review()['state'], 'review_run_ambiguous')
+
+    def test_retry_verdict_ignores_failed_attempt_reply_and_waits_for_active_retry(self):
+        self.register_verdict(self.review(), status='failed')
+        failed = self.runs[0]
+        retry = {**failed, 'id': uid(98), 'status': 'waiting_local_directory'}
+        self.runs.append(retry)
+        pending = self.review()
+        self.assertEqual((pending['state'], pending['review_run_id']), ('review_in_progress', retry['id']))
+        retry['status'] = 'completed'
+        self.assertEqual(self.review()['state'], 'review_reply_missing_or_ambiguous')
+        self.replies.append({**self.replies[0], 'id': uid(99), 'source_task_id': retry['id']})
+        self.replies[0]['content'] = f'FAIL {self.facts["head_sha"]}\nNo environment'
+        result = self.review()
+        self.assertTrue(result['ready'], result)
+        self.assertEqual((result['review_run_id'], result['reply_comment_id']), (retry['id'], uid(99)))
+        span, = TrajectoryStore(self.root).events(kind='child.span', run_id=self.run_id)
+        self.assertEqual(span['payload']['role_run_id'], retry['id'])
+        self.assertEqual(len(self.posts), 1)
 
     def test_negative_verdict_states_and_failed_provider_run(self):
         self.register_verdict(self.review(), status='failed')

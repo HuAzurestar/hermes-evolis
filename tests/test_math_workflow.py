@@ -1,7 +1,9 @@
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from evolis import math_workflow as math
 from evolis.asset_install import AssetManager, CAPABILITIES
@@ -11,6 +13,29 @@ from evolis.workspace import WorkspaceError
 
 
 class MathWorkflowTests(unittest.TestCase):
+    def test_confirm_review_honors_frozen_credentials_for_both_decisions(self):
+        ref = 'EVOLIS_GITHUB_TOKEN_FIXTURE'
+        snapshot = {'definition': {'id': 'math-paper'},
+                    'execution_scope': {'project_context': {'github_token_ref': ref}}}
+        for state in ('approved', 'revision_required'):
+            with self.subTest(state=state):
+                verdict = {'decision_comment_id': str(uuid4()), 'state': state}
+                with (patch.dict(os.environ, {'GH_TOKEN': 'ambient', ref: 'scoped'}, clear=True),
+                      patch.object(math, '_current_receipt', return_value={**verdict, 'ready': state == 'approved'}),
+                      patch.object(math, 'bound_worktree', return_value=Path('.')),
+                      patch.object(math, '_verified_plan', return_value={'reviewer_id': 'fixture'}),
+                      patch.object(math, '_current_pdf', side_effect=lambda *_: math.gh._gh(Path('.'), 'repos/fixture/paper')),
+                      patch.object(math.paper, 'read_review', return_value=verdict),
+                      patch.object(math.gh.subprocess, 'run', return_value=Mock(stdout=b'{}')) as run):
+                    math.confirm_review(Path('.'), snapshot, 'review', 'claim', {'call_id': 'fixture'}, state)
+                    self.assertEqual(run.call_args.kwargs['env']['GH_TOKEN'], 'scoped')
+                    self.assertNotIn(ref, run.call_args.kwargs['env'])
+                    del os.environ[ref]
+                    run.reset_mock()
+                    with self.assertRaisesRegex(WorkspaceError, 'credential reference is unavailable'):
+                        math.confirm_review(Path('.'), snapshot, 'review', 'claim', {'call_id': 'fixture'}, state)
+                    run.assert_not_called()
+
     def test_checkout_persists_revision_and_requires_a_fresh_review_claim(self):
         with TemporaryDirectory() as tmp:
             profile = Path(tmp).resolve()

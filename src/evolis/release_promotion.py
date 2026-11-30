@@ -1,6 +1,6 @@
 """Pinned Git inputs and version selection for an already published heat test."""
 from datetime import datetime, timedelta, timezone
-import os
+
 import time
 from pathlib import Path
 import re
@@ -424,9 +424,9 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
 
 def check_ci_tree(cwd, facts, run):
     args = ['gh', 'run', 'view', str(run['id']), '--repo', facts['repository'], '--log']
+    env = gh.cli_environment('gh')
     try:
-        result = subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, timeout=45,
-                                env={**os.environ, 'GH_PROMPT_DISABLED': '1'})
+        result = subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, timeout=45, env=env)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         raise WorkspaceError('Could not verify Release CI integration log.') from exc
     identity = f'tree={facts["tree_sha"]} parents={facts["base_sha"]} {facts["head_sha"]}'
