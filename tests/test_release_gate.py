@@ -91,10 +91,28 @@ class ReleaseGateTests(unittest.TestCase):
             self.assertEqual(data['enforcement'], 'active')
             self.assertEqual(data['bypass_actors'], [])
             self.assertEqual(data['conditions']['ref_name']['include'], targets)
+            self.assertEqual(data['conditions']['ref_name']['exclude'], [])
             rules = {rule['type']: rule.get('parameters', {}) for rule in data['rules']}
+            self.assertEqual(set(rules), {'deletion', 'non_fast_forward', 'pull_request', 'required_status_checks'})
             self.assertEqual(rules['pull_request']['allowed_merge_methods'], [method])
+            self.assertEqual(rules['pull_request']['required_approving_review_count'], 0)
+            self.assertTrue(rules['pull_request']['required_review_thread_resolution'])
             self.assertTrue(rules['required_status_checks']['strict_required_status_checks_policy'])
-            self.assertEqual(rules['required_status_checks']['required_status_checks'], [{'context': 'release-integration'}])
+            self.assertEqual(rules['required_status_checks']['required_status_checks'],
+                             [{'context': 'release-integration', 'integration_id': 15368}])
+
+    def test_admin_pr_update_exception_is_separate_from_hard_gates(self):
+        data = json.loads((ROOT / '.github/rulesets/owner-only-merge.json').read_text(encoding='utf-8'))
+        self.assertEqual((data['target'], data['enforcement']), ('branch', 'active'))
+        self.assertEqual(data['conditions']['ref_name'], {
+            'include': ['refs/heads/main', 'refs/heads/develop', 'refs/heads/release-*'], 'exclude': [],
+        })
+        self.assertEqual(data['bypass_actors'], [
+            {'actor_id': 5, 'actor_type': 'RepositoryRole', 'bypass_mode': 'pull_request'},
+        ])
+        self.assertEqual(data['rules'], [
+            {'type': 'update', 'parameters': {'update_allows_fetch_and_merge': False}},
+        ])
 
 
 class PublishPlanTests(unittest.TestCase):
