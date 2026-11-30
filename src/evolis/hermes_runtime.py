@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 
 from .bootstrap import venv_python
+from .child_env import generic_child_env
 from .lifecycle import LifecycleError, resolve_root
 
 # The relocatable uv console entry point has no profile routing of its own.
@@ -42,7 +43,7 @@ def console_python(bound: Path) -> Path | None:
 
 def cli_root(launcher: Path) -> Path:
     result = subprocess.run([str(launcher), '--profile', 'default', 'config', 'path'],
-                            capture_output=True, encoding='utf-8', errors='replace', timeout=30)
+                            capture_output=True, encoding='utf-8', errors='replace', timeout=30, env=generic_child_env())
     lines = result.stdout.strip().splitlines()
     config = Path(lines[-1]) if lines else Path()
     if result.returncode or not config.is_absolute() or config.name != 'config.yaml' or config.parent.parent == config.parent:
@@ -71,7 +72,8 @@ def reported_project(launcher: Path) -> Path | None:
     # the interpreter it names is only the bootstrap interpreter.
     try:
         result = subprocess.run([str(launcher), '--print-runtime-command'],
-                                capture_output=True, encoding='utf-8', errors='replace', timeout=10)
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=10,
+                                env=generic_child_env())
         if result.returncode:
             return None
         argv = json.loads(result.stdout)

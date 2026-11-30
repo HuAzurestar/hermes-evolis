@@ -123,10 +123,40 @@ def _questions(spec, candidate):
     return ([dict(q, allow_other=False) for q in spec['questions']] if candidate else spec['questions'])
 
 
+def _hidden(snapshot, token, wait):
+    hidden = {'csrf': token, **_identity(snapshot, wait)}
+    return ''.join(f'<input type="hidden" name="{key}" value="{escape(value)}">' for key, value in hidden.items())
+
+
+def recovery_form(snapshot, token, wait):
+    from .interaction import expired_approval_recoverable
+
+    if not token or not expired_approval_recoverable(snapshot, wait):
+        return ''
+    return ('<section aria-label="审批已过期"><h2>审批已过期</h2>'
+            '<p>恢复当前任务不会批准或拒绝此操作。请返回原会话，通过受保护的任务工具重新请求审批。</p>'
+            f'<form method="post" action="{escape(snapshot["run_id"])}/interaction-recover">'
+            f'{_hidden(snapshot, token, wait)}<button type="submit">恢复任务（不审批）</button></form></section>')
+
+
+def submit_recovery(store, run_id, fields):
+    from .dashboard_clarify import StaleClarify, pending_clarify
+    from .interaction import recover_expired_approval
+
+    snapshot = store.read(run_id)
+    pending = pending_clarify(snapshot)
+    if not pending or pending[0]['kind'] != 'interaction_wait':
+        raise StaleClarify('No active interaction to recover.')
+    wait, _ = pending
+    if fields != {key: [value] for key, value in _identity(snapshot, wait).items()}:
+        raise StaleClarify('Recovery must match the exact wait and contain no answer.')
+    return recover_expired_approval(store, run_id, expected_revision=snapshot['revision'],
+                                    claim_id=wait['claim_id'], interaction_id=wait['interaction_id'])
+
+
 def interaction_form(snapshot, token, wait, candidate):
     spec = wait['interaction_spec']
-    hidden = {'csrf': token, **_identity(snapshot, wait)}
-    controls = ''.join(f'<input type="hidden" name="{key}" value="{escape(value)}">' for key, value in hidden.items())
+    controls = _hidden(snapshot, token, wait)
     if spec['mode'] == 'env_secret':
         controls += env_controls(spec['env_vars'])
     else:

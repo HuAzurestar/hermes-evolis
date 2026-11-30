@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 
+from .child_env import generic_child_env
 from .dashboard import DEFAULT_PORT, serve
 from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 
@@ -30,7 +31,7 @@ def _dashboard_homes():
     def home(*selector):
         try:
             result = subprocess.run([os.path.abspath(launcher), *selector, 'config', 'path'],
-                                    env={**os.environ, 'PYTHONIOENCODING': 'utf-8'}, capture_output=True,
+                                    env={**generic_child_env(), 'PYTHONIOENCODING': 'utf-8'}, capture_output=True,
                                     encoding='utf-8-sig', timeout=20, check=False)
             lines = result.stdout.strip().splitlines()
             if result.returncode == 0 and len(lines) == 1:
@@ -53,7 +54,7 @@ def _named_profile_root(profile: str, command: list[str], parser: argparse.Argum
                         *, managed: bool = False) -> Path:
     try:
         result = subprocess.run([*command, "--profile", profile, "config", "path"],
-                                env={**os.environ, "PYTHONIOENCODING": "utf-8"}, capture_output=True,
+                                env={**generic_child_env(), "PYTHONIOENCODING": "utf-8"}, capture_output=True,
                                 encoding="utf-8-sig", timeout=20, check=False)
         lines = result.stdout.strip().splitlines()
         if result.returncode == 0 and len(lines) == 1:
@@ -118,6 +119,7 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
 
 def launch_tui(command, profile, settings, env_file):
     prefix = [*command, '--profile', profile]
+    # The TUI can host the vault-owning Evolis plugin; its config probe cannot.
     env = dict(os.environ)
     env['EVOLIS_LAUNCHER_ENV_FILE'] = str(env_file.resolve())
     external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
@@ -132,7 +134,7 @@ def launch_tui(command, profile, settings, env_file):
     # Read the effective config from the same Hermes runtime and explicit Profile
     # as the TUI. Do not mutate the profile, or infer a storage error from a blank model.
     model = subprocess.run([*prefix, 'config', 'get', 'model', '--json'],
-                           env=env, stdout=subprocess.PIPE, encoding='utf-8', check=False)
+                           env=generic_child_env(env), stdout=subprocess.PIPE, encoding='utf-8', check=False)
     if model.returncode:
         return model.returncode
     try:

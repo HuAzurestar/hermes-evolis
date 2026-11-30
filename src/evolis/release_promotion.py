@@ -9,6 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
+from .child_env import generic_child_env
 from .release_policy import PolicyError, release_plan
 from .workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 
@@ -191,7 +192,8 @@ def test_candidate(cwd, head):
         _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
         _git(directory, 'checkout', '--quiet', '--detach', head)
         try:
-            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600)
+            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600,
+                           env=generic_child_env())
         except subprocess.CalledProcessError as exc:
             raise WorkspaceError(f'Full promotion test suite failed (exit {exc.returncode}).') from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
@@ -343,6 +345,12 @@ def approval_context(snapshot, task, claim, presentation):
     return None
 
 
+def offer_retired(snapshot, task, claim, binding, call_id):
+    return any(row.get('kind') == 'interaction_expired_recovered'
+               and (row.get('task_name'), row.get('claim_id'), row.get('binding_id'), row.get('expired_offer_call_id'))
+               == (task, claim, binding, call_id) for row in snapshot['decisions'])
+
+
 def approval(snapshot, action, facts):
     from .builtin_pipeline import APPROVE, DECLINE
     task = STAGES[VERIFY if action == 'publish' else LAND]
@@ -365,7 +373,8 @@ def approval(snapshot, action, facts):
             continue
         # Never revive an older offer after a replacement candidate or deadline.
         expires = grant.get('expires')
-        if grant.get('scope') != scope or not isinstance(expires, (float, int)) or isinstance(expires, bool):
+        if (grant.get('scope') != scope or not isinstance(expires, (float, int)) or isinstance(expires, bool)
+                or offer_retired(snapshot, task, claim, binding, row['call_id'])):
             break
         for record in reversed(decisions[index + 1:]):
             if (record.get('kind') in ('interaction_result', 'clarify_result') and record.get('task_name') == task

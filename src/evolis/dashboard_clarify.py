@@ -144,6 +144,9 @@ def clarify_form(snapshot, token):
         return ''
     wait, candidate = current
     if approval_expired(candidate):
+        if wait['kind'] == 'interaction_wait':
+            from .dashboard_interaction import recovery_form
+            return recovery_form(snapshot, token, wait) or EXPIRED_CARD
         return EXPIRED_CARD
     if wait.get('kind') == 'interaction_wait':
         from .dashboard_interaction import interaction_form

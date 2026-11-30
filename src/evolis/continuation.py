@@ -10,6 +10,7 @@ import subprocess
 from uuid import uuid4
 
 from .checkout import has_success_payload
+from .child_env import generic_child_env
 from .development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
 from .external_await import _owns, external_candidate
 from .github_delivery import smoke_merge_enabled
@@ -42,7 +43,7 @@ def _worktree_fingerprint(workspace):
     try:
         def git(*args):
             return subprocess.check_output(['git', '--no-optional-locks', '-C', str(root), *args],
-                                           stderr=subprocess.DEVNULL, timeout=2)
+                                           stderr=subprocess.DEVNULL, timeout=2, env=generic_child_env())
 
         head = git('rev-parse', '--verify', 'HEAD')
         status = git('status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all',

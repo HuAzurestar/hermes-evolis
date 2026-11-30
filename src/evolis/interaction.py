@@ -137,9 +137,69 @@ def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, 
                 task_name=task_name, claim_id=claim_id, binding_id=binding, turn_id=turn_id, call_id=call_id,
                 stop_revision=snapshot['control'].get('stop_revision'), **{'from': 'R', 'to': 'B'})
     if approval := _approval(snapshot, task_name, claim_id, spec):
+        if release_promotion.offer_retired(snapshot, task_name, claim_id, binding, approval):
+            raise StaleInteraction('Request a fresh approval from the protected Task tool.')
         wait['development_approval_call'] = approval
         spec['questions'][0].update(allow_other=False, required=True)
     return _commit(store, run_id, expected_revision, decision=wait, task_states={task_name: 'B'})
+
+
+def _recovery_deadline(snapshot, wait):
+    task, claim, binding = (wait[key] for key in ('task_name', 'claim_id', 'binding_id'))
+    if (_owner(snapshot, task, claim, 'B') != binding
+            or wait['stop_revision'] != snapshot['control'].get('stop_revision')
+            or active_block(snapshot, task, claim, binding) != wait):
+        raise StaleInteraction('Interaction is no longer open.')
+    offer = wait.get('development_approval_call')
+    if not offer or _approval(snapshot, task, claim, wait['interaction_spec']) != offer:
+        raise StaleInteraction('No current protected approval offer.')
+    history = [row for row in snapshot['decisions'] if (row.get('task_name'), row.get('claim_id'), row.get('binding_id'))
+               == (task, claim, binding)]
+    latest = next((row for row in reversed(history) if row.get('to') is not None), None)
+    if (latest != wait or release_promotion.offer_retired(snapshot, task, claim, binding, offer)
+            or any(row.get('kind') in ('interaction_result', 'clarify_result')
+                   and (row.get('interaction_id') == wait['interaction_id']
+                        or offer in (row.get('development_approval'), row.get('development_declined')))
+                   for row in history)):
+        raise StaleInteraction('The wait or approval offer was already adjudicated.')
+    candidate = next((row['result'] for row in reversed(history[:history.index(wait)])
+                      if row.get('kind') == 'task_tool_finished' and row.get('call_id') == offer), {})
+    grant = candidate.get('authorization')
+    deadline = grant.get('expires') if isinstance(grant, dict) else None
+    if not isinstance(deadline, (float, int)) or isinstance(deadline, bool) or not float('-inf') < deadline < float('inf'):
+        raise StaleInteraction('The protected approval has no finite deadline.')
+    return deadline
+
+
+def expired_approval_recoverable(snapshot, wait):
+    """Read-only eligibility for the authenticated operator's recovery control."""
+    try:
+        return time.time() >= _recovery_deadline(snapshot, wait)
+    except StaleInteraction:
+        return False
+
+
+def recover_expired_approval(store, run_id, *, expected_revision, claim_id, interaction_id):
+    """Trusted operator adapter only. Retire an unanswered offer, never answer it."""
+    snapshot = _snapshot(store, run_id, expected_revision)
+    wait = next((row for row in reversed(snapshot['decisions']) if row.get('kind') == 'interaction_wait'
+                 and row.get('interaction_id') == interaction_id and row.get('claim_id') == claim_id), None)
+    if wait is None:
+        raise StaleInteraction('Interaction not found.')
+    deadline = _recovery_deadline(snapshot, wait)
+
+    @contextmanager
+    def publish_recovery(_record):
+        if not time.time() >= deadline:
+            raise StaleInteraction('The protected approval has not expired.')
+        yield
+
+    facts = {key: wait[key] for key in ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id',
+                                      'call_id', 'request_id', 'interaction_id')}
+    decision = dict(facts, kind='interaction_expired_recovered', source='evolis_dashboard',
+                    expired_offer_call_id=wait['development_approval_call'], **{'from': 'B', 'to': 'R'})
+    return _commit(store, run_id, expected_revision, decision=decision,
+                   task_states={wait['task_name']: 'R'}, publication=publish_recovery)
 
 
 def _answers(questions, answers):

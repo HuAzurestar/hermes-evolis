@@ -464,7 +464,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if section := _settings_path(path):
             self._profile_settings(path, section, query, data)
             return
-        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|wake)', path):
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake)', path):
             self._run_action(path, action[1], action[2], query, data)
             return
         if _RSI_ENDPOINT.fullmatch(path):
@@ -502,7 +502,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _run_action(self, path, run_id, action, query, data):
         from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
-        from .dashboard_interaction import submit_interaction
+        from .dashboard_interaction import submit_interaction, submit_recovery
         from .dashboard_runs import ProfileViews
         from .dashboard_wake import detached_retry, request_retry
         from .query import QueryNotFound
@@ -535,7 +535,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             fields.pop('csrf')
-            handler = {'clarify': submit_clarify, 'interaction': submit_interaction, 'wake': request_retry}[action]
+            handler = {'clarify': submit_clarify, 'interaction': submit_interaction,
+                       'interaction-recover': submit_recovery, 'wake': request_retry}[action]
             committed = handler(scoped.queries.store, run_id, fields)
         except (StaleClarify, RunConflictError):
             self._reply(HTTPStatus.CONFLICT, b'The form changed, expired, or was answered. The first answer is retained. Reload the Run.\n')
@@ -556,7 +557,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
         from .continuation import detached_local
-        if detached_local(committed['control']):
+        if action != 'interaction-recover' and detached_local(committed['control']):
             Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
                    daemon=True, name='evolis-dashboard-wake').start()
 

@@ -13,9 +13,11 @@ from threading import Thread
 import time
 from urllib.parse import urlsplit
 
+from .child_env import generic_child_env
+
 
 def _json(*args):
-    return json.loads(subprocess.check_output(['tailscale', *args], text=True, timeout=5))
+    return json.loads(subprocess.check_output(['tailscale', *args], text=True, timeout=5, env=generic_child_env()))
 
 
 def _configs(config):
@@ -48,7 +50,7 @@ def tailscale_mapping(public_origin, base_path, socket_path):
     mount = base_path or '/'
     # Foreground mapping is tied to this CLI connection, not a persistent --bg edit.
     with subprocess.Popen(['tailscale', 'serve', f'--https={port}', '--set-path', mount, target],
-                          stdin=subprocess.DEVNULL, stdout=2, start_new_session=True) as process:
+                          stdin=subprocess.DEVNULL, stdout=2, start_new_session=True, env=generic_child_env()) as process:
         try:
             deadline = time.monotonic() + 10
             while process.poll() is None and time.monotonic() < deadline:
@@ -148,7 +150,7 @@ def _direct_backend(origin, stack):
     path = Path(stack.enter_context(TemporaryDirectory(prefix='ev-cert-')))
     cert, key = path / 'cert.pem', path / 'key.pem'
     subprocess.run(['tailscale', 'cert', '--cert-file', str(cert), '--key-file', str(key), parsed.hostname],
-                   check=True, stdout=2, timeout=45)
+                   check=True, stdout=2, timeout=45, env=generic_child_env())
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.load_cert_chain(cert, key)
