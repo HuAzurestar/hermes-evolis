@@ -9,12 +9,12 @@ from .builtin_development import _read, configured_roles
 from .builtin_collaboration import _context
 from .development_delivery import _issue_row
 from .github_delivery import _comments
+from .math_git_identity import IDENTITY, ROLES as ROLE_ORDER, planned_identity
 from .multica_intake import _repo, _uuid
 from .workspace import WorkspaceError
 
 WORKFLOW = 'math-paper'
 PLAN = 'evolis_math_paper_plan'
-ROLE_ORDER = ('lean', 'writer', 'pdf-builder')
 _HEAD = re.compile(r'[0-9a-f]{40}')
 _WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
 REVISION_REASON_MAX = 4000
@@ -84,7 +84,10 @@ def configured_plan(root, snapshot, cwd):
 def execute_plan(root, snapshot, cwd, args):
     if args:
         raise WorkspaceError('Math-paper planning reads only operator configuration; use empty arguments.')
-    return {**configured_plan(root, snapshot, cwd), 'ready': True}
+    plan = configured_plan(root, snapshot, cwd)
+    # Freeze the optional operator policy in the accepted receipt. Dispatch
+    # and reconciliation must not regenerate child text from mutable config.
+    return {**plan, IDENTITY: planned_identity(root, plan['repository']), 'ready': True}
 
 
 def review_identity(candidate):

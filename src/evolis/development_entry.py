@@ -3,8 +3,11 @@ import re
 
 from .multica_integration import _UUID
 from .multica_intake import BINDING_FIELDS, _ISSUE_IDENTIFIER, _issue_ref, _settings as _multica_settings, resolve_issue
-from .workspace import (EVOLIS, EVOLIS_REPO, GENERIC, WORKFLOWS, WorkspaceError, repository_registry,
-                        select_repository, workflow_for)
+from .project_context import load_projects, project_repository, project_route
+from .workspace import (EVOLIS, EVOLIS_REPO, GENERIC, WORKFLOWS, WorkspaceError, github_repository, local_repository,
+                        repository_registry, select_repository, workflow_for)
+
+LOCAL_WORKFLOW = 'local-git-workspace'
 
 _REF = re.compile(rf'(?<![\w./@%#-])(?:{_UUID.pattern}|{_ISSUE_IDENTIFIER.pattern})'
                   r'(?![\w/@%#-]|\.[\w.])', re.ASCII)
@@ -12,6 +15,8 @@ _URL = re.compile(r'(?:\[[^\[\]\n]*\]\()?([a-z][a-z0-9+.-]*://[^\s<>"“”‘�
 _ISSUE_PATH = re.compile(rf'/issues/(?:{_UUID.pattern}|{_ISSUE_IDENTIFIER.pattern})$')
 _QUOTED = re.compile(r'```[\s\S]*?(?:```|\Z)|`[^`\n]*(?:`|$)|^\s*>[^\n]*', re.M)
 _REPO = re.compile(r'(?<![\w./@%#-])([a-z0-9_.-]+/[a-z0-9_.-]+)(?![\w./@%#-])', re.I | re.ASCII)
+_ALIAS = re.compile(r'(?<![\w./@%#-])(?:repo(?:sitory)?|仓库)[=:：]\s*([a-z0-9][a-z0-9_-]{0,63})'
+                    r'(?![\w/@%#-]|\.[\w.])', re.I | re.ASCII)
 _RELEASE = re.compile(r'(?<!\S)release_branch=(release-\d{14}-[a-f0-9]{3})(?!\S)')
 
 
@@ -32,7 +37,7 @@ def issue_entities(text):
 
     plain = _URL.sub(take_url, text)
     refs = dict.fromkeys([*links, *(m[0] for m in _REF.finditer(plain))])
-    repos = frozenset(m[1].rstrip('.').casefold() for m in _REPO.finditer(plain))
+    repos = frozenset(m[1].rstrip('.').casefold() for pattern in (_REPO, _ALIAS) for m in pattern.finditer(plain))
     releases = set(_RELEASE.findall(plain))
     return tuple(refs), repos, releases.pop() if len(releases) == 1 else None
 
@@ -54,13 +59,27 @@ def configured_origin(root, repository=None):
     return repo, slug
 
 
-def _issue_repository(root, link, repository, *, entries, expected_issue, include_title):
+def _issue_repository(root, link, repository, *, entries, expected_issue, include_title, projects):
     identity = ({'issue_id': link} if _issue_ref(link)
                 else {'issue_url': link})
     issue = resolve_issue(root, identity, include_title=include_title)
     if expected_issue is not None and not same_issue(issue, expected_issue):
         raise WorkspaceError('The confirmed Multica issue changed. Provide its full link again.')
     if 'connection' in issue:
+        project = project_route(projects, issue)
+        if project is not None:
+            options = {slug.casefold(): slug for slug in projects[1][project]['repositories'].values()
+                       if github_repository(slug)}
+            if not options:
+                raise WorkspaceError('The mapped Multica project has no GitHub delivery repository.')
+            if entries is None or not options.keys() <= entries.keys():
+                raise WorkspaceError('A mapped project references an unregistered repository.')
+            selected = project_repository(projects, project, repository)
+            if local_repository(selected):
+                raise WorkspaceError('Use a standalone local Git workflow for a local-only repository.')
+            if selected is None and len(options) > 1:
+                raise RepositoryChoice(issue, options.values())
+            return selected or next(iter(options.values())), issue
         configured = issue.get('repository')
         if (entries is None and configured is not None and repository is not None
                 and configured.casefold() != repository.casefold()):
@@ -90,15 +109,24 @@ def _issue_repository(root, link, repository, *, entries, expected_issue, includ
 
 
 def development_selection(root, *, workflow_name=None, issue_url=None, repository=None, expected_issue=None,
-                          include_title=False):
+                          include_title=False, projects=None):
     """Return (workflow id, GitHub slug, resolved path pair, optional issue binding)."""
+    if local_repository(repository) or workflow_name == LOCAL_WORKFLOW:
+        if issue_url is not None or not local_repository(repository) or workflow_name not in (None, LOCAL_WORKFLOW):
+            raise WorkspaceError('Local Git requires an explicit local repository and a standalone local workflow.')
+        slug, selection, _ = select_repository(root, repository_registry(root, include_local=True), repository,
+                                              allow_local=True)
+        return LOCAL_WORKFLOW, slug, selection, None
     entries = repository_registry(root)
     issue = None
-    selected = select_repository(root, entries, repository) if repository is not None else None
+    selected = None
     if issue_url is not None:
+        projects = load_projects(root) if projects is None else projects
+        if repository is not None and (github_repository(repository) or not projects[1]):
+            selected = select_repository(root, entries, repository)
         repository, issue = _issue_repository(root, issue_url, repository, entries=entries,
-                                              expected_issue=expected_issue, include_title=include_title)
-    slug, selection, default = selected if selected is not None else select_repository(root, entries, repository)
+                                               expected_issue=expected_issue, projects=projects, include_title=include_title)
+    slug, selection, default = selected or select_repository(root, entries, repository)
     workflow = workflow_name if workflow_name is not None else (default or workflow_for(slug))
     if workflow in WORKFLOWS and workflow != workflow_for(slug):
         raise WorkspaceError('The selected workflow does not match the configured repository.')

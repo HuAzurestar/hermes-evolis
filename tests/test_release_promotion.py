@@ -1,3 +1,4 @@
+import os
 import subprocess
 from pathlib import Path
 from shutil import copyfile
@@ -467,6 +468,25 @@ class ReleasePromotionTests(unittest.TestCase):
             with patch.object(promotion.subprocess, 'run', return_value=Mock(stdout=wrong)):
                 with self.assertRaisesRegex(WorkspaceError, 'pinned integration tree'):
                     promotion.check_ci_tree(self.work, facts, {'id': 19})
+
+    def test_check_ci_tree_honors_frozen_credentials(self):
+        facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
+        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={facts['tree_sha']} parents={facts['base_sha']} {facts['head_sha']}"
+        ref = 'EVOLIS_GITHUB_TOKEN_FIXTURE'
+        scope = {'execution_scope': {'project_context': {'github_token_ref': ref}}}
+        with (patch.dict(os.environ, {'GH_TOKEN': 'ambient', ref: 'scoped',
+                                     'EVOLIS_GITHUB_TOKEN_OTHER': 'other'}, clear=True),
+              promotion.gh.project_github_scope(scope),
+              patch.object(promotion.subprocess, 'run', return_value=Mock(stdout=log)) as run):
+            promotion.check_ci_tree(self.work, facts, {'id': 19})
+            env = run.call_args.kwargs['env']
+            self.assertEqual(env['GH_TOKEN'], 'scoped')
+            self.assertFalse(any(k.startswith('EVOLIS_GITHUB_TOKEN_') for k in env))
+            del os.environ[ref]
+            run.reset_mock()
+            with self.assertRaisesRegex(WorkspaceError, 'credential reference is unavailable'):
+                promotion.check_ci_tree(self.work, facts, {'id': 19})
+            run.assert_not_called()
 
     def test_wrong_heat_tag_refused(self):
         self.git('tag', '-f', self.tag, self.base)

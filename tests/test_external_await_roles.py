@@ -6,6 +6,8 @@ import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
 
+import evolis.github_delivery as github_delivery
+import evolis.math_workflow as math_workflow
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis._plugin import _wake_transport_scope
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
@@ -17,6 +19,34 @@ from evolis.task_tools import dispatch_task_tool
 
 
 class RoleAwaitTests(unittest.TestCase):
+    def test_math_review_uses_frozen_github_credentials_without_ambient_fallback(self):
+        service, caller, rid = self.fixture('review')
+        real_read = service.bound_run
+        ref = 'EVOLIS_GITHUB_TOKEN_FIXTURE'
+
+        def scoped_read(*args, **kwargs):
+            snapshot = real_read(*args, **kwargs)
+            snapshot.setdefault('execution_scope', {})['project_context'] = {'github_token_ref': ref}
+            return snapshot
+
+        def run_review(root, snapshot, cwd, tool, args, authorize):
+            return github_delivery._gh(cwd, 'repos/fixture/example')
+
+        with (patch.object(service, 'bound_run', side_effect=scoped_read),
+              patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch.object(math_workflow, 'execute', side_effect=run_review),
+              patch.object(github_delivery.subprocess, 'run', return_value=SimpleNamespace(stdout=b'{}')) as run,
+              patch.dict(os.environ, {'GH_TOKEN': 'ambient-fixture', ref: 'scoped-fixture'}, clear=True)):
+            dispatch_task_tool(service, caller, 'review', math_workflow.REVIEW, {})
+            self.assertEqual(run.call_args.kwargs['env']['GH_TOKEN'], 'scoped-fixture')
+            self.assertNotIn(ref, run.call_args.kwargs['env'])
+            run.reset_mock()
+            del os.environ[ref]
+            result = dispatch_task_tool(service, caller, 'review', math_workflow.REVIEW, {})
+            self.assertIn('credential reference is unavailable', result['error'])
+            run.assert_not_called()
+        self.assertIsNone(github_delivery._PROJECT_GITHUB_REF.get())
+
     def fixture(self, role, route='agent:main:local:dm:math'):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

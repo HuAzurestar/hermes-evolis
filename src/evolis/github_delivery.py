@@ -1,5 +1,7 @@
 """One reviewed GitHub candidate per Run, with Multica handoff and safe cleanup."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -12,6 +14,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 from .multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
+from .project_context import GITHUB_TOKEN_PREFIX, github_token_reference
 from .workspace import WorkspaceError, _git, _identity
 
 PREPARE = 'evolis_github_prepare'
@@ -32,6 +35,20 @@ STAGES = {'prepare': PREPARE, 'develop': CANDIDATE, 'publish': DRAFT, 'review': 
 TOOLS = frozenset((*STAGES.values(), PUSH, REQUEST))
 _OID = re.compile('[0-9a-f]{40}')  # GitHub's supported repository object format.
 _BRANCH = re.compile('[A-Za-z0-9][A-Za-z0-9_./-]{0,179}')
+_PROJECT_GITHUB_REF = ContextVar('evolis_project_github_ref', default=None)
+
+
+@contextmanager
+def project_github_scope(snapshot):
+    context = (snapshot.get('execution_scope') or {}).get('project_context') or {}
+    ref = context.get('github_token_ref')
+    if ref is not None and not github_token_reference(ref):
+        raise WorkspaceError('Invalid frozen GitHub credential reference.')
+    marker = _PROJECT_GITHUB_REF.set(ref)
+    try:
+        yield
+    finally:
+        _PROJECT_GITHUB_REF.reset(marker)
 
 
 def _require(ok, message):
@@ -132,8 +149,23 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
     return repo
 
 
+def cli_environment(executable, child_env=None):
+    source = os.environ if child_env is None else child_env
+    env = {key: value for key, value in source.items() if not key.upper().startswith(GITHUB_TOKEN_PREFIX)}
+    env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
+    if executable == 'gh' and (ref := _PROJECT_GITHUB_REF.get()) is not None:
+        token = os.environ.get(ref)
+        if not token or not token.isascii() or any(c.isspace() or not c.isprintable() for c in token):
+            raise WorkspaceError('The frozen GitHub credential reference is unavailable.')
+        for key in list(env):
+            if key.upper() in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'):
+                del env[key]
+        env['GH_TOKEN'] = token
+    return env
+
+
 def _cli(cmd, label, cwd, data=None, *, child_env=None):
-    env = {**(os.environ if child_env is None else child_env), 'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1'}
+    env = cli_environment(cmd[0], child_env)
     try:
         payload = None if data is None else data.encode('utf-8')
         result = subprocess.run(cmd, cwd=cwd, env=env, input=payload, capture_output=True,

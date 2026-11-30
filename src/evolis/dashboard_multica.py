@@ -10,7 +10,7 @@ from .dashboard import INTEGRATIONS
 from .dashboard_runs import text
 from .multica_integration import ROLE_NAME_PATTERN, credential_available, valid_role_name
 from .run_store import _writer_lock
-from .workspace import REPOSITORIES, github_repository, repository_settings, save_repository_settings
+from .workspace import REPOSITORIES, github_repository, local_repository, repository_settings, save_repository_settings
 
 
 _FIELDS = {'label', 'server_url', 'auth_type', 'cli_profile', 'cli_path', 'env_var', 'workspace_policy',
@@ -123,7 +123,7 @@ def _defaults(connection, name, form):
 
 
 def _repository_fields(row):
-    return (_input('repository', 'GitHub 仓库（owner/name）', row.get('repository', ''), required=True)
+    return (_input('repository', 'GitHub 仓库（owner/name）或本地仓库（local:&lt;id&gt;）', row.get('repository', ''), required=True)
             + _input('repo_dir', '本地 Git 仓库根目录', row.get('repo_dir', ''), required=True)
             + _input('workspace_root', 'Run 工作区根目录', row.get('workspace_root', ''), required=True)
             + _input('default_workflow', '默认 Workflow ID（可选）', row.get('default_workflow', ''))
@@ -132,6 +132,7 @@ def _repository_fields(row):
 
 def _repositories(root, form):
     body = ('<section><h2>受信任的 Git 仓库</h2><p>路径可相对当前 Profile。工作区根目录必须在源仓库外。'
+            '登记 local:&lt;id&gt; 时，默认 Workflow 留空且不要勾选合并；使用 local-git-workspace 启动。'
             '删除登记不会删除目录，也不会重新启用旧版授权。</p>')
     try:
         rows = repository_settings(root)
@@ -349,17 +350,27 @@ def _save(backend, root, action, fields):
 def _save_repositories(root, action, fields):
     with _configuration_write(root / REPOSITORIES) as unchanged:
         rows = repository_settings(root)
+        previous = {}
         if action != 'repository-create':
-            del rows[fields['original']]
+            previous = rows.pop(fields['original'])
         slug = None
         if action != 'repository-delete':
             row = {key: fields[key].strip() for key in ('repository', 'repo_dir', 'workspace_root')}
             slug = row['repository']
             if slug.casefold() in rows:
                 raise ValueError('Repository already exists')
-            row['allow_merge'] = 'allow_merge' in fields
-            if default := fields['default_workflow'].strip():
-                row['default_workflow'] = default
+            default = fields['default_workflow'].strip()
+            if local_repository(slug):
+                if 'allow_merge' in fields or default:
+                    raise ValueError('Local repositories cannot grant merge or specify a delivery workflow.')
+            else:
+                row['allow_merge'] = 'allow_merge' in fields
+                if slug.casefold() == fields.get('original'):
+                    for key in ('git_author_name', 'git_author_email'):
+                        if key in previous:
+                            row[key] = previous[key]
+                if default:
+                    row['default_workflow'] = default
             rows[slug.casefold()] = row
         save_repository_settings(root, list(rows.values()), verify_repository=slug, before_replace=unchanged)
 

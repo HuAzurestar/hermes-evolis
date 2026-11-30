@@ -233,10 +233,11 @@ def confirm_review(root, snapshot, task, claim, metadata, expected_state):
     if not got or got.get('state') != expected_state or not _uuid(got.get('decision_comment_id')):
         raise WorkspaceError('Use the current verified human PDF decision receipt.')
     cwd = bound_worktree(snapshot.get('workspace'), None)
-    plan = _verified_plan(root, snapshot, cwd)
-    identity = _current_pdf(root, snapshot, cwd, plan)
-    live = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
-                             decision_comment_id=got['decision_comment_id'])
+    with gh.project_github_scope(snapshot):
+        plan = _verified_plan(root, snapshot, cwd)
+        identity = _current_pdf(root, snapshot, cwd, plan)
+        live = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
+                                 decision_comment_id=got['decision_comment_id'])
     gh._require(got == {**live, 'ready': live['state'] == 'approved'},
                 'The human PDF decision changed; read the current reply again.')
 

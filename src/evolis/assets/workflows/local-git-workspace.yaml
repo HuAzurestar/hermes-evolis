@@ -1,0 +1,12 @@
+schema: evolis.workflow/v1
+id: local-git-workspace
+workspace: git
+tasks:
+  - id: intake
+    uses: bundled-development-intake
+    rely: []
+    prompt: '此工作流仅使用显式登记的本地 Git 仓库，不绑定 Multica 或远端交付。'
+  - id: develop
+    uses: bundled-development-self-test
+    rely: [intake]
+    prompt: '只在隔离工作树内修改和自测。不得上传、推送、打开 PR 或改动原检出。'

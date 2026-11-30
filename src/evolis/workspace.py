@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 from dotenv import dotenv_values
 
@@ -15,8 +16,11 @@ class WorkspaceError(ValueError):
 
 
 _GITHUB_REPO = re.compile(r'[A-Za-z0-9-]+/([A-Za-z0-9][A-Za-z0-9_.-]*)', re.ASCII)
+_LOCAL_REPO = re.compile(r'local:[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
 _WINDOWS_RESERVED = re.compile(r'CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]', re.I | re.ASCII)
 _WORKFLOW = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}')
+_GITHUB_NOREPLY = re.compile(r'[1-9][0-9]*\+([A-Za-z0-9]+(?:-[A-Za-z0-9]+)*)@users\.noreply\.github\.com')
+_GIT_AUTHOR_FIELDS = ('git_author_name', 'git_author_email')
 EVOLIS_REPO = 'HuAzurestar/hermes-evolis'
 GENERIC = 'generic-pr-development'
 EVOLIS = 'evolis-development'
@@ -32,6 +36,18 @@ def github_repository(value):
     """Validate a GitHub slug that can also name a portable worktree directory."""
     match = _GITHUB_REPO.fullmatch(value) if isinstance(value, str) else None
     return bool(match and not match[1].endswith('.') and not _WINDOWS_RESERVED.fullmatch(match[1].split('.')[0]))
+
+
+def local_repository(value):
+    """Recognize a Profile-owned local repository ID, never a path."""
+    return isinstance(value, str) and bool(_LOCAL_REPO.fullmatch(value))
+
+
+class LocalWorkspaceSelection(NamedTuple):
+    """A path pair with explicit local-only provenance."""
+
+    repo_dir: Path
+    workspace_root: Path
 
 
 def github_origin(repo):
@@ -66,13 +82,18 @@ class GitCommandFailure(WorkspaceError):
         self.facts['command'] = command if command in ('push', 'ls-remote', 'fetch') else 'git'
 
 
-def _git(cwd, *args):
-    # An inherited GIT_DIR, index, config override, etc. must not retarget Git.
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GIT_')}
+def _git(cwd, *args, local_only=False, config=()):
+    # Do not allow inherited Git configuration to retarget commands, or expose
+    # Profile-scoped GitHub API credentials to Git and its subprocesses.
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith(('GIT_', 'EVOLIS_GITHUB_TOKEN_'))}
     env['GIT_OPTIONAL_LOCKS'] = '0'
     env['GIT_TERMINAL_PROMPT'] = '0'
+    if local_only:
+        env['GIT_ALLOW_PROTOCOL'] = ''
+        env['GIT_NO_LAZY_FETCH'] = '1'
     # Git for Windows ships /dev/null in its path namespace, too.
-    command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', *args]
+    command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', *config, *args]
     try:
         result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
                                 encoding='utf-8', errors='replace', check=True, timeout=30)
@@ -88,6 +109,28 @@ def _identity(path):
     if git_path('--show-toplevel') != path:
         raise WorkspaceError('Expected the root of a Git working tree.')
     return git_path('--git-common-dir'), git_path('--git-dir')
+
+
+def _local_identity(repo):
+    metadata = repo / '.git'
+    if not metadata.is_dir() or metadata.is_symlink() or _identity(repo) != (metadata, metadata):
+        raise WorkspaceError('A local repository must be the source checkout root with its own .git directory.')
+    return metadata
+
+
+def _local_checkout_config(path):
+    # Inspect the destination's config; conditional includes can differ from
+    # the source. Provisioning must not invoke external checkout filters.
+    keys = _git(path, 'config', '--null', '--name-only', '--list', local_only=True).split('\0')
+    drivers = {key.rsplit('.', 1)[0] for key in keys if key.startswith('filter.')
+               and key.rsplit('.', 1)[-1] in {'smudge', 'process', 'required'}}
+    if any('=' in driver or '\ufffd' in driver or not driver.isprintable() for driver in drivers):
+        raise WorkspaceError('Cannot safely disable checkout filters with non-portable names.')
+    config = ['-c', 'submodule.recurse=false', '-c', 'core.sparseCheckout=false']
+    for driver in sorted(drivers):
+        for override in ('smudge=', 'process=', 'required=false'):
+            config.extend(('-c', f'{driver}.{override}'))
+    return config
 
 
 def _settings(profile_root):
@@ -115,6 +158,19 @@ def _unique_keys(items):
     return result
 
 
+def _git_author(row):
+    if not any(field in row for field in _GIT_AUTHOR_FIELDS):
+        return None
+    name, email = (row.get(field) for field in _GIT_AUTHOR_FIELDS)
+    match = _GITHUB_NOREPLY.fullmatch(email) if isinstance(email, str) else None
+    if (not isinstance(name, str) or not name or name.strip() != name
+            or any(c in ".,:;\"\\'" for c in (name[0], name[-1]))  # Git trims these from identity names.
+            or any(c in '<>' or not c.isprintable() for c in name)
+            or not match or len(match[1]) > 39):
+        raise WorkspaceError('Configure both git_author_name and git_author_email; use a GitHub ID+LOGIN noreply address.')
+    return name, email
+
+
 def _registry_entries(root, rows):
     if not isinstance(rows, list):
         raise ValueError('Expected a list of repository entries.')
@@ -122,11 +178,14 @@ def _registry_entries(root, rows):
     for row in rows:
         fields = {'repository', 'repo_dir', 'workspace_root'}
         if (not isinstance(row, dict) or not fields <= row.keys()
-                or row.keys() - (fields | {'default_workflow', 'allow_merge'})
-                or not github_repository(row['repository'])
+                or row.keys() - (fields | {'default_workflow', 'allow_merge', *_GIT_AUTHOR_FIELDS})
+                or not (github_repository(row['repository']) or local_repository(row['repository']))
                 or type(row.get('allow_merge', False)) is not bool):
             raise ValueError('Invalid repository registry entry.')
         slug = row['repository']
+        if local_repository(slug) and row.keys() != fields:
+            raise WorkspaceError('Local repositories accept only repository, repo_dir and workspace_root.')
+        _git_author(row)
         key = slug.casefold()
         if key in result:
             raise WorkspaceError('Duplicate repository slug in Profile evolis/repositories.json.')
@@ -168,14 +227,15 @@ def _load_repository_registry(root):
         raise WorkspaceError('Invalid Profile evolis/repositories.json.') from exc
 
 
-def _repository_selections(entries):
-    return {key: (row['repository'], paths, row.get('default_workflow')) for key, (row, paths) in entries.items()}
+def _repository_selections(entries, *, include_local=False):
+    return {key: (row['repository'], paths, row.get('default_workflow')) for key, (row, paths) in entries.items()
+            if include_local or github_repository(row['repository'])}
 
 
-def repository_registry(root):
-    """Read the registry's Git selections without changing the selection contract."""
+def repository_registry(root, *, include_local=False):
+    """Read Git selections; GitHub callers do not see local IDs by default."""
     entries = _load_repository_registry(root)
-    return None if entries is None else _repository_selections(entries)
+    return None if entries is None else _repository_selections(entries, include_local=include_local)
 
 
 def repository_merge_allowed(root, repository):
@@ -206,8 +266,8 @@ def save_repository_settings(root, rows, *, verify_repository=None, before_repla
     try:
         entries = _registry_entries(root, rows)
         if verify_repository is not None:
-            # Reuse the same local checkout and origin checks as Run creation.
-            select_repository(root, _repository_selections(entries), verify_repository)
+            select_repository(root, _repository_selections(entries, include_local=True), verify_repository,
+                              allow_local=True)
         if path.is_symlink():
             raise WorkspaceError('Refusing to replace a linked repository registry.')
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -225,14 +285,23 @@ def save_repository_settings(root, rows, *, verify_repository=None, before_repla
             temporary.unlink(missing_ok=True)
 
 
-def select_repository(root, entries, repository):
-    """Return the verified GitHub slug, path pair and optional default workflow."""
+def select_repository(root, entries, repository, *, allow_local=False):
+    """Return verified ID, paths and default; local requires explicit opt-in and ID."""
+    if allow_local and local_repository(repository):
+        entry = (entries or {}).get(repository)
+        if entry is None or entry[0] != repository:
+            raise WorkspaceError('The selected local repository is not registered in this Profile.')
+        repo, workspaces = entry[1]
+        _check_local_source(repo, workspaces)
+        _base_commit(repo, local_only=True)
+        return repository, LocalWorkspaceSelection(repo, workspaces), None
     if repository is not None and not github_repository(repository):
         raise WorkspaceError('Select a GitHub repository as owner/name.')
     if entries is None:
         selection = _settings(root)
         default = None
     else:
+        entries = {key: entry for key, entry in entries.items() if github_repository(entry[0])}
         if not entries:
             raise WorkspaceError('Invalid Profile Git workflow configuration: no repositories are registered.')
         if repository is None:
@@ -255,19 +324,95 @@ def select_repository(root, entries, repository):
     return actual, selection, default
 
 
-def create_workspace(profile_root, run_id, *, nested=False, selection=None):
-    """Provision a Run from a pre-resolved pair or select from Profile settings."""
-    if selection is None:
-        entries = repository_registry(profile_root)
-        # Old local-only workflows are allowed .env checkouts with no GitHub origin.
-        selection = _settings(profile_root) if entries is None else select_repository(profile_root, entries, None)[1]
-    repo, root = selection
-    if root.is_relative_to(repo):
-        raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
-    common, _ = _identity(repo)
-    base_sha = _git(repo, 'rev-parse', '--verify', 'HEAD^{commit}')
+def _check_local_source(repo, root):
+    if repo.resolve() != repo or root.resolve() != root or root.is_relative_to(repo):
+        raise WorkspaceError('Local repository paths must stay canonical, with workspace_root outside the source checkout.')
+    if root.exists() and not root.is_dir():
+        raise WorkspaceError('The local workspace root must be a directory.')
+    return _local_identity(repo)
+
+
+def _base_commit(repo, *, local_only=False):
+    base_sha = (_git(repo, 'rev-parse', '--verify', 'HEAD^{commit}', local_only=True) if local_only
+                else _git(repo, 'rev-parse', '--verify', 'HEAD^{commit}'))
     if not re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', base_sha):
         raise WorkspaceError('Git did not return a full commit SHA for HEAD.')
+    return base_sha
+
+
+def _workspace_git_author(entries, selection):
+    # Keep the selection contract a pair of paths. Only a row for that exact
+    # pair and actual origin may supply an identity, never another Profile row.
+    matches = {key: row for key, (row, paths) in (entries or {}).items()
+               if paths == selection}
+    if not any(_git_author(row) for row in matches.values()):
+        return None
+    repo = selection[0]
+    url, slug = github_origin(repo)
+    require_github_origin(repo, url)
+    if slug.casefold() not in matches:
+        raise WorkspaceError('The selected repository does not match the local Git origin.')
+    return _git_author(matches[slug.casefold()])
+
+
+def _worktree_config_preflight(repo, common):
+    # Worktree config predates the rev-parse --path-format capability already
+    # required by _identity. Do not use --worktree for writes: without the
+    # extension it can alias --local on some Git versions.
+    enabled = _git(repo, 'config', '--local', '--no-includes', '--type=bool',
+                   '--default=false', '--get', 'extensions.worktreeConfig')
+    raw = _git(repo, 'config', '--local', '--includes', '--null', '--list')
+    settings = [entry.partition('\n')[::2] for entry in raw.split('\0') if entry]
+    shared_core = any(k == 'core.worktree' or (k == 'core.bare' and v.lower() not in ('false', 'no', 'off', '0'))
+                      for k, v in settings)
+    # An includeIf that did not match this checkout can still contain shared
+    # core settings for a sibling. Let the operator audit it before enabling.
+    unsafe_activation = enabled != 'true' and (
+        (common / 'config').is_symlink() or any(k.startswith('includeif.') for k, _ in settings)
+        or any(p.exists() or p.is_symlink()
+               for p in [common / 'config.worktree', *common.glob('worktrees/*/config.worktree')]))
+    if shared_core or unsafe_activation:
+        raise WorkspaceError('Git worktree identity requires an operator migration of the repository\'s worktree config.')
+    return enabled != 'true'
+
+
+def _configure_worktree_author(path, common, git_dir, author, enable_extension):
+    config = git_dir / 'config.worktree'
+    if git_dir == common or config.is_symlink():
+        raise WorkspaceError('Refusing to set Git identity outside the linked worktree config.')
+    if enable_extension:
+        _git(path, 'config', '--local', '--replace-all', 'extensions.worktreeConfig', 'true')
+    name, email = author
+    # Git also recognizes author.* and committer.* as overrides of user.*.
+    for section in ('user', 'author', 'committer'):
+        for key, value in (('name', name), ('email', email)):
+            _git(path, 'config', '--file', str(config), '--replace-all', '--', f'{section}.{key}', value)
+    for key in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'):
+        if not _git(path, 'var', key).startswith(f'{name} <{email}> '):
+            raise WorkspaceError('Git did not resolve the configured worktree identity.')
+
+
+def create_workspace(profile_root, run_id, *, nested=False, selection=None):
+    """Provision a Run from a pre-resolved pair or select from Profile settings."""
+    entries = _load_repository_registry(profile_root)
+    if selection is None:
+        # Old local-only workflows are allowed .env checkouts with no GitHub origin.
+        selection = (_settings(profile_root) if entries is None
+                     else select_repository(profile_root, _repository_selections(entries), None)[1])
+    repo, root = selection
+    local_only = isinstance(selection, LocalWorkspaceSelection)
+    if local_only and (nested or not any(local_repository(key) and paths == selection
+                                         for key, (_, paths) in (entries or {}).items())):
+        raise WorkspaceError('Local workspace requires a registered path pair and does not support GitHub delivery layout.')
+    if local_only and (not _WORKFLOW.fullmatch(run_id) or run_id.endswith('.')
+                       or _WINDOWS_RESERVED.fullmatch(run_id.split('.')[0])):
+        raise WorkspaceError('Invalid local workspace Run ID.')
+    if root.is_relative_to(repo):
+        raise WorkspaceError('WORKSPACE_ROOT must be outside TEST_REPO_DIR.')
+    common = _check_local_source(repo, root) if local_only else _identity(repo)[0]
+    author = None if local_only else _workspace_git_author(entries, selection)
+    enable_extension = _worktree_config_preflight(repo, common) if author else False
+    base_sha = _base_commit(repo, local_only=local_only)
     name = github_origin(repo)[1].split('/')[1] if nested else None
     root.mkdir(parents=True, exist_ok=True)
     path = root / run_id
@@ -281,11 +426,18 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
     try:
         path.mkdir()
         reserved = True
-        _git(repo, 'worktree', 'add', '--detach', '--', str(path), base_sha)
+        if local_only:
+            _git(repo, 'worktree', 'add', '--detach', '--no-checkout', '--', str(path), base_sha, local_only=True)
+        else:
+            _git(repo, 'worktree', 'add', '--detach', '--', str(path), base_sha)
         added = True
         actual_common, git_dir = _identity(path)
         if actual_common != common or _git(path, 'rev-parse', 'HEAD') != base_sha:
             raise WorkspaceError('Git worktree does not match the pinned repository and base.')
+        if local_only:
+            _git(path, 'read-tree', '--reset', '-u', base_sha, local_only=True, config=_local_checkout_config(path))
+        if author:
+            _configure_worktree_author(path, common, git_dir, author, enable_extension)
     except BaseException:
         if added:
             discard_workspace({'repo_dir': str(repo), 'worktree': str(path)})
@@ -302,6 +454,7 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
         raise
     return {'repo_dir': str(repo), 'base_sha': base_sha, 'worktree': str(path),
             'git_common_dir': str(common), 'git_dir': str(git_dir),
+            **({'repository_kind': 'local'} if local_only else {}),
             **({'run_container': str(container)} if container is not None else {})}
 
 
