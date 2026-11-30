@@ -123,14 +123,29 @@ class MathReviewRegressions(unittest.TestCase):
         args = {'dispatch_call_id': 'dispatch', 'report_comment_id': uid(14)}
         comment = dict(id=uid(14), author_type='agent', author_id=uid(12), source_task_id=uid(13))
         side = {'repo': {'full_name': 'Owner/Paper'}}
-        pr = {'number': 42, 'state': 'open', 'merged': False, 'base': side, 'head': {**side, 'sha': OLD_HEAD}}
+        pr = {'number': 42, 'state': 'open', 'merged': False, 'base': side,
+              'head': {**side, 'sha': OLD_HEAD, 'ref': 'work-writer'}}
+        pair = {'name': 'Writer', 'email': '123+writer@users.noreply.github.com'}
+
         endpoint = f'repos/owner/paper/compare/{NEW_PROOF}...{OLD_HEAD}'
         with (patch.object(paper, 'configured_plan', return_value=plan),
               patch.object(workflow, '_context', return_value=(IDENTITY, ['cli'])),
               patch.object(workflow, 'verify_completed', return_value=completed),
+              patch.object(workflow, 'github_origin', return_value=('https://github.com/Owner/Paper.git', 'Owner/Paper')),
+              patch.object(workflow, 'require_github_origin'),
+              patch.object(workflow.gh, '_ref', return_value='refs/heads/work-writer') as ref,
+              patch.object(workflow.gh, '_remote', return_value=NEW_PROOF) as remote,
+              patch.object(workflow, '_commit_identity', return_value=(pair, pair)),
               patch.object(workflow.gh, '_comments', return_value=[{**comment, 'content': json.dumps(report)}]),
-              patch.object(workflow.gh, '_gh', side_effect=[pr, {'status': 'diverged',
-                           'merge_base_commit': {'sha': 'c' * 40}}]) as api):
+              patch.object(workflow.gh, '_gh', side_effect=[pr]) as api):
+            with self.assertRaisesRegex(WorkspaceError, 'live Writer PR source branch'):
+                workflow.execute('profile', state, 'worktree', tool, args, Mock())
+            api.assert_called_once_with('worktree', 'repos/owner/paper/pulls/42')
+            ref.assert_called_once_with('worktree', 'work-writer')
+            remote.assert_called_once_with('worktree', 'refs/heads/work-writer')
+            remote.return_value = OLD_HEAD
+            api.side_effect = [pr, {'status': 'diverged',
+                                           'merge_base_commit': {'sha': 'c' * 40}}]
             with self.assertRaisesRegex(WorkspaceError, 'accepted Lean commit'):
                 workflow.execute('profile', state, 'worktree', tool, args, Mock())
             api.assert_called_with('worktree', endpoint)

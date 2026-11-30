@@ -5,12 +5,13 @@ from . import builtin_math_paper as paper, github_delivery as gh
 from .builtin_collaboration import _context
 from .builtin_pipeline import _current_receipt, _text
 from .development_delivery import _issue_row
+from .math_git_identity import IDENTITY, _public_pair
 from .math_pdf_candidate import read_candidate, _read_exact_head, require_proof_ancestor
 from .math_role_dispatch import (MAX_ATTEMPTS, dispatch, inspect_attempt, observe_math_role_await,
                                  read_role_reports, verify_completed)
 from .multica_intake import _uuid
 from .trajectory_multica import record_child_span
-from .workspace import WorkspaceError, bound_worktree
+from .workspace import WorkspaceError, _git, bound_worktree, github_origin, require_github_origin
 
 ROLES = {f'evolis_math_{role.replace("-", "_")}': role for role in paper.ROLE_ORDER}
 REVIEW = 'evolis_math_pdf_review'
@@ -170,6 +171,40 @@ def _report_contract(snapshot, role, content):
     return report
 
 
+def _commit_identity(cwd, ref, head):
+    _git(cwd, 'fetch', '--no-tags', '--no-recurse-submodules', '--refmap=', 'origin', ref)
+    if _git(cwd, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}', local_only=True) != head:
+        raise WorkspaceError('The branch moved before the host fetched the exact published role commit.')
+    fields = _git(cwd, 'show', '-s', '--no-notes', '--no-show-signature',
+                  '--format=%H%x00%an%x00%ae%x00%cn%x00%ce', head, '--', local_only=True).split('\0')
+    if len(fields) != 5 or fields[0] != head:
+        raise WorkspaceError('Git did not verify the exact published role commit.')
+    return dict(zip(('name', 'email'), fields[1:3])), dict(zip(('name', 'email'), fields[3:5]))
+
+
+def _verify_published_head(cwd, plan, role, branch, head):
+    repository = plan['repository'].casefold()
+    url, origin = github_origin(cwd)
+    gh._require(origin.casefold() == repository, 'The Git origin does not match the bound paper repository.')
+    require_github_origin(cwd, url)
+    label = 'Lean work branch' if role == 'lean' else 'Writer PR source branch'
+    gh._require(isinstance(branch, str) and bool(branch) and branch.isprintable(), f'Expected the {label}.')
+    ref = gh._ref(cwd, branch)
+    gh._require(gh._remote(cwd, ref) == head,
+                f'The reported commit does not match its live {label}.')
+
+    # Use Git's actual commit fields, not GitHub account associations or
+    # identity claims in the report. Never copy these fields into a receipt.
+    frozen = plan.get(IDENTITY)
+    if frozen is not None:
+        frozen = _public_pair(frozen)
+    for pair in _commit_identity(cwd, ref, head):
+        if not all(pair[k].strip() and pair[k].isprintable() for k in ('name', 'email')):
+            raise WorkspaceError('The Git commit lacks complete author and committer metadata.')
+        if frozen is not None and any(pair[k] != frozen[k] for k in frozen):
+            raise WorkspaceError('The published commit does not match the frozen Git author and committer policy.')
+
+
 def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
     _, command = _context(root, snapshot, cwd, plan['repository'])
     child = {'issue_id': completed['child_issue_id']}
@@ -180,11 +215,11 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
     report = _report_contract(snapshot, role, matches[0].get('content'))
     head = report['head_sha']
     if role == 'lean':
-        gh._require(gh._remote(cwd, gh._ref(cwd, report['branch'])) == head,
-                    'Lean commit does not match its live work branch.')
+        _verify_published_head(cwd, plan, role, report['branch'], head)
     elif role == 'writer':
         repository = plan['repository'].casefold()
-        _read_exact_head(cwd, {**report, 'repository': repository})
+        pr = _read_exact_head(cwd, {**report, 'repository': repository})
+        _verify_published_head(cwd, plan, role, pr['head'].get('ref'), head)
         lean = _accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']
         require_proof_ancestor(cwd, repository, lean['head_sha'], head)
     else:

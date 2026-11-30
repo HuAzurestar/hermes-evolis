@@ -11,7 +11,7 @@ from evolis import math_workflow
 from evolis.builtin_math_paper import PLAN, ROLE_ORDER, execute_plan, preflight
 from evolis.github_delivery import _MulticaCommand
 from evolis.math_git_identity import IDENTITY, validate_recipient
-from evolis.math_role_dispatch import MAX_ATTEMPTS, dispatch, verify_completed
+from evolis.math_role_dispatch import MAX_ATTEMPTS, _request, dispatch, verify_completed
 from evolis.multica_intake import BIND
 from evolis.trajectory import TrajectoryStore
 from evolis.workspace import WorkspaceError
@@ -153,7 +153,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertNotIn('mention:', self.children[0]['description'])
         self.assertNotIn('@other', self.children[0]['description'])
 
-    def test_accepted_plan_dispatches_identity_to_lean_and_writer_but_not_builder(self):
+    def test_new_contract_omits_frozen_identity_and_recovers_exact_v1_cards(self):
         self.config('math-paper', {'repository': 'Owner/Paper', 'lean_dir': '.', 'tex_entry': 'main.tex',
                                    'reviewer_id': uid(70)})
         name, email = 'Math & Proof mention: É', '123+math-fixture@users.noreply.github.com'
@@ -190,6 +190,24 @@ class MathRoleDispatchTests(unittest.TestCase):
             tool = f'evolis_math_{role.replace("-", "_")}'
             result = math_workflow.execute(self.root, self.snapshot, self.cwd, tool, {}, self.authorize)
             body = self.children[-1]['description']
+            self.assertIn('multica repo checkout https://github.com/Owner/Paper.git', body)
+            for forbidden in ('evolis.', 'math_git_identity', r'\u0040', 'Git Identity Handoff', name, 'math-fixture'):
+                self.assertNotIn(forbidden, body)
+            if role == 'pdf-builder':
+                self.assertIn('Git is read-only', body)
+                self.assertIn('--ref', body)
+                self.assertNotIn('GIT_AUTHOR_IDENT', body)
+            else:
+                self.assertIn('ordinary workspace/user Git identity', body)
+                self.assertIn('On GH007, stop', body)
+                self.assertIn('remote tip' if role == 'writer' else 'remote branch tip', body)
+            self.assertEqual(math_workflow.execute(self.root, self.snapshot, self.cwd, tool, {}, self.authorize), result)
+            handoff = math_workflow._handoff(self.snapshot, role)
+            legacy = _request(self.root, self.snapshot, self.cwd, plan, role, 1, handoff, legacy=True)[6]
+            self.children[-1]['description'] = legacy + '\n\nUnauthorized edit'
+            with self.assertRaisesRegex(WorkspaceError, 'original staged dispatch'):
+                math_workflow.execute(self.root, self.snapshot, self.cwd, tool, {}, self.authorize)
+            self.children[-1]['description'] = body = legacy
             line = body.split('Git Identity Handoff v1 (JSON):\n', 1)[1].splitlines()[0]
             expected = dict(repository='Owner/Paper', run_id='a' * 32, workspace_id=uid(1),
                             parent_issue_id=uid(2), agent_id=uid(3 + stage), role=role,
@@ -219,8 +237,8 @@ class MathRoleDispatchTests(unittest.TestCase):
 
     def test_recipient_rejects_mismatch_bad_origin_missing_identity_and_env(self):
         plan = {**self.plan, IDENTITY: {'name': 'Math Role', 'email': '123+math@users.noreply.github.com'}}
-        self.dispatch(plan=plan)
-        line = self.children[0]['description'].split('Git Identity Handoff v1 (JSON):\n', 1)[1].splitlines()[0]
+        body = _request(self.root, self.snapshot, self.cwd, plan, 'lean', 1, 'Accepted paper brief', legacy=True)[6]
+        line = body.split('Git Identity Handoff v1 (JSON):\n', 1)[1].splitlines()[0]
         data = json.loads(line)
         scope = data['scope']
         for key, value in [('user.name', 'Math Role'), ('user.email', plan[IDENTITY]['email']),
@@ -378,10 +396,73 @@ class MathRoleDispatchTests(unittest.TestCase):
         return {'kind': 'direct', 'status': status, 'id': uid(number), 'workspace_id': uid(1),
                 'agent_id': uid(4), 'issue_id': child['child_issue_id']}
 
-    def proof_comment(self, child, run_number):
+    def proof_comment(self, child, run_number, head='a' * 40):
         return {'id': uid(202), 'author_id': uid(4), 'author_type': 'agent', 'source_task_id': uid(run_number),
-                'issue_id': child['child_issue_id'], 'content': json.dumps(dict(head_sha='a' * 40,
+                'issue_id': child['child_issue_id'], 'content': json.dumps(dict(head_sha=head,
                 branch='work-fixture', lake_exit_code=0, sorry_count=0, proof_summary='Fixture proof.'))}
+
+    def test_standard_git_worker_then_host_verification(self):
+        pair = {'name': 'Fixture Worker', 'email': '123+fixture@users.noreply.github.com'}
+        self.plan[IDENTITY] = pair
+        execute = self.exercise_workflow()
+        receipt = execute({})
+        self.record_role(receipt, 'dispatch')
+
+        # Independent worker checkout, a disposable bare remote, ordinary Git.
+        bare, worker = self.root / 'fixture.git', self.root / 'worker'
+        subprocess.run(['git', 'init', '-q', '--bare', str(bare)], check=True)
+        subprocess.run(['git', 'init', '-q', str(worker)], check=True)
+
+        def git(*args):
+            return subprocess.check_output(['git', '-C', str(worker), *args], text=True).strip()
+
+        git('config', '--local', 'user.name', pair['name'])
+        git('config', '--local', 'user.email', pair['email'])
+        for var in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'):
+            self.assertTrue(git('var', var).startswith(f'{pair["name"]} <{pair["email"]}> '))
+        git('commit', '-q', '--allow-empty', '-m', 'proof fixture')
+        head = git('rev-parse', 'HEAD')
+        git('push', '-q', str(bare), 'HEAD:refs/heads/work-fixture')
+        self.runs.append(self.run_row(receipt, 301, 'completed'))
+        self.children[0]['status'] = 'done'
+        self.comments.append(self.proof_comment(receipt, 301, head))
+        args = {'dispatch_call_id': 'dispatch', 'report_comment_id': uid(202)}
+
+        def remote(cwd, ref):
+            self.assertEqual((cwd, ref), (self.cwd, 'refs/heads/work-fixture'))
+            oid, result_ref = git('ls-remote', '--refs', str(bare), ref).split('\t')
+            self.assertEqual(ref, result_ref)
+            return oid
+
+        host_git = math_workflow._git
+
+        def local_fixture_git(cwd, *args, **kwargs):
+            return host_git(cwd, *(str(bare) if arg == 'origin' else arg for arg in args), **kwargs)
+
+        with (patch.object(math_workflow.gh, '_remote', side_effect=remote),
+              patch.object(math_workflow, '_git', side_effect=local_fixture_git)):
+            for index in (0, 1):
+                real_identity = math_workflow._commit_identity
+
+                def mismatch(*args):
+                    identities = list(real_identity(*args))
+                    identities[index] = {**identities[index], 'email': 'private@example.test'}
+                    return identities
+
+                with (patch.object(math_workflow, '_commit_identity', side_effect=mismatch),
+                      self.assertRaisesRegex(WorkspaceError, 'frozen Git author and committer') as error):
+                    execute(args)
+                self.assertNotIn('private@example.test', str(error.exception))
+            result = execute(args)
+        self.assertIs(result['ready'], True)
+        self.assertEqual(result['role_run_id'], uid(301))
+        self.assertEqual(result['deliverable'], json.loads(self.comments[-1]['content']))
+        self.assertNotIn(pair['email'], repr(result))
+        self.assertEqual(self.events.count('issue create'), 1)
+
+    def fixture_commit(self):
+        pair = {'name': 'Ordinary Worker', 'email': '123+worker@users.noreply.github.com'}
+        return patch.object(math_workflow, '_commit_identity', return_value=(pair, pair))
 
     def test_audited_retry_recovers_ambiguous_create_then_accepts_only_the_replacement(self):
         execute = self.exercise_workflow()
@@ -430,7 +511,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         read = execute({'dispatch_call_id': 'dispatch-2'})
         self.assertEqual(read['report_comment_ids'], [uid(202)])
         self.assertIs(read['ready'], False)
-        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40):
+        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40), self.fixture_commit():
             result = execute({'dispatch_call_id': 'dispatch-2', 'report_comment_id': uid(202)})
         self.assertIs(result['ready'], True)
         self.assertEqual(result['deliverable'], json.loads(proof['content']))
@@ -559,9 +640,9 @@ class MathRoleDispatchTests(unittest.TestCase):
             observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
         self.assertEqual(observed['report_comment_ids'], [uid(202)])
         with patch.object(math_workflow.gh, '_remote', return_value='b' * 40):
-            with self.assertRaisesRegex(WorkspaceError, 'live work branch'):
+            with self.assertRaisesRegex(WorkspaceError, 'live Lean work branch'):
                 execute(accept)
-        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40):
+        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40), self.fixture_commit():
             result = execute(accept)
         self.assertEqual((result['direct_run_id'], result['role_run_id'], result['trigger_comment_id']),
                          (uid(301), uid(302), uid(401)))
