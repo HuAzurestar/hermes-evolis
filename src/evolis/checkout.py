@@ -22,7 +22,7 @@ from .session_binding import (ControlDenied, active_block, require_controller, r
                               require_execution, _view)
 from .workspace import WorkspaceError, bound_worktree
 
-ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked', 'revise')
+ACTIONS = ('claim', 'attempt', 'success', 'fail', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
             'Do not resend Checkout automatically, even if the task is still R.')
 _METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
@@ -75,8 +75,6 @@ def _file(root, ref):
 def _missing_metadata(rule, action, metadata):
     missing = []
     required_metadata = dict(rule.get('metadata', ()))
-    if action == 'attempt' and 'external_question' in metadata:
-        required_metadata['external_question'] = 'string'
     for name, kind in required_metadata.items():
         value = metadata.get(name)
         if type(value) is not _METADATA_TYPES[kind] or (kind == 'string' and not _text(value)):
@@ -261,6 +259,8 @@ class Checkout:
                 'state': snapshot['task_states'][task_name], 'receipts': matches, 'recovery': RECOVERY}
 
     def submit(self, caller, task_name, action, metadata=None, evidence=None, *, call_id=None, turn_id=None):
+        if action == 'blocked' or (action == 'attempt' and isinstance(metadata, dict) and 'external_question' in metadata):
+            raise ValueError('Use evolis_ask for a concrete interaction, or continue the task.')
         if not _text(task_name) or action not in ACTIONS:
             raise ValueError('Expected task_name and one of ' + ', '.join(ACTIONS) + '.')
         metadata, evidence = {} if metadata is None else metadata, {} if evidence is None else evidence
@@ -270,9 +270,6 @@ class Checkout:
         metadata, evidence = json.loads(json.dumps([metadata, evidence], allow_nan=False))
         if action == 'claim' and (metadata or evidence):
             raise ValueError('claim does not accept metadata or evidence.')
-        if action == 'blocked' and (set(metadata) != {'reason'} or not _text(metadata['reason'])
-                                    or len(metadata['reason']) > 1024 or evidence):
-            raise ValueError('blocked requires only metadata.reason (a nonempty reason up to 1024 characters).')
 
         snapshot = self.binding.bound_run(caller)
         control = require_controller(snapshot, caller)
@@ -293,7 +290,7 @@ class Checkout:
 
         before = snapshot['task_states'][task_name]
         claim = control['claims'].get(task_name, {})
-        missing, verified, error, question = [], {}, None, None
+        missing, verified, error = [], {}, None
         file_digests = {}
         revision_states = None
         promotion_revision = None
@@ -344,7 +341,7 @@ class Checkout:
                 methods = list(dict.fromkeys([*task['acceptance'], *methods]))
             root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
             missing, verified, values = _validate(rule, action, metadata, evidence, root)
-            if action == 'attempt' and not missing and not metadata.get('external_question'):
+            if action == 'attempt' and not missing:
                 file_digests = _file_digests(values, missing)
             if action == 'fail' and not methods:
                 missing.append('failure condition: Task does not define a failure verifier')
@@ -376,11 +373,7 @@ class Checkout:
             if error:
                 after = 'E'
             elif not missing:
-                if action == 'blocked':
-                    after = 'B'  # Retain the claim; a blockage is not a verdict on the work.
-                elif action == 'attempt' and (question := metadata.get('external_question')):
-                    after = 'B'
-                elif action in ('success', 'fail'):
+                if action in ('success', 'fail'):
                     after = 'S' if action == 'success' else 'F'
                     del control['claims'][task_name]
 
@@ -402,8 +395,6 @@ class Checkout:
             decision['superseded_block'] = superseded_block
         if action == 'attempt' and after == 'R' and not missing and file_digests:
             decision['evidence_file_digests'] = file_digests
-        if question is not None:
-            decision['external_question'] = question
         if error:
             decision['error'] = error
         summary = None

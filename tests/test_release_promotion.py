@@ -153,11 +153,54 @@ class ReleasePromotionTests(unittest.TestCase):
         snapshot['decisions'].append(dict(kind='task_tool_finished', tool_name=promotion.VERIFY, status='ok',
                                           call_id='exact', result=offered, **scope))
         self.assertEqual(promotion.approval_context(snapshot, task, claim, offered['clarify']['questions']), 'exact')
-        snapshot['decisions'].append(dict(kind='clarify_result', development_approval='exact', stop_revision=0, **scope))
+        snapshot['decisions'].append(dict(kind='interaction_result', development_approval='exact',
+                                          approved_at=time.time(), stop_revision=0, **scope))
         self.assertIsNone(promotion.approval(snapshot, 'publish', facts))
         self.assertIsNotNone(promotion.approval(snapshot, 'publish', {**facts, 'head_sha': 'd'*40}))
         with patch.object(time, 'time', return_value=offered['authorization']['expires']):
             self.assertIsNotNone(promotion.approval(snapshot, 'publish', facts))
+
+    def test_offline_merge_approval_window_and_execution_deadline(self):
+        task = promotion.STAGES[promotion.LAND]
+        scope = dict(task_name=task, claim_id='claim', binding_id='binding')
+        snapshot = {'control': {'claims': {task: scope}, 'binding': scope}, 'decisions': []}
+        facts = dict(repository='org/repo', base_branch='develop', base_sha='a', branch='candidate',
+                     head_sha='b', tree_sha='c', pr_number=1)
+        with patch.object(promotion.time, 'time', return_value=1000):
+            offered = promotion.approval(snapshot, 'merge', facts)
+        deadline = offered['authorization']['expires']
+        self.assertEqual(deadline, 1000 + 24 * 3600)
+        offer = dict(kind='task_tool_finished', status='ok', tool_name=promotion.LAND, call_id='exact',
+                     result=offered, **scope)
+        for source in ('hermes', 'evolis_dashboard'):
+            approval = dict(kind='interaction_result', source=source, approved_at=deadline - 1,
+                            development_approval='exact', **scope)
+            snapshot['decisions'] = [offer, approval]
+            with patch.object(promotion.time, 'time', return_value=deadline + 1798):
+                self.assertIsNone(promotion.approval(snapshot, 'merge', facts))
+                for key in facts:
+                    self.assertIsNotNone(promotion.approval(snapshot, 'merge', {**facts, key: 'changed'}))
+            with patch.object(promotion.time, 'time', return_value=deadline + 1799):
+                fresh = promotion.approval(snapshot, 'merge', facts)
+                self.assertGreater(fresh['authorization']['expires'], deadline)
+            for stamp in (None, 'invalid', deadline, deadline + 1):
+                approval['approved_at'] = stamp
+                with patch.object(promotion.time, 'time', return_value=deadline + 1):
+                    self.assertIsNotNone(promotion.approval(snapshot, 'merge', facts))
+
+    def test_replaced_candidate_cannot_reopen_its_old_approval_form(self):
+        task = promotion.STAGES[promotion.LAND]
+        row = dict(kind='task_tool_finished', tool_name=promotion.LAND, status='ok', task_name=task,
+                   claim_id='c', binding_id='b')
+        snapshot = {'definition': {'id': promotion.WORKFLOW}, 'control': {'binding': row, 'claims': {task: row}},
+                    'decisions': []}
+        facts = dict(repository='org/repo', base_branch='main', base_sha='a', branch='candidate',
+                     head_sha='b', tree_sha='c', pr_number=1)
+        for candidate in [facts, {**facts, 'head_sha': 'replacement'}]:
+            offer = promotion.approval(snapshot, 'merge', candidate)
+            snapshot['decisions'].append(dict(row, call_id=candidate['head_sha'], result=offer))
+        stale_form = snapshot['decisions'][0]['result']['clarify']['questions']
+        self.assertIsNone(promotion.approval_context(snapshot, task, 'c', stale_form))
 
     def test_main_requires_published_develop_not_raw_heat(self):
         self.git('switch', '-c', 'main', self.base + '^')
@@ -283,7 +326,7 @@ class ReleasePromotionTests(unittest.TestCase):
             service.store.commit(run_id, expected_revision=snap['revision'], task_states={},
                                  decision=dict(kind='clarify_result', task_name=task, binding_id='binding',
                                                claim_id=snap['control']['claims'][task]['claim_id'],
-                                               development_approval=offer['call_id']))
+                                               approved_at=promotion.time.time(), development_approval=offer['call_id']))
 
         def merge_new(_cwd, path, sha):
             self.assertEqual((path, sha), (f'repos/{repo}/pulls/8', revised['head_sha']))

@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from legacy_block_fixture import legacy_block
 import json
 import os
 from threading import Event
@@ -7,7 +8,8 @@ from urllib.parse import parse_qs
 
 from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
-from evolis.clarify import Clarify, question_contract
+from legacy_block_fixture import HistoricalClarify
+from evolis.clarify import question_contract
 from evolis.continuation import Continuation
 from evolis.multica_intake import BIND, DETAILS
 from evolis.session_binding import ControlDenied
@@ -80,7 +82,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             q['question'] += ' altered'
         spec = question_contract([{'qid': '1', 'question': q['question'], 'choices_offered': q['choices'],
                                    'multi_select': False}])
-        clarify = Clarify(self.binding)
+        clarify = HistoricalClarify(self.binding)
         turn = 'turn-' + call_id
         clarify.register(self.caller, turn, call_id, 'form-id', clarify.capture(self.caller, turn), spec, [q])
         clarify.resolved(self.caller, turn, call_id, 'form-id', 'submitted')
@@ -442,7 +444,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
                 self.ask(handoff, pipeline.DECLINE, 'declined')
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
-                self.submit('acceptance', 'blocked', {'reason': 'Waiting for explicit merge approval'})
+                legacy_block(self.binding.store, self.run_id, 'acceptance', 'blocked', {'reason': 'Waiting for explicit merge approval'})
                 before = self.binding.store.read(self.run_id)
                 self.binding.resume_human_reply(self.caller, 'chat', 'test-submission')
                 self.assertEqual(self.binding.store.read(self.run_id), before)

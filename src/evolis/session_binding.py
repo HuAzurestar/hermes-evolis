@@ -96,7 +96,7 @@ def active_block(snapshot, task_name, claim_id, binding_id):
     for decision in reversed(decisions):
         if (decision.get('task_name') == task_name and decision.get('claim_id') == claim_id
                 and decision.get('binding_id') == binding_id and decision.get('to') == 'B'
-                and decision['kind'] in ('clarify_wait', 'checkout')):
+                and decision['kind'] in ('interaction_wait', 'clarify_wait', 'checkout')):
             return decision
     claim = (snapshot['control'].get('claims') or {}).get(task_name) or {}
     revision = claim.get('inherited_block_revision')
@@ -156,6 +156,9 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
     wait = active_block(snapshot, task_name, claim['claim_id'], binding_id)
     if wait is None:
         return None
+    if wait['kind'] == 'interaction_wait':
+        return {'kind': 'interaction_wait', 'interaction_id': wait['interaction_id'],
+                'interaction_spec': wait['interaction_spec']}
     if wait['kind'] == 'clarify_wait':
         kind, form = 'native_clarify', wait.get('retry_form')
     elif form := blocked_form(snapshot, wait):
@@ -217,7 +220,8 @@ def _view(snapshot):
         elif (state == 'B' and control['execution_allowed'] is True and claim.get('claim_id')
               and claim.get('binding_id') == control['binding']['binding_id']
               and (blocker := _blocker_view(snapshot, node['id'], claim, control['binding']['binding_id']))):
-            task_view.update(next=('wait_for_human_reply' if blocker['kind'] == 'human_reply' else 'clarify_blocker'),
+            task_view.update(next={'human_reply': 'wait_for_human_reply', 'interaction_wait': 'interaction_wait'}.get(
+                blocker['kind'], 'clarify_blocker'),
                              blocker=blocker)
         return task_view
     return {**view, 'state': 'S', 'next': 'logout'}

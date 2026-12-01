@@ -11,6 +11,8 @@ from typing import NamedTuple
 
 from dotenv import dotenv_values
 
+from .child_env import generic_child_env
+
 
 class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
@@ -128,7 +130,7 @@ class GitCommandFailure(WorkspaceError):
 def _git(cwd, *args, local_only=False, config=()):
     # Do not allow inherited Git configuration to retarget commands, or expose
     # Profile-scoped GitHub API credentials to Git and its subprocesses.
-    env = {key: value for key, value in os.environ.items()
+    env = {key: value for key, value in generic_child_env().items()
            if not key.upper().startswith(('GIT_', 'EVOLIS_GITHUB_TOKEN_'))}
     env['GIT_OPTIONAL_LOCKS'] = '0'
     env['GIT_TERMINAL_PROMPT'] = '0'

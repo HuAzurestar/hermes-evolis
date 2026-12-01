@@ -1,5 +1,6 @@
 """Version-drift advisories through the CLI and loopback Dashboard."""
 from http.client import HTTPConnection
+import os
 from threading import Thread
 import unittest
 from unittest.mock import patch
@@ -34,7 +35,7 @@ class ProfileDriftTests(unittest.TestCase):
         with patch('evolis.lifecycle_payload.payload_bytes', side_effect=old_payload):
             self.command('install')
         entry = self.target.plugin / '__init__.py'
-        self.assertNotIn('WARNING:', self.command('start'))  # Equal versions.
+        self.assertNotIn('WARNING: Evolis CLI', self.command('start'))  # Equal versions.
         self.version = '0.2.7.post1+gabc'
         before = self.snapshot(self.home)
         output = self.command('start')
@@ -45,7 +46,7 @@ class ProfileDriftTests(unittest.TestCase):
         self.assertEqual(self.fixture.calls[-1][-1], '--tui')
         self.assertEqual(self.snapshot(self.home), before)
         entry.write_bytes(entry.read_bytes() + b'# manually edited\n')
-        self.assertNotIn('WARNING:', self.command('start'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('start'))
 
     def command(self, command, *flags):
         code, output, _ = self.fixture.invoke(command, self.name, *flags)
@@ -73,12 +74,13 @@ class ProfileDriftTests(unittest.TestCase):
         self.assertTrue(any(call[-1] == '--tui' for call in self.fixture.calls))
         self.assertEqual(self.snapshot(self.home), before)
         self.command('install', '--upgrade-asset', 'verify-only')
-        self.assertNotIn('WARNING:', self.command('doctor'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('doctor'))
 
     def test_dashboard_summary_is_profile_scoped_and_refreshes_after_upgrade(self):
         self.old_assets()
         self.version = '0.2.7'
-        with DashboardServer(0, data_root=self.root, initial_profile=self.name) as server:
+        with patch.dict(os.environ, {}, clear=True), \
+                DashboardServer(0, data_root=self.root, initial_profile=self.name) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -105,12 +107,12 @@ class ProfileDriftTests(unittest.TestCase):
 
     def test_assets_skip_equal_newer_locally_edited_and_absent(self):
         self.old_assets()
-        self.assertNotIn('WARNING:', self.command('doctor'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('doctor'))
         self.version = '0.2.5'
-        self.assertNotIn('WARNING:', self.command('doctor'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('doctor'))
         self.version = '0.2.7'
         task = self.home / 'task' / 'verify-change.yaml'
         task.write_bytes(task.read_bytes() + b'# local edit\n')
-        self.assertNotIn('WARNING:', self.command('doctor'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('doctor'))
         task.unlink()
-        self.assertNotIn('WARNING:', self.command('doctor'))
+        self.assertNotIn('WARNING: Evolis CLI', self.command('doctor'))

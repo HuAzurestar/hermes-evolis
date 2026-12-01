@@ -12,6 +12,7 @@ from queue import Full, Queue
 import re
 from threading import Lock, Thread
 
+from .ask import Ask, PROPERTIES as ASK_PROPERTIES
 from .host_signals import TurnToolProgress, edit_fingerprint, native_async_active, notify_stalled
 
 
@@ -69,7 +70,8 @@ SYSTEM_GUIDE = (
     'in the same Turn when possible, otherwise on a verified Evolis continuation. A continuation or claim '
     'does not authorize protected writes, approval, merge, or release. A hint is advisory and applies only to its task. '
     'Do not end a Turn by merely reporting a claimed Task as stalled. Continue it if possible; '
-    'otherwise call evolis_checkout with action=blocked and metadata.reason describing the obstacle. '
+    'otherwise use evolis_ask for necessary human input. Never put a secret in chat or tool arguments; '
+    'request only key metadata in env_secret mode. If deferred_to_dashboard, stop and wait. '
     'Use a declared Await for an actual outstanding operation, not Blocked or a text summary. '
     'When native asynchronous delegation already owns the next Turn, wait for its completion rather than dispatching again. '
     'For next=wait_for_human_reply, ask once in chat if input is needed; do not open a confirmation form. '
@@ -567,6 +569,10 @@ def _register_run_tools(ctx):
         ids: tuple[str | None, str | None, str | None]
         prepared: tuple[tuple, list[dict], list[dict]] | None = None
         issue_offer: IssueOffer | None = None
+        ask: Ask | None = None
+        request_id: str | None = None
+        outcome: str | None = None
+        receipt: dict | None = None
 
     clarify_scope: ContextVar[ClarifyScope | None] = ContextVar('evolis_clarify_scope', default=None)
 
@@ -575,10 +581,28 @@ def _register_run_tools(ctx):
             return next_call()
         # On 647db4dd clarify runs inline, outside model_tools' approval ID scope.
         # The execution middleware spans the inline call and its synchronous Hooks.
-        token = clarify_scope.set(ClarifyScope((session_id, turn_id, tool_call_id)))
+        scope = ClarifyScope((session_id, turn_id, tool_call_id))
+        token = clarify_scope.set(scope)
         try:
-            return next_call()
+            result = next_call()
+            if scope.ask and not scope.ask.wait and not scope.ask.surface:
+                # Commit only if Hermes actually applied OUR offline directive.
+                try:
+                    blocked = json.loads(result)
+                except (TypeError, ValueError):
+                    blocked = None
+                if blocked == {'error': scope.ask.marker + ' deferred to Dashboard.'}:
+                    scope.ask.begin()
+            if scope.ask and scope.ask.wait:
+                # post_tool_call is observational, and some host paths emit it
+                # after this frame. Only execution middleware can replace output.
+                if scope.receipt is None:
+                    scope.receipt = scope.ask.finish(scope.ask.native_answers(result) if scope.outcome == 'submitted' else None)
+                return json.dumps(scope.receipt, ensure_ascii=False)
+            return result
         finally:
+            if scope.ask:
+                scope.ask.bridge.close()
             clarify_scope.reset(token)
 
     ctx.register_middleware('tool_execution', scope_clarify)
@@ -640,6 +664,17 @@ def _register_run_tools(ctx):
             if stage != 'post' or status == 'ok':
                 issue_clarify(stage, caller, turn_id, tool_call_id, scope=scope, request_id=request_id,
                               outcome=outcome, questions=questions if not error else None, result=result)
+            if scope and scope.ask:
+                ask = scope.ask
+                if stage == 'request' and not ask.wait:
+                    ask.begin()
+                    scope.request_id = request_id
+                    ask.bridge.start()
+                elif stage == 'resolved' and scope.request_id == request_id:
+                    scope.outcome = outcome
+                elif stage == 'post' and ask.wait:
+                    scope.receipt = ask.finish(ask.native_answers(result) if status == 'ok' and scope.outcome == 'submitted' else None)
+                return
             if stage == 'request':
                 # The native tool is about to present the form. Only now may a
                 # preflight candidate become a committed wait.
@@ -652,6 +687,22 @@ def _register_run_tools(ctx):
                 # Use the pinned host's normalization, including q<index> wire IDs.
                 if stage == 'pre' and scope is not None:
                     owner = None if error else clarify.capture(caller, turn_id)
+                    if owner and owner[2] == 'R':
+                        fields = [dict(question=q['question'], choices=q['choices_offered'] or [],
+                                       kind='multi_select' if q['multi_select'] else
+                                       'single_select' if q['choices_offered'] else 'text_input') for q in questions]
+                        ask = Ask(service, caller, dict(turn_id=turn_id, call_id=tool_call_id),
+                                  dict(task_name=owner[1], reason='Native Hermes clarification', mode='question',
+                                       questions=fields), owner=owner)
+                        scope.ask = ask
+                        if not ask.surface:
+                            return {'action': 'block', 'message': ask.marker + ' deferred to Dashboard.'}
+                        return {'action': 'modify', 'args': {'questions': ask.native_form()}}
+                    if owner and owner[2] == 'B':
+                        snapshot = service.bound_run(caller)
+                        if any(d['kind'] == 'interaction_wait' and d.get('claim_id') == owner[4]
+                               for d in snapshot['decisions']):
+                            return {'action': 'block', 'message': 'Use the outstanding Dashboard interaction.'}
                     scope.prepared = (owner, question_contract(questions), retry_form(questions)) if owner is not None else None
                 elif stage == 'post':
                     from tools.clarify_tool import _normalize_questions
@@ -671,13 +722,13 @@ def _register_run_tools(ctx):
         def handler(args, *, session_id=None):
             try:
                 caller = Caller(*_host_caller(session_id, root))
-                types = {'string': str, 'object': dict, 'boolean': bool}
+                types = {'string': str, 'object': dict, 'boolean': bool, 'array': list}
                 if not isinstance(args, dict) or set(args) - properties.keys() or required - args.keys() or any(
                         type(value) is not types[properties[key]['type']]
                         or (isinstance(value, str) and not value.strip()) for key, value in args.items()):
                     raise ValueError('Invalid Evolis tool arguments.')
                 reconnect = name == 'evolis_run' and set(args) == {'run_id'}
-                guarded = ('evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence', AWAIT_TOOL)
+                guarded = ('evolis_ask', 'evolis_run', 'evolis_checkout', 'evolis_task_tool', 'evolis_record_evidence', AWAIT_TOOL)
                 if name in guarded and not reconnect:
                     require_recovered(caller)
                 result = execute(caller, args)
@@ -810,11 +861,12 @@ def _register_run_tools(ctx):
                   {'instance': {'type': 'string', 'enum': ['workflow', 'workflow_run']},
                    'task_name': {'type': 'string'}, 'call_id': {'type': 'string'}, 'operation_id': {'type': 'string'}},
                   {'instance'}, list_runs)
-    register_tool('evolis_checkout', 'Request a Task decision. Claim before attempt, success, fail, blocked, or revise (bundled review/acceptance/landing only). '
-                  'If it cannot continue, submit blocked with metadata.reason (non-secret). Ordinary blockers resume '
-                  'on a host-confirmed chat reply; for structured choices or approval use native clarify directly. '
-                  'Metadata and evidence must satisfy the Task Guide. For an attempt waiting on necessary external '
-                  'information, put a concrete question in metadata.external_question. ' + RECOVERY,
+    register_tool('evolis_ask', 'Ask for necessary human input on the current claim. Provide only non-secret metadata. '
+                  'Never pass secret values; use env_secret to request secure entry. On deferral wait for Dashboard.',
+                  ASK_PROPERTIES, {'task_name', 'reason', 'mode'},
+                  lambda caller, args: Ask(service, caller, _host_call_ids(), args).run_tool())
+    register_tool('evolis_checkout', 'Request a Task decision. Claim before attempt, success, fail or revise. '
+                  'Use evolis_ask for necessary human input. ' + RECOVERY,
                   {'task_name': {'type': 'string'}, 'action': {'type': 'string', 'enum': list(ACTIONS)},
                    'metadata': {'type': 'object'}, 'evidence': {'type': 'object', 'additionalProperties': {
                         'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['url', 'file']},

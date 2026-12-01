@@ -1,4 +1,5 @@
 from contextlib import contextmanager
+from legacy_block_fixture import legacy_block
 from http.client import HTTPConnection
 import json
 from pathlib import Path
@@ -139,7 +140,7 @@ class DashboardRunTests(unittest.TestCase):
     def test_blocked_run_summary_is_above_filtered_timeline(self):
         actor, run = self.create(0)
         self.checkout.submit(actor, 'A', 'claim')
-        result = self.checkout.submit(actor, 'A', 'blocked', metadata={'reason': 'Need <fixture> confirmation'})
+        result = legacy_block(self.binding.store, run, 'A', 'blocked', metadata={'reason': 'Need <fixture> confirmation'})
         self.assertTrue(result['accepted'])
         with serving(self.root, platform_preview=True) as url:
             path = f'/runs/{run}'
