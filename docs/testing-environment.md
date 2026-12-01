@@ -13,6 +13,8 @@
 
 验证 TUI 密钥取消时，使用已安装 Hermes 的 Python（包含 Hermes 依赖），在临时 `HOME` / `HERMES_HOME` 下，将 Hermes 源码和待验证的 Evolis wheel 安装目录加入 `PYTHONPATH`，运行 `python -m unittest discover -s tests -p test_plugin_hermes_transports.py -v`。确认 TUI 用例实际运行且通过，而不是跳过；正式晋级验证仍需独立通过。
 
+不要把一个 Python 版本的 Hermes `site-packages` 加到另一个版本的 uv Python：纯 Python 的 `pydantic` 可能可见，但 `pydantic_core` 的二进制扩展无法加载。测试对这类缺失或不兼容依赖给出同样明确的未覆盖说明，其他契约导入错误仍照常失败。
+
 ## 排查晋级验证退出 1
 
 1. 记录正式 Run 的调用 ID、候选完整 SHA 和已加载的验证器版本。先用同一 SHA、临时 Profile 和已知解释器做对照，再逐一注入合成选项。隔离对照不替代正式 Verify 回执。

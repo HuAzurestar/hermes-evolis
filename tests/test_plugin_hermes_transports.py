@@ -47,11 +47,14 @@ class TransportTests(unittest.TestCase):
         # Seeing Hermes source on PYTHONPATH does not install its dependencies.
         try:
             import_module('tui_gateway.contracts')
-        except ModuleNotFoundError as exc:
-            if exc.name == 'pydantic':
-                self.skipTest('Hermes TUI wire contracts require Pydantic; use the Hermes interpreter')
-            if exc.name != 'tui_gateway.contracts':
-                raise  # Older Hermes versions did not have a contracts package.
+        except ImportError as exc:
+            if exc.name in {'pydantic', 'pydantic_core', 'pydantic_core._pydantic_core'} and (
+                    isinstance(exc, ModuleNotFoundError) or exc.name == 'pydantic_core._pydantic_core'):
+                self.skipTest('Hermes TUI wire contracts require working Pydantic; use the Hermes interpreter')
+            # Older Hermes versions did not have a contracts package. Do not
+            # mask any other import failure in the real Hermes contracts.
+            if not isinstance(exc, ModuleNotFoundError) or exc.name != 'tui_gateway.contracts':
+                raise
 
         sent = []
 
