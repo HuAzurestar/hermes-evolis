@@ -16,6 +16,8 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING
 
+from .child_env import generic_child_env
+
 if TYPE_CHECKING:
     from packaging.version import Version
 
@@ -100,7 +102,7 @@ def releases(output: str, *, develop_version: str | None = None) -> dict[str, Re
 
 
 def _git(*args: str) -> str:
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'Never'}
+    env = {**generic_child_env(), 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'Never'}
     try:
         result = subprocess.run(['git', *args], env=env,
                                 capture_output=True, text=True, timeout=12, check=False,
@@ -202,7 +204,7 @@ try {{
     subprocess.Popen([str(powershell), '-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand',
                       b64encode(script.encode('utf-16-le')).decode('ascii')],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=CREATE_NO_WINDOW)
+                     creationflags=CREATE_NO_WINDOW, env=generic_child_env())
     return log
 
 
@@ -211,7 +213,8 @@ def assert_managed_tool() -> tuple[str, Path]:
     if not uv:
         raise UpdateError('uv is not on PATH. Install with uv or update this installation using its package manager.')
     try:
-        tool = subprocess.run([uv, 'tool', 'dir'], capture_output=True, text=True, timeout=5, check=True)
+        tool = subprocess.run([uv, 'tool', 'dir'], capture_output=True, text=True, timeout=5, check=True,
+                              env=generic_child_env())
         uv_root = Path(tool.stdout.strip())
         tool_home = (uv_root / PROJECT).resolve()
         if not uv_root.is_absolute() or Path(sys.prefix).resolve() != tool_home:
@@ -224,7 +227,7 @@ def assert_managed_tool() -> tuple[str, Path]:
 
 def apply_release(release: Release) -> Path | None:
     uv, tool_home = assert_managed_tool()
-    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'Never'}
+    env = {**generic_child_env(), 'GIT_TERMINAL_PROMPT': '0', 'GCM_INTERACTIVE': 'Never'}
     try:
         # Pin the exact commit selected from a fixed tag. Never re-resolve a moving name.
         target = f'git+{REPOSITORY}@{release.commit}'

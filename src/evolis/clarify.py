@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import time
 
 from .builtin_pipeline import APPROVE, DECLINE, approval_context
 from .release_promotion import APPROVE_PUBLISH, DECLINE_PUBLISH, approval_context as promotion_approval_context
@@ -91,7 +92,7 @@ class Clarify:
             # A retry cannot rewrite the outstanding form. Ordinary Checkout
             # blockers are resumed by a host-confirmed chat reply, not a form.
             wait = active_block(snapshot, task, claim_id, binding_id)
-            if not wait:
+            if not wait or wait['kind'] == 'interaction_wait':
                 return
             if wait['kind'] == 'clarify_wait':
                 if questions != wait['questions']:
@@ -186,6 +187,7 @@ def result_decision(pending, facts, reason, rows):
         offered = pending['questions'][0]['choices_digest']
         if choice in (APPROVE, APPROVE_PUBLISH) and _digest(choice) in offered:
             approval['development_approval'] = pending['development_approval_call']
+            approval['approved_at'] = time.time()
         elif choice in (DECLINE, DECLINE_PUBLISH) and _digest(choice) in offered:
             approval['development_declined'] = pending['development_approval_call']
         else:

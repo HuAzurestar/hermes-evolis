@@ -2,12 +2,14 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from legacy_block_fixture import legacy_block
 from unittest.mock import patch
 
 import evolis.builtin_pipeline as pipeline
 import evolis.release_promotion as promotion
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
-from evolis.clarify import Clarify, question_contract
+from legacy_block_fixture import HistoricalClarify
+from evolis.clarify import question_contract
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.workflow import CapabilityRegistry
 from evolis.workspace import WorkspaceError
@@ -33,7 +35,7 @@ class BlockedRevisionTests(unittest.TestCase):
             f'schema: evolis.workflow/v1\nid: {workflow}\ntasks:\n' + ''.join(nodes))
         self.binding = SessionBinding(root)
         self.checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)
-        self.clarify = Clarify(self.binding)
+        self.clarify = HistoricalClarify(self.binding)
         self.caller = Caller('controller', 'route')
         self.stage = stage
         registry = CapabilityRegistry({pipeline.REPORT: lambda: None}, BUILTIN_ACCEPTANCE)
@@ -51,6 +53,8 @@ class BlockedRevisionTests(unittest.TestCase):
         return self.binding.store.read(self.run_id)
 
     def submit(self, action, metadata=None, evidence=None, **ids):
+        if action == 'blocked':
+            return legacy_block(self.binding.store, self.run_id, self.stage, action, metadata, **ids)
         return self.checkout.submit(self.caller, self.stage, action, metadata, evidence, **ids)
 
     def append(self, decision, states=None, control=None):

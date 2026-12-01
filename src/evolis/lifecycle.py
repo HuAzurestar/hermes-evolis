@@ -16,6 +16,7 @@ from typing import Callable
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from .child_env import generic_child_env
 from .profile import DEFAULT_PROFILE, OWNER, OWNER_FILE, PLUGIN_ID, is_managed, validate_managed_name
 
 from .lifecycle_legacy import (
@@ -153,7 +154,7 @@ def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
         "print(json.dumps(str(get_default_hermes_root().resolve())))"
     )
     result = subprocess.run([str(python), "-I", "-c", code], capture_output=True,
-                            encoding="utf-8", errors="replace", env=env)
+                            encoding="utf-8", errors="replace", env=generic_child_env(env))
     if result.returncode:
         raise LifecycleError("HERMES_PYTHON must point to a compatible Hermes runtime")
     try:
@@ -190,7 +191,7 @@ class Installation:
 
     def ensure_profile(self) -> None:
         if not self.home.exists():
-            env = {**os.environ, "HERMES_HOME": str(self.root)}
+            env = {**generic_child_env(), "HERMES_HOME": str(self.root)}
             # A local install must not be redirected by the invoking TUI's attach URL.
             env.pop("HERMES_TUI_GATEWAY_URL", None)
             command = [str(self.python), "-I", "-m", "hermes_cli.main", "--profile", "default",
@@ -222,7 +223,7 @@ class Installation:
         # Stage beside it, not underneath it; retain a same-volume atomic rename.
         with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
-            isolated = {**env, "HERMES_HOME": str(staging)}
+            isolated = {**generic_child_env(env), "HERMES_HOME": str(staging)}
             # Check isolation and launch in the same interpreter. A mismatch
             # must exit before importing or running the CLI, never as a retry.
             code = """\
@@ -465,6 +466,8 @@ def lifecycle(command: str, target: Installation) -> int:
         if command == 'install':
             _write_plugin_receipt(target.plugin, version)
         else:
+            if os.environ.get('EVOLIS_SECRET_ALLOW_KEYFILE') == '1' or (target.home / 'evolis/secrets.key').exists():
+                print('WARNING: local secret keyfile mode stores the encryption key on disk; protect profile backups.', file=sys.stderr)
             for line in profile_drift(target.home, target.name, version):
                 print(line, file=sys.stderr)
     for component in COMPONENTS:

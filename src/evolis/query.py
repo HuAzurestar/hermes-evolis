@@ -117,7 +117,7 @@ def _decisions(run, task_name=None):
         if record.get('kind') in _STALLED_EVENTS:
             decision = _stalled_record(record, revision)
         else:
-            decision = {**{k: v for k, v in record.items() if k not in ('retry_form', 'dashboard_response')},
+            decision = {**{k: v for k, v in record.items() if k not in ('retry_form', 'dashboard_response', 'interaction_result')},
                         'revision': revision}
         if task_name is None or decision.get('task_name') == task_name:
             decisions.append(decision)

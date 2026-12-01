@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+import logging
 import time
 from pathlib import Path
 import re
@@ -9,6 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
+from .child_env import generic_child_env
 from .release_policy import PolicyError, release_plan
 from .workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 
@@ -182,20 +184,72 @@ def validate_head(cwd, plan):
 
 
 TEST_COMMAND = ('uv', 'run', '--no-project', '--with', '.', 'python', '-m', 'unittest', 'discover', '-s', 'tests')
+DEBUG_TEST_COMMAND = (*TEST_COMMAND, '-v')
+_LOG = logging.getLogger(__name__)
+_TEST_LINE = r'(test_[A-Za-z0-9_]{1,80}) \((test_[A-Za-z0-9_]{1,80}\.[A-Za-z0-9_.]{1,120})\)'
 
 
-def test_candidate(cwd, head):
+def _test_failure_summary(exc):
+    summary = f'Full promotion test suite failed (exit {exc.returncode}).'
+    failures = []
+    last = None
+    for line in (exc.stderr or b'')[-65536:].decode(errors='replace').splitlines():
+        failure = re.fullmatch(r'(?:FAIL|ERROR): ' + _TEST_LINE, line)
+        progress = re.match(_TEST_LINE + r' \.\.\.(?: |$)', line)
+        match = failure or progress
+        if match is None:
+            loader = re.fullmatch(r'ERROR: (test_[A-Za-z0-9_]{1,80}) \(unittest\.loader\._FailedTest\)', line)
+            hook = re.fullmatch(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \((test_[A-Za-z0-9_.]{1,120})\)', line)
+            label = ('import ' + loader[1] if loader else
+                     f'{hook[1]} {hook[2]}' if hook else None)
+            if label and len(failures) < 5 and label not in failures:
+                failures.append(label)
+            continue
+        method, test_id = match.groups()
+        if not test_id.endswith('.' + method):
+            test_id += '.' + method
+        if progress:
+            last = test_id
+        elif len(failures) < 5 and test_id not in failures:
+            failures.append(test_id)
+    if failures:
+        summary += ' Failing tests: ' + ', '.join(failures) + '.'
+    if last:
+        summary += ' Last test reported: ' + last + '.'
+    if not failures and not last:
+        stderr = (exc.stderr or b'')[-65536:].lower()
+        if b'tls handshake' in stderr:
+            summary += ' Diagnostic category: TLS handshake.'
+        elif any(marker in stderr for marker in
+                 (b'failed to build', b'no solution found', b'failed to download', b'failed to fetch')):
+            summary += ' Diagnostic category: dependency preparation.'
+    return summary
+
+
+def test_candidate(cwd, head, *, debug=False):
     """Test committed content in an isolated directory, not ignored local files."""
     with TemporaryDirectory(prefix='evolis-promote-test-') as directory:
+        if debug:
+            _LOG.info('promotion.verify stage=checkout')
         _git(directory, 'init', '--quiet')
         _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
         _git(directory, 'checkout', '--quiet', '--detach', head)
+        started = time.monotonic()
+        if debug:
+            _LOG.info('promotion.verify stage=run_unittest')
         try:
-            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600)
+            subprocess.run(DEBUG_TEST_COMMAND if debug else TEST_COMMAND,
+                           cwd=directory, check=True, capture_output=True, timeout=600,
+                           env=generic_child_env())
         except subprocess.CalledProcessError as exc:
-            raise WorkspaceError(f'Full promotion test suite failed (exit {exc.returncode}).') from exc
+            summary = _test_failure_summary(exc)
+            _LOG.warning('promotion.verify stage=unittest_finished elapsed=%.2fs %s',
+                         time.monotonic() - started, summary)
+            raise WorkspaceError(summary) from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise WorkspaceError('Could not complete the full promotion test suite.') from exc
+        if debug:
+            _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
 
 
 def prior(snapshot, tool):
@@ -338,10 +392,15 @@ def approval_context(snapshot, task, claim, presentation):
         if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
                 and row.get('tool_name') in (VERIFY, LAND) and row.get('task_name') == task
                 and row.get('claim_id') == claim and row.get('binding_id') == binding
-                and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                and form == presentation):
-            return row['call_id']
+                and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
+            return row['call_id'] if form == presentation else None
     return None
+
+
+def offer_retired(snapshot, task, claim, binding, call_id):
+    return any(row.get('kind') == 'interaction_expired_recovered'
+               and (row.get('task_name'), row.get('claim_id'), row.get('binding_id'), row.get('expired_offer_call_id'))
+               == (task, claim, binding, call_id) for row in snapshot['decisions'])
 
 
 def approval(snapshot, action, facts):
@@ -353,24 +412,40 @@ def approval(snapshot, action, facts):
     scope = {k: facts[k] for k in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
-    now = int(time.time())
-    for row in reversed(snapshot['decisions']):
+    now = time.time()
+    decisions = snapshot['decisions']
+    for index in range(len(decisions) - 1, -1, -1):
+        row = decisions[index]
         result = row.get('result') or {}
         grant = result.get('authorization') or {}
-        if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
-                and row.get('task_name') == task and row.get('claim_id') == claim and row.get('binding_id') == binding
-                and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                and grant.get('action') == action and grant.get('scope') == scope and grant['expires'] > now):
-            for record in reversed(snapshot['decisions']):
-                if (record.get('kind') == 'clarify_result' and record.get('task_name') == task
-                        and record.get('claim_id') == claim and record.get('binding_id') == binding
-                        and record.get('stop_revision') == control.get('stop_revision')):
-                    if record.get('development_approval') == row['call_id']:
+        if (row.get('kind') != 'task_tool_finished' or row.get('status') != 'ok'
+                or row.get('tool_name') != (VERIFY if action == 'publish' else LAND)
+                or row.get('task_name') != task or row.get('claim_id') != claim or row.get('binding_id') != binding
+                or row.get('late_after_stop') or row.get('late_after_takeover') or grant.get('action') != action):
+            continue
+        # Never revive an older offer after a replacement candidate or deadline.
+        expires = grant.get('expires')
+        if (grant.get('scope') != scope or not isinstance(expires, (float, int)) or isinstance(expires, bool)
+                or offer_retired(snapshot, task, claim, binding, row['call_id'])):
+            break
+        for record in reversed(decisions[index + 1:]):
+            if (record.get('kind') in ('interaction_result', 'clarify_result') and record.get('task_name') == task
+                    and record.get('claim_id') == claim and record.get('binding_id') == binding
+                    and record.get('stop_revision') == control.get('stop_revision')):
+                if record.get('development_approval') == row['call_id']:
+                    approved = record.get('approved_at')
+                    if (isinstance(approved, (float, int)) and not isinstance(approved, bool)
+                            and expires - 24 * 3600 <= approved < expires
+                            and approved <= now < approved + 30 * 60):
                         return None
-                    if record.get('development_declined') == row['call_id']:
-                        raise WorkspaceError('The requested action was declined for this candidate.')
-            return result
-    expires = now + 15 * 60
+                    break  # Missing, expired or invalid approval: issue a fresh request.
+                if record.get('development_declined') == row['call_id'] and now < expires:
+                    raise WorkspaceError('The requested action was declined for this candidate.')
+        else:
+            if now < expires:
+                return result
+        break
+    expires = now + 24 * 3600
     deadline = datetime.fromtimestamp(expires, timezone.utc).isoformat()
     label = 'push a new candidate ref and open a Draft Merge PR' if action == 'publish' else (
         f'mark PR #{facts["pr_number"]} Ready and merge it by Merge commit after checks')
@@ -526,25 +601,29 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         _require_unmerged(cwd, superseded)
     if tool == VERIFY:
         number = args.get('pr_number')
+        debugging = args == {'debug': True} and args.get('debug') is True
         publishing = args == {'publish': True} and args.get('publish') is True
         preparing_revision = args == {'revise': True} and args.get('revise') is True
         if revisions:
-            gh._require(not args or publishing or preparing_revision,
-                        'Use revise=true to get the new branch plan, empty args to test, and publish=true to authorize the revised Draft.')
+            gh._require(not args or debugging or publishing or preparing_revision,
+                        'Use revise=true to get the new branch plan, empty args or debug=true to test, and publish=true to authorize the revised Draft.')
             plan = _revision_plan(snapshot, cwd, plan, revisions, create=preparing_revision)
             if preparing_revision:
                 return plan
-        gh._require(not args or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
-                    'Use empty args for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
+        gh._require(not args or debugging or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
+                    'Use empty args or debug=true for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
         head, tree = validate_head(cwd, plan)
         if revisions:
             gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
                         'Commit a new candidate on top of the superseded head before testing.')
-        if not args:
-            test_candidate(cwd, head)
+        if not args or debugging:
+            if debugging:
+                test_candidate(cwd, head, debug=True)
+            else:
+                test_candidate(cwd, head)
             gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
             return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
-                    'test_command': list(TEST_COMMAND)}
+                    'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
         task = STAGES[VERIFY]
         control = snapshot['control']
         claim = control['claims'][task]['claim_id']

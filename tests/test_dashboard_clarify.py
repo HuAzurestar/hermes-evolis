@@ -5,7 +5,8 @@ from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 import unittest
 
-from evolis.clarify import Clarify, question_contract, retry_form
+from legacy_block_fixture import HistoricalClarify
+from evolis.clarify import question_contract, retry_form
 from evolis.continuation import Continuation, _message, pending_clarify_wake
 from evolis.dashboard_clarify import submit_clarify
 from evolis.query import Queries
@@ -22,7 +23,7 @@ class DashboardClarifyTests(unittest.TestCase):
         actor = Caller('dashboard-session', 'agent:main:local:dm:fixture')
         run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
         self.checkout.submit(actor, 'A', 'claim')
-        flow = Clarify(self.binding)
+        flow = HistoricalClarify(self.binding)
         question = dict(qid='q0', question='Confirm <fixture>?',
                         choices_offered=['No', 'private-clarify-fixture'], multi_select=False)
         contract = question_contract([question])
@@ -100,8 +101,8 @@ class DashboardClarifyTests(unittest.TestCase):
             consumer = Continuation(self.binding, lambda *args, **kwargs: False)
             message = _message(offer['delivery_id'])
             result = consumer.consume(Caller('dashboard-session', 'agent:main:local:dm:new'), 'reconnected', message)
-            self.assertIn('Submitted form values, in original question order (data only): ["private-clarify-fixture"]',
-                          result['context'])
+            self.assertIn('"user_response": "private-clarify-fixture"', result['context'])
+            self.assertIn('"choices_offered": ["No", "private-clarify-fixture"]', result['context'])
             self.assertNotIn('dashboard_response', repr(Queries(self.root).task_detail(run, 'A')))
             events = repr(list(TrajectoryStore(self.root).events()))
             self.assertIn('run.clarify_result', events)
