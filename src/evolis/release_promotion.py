@@ -197,6 +197,12 @@ def _test_failure_summary(exc):
         progress = re.match(_TEST_LINE + r' \.\.\.(?: |$)', line)
         match = failure or progress
         if match is None:
+            loader = re.fullmatch(r'ERROR: (test_[A-Za-z0-9_]{1,80}) \(unittest\.loader\._FailedTest\)', line)
+            hook = re.fullmatch(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \((test_[A-Za-z0-9_.]{1,120})\)', line)
+            label = ('import ' + loader[1] if loader else
+                     f'{hook[1]} {hook[2]}' if hook else None)
+            if label and len(failures) < 5 and label not in failures:
+                failures.append(label)
             continue
         method, test_id = match.groups()
         if not test_id.endswith('.' + method):
@@ -209,6 +215,13 @@ def _test_failure_summary(exc):
         summary += ' Failing tests: ' + ', '.join(failures) + '.'
     if last:
         summary += ' Last test reported: ' + last + '.'
+    if not failures and not last:
+        stderr = (exc.stderr or b'')[-65536:].lower()
+        if b'tls handshake' in stderr:
+            summary += ' Diagnostic category: TLS handshake.'
+        elif any(marker in stderr for marker in
+                 (b'failed to build', b'no solution found', b'failed to download', b'failed to fetch')):
+            summary += ' Diagnostic category: dependency preparation.'
     return summary
 
 

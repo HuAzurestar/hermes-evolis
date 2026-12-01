@@ -29,14 +29,27 @@ class PromotionDiagnosticsTests(unittest.TestCase):
         self.assertNotIn('test_probe.Probe.test_5', text)
         self.assertNotIn('secret=fixture', text)
 
+    def test_non_case_failures_keep_only_safe_identifiers_or_categories(self):
+        for stderr, expected in (
+            (b'ERROR: test_sample (unittest.loader._FailedTest)\n', 'import test_sample'),
+            (b'ERROR: setUpClass (test_sample.Sample)\n', 'setUpClass test_sample.Sample'),
+            (b'error: Failed to build https://example.invalid/?token=fixture', 'dependency preparation'),
+        ):
+            with self.subTest(expected=expected):
+                error = subprocess.CalledProcessError(1, ['uv'], stderr=stderr)
+                summary = promotion._test_failure_summary(error)
+                self.assertIn(expected, summary)
+                self.assertNotIn('token=fixture', summary)
+
     def test_verify_debug_cannot_be_combined_with_publication(self):
         authorize = Mock(side_effect=AssertionError('unexpected authorization'))
-        with patch.object(promotion, 'prior', return_value={}), \
+        with patch.object(promotion, '_origin', return_value=promotion.EVOLIS_REPO), \
+                patch.object(promotion, 'prior', return_value={}), \
                 patch.object(promotion, '_revisions', return_value=[]), \
                 patch.object(promotion, 'validate_head', return_value=('head', 'tree')), \
                 patch.object(promotion, 'test_candidate') as run:
             for args in ({'debug': 1}, {'debug': True, 'publish': True}):
-                with self.assertRaises(WorkspaceError):
+                with self.assertRaisesRegex(WorkspaceError, 'Use empty args or debug=true'):
                     promotion.execute(None, {}, '.', promotion.VERIFY, args, authorize)
             run.assert_not_called()
             result = promotion.execute(None, {}, '.', promotion.VERIFY, {'debug': True}, authorize)
