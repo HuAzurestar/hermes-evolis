@@ -1,5 +1,6 @@
-"""Run with the installed Hermes source on PYTHONPATH to exercise its actual registries."""
+"""Exercise actual registries with the installed Hermes interpreter and source."""
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 from threading import Event
 from types import SimpleNamespace
 import unittest
@@ -13,6 +14,7 @@ try:
     from tools import clarify_gateway as im
 except ImportError:
     owner = None
+    tui = None
 
 
 @unittest.skipUnless(owner, 'requires installed Hermes source')
@@ -40,16 +42,34 @@ class TransportTests(unittest.TestCase):
                 bridge.close()
 
     def test_tui_secret_cancel_is_pinned_and_answerless(self):
-        opened = Event()
-        peer = SimpleNamespace(write=lambda _: opened.set())
-        surface = Surface(None, '', sid='s', tui=tui, peer=peer)
-        with patch.object(tui, '_emit') as emit, ThreadPoolExecutor() as pool:
-            future = pool.submit(tui.send, 'secret', 's', {'env_var': 'GH_TOKEN', 'prompt': self.marker},
-                                 timeout=2, transport=peer)
-            self.assertTrue(opened.wait(1))
+        assert tui is not None  # The class-level skip guards the Hermes imports.
+        # Newer Hermes lazily imports its wire schemas on the first send.
+        # Seeing Hermes source on PYTHONPATH does not install its dependencies.
+        try:
+            import_module('tui_gateway.contracts')
+        except ModuleNotFoundError as exc:
+            if exc.name == 'pydantic':
+                self.skipTest('Hermes TUI wire contracts require Pydantic; use the Hermes interpreter')
+            if exc.name != 'tui_gateway.contracts':
+                raise  # Older Hermes versions did not have a contracts package.
+
+        sent = []
+
+        def write(frame):
+            sent.append(frame)
             surface.settle(self.marker, {'provided_keys': ['GH_TOKEN'], 'injected': True})
-            self.assertEqual(future.result(3), {'value': ''})
-            self.assertEqual(emit.call_args.args[0], 'request.cancel')
+
+        peer = SimpleNamespace(write=write)
+        surface = Surface(None, '', sid='s', tui=tui, peer=peer)
+        with patch.object(tui, '_emit') as emit:
+            result = tui.send('secret', 's', {'env_var': 'GH_TOKEN', 'prompt': self.marker},
+                              timeout=2, transport=peer)
+            self.assertEqual(result, {'value': ''})
+            self.assertEqual(len(sent), 1)
+            emit.assert_called_once_with('request.cancel', 's', {
+                'id': sent[0]['id'], 'method': 'secret', 'reason': 'resolved',
+            })
+            self.assertEqual(tui.open_requests('s'), [])
 
     def test_im_never_resolves_another_prompt_on_same_route(self):
         surface = Surface(None, 'route')

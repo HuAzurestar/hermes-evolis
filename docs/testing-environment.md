@@ -5,7 +5,13 @@
 - 在已 mock 程序查找与子进程的 CLI 夹具中用 `patch.dict(os.environ, fixture_env, clear=True)`，明确注入测试需要的变量；退出后恢复调用方环境。真实子进程测试显式构造环境，按平台保留必要的 `PATH` 等系统设置，并使用临时 `HOME` / `HERMES_HOME`；不要复制实际凭据、生产 Profile 或代理令牌。
 - `EVOLIS_SECRET_ALLOW_KEYFILE=1` 会让 `doctor` 正常给出存储安全警告。测试版本漂移时只断言对应的 `WARNING: Evolis CLI`，另用显式开关测试安全警告。`HERMES_TUI_DIR` 应由测试明确提供；无效目录只用于测试拒绝路径。
 - 自建回环 Dashboard 的测试不能继承宿主反代设置。`EVOLIS_DASHBOARD_ACTION_ORIGIN` 与 `EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN` 要么成对使用合成值，要么都不设置；一并留意 `EVOLIS_DASHBOARD_OPERATOR_BASE_PATH`。
-- 默认环境和有干扰的环境都要覆盖。只改变一个合成变量复现差异，不通过删除生产告警、跳过测试或修改共享 Profile 把结果变绿。
+- 默认环境和有干扰的环境都要覆盖。只改变一个合成变量复现差异，不通过删除生产告警、跳过本应在该环境运行的测试或修改共享 Profile 把结果变绿。
+
+## Hermes 原生传输测试
+
+`test_plugin_hermes_transports.py` 使用 Hermes 的真实请求注册表。晋级的 `uv run --no-project --with .` 只安装 Evolis 的依赖；即使 `PYTHONPATH` 让它找到 Hermes 源码，也不代表装了 Hermes 的依赖。新版 Hermes 在首次发送 TUI 请求时才载入依赖 Pydantic 的 RPC 契约。缺少该依赖时，此集成用例明确标记为未覆盖；不要把测试线程提前退出误判为请求超时或密钥取消失败。
+
+验证 TUI 密钥取消时，使用已安装 Hermes 的 Python（包含 Hermes 依赖），在临时 `HOME` / `HERMES_HOME` 下，将 Hermes 源码和待验证的 Evolis wheel 安装目录加入 `PYTHONPATH`，运行 `python -m unittest discover -s tests -p test_plugin_hermes_transports.py -v`。确认 TUI 用例实际运行且通过，而不是跳过；正式晋级验证仍需独立通过。
 
 ## 排查晋级验证退出 1
 
