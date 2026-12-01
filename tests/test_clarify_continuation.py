@@ -10,7 +10,8 @@ from unittest.mock import Mock, patch
 from evolis import _plugin as plugin
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
-from evolis.clarify import Clarify, question_contract, result_decision, retry_form
+from legacy_block_fixture import HistoricalClarify
+from evolis.clarify import question_contract, result_decision, retry_form
 from evolis.continuation import Continuation, _candidate, _message, clarify_wake_offer, pending_clarify_wake
 from evolis.dashboard_wake import ATTEMPT, WakeRetry
 from evolis.external_await import ExternalAwait
@@ -41,7 +42,7 @@ class ClarifyContinuationTests(unittest.TestCase):
         return read_observations(self.store, self.read())
 
     def form_result(self, origin='original-turn'):
-        clarify = Clarify(self.binding)
+        clarify = HistoricalClarify(self.binding)
         questions = [{'qid': 'q0', 'question': 'Choose input', 'choices_offered': None, 'multi_select': False}]
         clarify.register(self.caller, origin, 'form-call', 'form-request', clarify.capture(self.caller, origin),
                          question_contract(questions), retry_form(questions))
@@ -59,6 +60,25 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.store.commit(self.run_id, expected_revision=snapshot['revision'], task_states=states,
                           decision=result, followup=offer)
         return _message(offer['delivery_id'])
+
+    def test_dashboard_wake_delivers_structured_receipt(self):
+        receipt = {'responses': [{'question': 'Choose input', 'choices_offered': None,
+                                  'status': 'answered', 'user_response': 'private answer'}]}
+        message = self.publish(kind='interaction_result', interaction_id='interaction', interaction_result=receipt)
+        import json
+        self.assertIn(json.dumps(receipt), self.cont.consume(self.caller, 'wake', message)['context'])
+
+    def test_legacy_answer_fallback_is_private_and_never_replaces_an_approval(self):
+        from evolis.query import _decisions
+        for index, (legacy, extra, visible) in enumerate((
+                (['private legacy answer'], {}, True),
+                ({'responses': [{'user_response': 'private legacy answer'}]}, {}, True),
+                (['private legacy answer'], {'development_approval': 'call'}, False),
+                (['private legacy answer'], {'interaction_result': {'provided_keys': ['KEY'], 'injected': True}}, False))):
+            message = self.publish(origin=str(index), dashboard_response=legacy, **extra)
+            self.assertEqual('private legacy answer' in self.cont.consume(self.caller, 'wake', message)['context'], visible)
+            self.assertNotIn('private legacy answer', str(_decisions(self.read())))
+            self.assertNotIn('provided_keys', str(_decisions(self.read())))
 
     def test_current_session_later_turn_one_receipt_no_form_and_resumes_running(self):
         message = self.publish(development_declined='private-approval-receipt')
@@ -100,11 +120,11 @@ class ClarifyContinuationTests(unittest.TestCase):
     def test_unconsumed_queue_can_be_replaced_after_human_unblocks_same_claim(self):
         self.cont.finish(self.caller, 'start', user_message='Start')
         stale = self.deliver.call_args.args[0]
-        checkout = Checkout(self.binding, BUILTIN_ACCEPTANCE)
-        self.assertTrue(checkout.submit(self.caller, 'intake', 'blocked',
-                                        {'reason': 'Need a fixture answer'})['accepted'])
+        snapshot, result, states = self.form_result()
+
         self.assertEqual(self.cont.consume(self.caller, 'while-blocked', stale)['action'], 'block')
-        self.binding.resume_human_reply(self.caller, 'human', 'submission')
+        self.store.commit(self.run_id, expected_revision=snapshot['revision'], task_states=states,
+                          decision=dict(result, source='hermes'))
         self.assertEqual(self.read()['task_states']['intake'], 'R')
         self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
         self.cont.finish(self.caller, 'human', user_message='Here is the answer')
@@ -192,12 +212,37 @@ class ClarifyContinuationTests(unittest.TestCase):
         git('commit', '-m', 'commit edit')
         finish('commit', token, 0)
 
+    def test_panel_closes_scheduled_attempt_on_supersession_staleness_and_rejection(self):
+        from evolis.dashboard_wake import wake_panel
+        for end, label in [('superseded_in_place', '已由原会话原地接管'), ('stale', '已失效'), ('rejected', '已拒收')]:
+            with self.subTest(end=end):
+                message = self.publish(origin=end)
+                offer = self.read()['decisions'][-1]
+                def commit(**row):
+                    self.store.commit(self.run_id, expected_revision=self.read()['revision'], task_states={}, decision=row)
+                commit(kind=ATTEMPT, delivery_id=offer['delivery_id'], attempt_id='attempt', channel='native',
+                       task_name='intake', status='scheduled')
+                def panel():
+                    return wake_panel(self.store, self.read(), 'demo', None)
+                self.assertIn('等待会话确认', panel())
+                if end == 'superseded_in_place':
+                    commit(kind='interaction_wake', delivery_id=offer['delivery_id'], status=end, task_name='intake')
+                else:
+                    self.store.set_execution(self.run_id, allowed=False)
+                    self.store.set_execution(self.run_id, allowed=True)
+                if end == 'rejected':
+                    self.assertEqual(self.cont.consume(self.caller, 'later', message)['action'], 'block')
+                self.assertIn(label, panel())
+                self.assertNotIn('等待会话确认', panel())
+                self.assertNotIn(offer['delivery_id'], panel())
+
     def test_stop_fences_pending_and_consumed_turns(self):
         stale = self.publish()
         self.store.set_execution(self.run_id, allowed=False)
         self.store.set_execution(self.run_id, allowed=True)
         self.assertIsNone(pending_clarify_wake(self.read(), self.observed()))
         self.assertEqual(self.cont.consume(self.caller, 'stale', stale)['action'], 'block')
+        self.assertEqual([e['kind'] for e in self.observed()], ['delivery_rejected'])
         fresh = self.publish(origin='second')
         self.assertIn('context', self.cont.consume(self.caller, 'fresh', fresh))
         require_current_turn(self.store, self.read(), 'fresh')

@@ -7,7 +7,8 @@ from uuid import uuid4
 
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
-from evolis.clarify import Clarify, question_contract, retry_form
+from legacy_block_fixture import HistoricalClarify
+from evolis.clarify import question_contract, retry_form
 from evolis.dashboard_wake import ATTEMPT, RESERVED, WakeRetry, wake_diagnostics
 from evolis.external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS
 from evolis.run_events import read_observations, record_delivery
@@ -28,7 +29,7 @@ class DashboardWakeTests(unittest.TestCase):
             run = self.binding.run(self.caller, {'workflow_name': 'math-paper'}, CAPABILITIES)
         self.run_id = run['run_id']
         self.assertTrue(Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(self.caller, 'intake', 'claim')['accepted'])
-        clarify = Clarify(self.binding)
+        clarify = HistoricalClarify(self.binding)
         normalized = [{'qid': 'q0', 'question': 'private-prompt', 'choices_offered': None, 'multi_select': False}]
         contract = question_contract(normalized)
         owner = clarify.capture(self.caller, 'origin-turn')

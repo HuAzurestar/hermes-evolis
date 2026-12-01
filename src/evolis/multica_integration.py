@@ -10,6 +10,7 @@ import tempfile
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .child_env import MASTER_KEY_ENV, generic_child_env
 from .workspace import WorkspaceError
 
 CONFIG = Path('evolis/integrations/multica.json')
@@ -94,6 +95,8 @@ def _effective_cli(configured):
 
 
 def _credential(env_var):
+    if env_var.upper() == MASTER_KEY_ENV:
+        return None
     token = os.environ.get(env_var)
     return token if token and token.strip() and not any(c in token for c in '\x00\r\n') else None
 
@@ -243,7 +246,7 @@ def _command(connection, cfg, *, cli=None):
     # connections. The CLI accepts MULTICA_TOKEN and prioritizes it over login.
     private = {_CLI_PATH_ENV, 'MULTICA_TOKEN', 'MULTICA_WORKSPACE_ID', 'MULTICA_SERVER_URL', 'MULTICA_DEBUG'} | {
         c['auth']['env_var'] for c in cfg['connections'].values() if c['auth']['type'] == 'env'}
-    env = {k: v for k, v in os.environ.items() if k.upper() not in private}
+    env = {k: v for k, v in generic_child_env().items() if k.upper() not in private}
     command = [cli if cli is not None else _effective_cli(connection.get('cli_path'))]
     auth = connection['auth']
     if auth['type'] == 'cli_profile':
@@ -270,9 +273,8 @@ def _bound_fingerprint(cfg, name, *, cli=None):
 
 
 def _read_json(command, env=None):
-    kwargs = {'env': env} if env is not None else {}
     try:
-        response = subprocess.run(command, capture_output=True, check=True, timeout=20, **kwargs)
+        response = subprocess.run(command, capture_output=True, check=True, timeout=20, env=generic_child_env(env))
     except subprocess.CalledProcessError as exc:
         raise MulticaReadFailure('cli_exit', exit_code=exc.returncode) from None
     except subprocess.TimeoutExpired:

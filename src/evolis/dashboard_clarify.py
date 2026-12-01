@@ -1,6 +1,7 @@
 """Adjudicate a same-origin Dashboard submission against a durable native wait."""
 
 import re
+import time
 from hmac import compare_digest
 from html import escape
 
@@ -11,6 +12,17 @@ from .session_binding import LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block
 
 
 FACTS = ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id', 'call_id')
+
+
+def approval_expired(candidate):
+    if not candidate or 'authorization' not in candidate:
+        return False
+    grant = candidate['authorization']
+    deadline = grant.get('expires') if isinstance(grant, dict) else None
+    return not (type(deadline) in (float, int) and time.time() < deadline < float('inf'))
+
+
+EXPIRED_CARD = '<section><h2>待审批</h2><p>此授权已过期。请重新请求审批。</p><button disabled>已过期</button></section>'
 
 
 class StaleClarify(ValueError):
@@ -26,7 +38,22 @@ def pending_clarify(snapshot):
         if (snapshot['task_states'].get(task) != 'B' or not claim.get('claim_id')
                 or binding['binding_id'] != claim.get('binding_id')):
             continue
-        wait = active_block(snapshot, task, claim['claim_id'], binding['binding_id'])
+        latest = next((row for row in reversed(snapshot['decisions']) if row.get('task_name') == task
+                       and row.get('claim_id') == claim['claim_id'] and row.get('binding_id') == binding['binding_id']
+                       and row.get('to') is not None), None)
+        wait = (latest if latest and latest['kind'] == 'interaction_wait' and latest['to'] == 'B'
+                else active_block(snapshot, task, claim['claim_id'], binding['binding_id']))
+        if wait and wait['kind'] == 'interaction_wait':
+            if wait.get('stop_revision') != control.get('stop_revision'):
+                continue
+            approval = wait.get('development_approval_call')
+            candidate = next((row.get('result') for row in reversed(snapshot['decisions'])
+                              if approval and row.get('kind') == 'task_tool_finished'
+                              and row.get('call_id') == approval and row.get('task_name') == task
+                              and row.get('claim_id') == claim['claim_id'] and row.get('binding_id') == binding['binding_id']), None)
+            if not approval or candidate:
+                return wait, candidate
+            continue
         if (not wait or wait['kind'] != 'clarify_wait' or not wait.get('retry_form')
                 or wait.get('stop_revision') != control.get('stop_revision')):
             continue
@@ -58,9 +85,11 @@ def submit_clarify(store, run_id, fields):
     """Commit with the Run writer lock's revision CAS; never retry stale input."""
     snapshot = store.read(run_id)
     current = pending_clarify(snapshot)
-    if not current:
+    if not current or current[0]['kind'] == 'interaction_wait':
         raise StaleClarify('No active Clarify form.')
     wait, candidate = current
+    if approval_expired(candidate):
+        raise StaleClarify('Approval expired.')
     expected = {'run_id': run_id, 'revision': str(snapshot['revision']), 'claim_id': wait['claim_id'],
                 'call_id': wait['call_id'], 'head_sha': candidate['head_sha'] if candidate else ''}
     if any(fields.get(key) != [value] for key, value in expected.items()):
@@ -89,7 +118,10 @@ def submit_clarify(store, run_id, fields):
     if not candidate:
         # The original tool turn has already returned. Only the fenced
         # continuation consumer sees this input; read models redact it.
-        decision['dashboard_response'] = answers
+        # Historical clarify_wait records use the existing private projection slot.
+        decision['dashboard_response'] = {'responses': [
+            dict(question=q['question'], choices_offered=q.get('choices'), status='answered', user_response=a)
+            for q, a in zip(form, answers)]}
     from .continuation import clarify_wake_offer
     return store.commit(run_id, expected_revision=snapshot['revision'], task_states=states, decision=decision,
                         followup=clarify_wake_offer(snapshot, decision))
@@ -111,6 +143,14 @@ def clarify_form(snapshot, token):
     if not current:
         return ''
     wait, candidate = current
+    if approval_expired(candidate):
+        if wait['kind'] == 'interaction_wait':
+            from .dashboard_interaction import recovery_form
+            return recovery_form(snapshot, token, wait) or EXPIRED_CARD
+        return EXPIRED_CARD
+    if wait.get('kind') == 'interaction_wait':
+        from .dashboard_interaction import interaction_form
+        return interaction_form(snapshot, token, wait, candidate)
     run_id = snapshot['run_id']
     hidden = {'csrf': token, 'run_id': run_id, 'revision': str(snapshot['revision']),
               'claim_id': wait['claim_id'], 'call_id': wait['call_id'],

@@ -13,6 +13,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
+from .child_env import generic_child_env
 from .multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
 from .project_context import GITHUB_TOKEN_PREFIX, github_token_reference
 from .workspace import WorkspaceError, _git, _identity
@@ -150,8 +151,8 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
 
 
 def cli_environment(executable, child_env=None):
-    source = os.environ if child_env is None else child_env
-    env = {key: value for key, value in source.items() if not key.upper().startswith(GITHUB_TOKEN_PREFIX)}
+    env = {key: value for key, value in generic_child_env(child_env).items()
+           if not key.upper().startswith(GITHUB_TOKEN_PREFIX)}
     env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
     if executable == 'gh' and (ref := _PROJECT_GITHUB_REF.get()) is not None:
         token = os.environ.get(ref)

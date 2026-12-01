@@ -639,7 +639,7 @@ class StageVerifier:
             missing = verify_targeted_test(snapshot, task, claim, metadata, values)
             if missing:
                 return missing
-        approved = [r for r in reversed(snapshot['decisions']) if r.get('kind') == 'clarify_result'
+        approved = [r for r in reversed(snapshot['decisions']) if r.get('kind') in ('interaction_result', 'clarify_result')
                     and r.get('task_name') == task and r.get('claim_id') == claim
                     and r.get('binding_id') == snapshot['control']['binding']['binding_id']
                     and r.get('stop_revision') == snapshot['control'].get('stop_revision')

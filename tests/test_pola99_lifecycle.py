@@ -1,10 +1,12 @@
 from datetime import datetime
+from legacy_block_fixture import seed_historical
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import cast
 import unittest
+from legacy_block_fixture import legacy_block
 from unittest.mock import patch
 
 import evolis._plugin as plugin
@@ -38,7 +40,7 @@ class SessionEndTests(unittest.TestCase):
 
     def block(self):
         self.checkout.submit(self.main, 'a', 'claim')
-        self.assertTrue(self.checkout.submit(self.main, 'a', 'blocked', metadata={'reason': 'Need human input'})['accepted'])
+        self.assertTrue(legacy_block(self.store, self.run_id, 'a', 'blocked', {'reason': 'Need human input'})['accepted'])
 
     def state(self, expected, text):
         item, = self.queries.run_list()['runs']
@@ -149,7 +151,7 @@ class SessionEndTests(unittest.TestCase):
     def test_takeover_does_not_transfer_native_clarify(self):
         self.checkout.submit(self.main, 'a', 'claim')
         snapshot = self.store.read(self.run_id)
-        self.store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'a': 'B'},
+        seed_historical(self.store, self.run_id, expected_revision=snapshot['revision'], task_states={'a': 'B'},
                           decision={'kind': 'clarify_wait', 'task_name': 'a', 'to': 'B',
                                     **snapshot['control']['claims']['a']})
         self.service.finalize_session(self.main.session_id)
@@ -195,7 +197,7 @@ class SessionEndTests(unittest.TestCase):
     def test_stop_after_unblock_and_logout_revokes_recovery(self):
         self.block()
         unblocked = self.store.unblock(self.run_id, 'a', expected_revision=self.store.read(self.run_id)['revision'])
-        self.assertTrue(self.checkout.submit(self.main, 'a', 'blocked', metadata={'reason': 'Still waiting'})['accepted'])
+        self.assertTrue(legacy_block(self.store, self.run_id, 'a', 'blocked', {'reason': 'Still waiting'})['accepted'])
         self.service.logout(self.main)
         self.assertIn('recoverable_claims', self.store.read(self.run_id)['decisions'][-1])
         stopped = self.store.set_execution(self.run_id, allowed=False)
@@ -207,7 +209,7 @@ class SessionEndTests(unittest.TestCase):
     def test_takeover_does_not_recover_logged_out_native_clarify(self):
         self.checkout.submit(self.main, 'a', 'claim')
         snapshot = self.store.read(self.run_id)
-        self.store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'a': 'B'},
+        seed_historical(self.store, self.run_id, expected_revision=snapshot['revision'], task_states={'a': 'B'},
                           decision={'kind': 'clarify_wait', 'task_name': 'a', 'to': 'B',
                                     **snapshot['control']['claims']['a']})
         self.service.logout(self.main)
