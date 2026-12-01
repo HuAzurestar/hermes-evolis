@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+import logging
 import time
 from pathlib import Path
 import re
@@ -183,21 +184,72 @@ def validate_head(cwd, plan):
 
 
 TEST_COMMAND = ('uv', 'run', '--no-project', '--with', '.', 'python', '-m', 'unittest', 'discover', '-s', 'tests')
+DEBUG_TEST_COMMAND = (*TEST_COMMAND, '-v')
+_LOG = logging.getLogger(__name__)
+_TEST_LINE = r'(test_[A-Za-z0-9_]{1,80}) \((test_[A-Za-z0-9_]{1,80}\.[A-Za-z0-9_.]{1,120})\)'
 
 
-def test_candidate(cwd, head):
+def _test_failure_summary(exc):
+    summary = f'Full promotion test suite failed (exit {exc.returncode}).'
+    failures = []
+    last = None
+    for line in (exc.stderr or b'')[-65536:].decode(errors='replace').splitlines():
+        failure = re.fullmatch(r'(?:FAIL|ERROR): ' + _TEST_LINE, line)
+        progress = re.match(_TEST_LINE + r' \.\.\.(?: |$)', line)
+        match = failure or progress
+        if match is None:
+            loader = re.fullmatch(r'ERROR: (test_[A-Za-z0-9_]{1,80}) \(unittest\.loader\._FailedTest\)', line)
+            hook = re.fullmatch(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \((test_[A-Za-z0-9_.]{1,120})\)', line)
+            label = ('import ' + loader[1] if loader else
+                     f'{hook[1]} {hook[2]}' if hook else None)
+            if label and len(failures) < 5 and label not in failures:
+                failures.append(label)
+            continue
+        method, test_id = match.groups()
+        if not test_id.endswith('.' + method):
+            test_id += '.' + method
+        if progress:
+            last = test_id
+        elif len(failures) < 5 and test_id not in failures:
+            failures.append(test_id)
+    if failures:
+        summary += ' Failing tests: ' + ', '.join(failures) + '.'
+    if last:
+        summary += ' Last test reported: ' + last + '.'
+    if not failures and not last:
+        stderr = (exc.stderr or b'')[-65536:].lower()
+        if b'tls handshake' in stderr:
+            summary += ' Diagnostic category: TLS handshake.'
+        elif any(marker in stderr for marker in
+                 (b'failed to build', b'no solution found', b'failed to download', b'failed to fetch')):
+            summary += ' Diagnostic category: dependency preparation.'
+    return summary
+
+
+def test_candidate(cwd, head, *, debug=False):
     """Test committed content in an isolated directory, not ignored local files."""
     with TemporaryDirectory(prefix='evolis-promote-test-') as directory:
+        if debug:
+            _LOG.info('promotion.verify stage=checkout')
         _git(directory, 'init', '--quiet')
         _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
         _git(directory, 'checkout', '--quiet', '--detach', head)
+        started = time.monotonic()
+        if debug:
+            _LOG.info('promotion.verify stage=run_unittest')
         try:
-            subprocess.run(TEST_COMMAND, cwd=directory, check=True, capture_output=True, timeout=600,
+            subprocess.run(DEBUG_TEST_COMMAND if debug else TEST_COMMAND,
+                           cwd=directory, check=True, capture_output=True, timeout=600,
                            env=generic_child_env())
         except subprocess.CalledProcessError as exc:
-            raise WorkspaceError(f'Full promotion test suite failed (exit {exc.returncode}).') from exc
+            summary = _test_failure_summary(exc)
+            _LOG.warning('promotion.verify stage=unittest_finished elapsed=%.2fs %s',
+                         time.monotonic() - started, summary)
+            raise WorkspaceError(summary) from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise WorkspaceError('Could not complete the full promotion test suite.') from exc
+        if debug:
+            _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
 
 
 def prior(snapshot, tool):
@@ -549,25 +601,29 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         _require_unmerged(cwd, superseded)
     if tool == VERIFY:
         number = args.get('pr_number')
+        debugging = args == {'debug': True} and args.get('debug') is True
         publishing = args == {'publish': True} and args.get('publish') is True
         preparing_revision = args == {'revise': True} and args.get('revise') is True
         if revisions:
-            gh._require(not args or publishing or preparing_revision,
-                        'Use revise=true to get the new branch plan, empty args to test, and publish=true to authorize the revised Draft.')
+            gh._require(not args or debugging or publishing or preparing_revision,
+                        'Use revise=true to get the new branch plan, empty args or debug=true to test, and publish=true to authorize the revised Draft.')
             plan = _revision_plan(snapshot, cwd, plan, revisions, create=preparing_revision)
             if preparing_revision:
                 return plan
-        gh._require(not args or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
-                    'Use empty args for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
+        gh._require(not args or debugging or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
+                    'Use empty args or debug=true for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
         head, tree = validate_head(cwd, plan)
         if revisions:
             gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
                         'Commit a new candidate on top of the superseded head before testing.')
-        if not args:
-            test_candidate(cwd, head)
+        if not args or debugging:
+            if debugging:
+                test_candidate(cwd, head, debug=True)
+            else:
+                test_candidate(cwd, head)
             gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
             return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
-                    'test_command': list(TEST_COMMAND)}
+                    'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
         task = STAGES[VERIFY]
         control = snapshot['control']
         claim = control['claims'][task]['claim_id']

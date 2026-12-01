@@ -55,7 +55,7 @@ class NamedProfileTests(unittest.TestCase):
 
     def invoke(self, command, name=None, *flags):
         out = io.StringIO()
-        with patch.dict(os.environ, self.env), patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
+        with patch.dict(os.environ, self.env, clear=True), patch('evolis.cli.shutil.which', return_value=str(self.launcher)), \
                 patch('evolis.hermes_runtime.discover_runtime', return_value=(self.root, Path(sys.executable))), \
                 patch('evolis.cli.subprocess.run', side_effect=self.host), \
                 patch('evolis.cli.serve') as serve, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -97,6 +97,18 @@ class NamedProfileTests(unittest.TestCase):
         self.assertEqual(self.snapshot(self.production), production)
         self.assertEqual(self.invoke('install', self.name)[0], 0)
         self.assertEqual(retained.read_bytes(), b'{"evidence":true}\n')
+
+    def test_cli_fixture_ignores_ambient_settings_but_allows_explicit_opt_in(self):
+        with patch.dict(os.environ, {'EVOLIS_SECRET_ALLOW_KEYFILE': '1',
+                                     'HERMES_TUI_DIR': str(self.root / 'missing-ui')}):
+            self.assertEqual(self.invoke('install', self.name)[0], 0)
+            self.assertEqual(self.invoke('start', self.name)[0], 0)
+            self.assertNotIn('local secret keyfile mode', self.invoke('doctor', self.name)[1])
+            self.env['EVOLIS_SECRET_ALLOW_KEYFILE'] = '1'
+            code, output, _ = self.invoke('doctor', self.name)
+            self.assertEqual(code, 0, output)
+            self.assertIn('local secret keyfile mode', output)
+            self.assertEqual(os.environ['HERMES_TUI_DIR'], str(self.root / 'missing-ui'))
 
     def test_existing_unmarked_profile_is_not_adopted_or_launched(self):
         self.home.mkdir()
