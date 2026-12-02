@@ -22,7 +22,7 @@ EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted'
                 'clarify_result': 'Clarify result', 'run_unblock': 'Task unblocked by operator',
                 'human_reply_resumed': 'Task resumed by chat reply',
                 'delivery_consumed': 'Delivery consumed', 'run_stop': 'Run execution stopped',
-                'run_resume': 'Run execution permitted',
+                'run_resume': 'Run execution permitted', 'run_cancel': 'Run cancelled',
                 'stalled_alert': 'Run stalled', 'stalled_alert_cleared': 'Stalled alert cleared',
                 'await_operation': 'Child Await', 'await_late': 'Late Await result',
                 'external_operation_started': 'External Await started',
@@ -540,7 +540,8 @@ class RunViews:
             tasks.append(f'<li{focus}><div class="step-caption"><span><span class="step-index mono">{index:02}</span>'
                          f'{target} · <code>{text(key)}</code></span>{status_badge(run["task_states"][key])}</div></li>')
 
-        permission = {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可')
+        permission = ('永久停止执行' if run['control_state'] == 'cancelled' else
+                      {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
         body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope)
