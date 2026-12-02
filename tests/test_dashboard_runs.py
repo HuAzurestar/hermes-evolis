@@ -235,11 +235,11 @@ class DashboardRunTests(unittest.TestCase):
         _publish(store._path(legacy), old_snapshot)
         with serving(self.root) as url:
             page = self.get(url, '/runs?q=demo&state=P')
-            ids = re.findall(r'href="/runs/([0-9a-f]{32})"', page)
-            self.assertEqual(ids, [newest, older, legacy])
-            self.assertEqual(page.count('<time datetime='), 2)
+            row_links = r'<article class="run-row"><h2><a href="/runs/([0-9a-f]{32})(?:\?[^"]*)?"'
+            self.assertEqual(re.findall(row_links, page), [newest, older, legacy])
+            self.assertEqual(page.count('Created: <time datetime='), 2)
             self.assertIn('Created: Unknown — not recorded', page)
-            self.assertEqual(re.findall(r'href="/runs/([0-9a-f]{32})"', self.get(url, f'/runs?q={older}')), [older])
+            self.assertEqual(re.findall(row_links, self.get(url, f'/runs?q={older}')), [older])
             self.assertIn('No matching Runs.', self.get(url, f'/runs?q={older[:-1]}'))
         self.assertGreater(store.read(newest)['created_at'], store.read(older)['created_at'])
         self.assertIsNone(Queries(self.root).run_show(legacy)['created_at'])

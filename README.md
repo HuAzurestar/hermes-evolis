@@ -50,6 +50,10 @@ evolis dashboard
 
 打开命令打印的本机 URL（默认 `http://127.0.0.1:8765`）。通过左上角选择 Profile，查看工作流、运行记录或证据。没有运行记录时会显示空列表。无需先启动 TUI；按 Ctrl+C 只关闭这个 Dashboard。
 
+侧栏和「运行列表」可按状态筛选并切换排序；打开某个 Run 时会保留当前筛选条件。
+
+本地操作员可用 `evolis run cancel <run-id> --reason "<可选原因>" --profile <name>` 正式废弃未完成的 Run。废弃会释放会话绑定并禁止后续执行，但保留任务状态和审计记录；它不会取消已派发的外部任务。默认保留 worktree。只有显式指定 `--prune-worktree` 时，才尝试回收该 Profile 内属于此 Run 的干净 Git worktree；有改动时保留目录。启用下述受信任的 Operator Proxy 后，也可从 Run 详情页确认废弃。
+
 待确认的 Run 会显示「待确认」或「待审批」。在受信任的 HTTPS 反代后启用网页操作时，反代必须先认证具有审批权限的操作员，删除所有客户端提供的 `X-Evolis-Operator-Proxy` 请求头，并在通过认证后才注入服务端令牌；同时保留浏览器的 `Origin` 和 `Sec-Fetch-*`，将上游 `Host` 设置为 Dashboard 的回环地址。若使用 `/evolis` 挂载，设置 `EVOLIS_DASHBOARD_OPERATOR_BASE_PATH=/evolis` 并在转发前去掉该前缀；Dashboard 会为通过认证的页面生成带此前缀的导航。Dashboard 服务接收 `EVOLIS_DASHBOARD_ACTION_ORIGIN`（仅 HTTPS 源，无路径）和 `EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN`（独立随机令牌）；未配置则不开放网页审批。不要将令牌暴露给浏览器、Agent 进程或日志。能读取 Dashboard 进程凭据或直接写入 Run 存储的同权限进程不属于该 HTTP 信任边界。
 
 安装 Profile 或内置资产时不用重启 Dashboard：原服务继续运行，下一次刷新读取新的 Profile 和资产数据。侧栏「版本更新」可检查已发布的版本；勾选「包含热测版」才会查热测。有更高版本时点击对应的「更新」按钮；没有可更新版本时保留灰色「更新 CLI」按钮并说明原因。网页不会降级或修改 Hermes Profile。macOS/Linux 不会自动重启 Dashboard；Windows 的更新按钮会提示并关闭当前 Dashboard，让后台在进程退出后替换程序。重新运行 `evolis dashboard` 才会加载新版本。

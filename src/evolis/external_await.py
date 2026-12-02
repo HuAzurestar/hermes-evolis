@@ -9,7 +9,7 @@ from uuid import uuid4
 from .github_delivery import REVIEW_AWAIT, observe_review, review_wait_target
 from .run_events import read_observations, record_delivery
 from .run_store import RunConflictError
-from .session_binding import ControlDenied, require_current_turn, require_execution
+from .session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
 
 LOG = logging.getLogger(__name__)
 POLL_SECONDS = 15
@@ -191,6 +191,8 @@ class ExternalAwait:
         for snapshot in self.store.list_runs():
             if self.stopped.is_set():
                 break
+            if terminal_state(snapshot) == 'cancelled':
+                continue
             try:
                 self._reconcile(snapshot)
                 self._wake(self.store.read(snapshot['run_id']))

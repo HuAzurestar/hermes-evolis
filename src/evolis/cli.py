@@ -13,7 +13,7 @@ from .child_env import generic_child_env
 from .dashboard import DEFAULT_PORT, serve
 from .profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 
-RUN_CONTROL = ("stop", "resume", "takeover", "unblock", "abort-wait")
+RUN_CONTROL = ("stop", "resume", "takeover", "unblock", "abort-wait", "cancel")
 
 
 def _profile_options(parser, *, required=False):
@@ -375,10 +375,12 @@ def _execution_command(args, parser, source_dir, argv):
     action = args.query_action
     try:
         from .run_store import RunStore
-    except ModuleNotFoundError as exc:
-        return missing_dependency(parser, exc, source_dir, argv)
-    try:
-        if action == 'takeover':
+
+        if action == 'cancel':
+            from .run_cancel import cancel_run
+            result = cancel_run(args.profile_root, args.run_id, reason=args.reason,
+                                prune_worktree=args.prune_worktree)
+        elif action == 'takeover':
             from .session_binding import SessionBinding
             result = SessionBinding(args.profile_root).takeover(
                 args.run_id, args.session_id, expected_revision=args.expected_revision)
@@ -392,6 +394,8 @@ def _execution_command(args, parser, source_dir, argv):
             store = RunStore(args.profile_root)
             with store.binding_lock():
                 result = store.set_execution(args.run_id, allowed=action == 'resume')
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
     except FileNotFoundError as exc:
         print(f"evolis run {action}: {exc}", file=sys.stderr)
         return 3
@@ -478,6 +482,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 leaf.description = "Abort a local Q wait; does not cancel the child or provider operation."
                 leaf.add_argument("--operation-id", required=True, help="Exact active wait operation ID")
                 leaf.add_argument("--reason", required=True, help="Short reason recorded in the Run timeline; do not include secrets")
+            if action == "cancel":
+                leaf.description = "Permanently cancel local Run execution; does not interrupt live tools or cancel remote work."
+                leaf.add_argument("--reason", help="Short reason recorded in the Run timeline; do not include secrets")
+                leaf.add_argument("--prune-worktree", action="store_true",
+                                  help="Try to remove the clean Run worktree; first stop any external writers")
             if action in ("takeover", "unblock", "abort-wait"):
                 leaf.add_argument("--expected-revision", required=True, type=int, help="Run revision read before changing it")
     events = commands.add_parser("events", parents=[query_options], help="Read the committed Run timeline")

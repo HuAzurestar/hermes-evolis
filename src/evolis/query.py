@@ -19,7 +19,7 @@ def _view(name, **fields):
     return {'schema': f'evolis.query.{name}/v1', **fields}
 
 
-_CONTROL_LABELS = {'completed': '已通过', 'failed': '验收失败', 'logged_out': '已登出（未绑定）',
+_CONTROL_LABELS = {'cancelled': '已废弃', 'completed': '已通过', 'failed': '验收失败', 'logged_out': '已登出（未绑定）',
                    'paused': '已暂停', 'session_ended': '会话已结束（待恢复/接管）',
                    'reconnect_required': '待重新连接'}
 _ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': '等待输入', 'E': '执行异常'}
@@ -125,7 +125,7 @@ def _decisions(run, task_name=None):
 
 
 _RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'session_ended', 'run_stop', 'run_resume',
-                              'run_takeover', 'run_unblock'))
+                              'run_takeover', 'run_unblock', 'run_cancel'))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
 _CLARIFY_EVENTS = frozenset(('clarify_wait', 'clarify_resolved', 'clarify_result'))
@@ -152,7 +152,8 @@ class Queries:
                      capability_check='not_performed')
 
     def run_list(self):
-        return _view('run_list', runs=[_summary(run) for run in self.store.list_runs()])
+        return _view('run_list', runs=[{**_summary(run), 'updated_at': run['updated_at']}
+                                       for run in self.store.list_runs(include_updated_at=True)])
 
     def task_card_list(self):
         return _view('task_card_list', task_cards=list_task_ids(self.root))

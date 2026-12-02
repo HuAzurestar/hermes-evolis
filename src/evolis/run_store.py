@@ -125,7 +125,7 @@ class RunStore:
             raise ValueError('invalid run_id: expected 32 lowercase hexadecimal characters')
         return self._runs / run_id / 'run.json'
 
-    def list_runs(self):
+    def list_runs(self, *, include_updated_at=False):
         """Yield committed snapshots only; abandoned staging files are not Runs."""
         try:
             entries = sorted(self._runs.iterdir())
@@ -134,7 +134,7 @@ class RunStore:
         for path in entries:
             if re.fullmatch(r'[0-9a-f]{32}', path.name):
                 try:
-                    yield self.read(path.name)
+                    yield self.read(path.name, include_updated_at=True) if include_updated_at else self.read(path.name)
                 except (FileNotFoundError, NotADirectoryError):
                     continue  # Not yet published, or not a Run directory.
 
@@ -197,11 +197,14 @@ class RunStore:
         record_revision(self._profile, snapshot)
         return snapshot
 
-    def read(self, run_id: str) -> dict:
+    def read(self, run_id: str, *, include_updated_at=False) -> dict:
         """Read one committed revision; never load live YAML, providers, or temp files."""
         path = self._path(run_id)
         try:
-            snapshot = json.loads(path.read_bytes().decode('utf-8'))
+            with path.open('rb') as stream:
+                snapshot = json.loads(stream.read().decode('utf-8'))
+                if include_updated_at and 'updated_at' not in snapshot:
+                    snapshot['updated_at'] = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc).isoformat()
             if (snapshot['schema'] != _SCHEMA or snapshot['run_id'] != run_id
                     or type(snapshot['revision']) is not int or snapshot['revision'] < 0
                     or snapshot['definition']['schema'] != SCHEMA_V1
@@ -332,12 +335,14 @@ class RunStore:
 
     def unblock(self, run_id, task_name, *, expected_revision):
         """Local operator recovery of an ordinary Checkout, never an approval or Clarify answer."""
-        from .session_binding import active_block, ordinary_block
+        from .session_binding import active_block, ordinary_block, terminal_state
 
         with self.binding_lock():
             snapshot = self.read(run_id)
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError('Run changed; inspect the current Blocked Checkout before unblocking.')
+            if terminal_state(snapshot) == 'cancelled':
+                raise ValueError('Cannot unblock a cancelled Run.')
             control = snapshot.get('control') or {}
             binding = control.get('binding') or {}
             claim = (control.get('claims') or {}).get(task_name) or {}
@@ -355,13 +360,47 @@ class RunStore:
             return {'run_id': run_id, 'revision': result['revision'], 'task_name': task_name, 'state': 'R',
                     'session_connection': 'unverified'}
 
+    def cancel(self, run_id, *, expected_revision, source='local_cli', reason=None):
+        """Permanently revoke Run execution, preserving its Task and audit history."""
+        from .session_binding import terminal_state
+
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError('expected_revision must be a non-negative integer')
+        if not isinstance(source, str) or not source.strip():
+            raise ValueError('Cancellation source is required.')
+        if reason is not None and (not isinstance(reason, str) or len(reason) > 1000):
+            raise ValueError('Cancellation reason must be text of at most 1000 characters.')
+        with self.binding_lock():
+            snapshot = self.read(run_id)
+            state = terminal_state(snapshot)
+            changed = state != 'cancelled'
+            if changed:
+                if snapshot['revision'] != expected_revision:
+                    raise RunConflictError('Run changed; inspect its current revision before cancelling.')
+                if state is not None:
+                    raise ValueError(f'Cannot cancel a {state} Run.')
+                cancellation = {'observed_at': datetime.now(timezone.utc).isoformat(), 'source': source}
+                if reason and reason.strip():
+                    cancellation['reason'] = reason.strip()
+                control = snapshot.get('control') or {}
+                control.update(binding=None, execution_allowed=False, claims={},
+                               stop_revision=expected_revision + 1, cancelled=cancellation)
+                snapshot = self.commit(run_id, expected_revision=expected_revision, task_states={},
+                                       control=control, decision={'kind': 'run_cancel', **cancellation})
+            return {'run_id': run_id, 'revision': snapshot['revision'], 'changed': changed,
+                    'control_state': 'cancelled', 'execution_allowed': False}
+
     def set_execution(self, run_id, *, allowed):
         """Apply an explicit local operator decision, without adjudicating any Task."""
         if type(allowed) is not bool:
             raise ValueError('Execution permission must be boolean.')
+        from .session_binding import terminal_state
+
         action = 'resume' if allowed else 'stop'
         for _ in range(8):
             snapshot = self.read(run_id)
+            if terminal_state(snapshot) == 'cancelled':
+                raise ValueError(f'Cannot {action} a cancelled Run.')
             control = snapshot.get('control') or {}
             stop_revision = control.get('stop_revision')
             # Keep the historical fence for old continuations, but do not
@@ -441,6 +480,12 @@ class RunStore:
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError(f'Run {run_id}: expected revision {expected_revision}, '
                                        f'found {snapshot["revision"]}')
+            from .session_binding import terminal_state
+            if terminal_state(snapshot) == 'cancelled' and (
+                    task_states or control is not None or followup is not None or summary is not None
+                    or publication is not None or records[0].get('kind') != 'task_tool_finished'
+                    or records[0].get('late_after_stop') is not True):
+                raise ValueError('Cannot change a cancelled Run.')
             entering_block = [task for task, state in task_states.items()
                               if state == 'B' and snapshot['task_states'].get(task) != 'B']
             if entering_block:
@@ -455,8 +500,7 @@ class RunStore:
                 snapshot['control'] = control
             if summary is not None:
                 snapshot['summary'] = summary
-            from .session_binding import terminal_state
-            if terminal_state(snapshot) or snapshot.get('status') == 'cancelled':
+            if terminal_state(snapshot):
                 # Fail closed: never publish terminal state while run credentials remain usable.
                 from .env_secrets import cleanup_run_secrets
                 cleanup_run_secrets(self._profile, run_id)
