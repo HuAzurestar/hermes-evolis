@@ -75,7 +75,7 @@ class MathRoleDispatchTests(unittest.TestCase):
             'id': 'pdf-builder', 'task': {'guide': 'PDF delivery contract: dual-v2.\n'}})
         dual = brief()
         for text in ('full base SHA and head SHA', 'highlighted in red', 'Never render a source diff',
-                     'one review comment', 'both direct attachment URLs and the GitHub PR URL',
+                     'one review comment', 'both canonical direct attachment URLs', 'as plain text on their own lines',
                      'baseline_attachment_id', 'redline_attachment_id', 'Git is read-only'):
             self.assertIn(text, dual)
 
