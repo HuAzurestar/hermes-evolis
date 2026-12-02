@@ -110,8 +110,9 @@ def _approval(snapshot, task, claim, spec):
         return None
     form = [dict(question=q['question'], **({'choices': q['choices']} if q['choices'] else {}),
                  **({'multi_select': True} if q['kind'] == 'multi_select' else {})) for q in spec['questions']]
-    return (builtin_pipeline.approval_context(snapshot, task, claim, form)
-            or release_promotion.approval_context(snapshot, task, claim, form))
+    from .clarify import approval_context
+
+    return approval_context(snapshot, task, claim, form)
 
 
 def _commit(store, run_id, revision, **kwargs):

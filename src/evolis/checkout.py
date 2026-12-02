@@ -12,6 +12,7 @@ from uuid import uuid4
 from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import release_promotion as promotion
 from .builtin_math_paper import PLAN as MATH_PAPER_PLAN
+from .math_landing import LAND as MATH_PAPER_LAND
 from . import math_workflow
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
@@ -166,6 +167,7 @@ BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
                       **{f'evolis.release_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
                          for tool, stage in promotion.STAGES.items()},
                       'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
+                      'evolis.math_paper_landing': pipeline.StageVerifier(MATH_PAPER_LAND),
                       **{f'evolis.math_paper_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
                          for tool, stage in math_workflow.STAGES.items()},
                       'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
@@ -321,8 +323,9 @@ class Checkout:
                         or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
                     raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
                 superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
-                if task_name == 'landing' and pipeline._reserved(snapshot, pipeline.LAND,
-                                                                 'merge:' + pipeline.current_head(snapshot)):
+                if task_name == 'landing' and any(
+                        pipeline._reserved(snapshot, pipeline.LAND, prefix + pipeline.current_head(snapshot))
+                        for prefix in ('merge:', 'multica-maintainer:')):
                     raise ControlDenied('Read back the outstanding merge before revising this Run.')
             after = 'C'
             del control['claims'][task_name]

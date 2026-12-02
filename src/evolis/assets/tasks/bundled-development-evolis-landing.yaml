@@ -1,7 +1,7 @@
 title: 合并与远端核验
 guide: |
   有验收通过和明确授权后，由具有权限的发布者或需求者通过平台合并同一 head。合并前核对实时目标、head、必需检查与分支保护；漂移不得继续，重新验证并审批。
-  只有在需求者已通过该候选的验收表单明确批准、且仓库显式启用 allow_merge 时，才调用 evolis_development_confirm_landing(merge: true)。工具将回读精确 PR 与目标，把 Draft 转为 Ready，待必需检查通过后按精确 SHA 请求合并。若返回 github_checks_pending_or_blocked，等待或报告对应检查，不绕过门禁。否则只用空参数核验已获准发布者的合并。
+  只有在需求者通过该候选的验收表单明确批准后，才调用 evolis_development_confirm_landing(merge: true)。按冻结的策略处理：direct 仍要求显式仓库合并授权和精确候选的 Release CI；manual 可按策略转 Ready，但只由人合并；multica 只派发一次，维护者同样须遵守 Release CI 和仓库保护。落地方式不能更改热测分支的 squash 要求。等待时用空参数核验，不重派、不绕过门禁。
   若确定目标漂移且未有待回读的合并写入，用 Checkout revise、metadata.reason 退回 develop；重新评审和取得新批准后才能合并。
   核验 PR、远端树及合并父级后以 ready 回执 call_id Checkout。队列、合并命令成功或旧证据不算落地。
 tools: [{ref: evolis_development_confirm_landing}]

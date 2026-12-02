@@ -215,7 +215,12 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         old_base = git(self.repo, 'rev-parse', 'HEAD')
         git(self.repo, 'push', '-q', 'origin', 'HEAD:develop')
         git(self.repo, 'remote', 'set-url', 'origin', f'https://github.com/{repo}.git')
-        with patch.object(pipeline, 'freeze_scope', return_value=None):
+        create = self.binding.store.create
+
+        def create_legacy(*args, **kwargs):
+            return create(*args, **{**kwargs, 'execution_scope': None})
+
+        with patch.object(self.binding.store, 'create', side_effect=create_legacy):
             self.run_id = self.binding.run(self.caller, {'workflow_name': entry.EVOLIS}, CAPABILITIES)['run_id']
         self.assertFalse(self.binding.store.read(self.run_id).get('execution_scope'))
         self.cwd = self.root / 'trees' / self.run_id
@@ -394,7 +399,9 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         result = self.binding.run(self.caller, {'workflow_name': entry.GENERIC}, CAPABILITIES)
         self.run_id = result['run_id']
         self.cwd = self.root / 'trees' / self.run_id
-        self.assertEqual(result['execution_scope'], {'repository': 'Org/repo', 'tracker': 'none'})
+        self.assertEqual(result['execution_scope']['repository'], 'Org/repo')
+        self.assertEqual(result['execution_scope']['tracker'], 'none')
+        self.assertEqual(result['execution_scope']['workflow_config']['landing']['landing_mode'], 'manual')
         git(self.cwd, 'remote', 'set-url', 'origin', str(self.remote))
         self.submit('intake', 'claim')
         self.assertIn('error', self.call('intake', BIND, issue_id='TEST-4'))
@@ -426,7 +433,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 if i == 1:
                     self.submit('review', 'revise', {'reason': 'A test change is requested.'})
                     self.assertEqual(self.binding.store.read(self.run_id)['task_states']['develop'], 'P')
-            pr = {'number': 4, 'state': 'open', 'merged': False, 'draft': True,
+            pr = {'number': 4, 'state': 'open', 'merged': False, 'draft': True, 'node_id': 'fixture4',
                   'base': {'ref': 'main', 'sha': self.base, 'repo': {'full_name': 'Org/repo'}},
                   'head': {'ref': 'work-demo', 'sha': head, 'repo': {'full_name': 'Org/repo'}}}
             with patch.object(pipeline.gh, '_gh', return_value=pr), patch.object(pipeline, '_child_review',
@@ -438,6 +445,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.submit('review', 'success', {'call_id': review['call_id']})
                 self.submit('acceptance', 'claim')
                 handoff = self.call('acceptance', pipeline.ACCEPT)
+                self.assertIn('Landing: manual', handoff['clarify']['questions'][0]['question'])
                 plan = self.report('validation_plan', {'head_sha': head, 'pr_url': handoff['pr_url'],
                          'features': 'text change', 'test_method': 'inspect tree', 'test_environment': 'local fixture'})
                 self.ask(handoff, pipeline.APPROVE, 'altered', alter=True)
@@ -459,6 +467,13 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan)
                 self.submit('landing', 'claim')
                 self.assertIn('Waiting', self.call('landing', pipeline.LAND)['error'])
+                with (patch.object(pipeline.gh, '_ready_for_review', side_effect=lambda *_: pr.update(draft=False)) as ready,
+                      patch.object(pipeline.gh, '_cli') as merge):
+                    handoff = self.call('landing', pipeline.LAND, merge=True)
+                    self.assertEqual(handoff.get('state'), 'manual_landing_required', handoff)
+                    self.assertFalse(handoff['draft'])
+                    ready.assert_called_once_with(self.cwd, 'fixture4')
+                    merge.assert_not_called()
                 git(self.repo, 'merge', '--no-ff', '--no-edit', 'work-demo')
                 landed = git(self.repo, 'rev-parse', 'HEAD')
                 git(self.repo, 'push', '-q', 'origin', 'main')

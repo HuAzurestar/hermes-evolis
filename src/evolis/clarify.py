@@ -4,7 +4,8 @@ from hashlib import sha256
 import json
 import time
 
-from .builtin_pipeline import APPROVE, DECLINE, approval_context
+from .builtin_pipeline import APPROVE, DECLINE, approval_context as development_approval_context
+from .math_landing import approval_context as paper_approval_context
 from .release_promotion import APPROVE_PUBLISH, DECLINE_PUBLISH, approval_context as promotion_approval_context
 
 from .session_binding import (LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block, blocked_form, require_controller,
@@ -112,8 +113,7 @@ class Clarify:
             record['retry_form'] = presentation
         if require_confirmation:
             record['require_confirmation'] = True
-        if approval := (approval_context(snapshot, task, claim_id, presentation)
-                        or promotion_approval_context(snapshot, task, claim_id, presentation)):
+        if approval := approval_context(snapshot, task, claim_id, presentation):
             form = presentation[0]
             if (len(questions) == 1 and questions[0]['prompt_digest'] == _digest(form['question'])
                     and questions[0]['choices_digest'] == [_digest(c) for c in form['choices']]
@@ -177,6 +177,12 @@ class Clarify:
                 reason = 'sufficient'
         decision, states = result_decision(pending, facts, reason, rows if reason == 'sufficient' else None)
         self._commit(snapshot, decision, states)
+
+
+def approval_context(snapshot, task, claim, presentation):
+    return (development_approval_context(snapshot, task, claim, presentation)
+            or promotion_approval_context(snapshot, task, claim, presentation)
+            or paper_approval_context(snapshot, task, claim, presentation))
 
 
 def result_decision(pending, facts, reason, rows):
