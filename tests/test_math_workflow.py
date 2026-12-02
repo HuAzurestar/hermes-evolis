@@ -18,6 +18,18 @@ from test_math_review_regressions import IDENTITY, receipt, uid
 
 
 class MathWorkflowTests(unittest.TestCase):
+    def test_legacy_pdf_in_paper_only_still_rechecks_lean_files(self):
+        snapshot = {'definition': {'id': 'math-paper'},
+                    'execution_scope': {'workflow_config': {'mode': 'paper_only'}}}
+        plan = {'lean_dir': 'proofs', 'roles': {'pdf-builder': {'agent_id': 'builder'}}}
+        pr = {'base': {'sha': 'b' * 40}}
+        with (patch.object(math, '_accepted', return_value={'deliverable': {}, 'role_run_id': 'run'}),
+              patch.object(math, 'read_candidate', return_value=IDENTITY),
+              patch.object(math, '_read_exact_head', return_value=pr),
+              patch.object(math, 'require_no_lean_changes') as gate):
+            self.assertEqual(math._current_pdf(Path('.'), snapshot, Path('.'), plan), IDENTITY)
+            gate.assert_called_once_with(Path('.'), IDENTITY['repository'], pr, 'proofs')
+
     def test_paper_only_frozen_graph_advances_writer_without_lean(self):
         from evolis.workflow_config import SCHEMA, save_override
 
@@ -124,10 +136,10 @@ class MathWorkflowTests(unittest.TestCase):
             assets.mutate('add', 'math-paper')
             definition = assets._bundle('math-paper')
             nodes = [(node.id, list(node.rely)) for node in definition.tasks]
-            stages = ['intake', 'plan', 'lean', 'writer', 'pdf-builder', 'review']
+            stages = ['intake', 'plan', 'lean', 'writer', 'pdf-builder', 'review', 'paper-landing']
             self.assertEqual(nodes, [(s, stages[i-1:i] if i else []) for i, s in enumerate(stages)])
             self.assertTrue((profile / 'workflow' / 'math-paper.yaml').is_file())
-            self.assertEqual(len(list((profile / 'task').glob('*.yaml'))), len(stages) + 1)
+            self.assertEqual(len(list((profile / 'task').glob('*.yaml'))), len(stages))
             self.assertTrue((profile / 'task' / 'math-paper-landing.yaml').is_file())
 
     def test_only_authenticated_current_revision_restarts_the_affected_roles(self):

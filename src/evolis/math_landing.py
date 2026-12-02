@@ -187,9 +187,10 @@ def _new_offer(facts):
 
     expires = time.time() + OFFER_TTL
     identity = facts['identity']
+    lean = f"Lean {facts['lean_head_sha']}" if facts['lean_head_sha'] is not None else 'Mode: paper_only (no Lean stage)'
     text = (f"Authorize paper landing for {facts['pr_url']}? {landing.approval_summary(facts['landing_policy'])} "
             f"Source {facts['source_branch']} at {facts['head_sha']}; target {facts['target_branch']} at "
-            f"{facts['base_sha']}; tree {facts['tree_sha']}; Lean {facts['lean_head_sha']}; PDF "
+            f"{facts['base_sha']}; tree {facts['tree_sha']}; {lean}; PDF "
             f"{identity['attachment_id']} (comment {identity['comment_id']}); native review "
             f"{facts['review_interaction_id']}. "
             f"Answer by {datetime.fromtimestamp(expires, timezone.utc).isoformat()}; permission lasts 30 minutes "

@@ -63,8 +63,9 @@ def validate_override(payload, workflow) -> dict:
     if ('landing_mode' in result and result['landing_mode'] not in ('direct', 'manual', 'multica')
             or 'merge_method' in result and result['merge_method'] not in ('merge', 'squash', 'rebase')):
         raise WorkspaceError('Invalid workflow landing mode or merge method.')
-    if PAPER_LANDING in result and (workflow != MATH_PAPER or
-            result[PAPER_LANDING] and result.get('merge_method', 'merge') != 'merge'):
+    if ((workflow != MATH_PAPER and PAPER_LANDING in result) or
+            (workflow == MATH_PAPER and result.get(PAPER_LANDING, True)
+             and result.get('merge_method', 'merge') != 'merge')):
         raise WorkspaceError('Protected paper landing requires math-paper and the merge-commit method.')
     if 'multica_connection' in result and not multica._name(result['multica_connection']):
         raise WorkspaceError('Invalid Multica connection name.')

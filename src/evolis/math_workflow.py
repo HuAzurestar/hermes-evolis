@@ -329,7 +329,7 @@ def _current_pdf(root, snapshot, cwd, plan):
                                builder_run_id=pdf['role_run_id'])
     if paper.paper_only(snapshot):
         pr = _read_exact_head(cwd, candidate)
-        gh._require(pr['base'].get('sha') == candidate.get('base_sha'),
+        gh._require(not requires_dual_pdf(snapshot) or pr['base'].get('sha') == candidate.get('base_sha'),
                     'The paper_only PR comparison base moved after the Builder handoff.')
         require_no_lean_changes(cwd, candidate['repository'], pr, plan['lean_dir'])
     return candidate

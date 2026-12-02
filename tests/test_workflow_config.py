@@ -28,6 +28,14 @@ class WorkflowConfigTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
 
+    def test_default_math_paper_landing_rejects_non_merge_methods(self):
+        for method in ('squash', 'rebase'):
+            override = {'schema': config.SCHEMA, 'landing_mode': 'direct', 'merge_method': method}
+            with self.subTest(method=method), self.assertRaisesRegex(WorkspaceError, 'merge-commit method'):
+                config.validate_override(override, 'math-paper')
+            review_only = {**override, 'enable_paper_landing': False}
+            self.assertEqual(config.validate_override(review_only, 'math-paper'), review_only)
+
     def write(self, filename, data):
         path = self.root / 'evolis' / filename
         path.parent.mkdir(parents=True, exist_ok=True)

@@ -64,6 +64,20 @@ class MathRoleDispatchTests(unittest.TestCase):
     def config(self, name, value):
         (self.root / 'evolis' / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
 
+    def test_writer_dispatch_omits_proof_handoff_in_paper_only(self):
+        full = _request(self.root, self.snapshot, self.cwd, self.plan, 'writer', 1, '{}')[6]
+        self.assertIn('Verify and integrate the accepted Lean branch', full)
+        self.snapshot['execution_scope'] = {'workflow_config': {'mode': 'paper_only'}}
+        from evolis.builtin_math_paper import preflight
+
+        plan = {**self.plan, **preflight(self.root, self.snapshot, {
+            key: self.plan[key] for key in ('repository', 'lean_dir', 'tex_entry')})}
+        only = _request(self.root, self.snapshot, self.cwd, plan, 'writer', 1, '{}')[6]
+        self.assertIn('No Lean stage was run', only)
+        self.assertIn('Do not change Lean files', only)
+        self.assertNotIn('accepted Lean branch', only)
+        self.assertNotIn('accepted proof handoff', only)
+
     def test_pdf_dispatch_uses_frozen_dual_builder_brief_only_for_new_contract(self):
         def brief():
             return _request(self.root, self.snapshot, self.cwd, self.plan, 'pdf-builder', 1, '{}')[6]

@@ -293,6 +293,25 @@ class MathLandingTests(unittest.TestCase):
                         with self.assertRaisesRegex(WorkspaceError, 'tree or parents'):
                             land._verify_merge(tmp, self.pr, facts, grant)
 
+    def test_paper_only_multica_dispatch_needs_no_lean_ancestor(self):
+        self.enable('multica', auto_ready=False)
+        self.snapshot['execution_scope']['workflow_config']['mode'] = 'paper_only'
+        issue = {k: IDENTITY[k] for k in ('issue_id', 'workspace_id')}
+        self.mock(builtin_collaboration, 'binding', {**issue, 'roles': {'maintainer': {'agent_id': DECISION}}})
+        self.mock(builtin_collaboration, '_context', (issue, ['multica', 'issue', 'comment']))
+        comment = self.mock(builtin_collaboration, '_comment', (DECISION, []))
+        offer = self.offer()
+        self.assertIn('paper_only (no Lean stage)', offer['clarify']['questions'][0]['question'])
+        self.assertIsNone(offer['lean_head_sha'])
+        self.grant()
+        result = self.run_tool(land=True)
+        self.assertEqual(result['state'], 'maintainer_requested')
+        body = comment.call_args.args[-2]
+        self.assertIn('paper_only (no Lean stage)', body)
+        self.assertNotIn('Lean ancestor:', body)
+        self.assertIn('the exact target is an ancestor', body)
+        self.ready.assert_not_called()
+
     def test_multica_dispatch_is_scoped_deduplicated_and_not_merge_evidence(self):
         self.enable('multica', auto_ready=False)
         issue = {k: IDENTITY[k] for k in ('issue_id', 'workspace_id')}
