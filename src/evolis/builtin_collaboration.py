@@ -23,11 +23,11 @@ _VERDICT = re.compile(r'(PASS|CHANGES_REQUESTED|FAIL|BLOCKED) ([0-9a-f]{40})')
 _VERDICT_START = re.compile(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b')
 
 
-def _candidate(snapshot, facts):
+def _candidate(snapshot, facts, *, promotion=False):
     run = snapshot['run_id']
-    gh._require(snapshot['definition']['id'] in (dev.GENERIC, dev.EVOLIS)
+    gh._require(snapshot['definition']['id'] in (("evolis-release-promote",) if promotion else (dev.GENERIC, dev.EVOLIS))
                 and dev._matches(_RUN_ID, run),
-                'Multica collaboration is scoped to bundled development Runs.')
+                'Multica collaboration requires the declared bundled workflow.')
     url, head = facts.get('pr_url'), facts.get('head_sha')
     pr = _PR.fullmatch(url) if isinstance(url, str) else None
     if pr is None or not _repo(pr[1]) or not dev._matches(gh._OID, head):
@@ -38,8 +38,8 @@ def _candidate(snapshot, facts):
     return run, url, head, pr[1]
 
 
-def _context(root, snapshot, cwd, repository):
-    issue = binding(snapshot)
+def _context(root, snapshot, cwd, repository, *, issue=None):
+    issue = issue if issue is not None else binding(snapshot)
     if (not issue or not _uuid(issue.get('issue_id')) or not _uuid(issue.get('workspace_id'))
             or 'project_id' not in issue or (issue['project_id'] is not None and not _uuid(issue['project_id']))
             or ('repository' in issue and (not _repo(issue['repository'])
@@ -93,24 +93,25 @@ def _comment(snapshot, cwd, issue, command, kind, marker, head, body, authorize)
     return comment_id, thread
 
 
-def review(root, snapshot, cwd, facts, authorize):
+def review(root, snapshot, cwd, facts, authorize, *, promotion_issue=None, reviewer_id=None, backup=False):
     """Request or read review of the caller-verified, exact published PR head.
 
     ``facts`` contains pr_url, pr_number and head_sha. A pending or negative
     result is not Checkout evidence. Only a matching direct PASS with evidence
     from the completed provider Run returns ready=True.
     """
-    run, url, head, repository = _candidate(snapshot, facts)
+    run, url, head, repository = _candidate(snapshot, facts, promotion=promotion_issue is not None)
     gh._require('pr_number' in facts, 'Expected the verified PR number.')
-    issue, command = _context(root, snapshot, cwd, repository)
-    reviewer = dev.resolve_role(root, snapshot, cwd, {'role': 'reviewer'})['agent_id']
-    marker = f'Evolis-Review: {run}:{head}'
+    issue, command = _context(root, snapshot, cwd, repository, issue=promotion_issue)
+    reviewer = reviewer_id or dev.resolve_role(root, snapshot, cwd, {'role': 'reviewer'})['agent_id']
+    marker = f'Evolis-Review: {run}:{head}' + (':backup' if backup else '')
     body = (f'[@Reviewer](mention://agent/{reviewer})\n{marker}\nPR: {url}\nHead: {head}\n'
             'Independently review only this exact PR head. Do not modify the PR, repository, or issue. '
             f'Reply directly with `PASS {head}` on the first line and a separate `Evidence: <verification>` line. '
             f'Otherwise reply `CHANGES_REQUESTED {head}`, `FAIL {head}`, or `BLOCKED {head}` on the first line '
             'and explain why on the following lines.')
-    trigger, thread = _comment(snapshot, cwd, issue, command, 'review', marker, head, body, authorize)
+    trigger, thread = _comment(snapshot, cwd, issue, command, 'review-backup' if backup else 'review',
+                               marker, head, body, authorize)
     result = {'ready': False, 'trigger_comment_id': trigger,
               'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'],
               'reviewer_id': reviewer, 'head_sha': head, 'pr_url': url, 'pr_number': facts['pr_number']}

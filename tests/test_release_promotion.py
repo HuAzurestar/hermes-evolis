@@ -279,6 +279,11 @@ class ReleasePromotionTests(unittest.TestCase):
             (root / directory).mkdir(parents=True)
             for name in names:
                 copyfile(assets / (directory + 's') / (name + '.yaml'), root / directory / (name + '.yaml'))
+        # This fixture checks compatibility with already frozen three-stage Runs.
+        workflow_file = root / 'workflow' / (promotion.WORKFLOW + '.yaml')
+        workflow_file.write_text(workflow_file.read_text().replace(
+            '  - id: review\n    uses: release-review-promote\n    rely: [verify-promote]\n', ''
+        ).replace('    rely: [review]', '    rely: [verify-promote]'))
         worktree = dict(zip(('git_common_dir', 'git_dir'), map(str, _identity(self.work))),
                         worktree=str(self.work), repo_dir=str(self.work), base_sha=self.base)
         service, caller = SessionBinding(root), Caller('session', 'route')
@@ -289,7 +294,7 @@ class ReleasePromotionTests(unittest.TestCase):
         with patch('evolis.run_store.create_workspace', return_value=worktree):
             created = service.store.create(promotion.WORKFLOW, registry, control=control)
         run_id = created['run_id']
-        prepare, verify, land = promotion.STAGES.values()
+        prepare, verify, land = (promotion.STAGES[t] for t in (promotion.PREPARE, promotion.VERIFY, promotion.LAND))
         repo = promotion.EVOLIS_REPO
         prs, checks = {}, {}
 

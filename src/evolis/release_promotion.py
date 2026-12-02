@@ -17,8 +17,9 @@ from .workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, git
 WORKFLOW = 'evolis-release-promote'
 PREPARE = 'evolis_prepare_promote'
 VERIFY = 'evolis_verify_promote'
+REVIEW = 'evolis_review_promote'
 LAND = 'evolis_land_promote'
-STAGES = {PREPARE: 'prepare-promote', VERIFY: 'verify-promote', LAND: 'land-promote'}
+STAGES = {PREPARE: 'prepare-promote', VERIFY: 'verify-promote', REVIEW: 'review', LAND: 'land-promote'}
 TARGETS = {'develop': 'preview', 'main': 'latest'}
 APPROVE_PUBLISH = 'Approve publishing this exact Draft'
 DECLINE_PUBLISH = 'Do not publish'
@@ -256,7 +257,7 @@ def prior(snapshot, tool):
     task = STAGES[tool]
     gh._require(snapshot['task_states'].get(task) == 'S', f'Checkout must first complete {task}.')
     rows = snapshot['decisions']
-    revisions = _revisions(snapshot) if tool == VERIFY else []
+    revisions = _revisions(snapshot) if tool in (VERIFY, REVIEW) else []
     if revisions:
         rows = rows[revisions[-1][0] + 1:]
     checked_out = next((row for row in reversed(rows) if row.get('kind') == 'checkout'
@@ -638,6 +639,9 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
                        and row['result'].get('head_sha') == head and row['result'].get('tree_sha') == tree), None)
         if tested is None:
             raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
+        if 'review' in snapshot.get('task_states', {}):
+            from .promotion_review import issue_for, reviewer_for
+            reviewer_for(issue_for(snapshot))
         if publishing:
             resolution = publish_draft(snapshot, cwd, tested, authorize, revised=bool(revisions))
             if isinstance(resolution, dict):
@@ -650,15 +654,30 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
                 'pr_url': f'https://github.com/{repository}/pull/{number}',
                 'policy': {'repository': repository, 'base_branch': plan['base_branch']}}
+    if tool == REVIEW:
+        from .promotion_review import review
+        return review(root, snapshot, cwd, prior(snapshot, VERIFY), args, authorize)
     merge = args == {'merge': True} and args.get('merge') is True
     gh._require(tool == LAND and (not args or merge), 'Use empty args for readback or merge=true for controlled landing.')
     facts = prior(snapshot, VERIFY)
+    if 'review' in snapshot.get('task_states', {}):
+        reviewed = prior(snapshot, REVIEW)
+        gh._require(reviewed.get('verdict') == 'PASS' and all(
+            reviewed.get(key) == facts[key] for key in ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')),
+            'Landing requires an independent PASS for this exact promotion candidate.')
     if revisions:
         plan = facts  # The verified receipt pins the fresh branch and refreshed base.
     head, base = facts['head_sha'], facts['base_sha']
     pr = pr_facts(cwd, plan, head, facts['pr_number'])
     run = None
     if merge and pr.get('merged') is not True:
+        if 'review' in snapshot.get('task_states', {}) and not any(
+                row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND
+                and row.get('write_key') == 'ready:' + head for row in snapshot['decisions']):
+            readiness = _release_ci(cwd, facts)
+            if readiness.get('status') != 'completed' or readiness.get('conclusion') != 'success':
+                return {**facts, 'ready': False, 'state': 'release_ci_pending_or_failed'}
+            check_ci_tree(cwd, facts, readiness)
         outcome = land_direct(root, snapshot, cwd, facts, pr, authorize)
         if not isinstance(outcome, _DirectLanding):
             return outcome
