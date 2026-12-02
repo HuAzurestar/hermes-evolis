@@ -1,20 +1,18 @@
 """Preflight and human PDF review rules; no dispatch or merge authority."""
 
-from datetime import datetime
 from pathlib import PurePosixPath
-import json
 import re
 
 from .builtin_development import _read, configured_roles
 from .builtin_collaboration import _context
 from .development_delivery import _issue_row
-from .github_delivery import _comments
 from .math_git_identity import IDENTITY, ROLES as ROLE_ORDER, planned_identity
 from .multica_intake import _repo, _uuid
 from .workspace import WorkspaceError
 
 WORKFLOW = 'math-paper'
 PLAN = 'evolis_math_paper_plan'
+REVIEW = 'evolis_math_pdf_review'
 _HEAD = re.compile(r'[0-9a-f]{40}')
 _WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
 REVISION_REASON_MAX = 4000
@@ -73,7 +71,8 @@ def configured_plan(root, snapshot, cwd):
     reviewer_id = config.get('reviewer_id')
     if not _uuid(reviewer_id):
         raise WorkspaceError('Configure an authorized human PDF reviewer.')
-    plan = preflight(root, snapshot, {k: v for k, v in config.items() if k != 'reviewer_id'})
+    plan = preflight(root, snapshot, {k: v for k, v in config.items()
+                                     if k not in ('reviewer_id', 'native_reviewer_id')})
     if reviewer_id in {row['agent_id'] for row in plan['roles'].values()}:
         raise WorkspaceError('The PDF reviewer cannot be one of the three role Agents.')
     bound, command = _context(root, snapshot, cwd, plan['repository'])
@@ -102,108 +101,40 @@ def review_identity(candidate):
             'pr_number': number, 'head_sha': head}
 
 
-def review_outcome(candidate, decision, *, reviewer_id):
-    """Interpret an authenticated decision on the current artifact.
+def require_native_reviewer(root, reviewer_id):
+    # Native adapters authenticate the Profile operator, not a Multica member.
+    # Never infer equivalence from the CLI credentials or the submitter's text.
+    config = _read(root / 'evolis' / f'{WORKFLOW}.json')
+    if not _uuid(reviewer_id) or any(config.get(key) != reviewer_id
+                                    for key in ('reviewer_id', 'native_reviewer_id')):
+        raise WorkspaceError('Authorize the designated reviewer as the Profile operator via native_reviewer_id.')
 
-    The caller must supply a committed, provider-authenticated human decision
-    and live readback of the candidate, never a Task's self-reported metadata.
-    The result only routes review; even an approval does not merge anything.
-    """
-    identity = review_identity(candidate)
-    if not _uuid(reviewer_id):
-        raise WorkspaceError('Configure an authorized human PDF reviewer.')
-    if decision is None:
-        return {'state': 'in_review', 'identity': identity}
-    if (not isinstance(decision, dict) or decision.get('author_type') != 'member'
-            or decision.get('author_id') != reviewer_id):
-        raise WorkspaceError('Only the designated human reviewer can decide.')
-    # Strict comparison avoids True == 1 and refuses stale attachments even
-    # when the same PR commit was used for a second compilation.
-    claimed = decision.get('identity')
-    if not isinstance(claimed, dict) or claimed.keys() != identity.keys() or any(
-            type(claimed[key]) is not type(value) or claimed[key] != value for key, value in identity.items()):
-        raise WorkspaceError('Decision does not cover the current PDF artifact.')
-    verdict = decision.get('verdict')
-    common = {'author_type', 'author_id', 'identity', 'verdict'}
-    if verdict == 'approve' and decision.keys() == common:
-        return {'state': 'approved', 'identity': identity}
-    reason, category = decision.get('reason'), decision.get('category')
-    if (verdict != 'revise' or decision.keys() != common | {'reason', 'category'}
-            or not isinstance(category, str) or category not in _REVISIONS
-            or not isinstance(reason, str) or not reason.strip() or len(reason) > REVISION_REASON_MAX):
-        raise WorkspaceError('Revision requires a supported category and a reason.')
-    return {'state': 'revision_required', 'identity': identity, 'restart_roles': list(_REVISIONS[category]),
-            'reason': reason.strip()}
+
+def review_form(identity):
+    repo, pr, head, attachment = (identity[k] for k in ('repository', 'pr_number', 'head_sha', 'attachment_id'))
+    return dict(task_name='review', reason='Human review of the verified PDF (does not authorize merging).',
+                mode='question', questions=[
+                    dict(question=f'Review PDF {attachment} for {repo} PR #{pr} at {head}. No merge will occur.',
+                         kind='single_select', choices=['Return for revision', 'Approve PDF'], allow_other=False),
+                    dict(question='Revision category (skip for approval)', kind='single_select',
+                         choices=list(_REVISIONS), allow_other=False, required=False),
+                    dict(question='Revision reason (skip for approval; maximum 4000 characters)',
+                         kind='text_input', multiline=True, required=False)])
+
+
+def native_verdict(identity, answers):
+    choice, category, reason = answers
+    if choice == 'Approve PDF' and not category and not reason:
+        return dict(state='approved', identity=identity, ready=True)
+    if (choice == 'Return for revision' and category in _REVISIONS
+            and reason.strip() and len(reason) <= REVISION_REASON_MAX):
+        return dict(state='revision_required', identity=identity, ready=False,
+                    restart_roles=list(_REVISIONS[category]), reason=reason.strip())
+    raise ValueError('Approve without revision details, or return with a category and reason.')
 
 
 def _unique_json_object(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError('Duplicate keys in PDF decision.')
+        raise ValueError('Duplicate keys in role report.')
     return obj
-
-
-def _decision_order(row):
-    try:
-        stamp = row['created_at']
-        time = datetime.fromisoformat(stamp.removesuffix('Z') + '+00:00' if stamp.endswith('Z') else stamp)
-        if time.utcoffset() is not None:
-            return time
-    except (KeyError, ValueError, TypeError, AttributeError):
-        pass
-    raise WorkspaceError('Cannot identify the latest human reply; a fresh, unambiguous decision is required.')
-
-
-def read_review(root, snapshot, cwd, candidate, *, reviewer_id, decision_comment_id=None):
-    """Read one explicit human decision; never infer approval from a thread.
-
-    The caller supplies an independently verified live PR/PDF candidate and
-    the designated reviewer from operator-owned configuration. This adapter
-    authenticates the selected decision via the bound Multica thread and
-    refuses a reply that the designated reviewer has since superseded.
-    """
-    if snapshot['definition']['id'] != WORKFLOW or cwd is None:
-        raise WorkspaceError('PDF review requires a Git-backed math-paper Run.')
-    pending = review_outcome(candidate, None, reviewer_id=reviewer_id)
-    identity = pending['identity']
-    issue, command = _context(root, snapshot, cwd, identity['repository'])
-    if (any(issue[k] != identity[k] for k in ('workspace_id', 'issue_id'))
-            or issue.get('repository', '').casefold() != identity['repository']):
-        raise WorkspaceError('PDF candidate is outside the bound paper issue.')
-    _issue_row(command, cwd, issue)
-    if decision_comment_id is None:
-        return pending
-    if not _uuid(decision_comment_id):
-        raise WorkspaceError('Expected the exact Multica decision comment ID.')
-
-    pdf_comment = identity['comment_id']
-    thread = _comments(command, cwd, issue, '--thread', pdf_comment, '--full')
-    anchors = [row for row in thread if row['id'] == pdf_comment]
-    matches = [row for row in thread if row['id'] == decision_comment_id]
-    if (len(anchors) != 1 or len(matches) != 1 or decision_comment_id == pdf_comment
-            or matches[0].get('parent_id') != pdf_comment):
-        raise WorkspaceError('Decision must be a unique direct reply to the current PDF comment.')
-    row = matches[0]
-    def is_human_reply(entry):
-        return (entry.get('parent_id') == pdf_comment and entry.get('author_type') == 'member'
-                and entry.get('author_id') == reviewer_id and entry.get('source_task_id') is None)
-
-    if not is_human_reply(row):
-        raise WorkspaceError('Only the designated human reviewer can decide.')
-    replies = [entry for entry in thread if is_human_reply(entry)]
-    if len(replies) > 1:
-        selected_time = _decision_order(row)
-        if any(_decision_order(entry) >= selected_time for entry in replies if entry is not row):
-            raise WorkspaceError('Select the latest unambiguous direct reply from the designated human reviewer.')
-    try:
-        text = row.get('content')
-        if not isinstance(text, str) or not 0 < len(text) <= 12000:
-            raise ValueError('Invalid comment body.')
-        body = json.loads(text, object_pairs_hook=_unique_json_object)
-    except (ValueError, RecursionError) as exc:
-        raise WorkspaceError('Expected a JSON PDF decision in the selected reply.') from exc
-    if not isinstance(body, dict) or {'author_type', 'author_id'} & body.keys():
-        raise WorkspaceError('Decision authorship must come from Multica, not the comment body.')
-    verdict = review_outcome(candidate, {**body, 'author_type': row['author_type'],
-                                         'author_id': row['author_id']}, reviewer_id=reviewer_id)
-    return {**verdict, 'decision_comment_id': decision_comment_id}
