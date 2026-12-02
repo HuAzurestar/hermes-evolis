@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import time
 from uuid import uuid4
 
-from . import builtin_pipeline, release_promotion
+from . import builtin_math_paper, builtin_pipeline, math_workflow, release_promotion
 from .continuation import clarify_wake_offer
 from .env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
@@ -110,8 +110,18 @@ def _approval(snapshot, task, claim, spec):
         return None
     form = [dict(question=q['question'], **({'choices': q['choices']} if q['choices'] else {}),
                  **({'multi_select': True} if q['kind'] == 'multi_select' else {})) for q in spec['questions']]
-    return (builtin_pipeline.approval_context(snapshot, task, claim, form)
-            or release_promotion.approval_context(snapshot, task, claim, form))
+    from .clarify import approval_context
+
+    return approval_context(snapshot, task, claim, form)
+
+
+def _pdf_review(snapshot, task, claim, spec):
+    call, offer = math_workflow.review_offer(snapshot, task, claim)
+    if not offer:
+        return None, None
+    form = offer['evolis_ask']
+    expected = normalize_spec(form['reason'], form['mode'], form['questions'])
+    return (call, offer) if spec == expected else (None, None)
 
 
 def _commit(store, run_id, revision, **kwargs):
@@ -141,6 +151,12 @@ def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, 
             raise StaleInteraction('Request a fresh approval from the protected Task tool.')
         wait['development_approval_call'] = approval
         spec['questions'][0].update(allow_other=False, required=True)
+    call, offer = _pdf_review(snapshot, task_name, claim_id, spec)
+    if call is not None and offer is not None:
+        builtin_math_paper.require_native_reviewer(store._profile, offer['reviewer_id'])
+        if math_workflow.review_result(snapshot, task_name, claim_id, offer['identity']):
+            raise StaleInteraction('This PDF review offer already has an answer.')
+        wait['pdf_review_offer'] = call
     return _commit(store, run_id, expected_revision, decision=wait, task_states={task_name: 'B'})
 
 
@@ -251,6 +267,13 @@ def resolve_interaction(store, run_id, *, expected_revision, claim_id, interacti
         publication = publish_secrets
     else:
         result['interaction_result'] = _answers(spec['questions'], answers)
+        if 'pdf_review_offer' in wait:
+            call, offer = _pdf_review(snapshot, task, claim_id, spec)
+            if offer is None or call != wait['pdf_review_offer']:
+                raise StaleInteraction('The PDF review offer changed.')
+            builtin_math_paper.require_native_reviewer(store._profile, offer['reviewer_id'])
+            result['pdf_review_offer'] = call
+            result['pdf_review_result'] = builtin_math_paper.native_verdict(offer['identity'], answers)
         if approval := wait.get('development_approval_call'):
             if _approval(snapshot, task, claim_id, spec) != approval:
                 raise StaleInteraction('Approval candidate changed.')

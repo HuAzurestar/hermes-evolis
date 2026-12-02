@@ -6,6 +6,7 @@ intent in the Run even if the provider call fails: only readback may recover
 it. These adapters neither publish Git refs nor change Multica issue state.
 """
 
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
@@ -23,9 +24,9 @@ _VERDICT = re.compile(r'(PASS|CHANGES_REQUESTED|FAIL|BLOCKED) ([0-9a-f]{40})')
 _VERDICT_START = re.compile(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b')
 
 
-def _candidate(snapshot, facts):
+def _candidate(snapshot, facts, *, workflows=(dev.GENERIC, dev.EVOLIS)):
     run = snapshot['run_id']
-    gh._require(snapshot['definition']['id'] in (dev.GENERIC, dev.EVOLIS)
+    gh._require(snapshot['definition']['id'] in workflows
                 and dev._matches(_RUN_ID, run),
                 'Multica collaboration is scoped to bundled development Runs.')
     url, head = facts.get('pr_url'), facts.get('head_sha')
@@ -38,8 +39,8 @@ def _candidate(snapshot, facts):
     return run, url, head, pr[1]
 
 
-def _context(root, snapshot, cwd, repository):
-    issue = binding(snapshot)
+def _context(root, snapshot, cwd, repository, *, issue=None):
+    issue = issue if issue is not None else binding(snapshot)
     if (not issue or not _uuid(issue.get('issue_id')) or not _uuid(issue.get('workspace_id'))
             or 'project_id' not in issue or (issue['project_id'] is not None and not _uuid(issue['project_id']))
             or ('repository' in issue and (not _repo(issue['repository'])
@@ -93,24 +94,26 @@ def _comment(snapshot, cwd, issue, command, kind, marker, head, body, authorize)
     return comment_id, thread
 
 
-def review(root, snapshot, cwd, facts, authorize):
+def review(root, snapshot, cwd, facts, authorize, *, promotion_issue=None, reviewer_id=None, backup=False):
     """Request or read review of the caller-verified, exact published PR head.
 
     ``facts`` contains pr_url, pr_number and head_sha. A pending or negative
     result is not Checkout evidence. Only a matching direct PASS with evidence
     from the completed provider Run returns ready=True.
     """
-    run, url, head, repository = _candidate(snapshot, facts)
+    run, url, head, repository = (_candidate(snapshot, facts) if promotion_issue is None else
+                                  _candidate(snapshot, facts, workflows=('evolis-release-promote',)))
     gh._require('pr_number' in facts, 'Expected the verified PR number.')
-    issue, command = _context(root, snapshot, cwd, repository)
-    reviewer = dev.resolve_role(root, snapshot, cwd, {'role': 'reviewer'})['agent_id']
-    marker = f'Evolis-Review: {run}:{head}'
+    issue, command = _context(root, snapshot, cwd, repository, issue=promotion_issue)
+    reviewer = reviewer_id or dev.resolve_role(root, snapshot, cwd, {'role': 'reviewer'})['agent_id']
+    marker = f'Evolis-Review: {run}:{head}' + (':backup' if backup else '')
     body = (f'[@Reviewer](mention://agent/{reviewer})\n{marker}\nPR: {url}\nHead: {head}\n'
             'Independently review only this exact PR head. Do not modify the PR, repository, or issue. '
             f'Reply directly with `PASS {head}` on the first line and a separate `Evidence: <verification>` line. '
             f'Otherwise reply `CHANGES_REQUESTED {head}`, `FAIL {head}`, or `BLOCKED {head}` on the first line '
             'and explain why on the following lines.')
-    trigger, thread = _comment(snapshot, cwd, issue, command, 'review', marker, head, body, authorize)
+    trigger, thread = _comment(snapshot, cwd, issue, command, 'review-backup' if backup else 'review',
+                               marker, head, body, authorize)
     result = {'ready': False, 'trigger_comment_id': trigger,
               'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id'],
               'reviewer_id': reviewer, 'head_sha': head, 'pr_url': url, 'pr_number': facts['pr_number']}
@@ -142,6 +145,72 @@ def review(root, snapshot, cwd, facts, authorize):
     if not any(line.startswith('Evidence:') and line[9:].strip() for line in detail):
         return {**result, 'state': 'unverified_review_verdict'}
     return {**result, 'ready': True, 'state': 'approved', 'verdict': 'PASS'}
+
+
+def request_maintainer(root, snapshot, cwd, facts, policy, authorize, *, paper_deadline=None):
+    """Hand off one exact, already-approved candidate on its bound route.
+
+    The caller must independently read back GitHub before accepting landing;
+    a Multica trigger or agent message is not evidence of a merge.
+    """
+    run, url, head, repository = (_candidate(snapshot, facts) if paper_deadline is None else
+                                  _candidate(snapshot, facts, workflows=('math-paper',)))
+    pr_policy = facts.get('policy', {})
+    base, base_sha = pr_policy.get('base_branch'), facts.get('base_sha')
+    method = policy.get('merge_method')
+    gh._require('pr_number' in facts and dev._matches(gh._OID, base_sha)
+                and isinstance(base, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', base))
+                and pr_policy.get('repository', '').casefold() == repository.casefold()
+                and method in ('merge', 'squash', 'rebase')
+                and policy.get('landing_mode') == 'multica',
+                'Maintainer handoff requires the exact approved PR, base, head and method.')
+    # Use the existing authenticated issue connection, never a new route
+    # supplied by a PR, comment or task invocation.
+    workspace = policy.get('multica_workspace_id')
+    bound = binding(snapshot) or {}
+    gh._require(workspace is None or workspace == bound.get('workspace_id'),
+                'The configured maintainer workspace does not match the Run issue binding.')
+    agent = policy.get('multica_merge_agent_id')
+    if agent is None:
+        agent = bound.get('roles', {}).get('maintainer', {}).get('agent_id')
+    gh._require(_uuid(agent), 'No maintainer Agent is configured on the approved Multica route.')
+    issue, command = _context(root, snapshot, cwd, repository)
+    marker = f'Evolis-Maintainer: {run}:{head}'
+    transition = ('If the exact PR is still a Draft, mark it Ready and re-read it. '
+                  if policy.get('auto_ready_on_approve', True) is True else
+                  'Do not change Draft status; if the PR is Draft, stop. ')
+    release_checks = ('Verify a fresh successful Release CI after the Ready transition and confirm that the Run '
+                      'is attached to this PR, head and base. A non-owner merge also requires an approval '
+                      'by a non-author on this exact head. ' if snapshot['definition']['id'] == dev.EVOLIS else '')
+    paper_scope = ''
+    if paper_deadline is not None:
+        attachment = facts['identity']['attachment_id']
+        source = facts['source_branch']
+        review = facts.get('review_interaction_id')
+        gh._require(method == 'merge' and _uuid(attachment)
+                    and isinstance(review, str) and bool(re.fullmatch(r'[0-9a-f]{32}', review))
+                    and isinstance(source, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', source))
+                    and all(dev._matches(gh._OID, facts.get(k)) for k in ('lean_head_sha', 'tree_sha')),
+                    'Expected the approved source, PDF, human decision, Lean ancestor and tree.')
+        deadline = datetime.fromtimestamp(paper_deadline, timezone.utc).isoformat()
+        paper_scope = (f'Authorization expires at {deadline}; do not write at or after that time. '
+                       f"Source ref: {source}; reviewed tree: {facts['tree_sha']}; "
+                       f"Lean ancestor: {facts['lean_head_sha']}; PDF attachment: {attachment}; "
+                       f'host-verified native PDF approval: {review} (not a Multica comment). Before writing, verify '
+                       'the attachment is still current and that the exact target and Lean commit are ancestors '
+                       'of the head. Preserve the reviewed tree and proof history. Do not close the issue. ')
+    body = (f'[@Maintainer](mention://agent/{agent})\n{marker}\nPR: {url}\n'
+            f'Head: {head}\nBase ref: {base}\nBase SHA: {base_sha}\nMethod: {method}\n\n'
+            'This request permits changes only to this exact PR. Verify the repository, PR number, live head '
+            'and target ref and SHA before every write. If anything differs, stop. '
+            f'{transition}Wait for all required GitHub checks and reviews for the current candidate to pass. '
+            f'{release_checks}{paper_scope}'
+            'Use the GitHub merge API with the exact head SHA as the compare value and the stated method. '
+            'Do not bypass protections, modify branches directly, retry an uncertain write, or publish a release. '
+            'Read back the original PR and reply directly with the result and resulting merge SHA, if any.')
+    trigger, _ = _comment(snapshot, cwd, issue, command, 'maintainer', marker, head, body, authorize)
+    return {**facts, 'ready': False, 'state': 'maintainer_requested', 'maintainer_id': agent,
+            'trigger_comment_id': trigger, 'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id']}
 
 
 def _report_text(value, *, max_chars=4000):

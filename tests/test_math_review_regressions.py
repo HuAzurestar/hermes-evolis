@@ -6,9 +6,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from evolis import builtin_math_paper as paper, lifecycle, math_role_dispatch as roles, math_workflow as workflow
-from evolis.asset_install import AssetManager, CAPABILITIES
-from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
-from evolis.session_binding import Caller, SessionBinding
 from evolis.workspace import WorkspaceError
 
 
@@ -18,7 +15,6 @@ def uid(n):
 
 IDENTITY = dict(workspace_id=uid(1), issue_id=uid(2), comment_id=uid(3), attachment_id=uid(4),
                 repository='owner/paper', pr_number=42, head_sha='f' * 40)
-REVIEWER = uid(5)
 NEW_PROOF = 'b' * 40
 OLD_HEAD = 'a' * 40
 
@@ -31,11 +27,6 @@ def receipt(task, tool, result, *, call='call', claim='claim'):
 def accepted(task, tool, result, *, call='call'):
     return [receipt(task, tool, result, call=call), dict(kind='checkout', task_name=task, action='success',
             to='S', metadata={'call_id': call}, claim_id='claim', binding_id='binding')]
-
-
-def reply(n, time, verdict='approve', **details):
-    return dict(id=uid(n), created_at=time, parent_id=IDENTITY['comment_id'], author_type='member',
-                author_id=REVIEWER, content=json.dumps(dict(identity=IDENTITY, verdict=verdict, **details)))
 
 
 class MathReviewRegressions(unittest.TestCase):
@@ -54,35 +45,10 @@ class MathReviewRegressions(unittest.TestCase):
                 with self.subTest(name=name):
                     self.assertEqual((manager.plugin / name).read_bytes(), lifecycle.payload_bytes(name))
 
-    def test_latest_reviewer_reply_wins_and_ambiguous_order_fails_closed(self):
-        old = reply(6, '2026-11-28T11:00:00Z')
-        new = reply(7, '2026-11-28T19:00:01+08:00', 'revise', category='writing', reason='Clarify notation.')
-        anchor = {'id': IDENTITY['comment_id']}
-        # Deliberately scramble the provider results, including an unrelated member.
-        unrelated = {**new, 'id': uid(8), 'author_id': uid(9), 'created_at': '2026-11-28T11:05:00Z'}
-        with (patch.object(paper, '_context', return_value=(IDENTITY, ['cli'])),
-              patch.object(paper, '_issue_row'),
-              patch.object(paper, '_comments', return_value=[new, anchor, unrelated, old]) as comments):
-            def read(row):
-                return paper.read_review('profile', {'definition': {'id': 'math-paper'}}, 'worktree',
-                                         IDENTITY, reviewer_id=REVIEWER, decision_comment_id=row['id'])
-
-            with self.assertRaisesRegex(WorkspaceError, 'latest'):
-                read(old)
-            self.assertEqual(read(new)['restart_roles'], ['writer', 'pdf-builder'])
-            comments.return_value = [anchor, new, {**old, 'created_at': '2026-11-28T11:00:01Z'}]
-            with self.assertRaisesRegex(WorkspaceError, 'unambiguous'):
-                read(new)
-            comments.return_value[-1]['created_at'] = None
-            with self.assertRaisesRegex(WorkspaceError, 'fresh'):
-                read(new)
-
     def test_revision_reason_and_lean_summary_fit_the_dispatch_envelope(self):
         reason = '理由👩\u200d🔬\n"@<' * 500
         reason = (reason + '文' * 4000)[:4000]
-        verdict = paper.review_outcome(IDENTITY, dict(author_type='member', author_id=REVIEWER,
-                                       identity=IDENTITY, verdict='revise', category='writing', reason=reason),
-                                       reviewer_id=REVIEWER)
+        verdict = paper.native_verdict(IDENTITY, ['Return for revision', 'writing', reason])
         proof = {'proof_summary': 'p' * 900, 'branch': 'work-' + 'b' * 110,
                  'head_sha': NEW_PROOF, 'lake_exit_code': 0, 'sorry_count': 0}
         decisions = accepted('lean', 'evolis_math_lean', {'deliverable': proof})
@@ -153,38 +119,3 @@ class MathReviewRegressions(unittest.TestCase):
             result = workflow.execute('profile', state, 'worktree', tool, args, Mock())
             self.assertIs(result['ready'], True)
             self.assertEqual(result['deliverable'], report)
-
-    def test_checkout_refuses_cached_approval_that_has_been_superseded(self):
-        with TemporaryDirectory() as tmp:
-            profile = Path(tmp).resolve()
-            AssetManager(profile).mutate('add', 'math-paper')
-            binding = SessionBinding(profile)
-            caller = Caller('math-review', 'route')
-            with patch('evolis.run_store.create_workspace', return_value={}):
-                rid = binding.run(caller, {'workflow_name': 'math-paper'}, CAPABILITIES)['run_id']
-            s = binding.store.read(rid)
-            binding.store.commit(rid, expected_revision=s['revision'], task_states={
-                'intake': 'S', 'plan': 'S', 'lean': 'S', 'writer': 'S', 'pdf-builder': 'S', 'review': 'P'},
-                decision={'kind': 'fixture'})
-            checkout = Checkout(binding, BUILTIN_ACCEPTANCE)
-            self.assertTrue(checkout.submit(caller, 'review', 'claim')['accepted'])
-            claimed = binding.store.read(rid)
-            approved = reply(6, '2026-11-28T11:00:00Z')
-            cached = dict(state='approved', identity=IDENTITY, decision_comment_id=uid(6), ready=True)
-            row = receipt('review', workflow.REVIEW, cached, claim=claimed['control']['claims']['review']['claim_id'])
-            row['binding_id'] = claimed['control']['binding']['binding_id']
-            binding.store.commit(rid, expected_revision=claimed['revision'], task_states={}, decision=row)
-            later = reply(7, '2026-11-28T11:00:01Z', 'revise', category='proof', reason='Fix proof.')
-            anchor = {'id': IDENTITY['comment_id']}
-            with (patch.object(workflow, 'bound_worktree', return_value='worktree', create=True),
-                  patch.object(workflow, '_verified_plan', return_value={'reviewer_id': REVIEWER}, create=True),
-                  patch.object(workflow, '_current_pdf', return_value=IDENTITY, create=True),
-                  patch.object(paper, '_context', return_value=(IDENTITY, ['cli'])),
-                  patch.object(paper, '_issue_row'),
-                  patch.object(paper, '_comments', return_value=[anchor, approved, later]) as comments):
-                refused = checkout.submit(caller, 'review', 'success', {'call_id': 'call'})
-                self.assertFalse(refused['accepted'])
-                self.assertEqual(binding.store.read(rid)['task_states']['review'], 'R')
-                comments.return_value = [anchor, approved]
-                self.assertTrue(checkout.submit(caller, 'review', 'success', {'call_id': 'call'})['accepted'])
-                self.assertEqual(binding.store.read(rid)['task_states']['review'], 'S')

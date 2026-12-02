@@ -146,7 +146,7 @@ def profile_switcher(current, profiles, target=HOME):
             + ''.join(rows) + '</ul></details>')
 
 
-def _asset_items(definitions, base, selected, refs=None, partial=False):
+def _asset_items(definitions, base, selected, refs=None, partial=False, statuses=None):
     rows = []
     for key, definition in definitions.items():
         if definition is None:
@@ -158,6 +158,8 @@ def _asset_items(definitions, base, selected, refs=None, partial=False):
             caption = f'{key} · {summary}'
         else:
             label, caption = key, f'{len(definition["tasks"])} 个步骤'
+        if statuses and key in statuses:
+            caption = statuses[key] + (' · ' + caption if definition is not None else '')
         rows.append(_item(base + '/' + segment(key), key == selected, label, caption=f'<small>{text(caption)}</small>'))
     return '<ul class="item-list">' + ''.join(rows) + '</ul>' if rows else '<p class="empty muted">无条目</p>'
 
@@ -165,7 +167,7 @@ def _asset_items(definitions, base, selected, refs=None, partial=False):
 def platform_page(title, body, *, scope, profiles, current, unified, items='', item_title='',
                   active='runs', switch_to=HOME, crumbs='', count=0, badge='', list_params=None):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
-    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects')
+    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects', 'workflow-settings')
             else '只读' if unified else '只读预览')
     service_scope = scope if unified else ''
     aux = _nav(scope + '/trajectory', '轨迹与统计', active == 'trajectory')
@@ -183,7 +185,7 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
 <title>{text(title)} · Evolis</title><style>{LAYOUT_CSS}{PROFILE_CSS}</style></head>
 <body><div class="frame{' no-items' if not items else ''}"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
 {profile_switcher(current, profiles, with_run_filters(switch_to, list_params or {}))}</div>
-<nav aria-label="主导航">{_nav(with_run_filters(scope + HOME, list_params or {}), '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active == 'workflows')}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
+<nav aria-label="主导航">{_nav(with_run_filters(scope + HOME, list_params or {}), '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active in ('workflows', 'workflow-settings'))}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
 <nav aria-label="辅助入口" class="secondary">{aux}</nav></aside>
 <main class="main">{drawer}
 <header class="page-heading"><span class="eyebrow">{text(item_title + ' / ' if item_title else '')}{mode}{demo}</span>
@@ -191,7 +193,7 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
 {sidebar}</div></body></html>'''.encode('utf-8')
 
 
-def render_preview(queries, path, *, scope='', profiles=(), profile=None, params=None):
+def render_preview(queries, path, *, scope='', profiles=(), profile=None, params=None, assets=None):
     params = params or {}
     def page(title, body, **kwargs):
         return platform_page(title, body, scope=scope, profiles=profiles, current=profile or queries.root.name,
@@ -229,6 +231,17 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None, params
     category = '任务卡' if cards else '工作流'
     workflows = _workflow_index(queries)
     definitions = _card_index(queries) if cards else workflows
+    statuses, captions = None, {}
+    has_local_definitions = bool(definitions)
+    if assets is not None:
+        from .dashboard_assets import workflow_status, _STATES
+        statuses = workflow_status(queries.root, assets[0])
+        if statuses is not None:
+            definitions = dict(definitions)
+            for row in statuses:
+                if row['kind'] == ('task' if cards else 'workflow'):
+                    definitions.setdefault(row['name'], None)
+                    captions[row['name']] = _STATES[row['state']]
     if key is not None and key not in definitions:
         raise QueryNotFound('Asset not found')
     key = key or next((name for name, definition in definitions.items() if definition is not None),
@@ -244,12 +257,20 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None, params
     if key is None:
         body = f'<p>还没有{"任务卡" if cards else "工作流定义"}。</p>'
     elif not cards:
-        body = _workflow_detail(key, definitions[key], scope)
+        body = ('<section><h2>只读 Workflow 模板</h2>' + _workflow_detail(key, definitions[key], scope) + '</section>'
+                if assets is None or key in workflows else '<section><h2>只读 Workflow 模板</h2><p>此 Profile 尚未安装模板。</p></section>')
     elif definitions[key] is None:
         body = '<p>无法读取任务卡，请检查本机 YAML。</p>'
     else:
         title = definitions[key]['title']
         body = _card_detail(key, definitions[key], refs.get(key, ()), partial, scope)
-    return page(title, body, active='cards' if cards else 'workflows', switch_to=base,
-                items=_asset_items(definitions, scope + base, key, refs if cards else None, partial),
+    if assets is not None:
+        if not has_local_definitions and key is not None and path == base:
+            body = f'<p>还没有{"任务卡" if cards else "工作流定义"}。</p>' + body
+        from .dashboard_assets import asset_detail, configuration
+        body += asset_detail(queries.root, scope, statuses, key, definitions.get(key), cards)
+        if not cards:
+            body += configuration(queries.root, scope, key, assets[1])
+    return page(title, body, active='cards' if cards else 'workflow-settings' if assets is not None else 'workflows', switch_to=base,
+                items=_asset_items(definitions, scope + base, key, refs if cards else None, partial, captions),
                 item_title=category + '列表', count=len(definitions))

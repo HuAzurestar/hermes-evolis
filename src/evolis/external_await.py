@@ -47,7 +47,7 @@ def _math_observe(root, snapshot, target):
 
 OBSERVERS = {
     'multica-review': Observer(REVIEW_AWAIT, review_wait_target, observe_review,
-                              ('evolis_multica_review_read', 'evolis_development_collaborate')),
+                              ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
     'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values())),
 }
 
@@ -152,6 +152,15 @@ class ExternalAwait:
                           decision=op, control=control)
         return {'run_id': run['run_id'], 'task_name': task_name, 'operation_id': op['operation_id'],
                 'task_state': 'Q', 'status': 'waiting', 'review_run_id': target['review_run_id']}
+
+    def promotion_dispatch_wait(self, snapshot, caller, receipt, turn_id):
+        if (receipt.get('status') != 'ok' or not turn_id or not caller.session_key or not self.available()
+                or receipt.get('result', {}).get('state') not in ('review_in_progress', 'review_run_unconfirmed')):
+            return None
+        pending = {**snapshot, 'decisions': [*snapshot['decisions'], receipt]}
+        target = self.observers['multica-review'].target(self.binding.profile_root, pending, 'review',
+                                                       receipt['claim_id'], receipt['call_id'])
+        return self._wait(pending, caller, 'review', turn_id, 'multica-review', target)
 
     def math_dispatch_wait(self, snapshot, caller, receipt, turn_id):
         """Prepare the Q decision to publish atomically with the dispatch receipt."""
