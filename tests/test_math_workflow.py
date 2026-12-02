@@ -81,7 +81,8 @@ class MathWorkflowTests(unittest.TestCase):
             stages = ['intake', 'plan', 'lean', 'writer', 'pdf-builder', 'review']
             self.assertEqual(nodes, [(s, stages[i-1:i] if i else []) for i, s in enumerate(stages)])
             self.assertTrue((profile / 'workflow' / 'math-paper.yaml').is_file())
-            self.assertEqual(len(list((profile / 'task').glob('*.yaml'))), len(stages))
+            self.assertEqual(len(list((profile / 'task').glob('*.yaml'))), len(stages) + 1)
+            self.assertTrue((profile / 'task' / 'math-paper-landing.yaml').is_file())
 
     def test_only_authenticated_current_revision_restarts_the_affected_roles(self):
         snapshot = {'definition': {'id': 'math-paper'}, 'control': {'binding': {'binding_id': 'owner'}},

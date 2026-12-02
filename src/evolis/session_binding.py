@@ -12,6 +12,7 @@ from .multica_intake import binding as multica_binding
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
 from .workflow import list_workflow_ids
+from .workflow_config import MATH_PAPER, WORKFLOWS as CONFIGURABLE, load_effective
 
 
 class ControlDenied(ValueError):
@@ -132,8 +133,10 @@ def _review_target(snapshot, task_name, issue):
 def blocked_form(snapshot, wait):
     """Only a scoped approval, never an ordinary Checkout, requires a form."""
     from .builtin_pipeline import pending_approval
+    from .math_landing import pending_approval as paper_approval
 
-    if approval := pending_approval(snapshot, wait['task_name'], wait.get('claim_id')):
+    if approval := (pending_approval(snapshot, wait['task_name'], wait.get('claim_id'))
+                    or paper_approval(snapshot, wait['task_name'], wait.get('claim_id'))):
         return approval[1]
     if target := _review_target(snapshot, wait['task_name'], multica_binding(snapshot)):
         pr, head, workflow = target
@@ -184,6 +187,9 @@ def _view(snapshot):
             'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
     if scope:
         view['execution_scope'] = {key: scope[key] for key in ('tracker', 'repository', 'release_branch') if key in scope}
+        if policy := scope.get('workflow_config'):
+            view['execution_scope']['workflow_config'] = {key: policy[key] for key in (
+                'landing', 'require_remote_preview') if key in policy}
         from . import builtin_pipeline
         if builtin_pipeline.enabled(snapshot) and (target := builtin_pipeline.release_target(snapshot)):
             view['execution_scope']['release_branch'] = target
@@ -367,7 +373,7 @@ class SessionBinding:
         from .development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
         from .builtin_pipeline import freeze_scope
         from .release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
-        from .workspace import EVOLIS_REPO
+        from .workspace import EVOLIS_REPO, WorkspaceError
         from .project_context import freeze_project_context, load_projects, project_route
         workflow = args.get('workflow_name')
         repository = args.get('repository')
@@ -398,6 +404,25 @@ class SessionBinding:
                     control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
         elif 'release_branch' in args:
             raise ValueError('A release_branch requires the Evolis development workflow.')
+        if isinstance(workflow, str) and workflow in CONFIGURABLE:
+            scope = {} if scope is None else scope
+            policy = load_effective(self.profile_root, workflow, scope.get('repository'),
+                                    scope.get('project_context'), issue=scope.get('issue'))
+            if workflow == MATH_PAPER and not scope and policy.get('repository'):
+                # A legacy policy or a Workflow override is not a repository
+                # choice. Compare it to the independently selected checkout.
+                _, repo, selection, _ = development_selection(self.profile_root, workflow_name=workflow)
+                if repo.casefold() != policy['repository'].casefold():
+                    raise WorkspaceError('Workflow repository does not match the authorized repository.')
+                scope['repository'] = policy['repository'] = repo
+                policy['resources']['repositories'] = repo
+            scope['workflow_config'] = policy
+            if bound := scope.get('issue'):
+                roles = dict(bound.get('roles', {}))
+                for name, assignment in policy['roles'].items():
+                    if any(roles.get(name, {}).get(key) != value for key, value in assignment.items()):
+                        roles[name] = assignment
+                bound['roles'] = roles
         snapshot = self.store.create(workflow, registry, control=control,
                                      execution_scope=scope, workspace_selection=selection, summary=summary)
         self._logged_out.pop(caller.session_id, None)
