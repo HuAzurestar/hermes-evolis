@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from evolis import builtin_math_paper as math_paper
-from evolis.builtin_math_paper import preflight, review_identity, review_outcome
+from evolis.builtin_math_paper import preflight
 from evolis.multica_intake import BIND
 from evolis.task_tools import preflight_task_tool
 from evolis.workspace import WorkspaceError
@@ -113,90 +113,29 @@ class MathPaperPreflightTests(unittest.TestCase):
 
 
 class MathPaperReviewTests(unittest.TestCase):
-    def setUp(self):
-        self.reviewer = '00000000-0000-4000-8000-000000000006'
-        self.candidate = {'workspace_id': WORKSPACE, 'issue_id': ISSUE, 'repository': 'Owner/Paper',
-                          'comment_id': '00000000-0000-4000-8000-000000000007', 'attachment_id': PDF,
-                          'pr_number': 1, 'head_sha': 'f' * 40}
-        self.decision = {'author_type': 'member', 'author_id': self.reviewer,
-                         'identity': review_identity(self.candidate), 'verdict': 'approve'}
-
-    def test_no_decision_waits_and_human_approval_only_releases_review(self):
-        self.assertEqual(review_outcome(self.candidate, None, reviewer_id=self.reviewer)['state'], 'in_review')
-        result = review_outcome(self.candidate, self.decision, reviewer_id=self.reviewer)
-        self.assertEqual(result, {'state': 'approved', 'identity': self.decision['identity']})
-
-    def test_head_attachment_comment_and_pr_must_match(self):
-        for field, value in [('attachment_id', LEAN), ('comment_id', LEAN), ('head_sha', '0' * 40),
-                             ('pr_number', 2), ('issue_id', LEAN), ('repository', 'owner/elsewhere')]:
-            with self.subTest(field=field), self.assertRaisesRegex(WorkspaceError, 'current PDF'):
-                review_outcome({**self.candidate, field: value}, self.decision, reviewer_id=self.reviewer)
-        forged = {**self.decision, 'identity': {**review_identity(self.candidate), 'pr_number': True}}
-        with self.assertRaisesRegex(WorkspaceError, 'current PDF'):
-            review_outcome(self.candidate, forged, reviewer_id=self.reviewer)
-
-    def test_agent_and_unauthorized_member_cannot_release_review(self):
-        for fields in ({'author_type': 'agent'}, {'author_id': LEAN}):
-            with self.subTest(fields=fields), self.assertRaisesRegex(WorkspaceError, 'human reviewer'):
-                review_outcome(self.candidate, {**self.decision, **fields}, reviewer_id=self.reviewer)
-
-    def test_rework_routes_and_rebuilt_pdf_requires_fresh_review(self):
+    def test_revision_routes_and_invalid_answers(self):
+        identity = {'attachment_id': PDF}
         for category, roles in [('proof', ['lean', 'writer', 'pdf-builder']),
-                                ('writing', ['writer', 'pdf-builder']), ('layout', ['writer', 'pdf-builder']),
+                                ('writing', ['writer', 'pdf-builder']),
+                                ('layout', ['writer', 'pdf-builder']),
                                 ('latex', ['writer', 'pdf-builder'])]:
             with self.subTest(category=category):
-                revision = {**self.decision, 'verdict': 'revise', 'category': category, 'reason': 'Revise first.'}
-                result = review_outcome(self.candidate, revision, reviewer_id=self.reviewer)
+                result = math_paper.native_verdict(identity, ['Return for revision', category, 'Revise first.'])
                 self.assertEqual((result['state'], result['restart_roles']), ('revision_required', roles))
-        rebuilt = {**self.candidate, 'attachment_id': LEAN}
-        self.assertEqual(review_outcome(rebuilt, None, reviewer_id=self.reviewer)['state'], 'in_review')
-        with self.assertRaisesRegex(WorkspaceError, 'current PDF'):
-            review_outcome(rebuilt, self.decision, reviewer_id=self.reviewer)
-        approved = {**self.decision, 'identity': review_identity(rebuilt)}
-        self.assertEqual(review_outcome(rebuilt, approved, reviewer_id=self.reviewer)['state'], 'approved')
+        for answers in (['Return for revision', 'proof', ' '], ['Return for revision', '', 'Explain'],
+                        ['Return for revision', 'writing', 'x' * 4001], ['Approve PDF', 'layout', '']):
+            with self.subTest(answers=answers[:2]), self.assertRaisesRegex(ValueError, 'category and reason'):
+                math_paper.native_verdict(identity, answers)
 
-    def test_invalid_candidate_and_ambiguous_revision_rejected(self):
-        with self.assertRaisesRegex(WorkspaceError, 'verified paper issue'):
-            review_outcome({**self.candidate, 'head_sha': 'short'}, None, reviewer_id=self.reviewer)
-        for category, reason in [('other', 'explain'), ('proof', ' '), (['proof'], 'explain')]:
-            with self.subTest(category=category), self.assertRaisesRegex(WorkspaceError, 'category and a reason'):
-                review_outcome(self.candidate, {**self.decision, 'verdict': 'revise', 'category': category,
-                                              'reason': reason}, reviewer_id=self.reviewer)
-
-    def test_native_review_readback(self):
-        import json
-        from unittest.mock import patch
-        from evolis import builtin_math_paper as math
-
-        snapshot = {'definition': {'id': 'math-paper'}}
-        issue = {'workspace_id': WORKSPACE, 'issue_id': ISSUE, 'repository': 'owner/paper'}
-        anchor = self.candidate['comment_id']
-        body = {'verdict': 'approve', 'identity': review_identity(self.candidate)}
-        row = {'id': LEAN, 'parent_id': anchor, 'author_type': 'member',
-               'author_id': self.reviewer, 'content': json.dumps(body)}
-
-        def read(decision_id: str | None = LEAN, candidate=self.candidate):
-            return math.read_review('profile', snapshot, 'worktree', candidate,
-                                    reviewer_id=self.reviewer, decision_comment_id=decision_id)
-
-        with (patch.object(math, '_context', return_value=(issue, ['cli'])),
-              patch.object(math, '_issue_row') as read_issue,
-              patch.object(math, '_comments', return_value=[{'id': anchor}, row]) as comments):
-            self.assertEqual(read(None)['state'], 'in_review')
-            comments.assert_not_called()
-            self.assertEqual(read(), {'state': 'approved', 'identity': body['identity'],
-                                      'decision_comment_id': LEAN})
-            read_issue.assert_called_with(['cli'], 'worktree', issue)
-            comments.assert_called_once_with(['cli'], 'worktree', issue, '--thread', anchor, '--full')
-            with self.assertRaisesRegex(WorkspaceError, 'current PDF'):
-                read(candidate={**self.candidate, 'attachment_id': LEAN})
-            with self.assertRaisesRegex(WorkspaceError, 'outside the bound'):
-                read(candidate={**self.candidate, 'issue_id': LEAN})
-            for overrides, error in [({'author_type': 'agent'}, 'human reviewer'),
-                                     ({'source_task_id': LEAN}, 'human reviewer'),
-                                     ({'parent_id': None}, 'direct reply'),
-                                     ({'content': '{"verdict":0,"verdict":1}'}, 'JSON PDF decision'),
-                                     ({'content': json.dumps({**body, 'author_id': self.reviewer})}, 'authorship')]:
-                with self.subTest(overrides=overrides), self.assertRaisesRegex(WorkspaceError, error):
-                    comments.return_value = [{'id': anchor}, {**row, **overrides}]
-                    read()
+    def test_native_authority_requires_explicit_match_to_frozen_reviewer(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'evolis').mkdir()
+            config = root / 'evolis' / 'math-paper.json'
+            for policy in ({'reviewer_id': PDF}, {'reviewer_id': PDF, 'native_reviewer_id': LEAN},
+                           {'reviewer_id': LEAN, 'native_reviewer_id': LEAN}):
+                config.write_text(json.dumps(policy), encoding='utf-8')
+                with self.assertRaisesRegex(WorkspaceError, 'native_reviewer_id'):
+                    math_paper.require_native_reviewer(root, PDF)
+            config.write_text(json.dumps({'reviewer_id': PDF, 'native_reviewer_id': PDF}), encoding='utf-8')
+            math_paper.require_native_reviewer(root, PDF)

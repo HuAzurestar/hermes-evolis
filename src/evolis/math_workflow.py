@@ -14,7 +14,7 @@ from .trajectory_multica import record_child_span
 from .workspace import WorkspaceError, _git, bound_worktree, github_origin, require_github_origin
 
 ROLES = {f'evolis_math_{role.replace("-", "_")}': role for role in paper.ROLE_ORDER}
-REVIEW = 'evolis_math_pdf_review'
+REVIEW = paper.REVIEW
 STAGES = {**ROLES, REVIEW: 'review'}
 
 
@@ -280,21 +280,54 @@ def _current_pdf(root, snapshot, cwd, plan):
                           builder_run_id=pdf['role_run_id'])
 
 
+def review_offer(snapshot, task, claim):
+    """Find the latest trusted offer for the current claim, never one supplied by the model."""
+    if snapshot['definition']['id'] != paper.WORKFLOW or task != 'review':
+        return None, None
+    for row in reversed(snapshot['decisions']):
+        if (row.get('task_name'), row.get('tool_name'), row.get('kind')) != (task, REVIEW, 'task_tool_finished'):
+            continue
+        if row.get('result', {}).get('state') != 'in_review':
+            continue
+        offer = _current_receipt(snapshot, REVIEW, task, claim, row['call_id'])
+        if offer and offer.get('evolis_ask'):
+            return row['call_id'], offer
+    return None, None
+
+
+def review_result(snapshot, task, claim, identity):
+    offer_id, offer = review_offer(snapshot, task, claim)
+    if not offer or offer['identity'] != identity:
+        return None
+    control = snapshot['control']
+    binding = control['binding']['binding_id']
+    scope = (task, claim, binding, control.get('stop_revision'))
+    wait = None
+    for row in snapshot['decisions']:
+        if tuple(row.get(k) for k in ('task_name', 'claim_id', 'binding_id', 'stop_revision')) != scope:
+            continue
+        if row.get('kind') == 'interaction_wait' and row.get('pdf_review_offer') == offer_id:
+            wait = row['interaction_id']
+        if (wait and row.get('kind') == 'interaction_result' and row.get('interaction_id') == wait
+                and row.get('pdf_review_offer') == offer_id and row.get('source') in ('hermes', 'evolis_dashboard')):
+            return {**row['pdf_review_result'], 'interaction_id': wait}
+    return None
+
+
 def confirm_review(root, snapshot, task, claim, metadata, expected_state):
-    """A provider reply may be edited or superseded between read and Checkout."""
+    """Revalidate the live artifact and the committed answer before Checkout."""
     gh._require(snapshot['definition']['id'] == paper.WORKFLOW and task == 'review',
                 'Only the math-paper review task can confirm a PDF decision.')
     got = _current_receipt(snapshot, REVIEW, task, claim, metadata.get('call_id'))
-    if not got or got.get('state') != expected_state or not _uuid(got.get('decision_comment_id')):
+    if not got or got.get('state') != expected_state or not got.get('interaction_id'):
         raise WorkspaceError('Use the current verified human PDF decision receipt.')
     cwd = bound_worktree(snapshot.get('workspace'), None)
     with gh.project_github_scope(snapshot):
         plan = _verified_plan(root, snapshot, cwd)
-        identity = _current_pdf(root, snapshot, cwd, plan)
-        live = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
-                                 decision_comment_id=got['decision_comment_id'])
-    gh._require(got == {**live, 'ready': live['state'] == 'approved'},
-                'The human PDF decision changed; read the current reply again.')
+        paper.require_native_reviewer(root, plan['reviewer_id'])
+        identity = paper.review_identity(_current_pdf(root, snapshot, cwd, plan))
+        live = review_result(snapshot, task, claim, identity)
+    gh._require(got == live, 'The current artifact lacks a matching native PDF decision; request a fresh review.')
 
 
 def execute(root, snapshot, cwd, tool, args, authorize):
@@ -303,14 +336,14 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     plan = _verified_plan(root, snapshot, cwd)
     stage = STAGES[tool]
     if stage == 'review':
-        decision_id = args.get('decision_comment_id')
-        gh._require(not args or args.keys() == {'decision_comment_id'} and _uuid(decision_id),
-                    'Use empty arguments or one exact human decision comment ID.')
-        identity = _current_pdf(root, snapshot, cwd, plan)
+        gh._require(not args, 'Use empty arguments for native PDF review.')
+        paper.require_native_reviewer(root, plan['reviewer_id'])
+        identity = paper.review_identity(_current_pdf(root, snapshot, cwd, plan))
         _enter_review(root, snapshot, cwd, plan, authorize)
-        result = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
-                                   decision_comment_id=decision_id)
-        return {**result, 'ready': result['state'] == 'approved'}
+        claim = snapshot['control']['claims']['review']['claim_id']
+        return (review_result(snapshot, stage, claim, identity)
+                or dict(state='in_review', identity=identity, reviewer_id=plan['reviewer_id'],
+                        evolis_ask=paper.review_form(identity), ready=False))
     count, attempt = active_attempt(snapshot, stage)
     handoff = _handoff(snapshot, stage)
     current = snapshot['control']['claims'][stage]['claim_id']
