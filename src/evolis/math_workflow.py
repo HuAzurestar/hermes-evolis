@@ -1,5 +1,6 @@
 """Receipt-driven orchestration for the bundled math-paper workflow."""
 import json
+import re
 
 from . import builtin_math_paper as paper, github_delivery as gh
 from .builtin_collaboration import _context
@@ -27,18 +28,25 @@ def _require_report(ok, message):
         raise InvalidRoleReport(message)
 
 
-def _accepted(snapshot, task, tool):
-    for row in reversed(snapshot['decisions']):
+def _accepted_record(snapshot, task, tool):
+    decisions = snapshot['decisions']
+    for checkout_index in reversed(range(len(decisions))):
+        row = decisions[checkout_index]
         if (row.get('kind'), row.get('task_name'), row.get('action'), row.get('to')) == ('checkout', task, 'success', 'S'):
-            for receipt in reversed(snapshot['decisions']):
+            for receipt_index in reversed(range(checkout_index)):
+                receipt = decisions[receipt_index]
                 if (receipt.get('kind') == 'task_tool_finished' and receipt.get('tool_name') == tool
                         and receipt.get('call_id') == row['metadata'].get('call_id')
                         and receipt.get('task_name') == task and receipt.get('claim_id') == row.get('claim_id')
                         and receipt.get('binding_id') == row.get('binding_id')
                         and receipt.get('status') == 'ok' and not (receipt.get('late_after_stop') or receipt.get('late_after_takeover'))):
-                    return receipt['result']
+                    return checkout_index, receipt_index, receipt
             break
     raise WorkspaceError(f'Expected the accepted {task} receipt.')
+
+
+def _accepted(snapshot, task, tool):
+    return _accepted_record(snapshot, task, tool)[2]['result']
 
 
 def _revisions(snapshot):
@@ -328,6 +336,61 @@ def confirm_review(root, snapshot, task, claim, metadata, expected_state):
         identity = paper.review_identity(_current_pdf(root, snapshot, cwd, plan))
         live = review_result(snapshot, task, claim, identity)
     gh._require(got == live, 'The current artifact lacks a matching native PDF decision; request a fresh review.')
+
+
+def accepted_native_review(snapshot, reviewer_id):
+    """Revalidate the native approval at Review Checkout, not at the Landing claim."""
+    checkout_index, receipt_index, receipt = _accepted_record(snapshot, 'review', REVIEW)
+    review = receipt['result']
+    interaction = review.get('interaction_id')
+    gh._require(review.get('ready') is True and review.get('state') == 'approved'
+                and isinstance(interaction, str) and re.fullmatch(r'[0-9a-f]{32}', interaction),
+                'Expected a committed native PDF approval; legacy comments require fresh native review.')
+
+    decisions = snapshot['decisions']
+    binding, claim = receipt.get('binding_id'), receipt.get('claim_id')
+    gh._require(binding and claim, 'The accepted review has no historical binding or claim.')
+    # Recover the execution fence at Checkout from the durable control events.
+    # A later stop or takeover does not invalidate an already accepted review.
+    generation, stopped = None, False
+    for revision, row in enumerate(decisions[:checkout_index], 1):
+        kind = row.get('kind')
+        if kind == 'run_stop':
+            generation, stopped = revision, True
+        elif kind == 'run_resume':
+            stopped = False
+        elif kind == 'run_unblock' or (kind == 'run_abort_wait' and not stopped):
+            generation = revision
+
+    historical = {**snapshot, 'decisions': decisions[:checkout_index],
+                  'control': {'binding': {'binding_id': binding}, 'stop_revision': generation}}
+    offer_id, offer = review_offer(historical, 'review', claim)
+    gh._require(not stopped and offer and offer.get('reviewer_id') == reviewer_id
+                and offer.get('identity') == review.get('identity'),
+                'The accepted review lacks a matching native PDF offer.')
+
+    # Require the offer, wait and answer to precede the accepted tool readback;
+    # neither a later event nor a comment can supply the decision retroactively.
+    scope = ('review', claim, binding)
+    offer_seen = False
+    wait = None
+    for row in decisions[:receipt_index]:
+        if tuple(row.get(k) for k in ('task_name', 'claim_id', 'binding_id')) != scope:
+            continue
+        if (row.get('kind') == 'task_tool_finished' and row.get('call_id') == offer_id
+                and row.get('tool_name') == REVIEW and row.get('status') == 'ok'
+                and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
+            offer_seen = True
+        if not offer_seen or row.get('stop_revision') != generation or row.get('pdf_review_offer') != offer_id:
+            continue
+        if row.get('kind') == 'interaction_wait':
+            wait = row.get('interaction_id')
+        elif (wait and row.get('kind') == 'interaction_result' and row.get('interaction_id') == wait
+              and row.get('source') in ('hermes', 'evolis_dashboard')):
+            if isinstance(verdict := row.get('pdf_review_result'), dict) and {**verdict, 'interaction_id': wait} == review:
+                return review
+            break
+    raise WorkspaceError('The accepted review lacks a matching committed native PDF decision.')
 
 
 def execute(root, snapshot, cwd, tool, args, authorize):

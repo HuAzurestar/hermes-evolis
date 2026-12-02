@@ -4,7 +4,6 @@ import time
 
 from . import builtin_math_paper as paper, github_delivery as gh, landing, math_workflow as math
 from .math_pdf_candidate import _pr_side, _read_exact_head, require_proof_ancestor
-from .multica_intake import _uuid
 from .workflow_config import PAPER_LANDING, frozen
 from .workspace import bound_worktree, github_origin
 
@@ -41,16 +40,15 @@ def preflight(root, snapshot):
     gh._require(snapshot.get('definition', {}).get('id') == paper.WORKFLOW
                 and snapshot.get('task_states', {}).get('review') == 'S',
                 'Complete the math-paper human PDF Review first.')
-    review = math._accepted(snapshot, 'review', math.REVIEW)
-    decision_id = review.get('decision_comment_id')
-    gh._require(review.get('ready') is True and review.get('state') == 'approved' and _uuid(decision_id),
-                'Expected a committed approval of the reviewed PDF.')
+
     policy = landing.frozen_policy(snapshot, default_method='merge', required_method='merge')
     if policy is None:
         policy = {'landing_mode': 'manual', 'merge_method': 'merge', 'auto_ready_on_approve': False}
     cwd = bound_worktree(snapshot.get('workspace'), None)
     with gh.project_github_scope(snapshot):
         plan = math._verified_plan(root, snapshot, cwd)
+        paper.require_native_reviewer(root, plan['reviewer_id'])
+        review = math.accepted_native_review(snapshot, plan['reviewer_id'])
         identity = math._current_pdf(root, snapshot, cwd, plan)
         gh._require(review.get('identity') == identity, 'The current PDF differs from the accepted review.')
         repository, number, head = (identity[k] for k in ('repository', 'pr_number', 'head_sha'))
@@ -65,15 +63,12 @@ def preflight(root, snapshot):
                     'The live target must be an ancestor of the reviewed head; integrate and re-review first.')
         lean = math._accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']['head_sha']
         require_proof_ancestor(cwd, repository, lean, head)
-        live_review = paper.read_review(root, snapshot, cwd, identity, reviewer_id=plan['reviewer_id'],
-                                        decision_comment_id=decision_id)
-        gh._require({**live_review, 'ready': live_review['state'] == 'approved'} == review,
-                    'The accepted human PDF decision is no longer current.')
+
         gh._require(_live_refs(cwd, identity) == (source, target, base),
                     'The paper landing candidate changed during preflight.')
     return {'state': 'separate_landing_authorization_required', 'pr_url': f'https://github.com/{repository}/pull/{number}',
             'identity': identity, 'source_branch': source, 'target_branch': target, 'base_sha': base,
-            'lean_head_sha': lean, 'landing_policy': policy, 'decision_comment_id': decision_id}
+            'lean_head_sha': lean, 'landing_policy': policy, 'review_interaction_id': review['interaction_id']}
 
 
 def _enabled(snapshot):
@@ -182,7 +177,8 @@ def _new_offer(facts):
     text = (f"Authorize paper landing for {facts['pr_url']}? {landing.approval_summary(facts['landing_policy'])} "
             f"Source {facts['source_branch']} at {facts['head_sha']}; target {facts['target_branch']} at "
             f"{facts['base_sha']}; tree {facts['tree_sha']}; Lean {facts['lean_head_sha']}; PDF "
-            f"{identity['attachment_id']} (comment {identity['comment_id']}); review {facts['decision_comment_id']}. "
+            f"{identity['attachment_id']} (comment {identity['comment_id']}); native review "
+            f"{facts['review_interaction_id']}. "
             f"Answer by {datetime.fromtimestamp(expires, timezone.utc).isoformat()}; permission lasts 30 minutes "
             'after approval. No tag, release, or issue status changes.')
     return {**facts, 'ready': False, 'state': 'paper_landing_approval_required',

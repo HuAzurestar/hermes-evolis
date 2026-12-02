@@ -204,6 +204,7 @@ class NativeReviewTests(unittest.TestCase):
         self.current_pdf.return_value = IDENTITY
         self.assertTrue(self.checkout.submit(self.caller, 'review', 'success', {'call_id': 'decision'})['accepted'])
         self.assertEqual(self.read()['task_states']['review'], 'S')
+        self.assertEqual(math.accepted_native_review(self.read(), offer['reviewer_id']), verdict)
 
     def test_dashboard_revision_validates_payload_and_routes_checkout(self):
         ask = self.ask(self.review('offer')['evolis_ask'])

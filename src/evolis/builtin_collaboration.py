@@ -186,7 +186,9 @@ def request_maintainer(root, snapshot, cwd, facts, policy, authorize, *, paper_d
     if paper_deadline is not None:
         attachment = facts['identity']['attachment_id']
         source = facts['source_branch']
-        gh._require(method == 'merge' and _uuid(attachment) and _uuid(facts.get('decision_comment_id'))
+        review = facts.get('review_interaction_id')
+        gh._require(method == 'merge' and _uuid(attachment)
+                    and isinstance(review, str) and bool(re.fullmatch(r'[0-9a-f]{32}', review))
                     and isinstance(source, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', source))
                     and all(dev._matches(gh._OID, facts.get(k)) for k in ('lean_head_sha', 'tree_sha')),
                     'Expected the approved source, PDF, human decision, Lean ancestor and tree.')
@@ -194,8 +196,8 @@ def request_maintainer(root, snapshot, cwd, facts, policy, authorize, *, paper_d
         paper_scope = (f'Authorization expires at {deadline}; do not write at or after that time. '
                        f"Source ref: {source}; reviewed tree: {facts['tree_sha']}; "
                        f"Lean ancestor: {facts['lean_head_sha']}; PDF attachment: {attachment}; "
-                       f"human PDF decision: {facts['decision_comment_id']}. Before writing, verify the decision "
-                       'and attachment are still current and that the exact target and Lean commit are ancestors '
+                       f'host-verified native PDF approval: {review} (not a Multica comment). Before writing, verify '
+                       'the attachment is still current and that the exact target and Lean commit are ancestors '
                        'of the head. Preserve the reviewed tree and proof history. Do not close the issue. ')
     body = (f'[@Maintainer](mention://agent/{agent})\n{marker}\nPR: {url}\n'
             f'Head: {head}\nBase ref: {base}\nBase SHA: {base_sha}\nMethod: {method}\n\n'

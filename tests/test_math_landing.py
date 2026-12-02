@@ -21,6 +21,8 @@ from evolis.workspace import WorkspaceError, _git
 
 REPO, BASE, HEAD, LEAN = 'example/paper', 'a' * 40, 'b' * 40, 'c' * 40
 DECISION = '11111111-1111-4111-8111-111111111111'
+REVIEWER = '66666666-6666-4666-8666-666666666666'
+REVIEW_INTERACTION = 'f' * 32
 TREE, MERGE = 'd' * 40, 'e' * 40
 NOW = 1800000000
 IDENTITY = dict(repository=REPO, pr_number=17, head_sha=HEAD,
@@ -34,11 +36,22 @@ class MathLandingTests(unittest.TestCase):
     def setUp(self):
         self.root = Path('/unused-profile')
         self.cwd = Path('/unused-worktree')
-        review = dict(state='approved', ready=True, identity=deepcopy(IDENTITY), decision_comment_id=DECISION)
+        verdict = dict(state='approved', ready=True, identity=deepcopy(IDENTITY))
         self.snapshot: dict[str, Any] = dict(definition={'id': 'math-paper'}, task_states={'review': 'S'}, decisions=[])
+        self.snapshot['decisions'].extend([{'kind': 'run_stop'}, {'kind': 'run_resume'}])
+        historical = dict(task_name='review', claim_id='claim-review', binding_id='review-binding')
+        self.snapshot['decisions'].extend([
+            dict(kind='task_tool_finished', call_id='pdf-offer', status='ok', tool_name=land.math.REVIEW,
+                 result=dict(state='in_review', identity=deepcopy(IDENTITY), reviewer_id=REVIEWER,
+                             evolis_ask=land.paper.review_form(IDENTITY), ready=False), **historical),
+            dict(kind='interaction_wait', interaction_id=REVIEW_INTERACTION, pdf_review_offer='pdf-offer',
+                 stop_revision=1, **historical),
+            dict(kind='interaction_result', interaction_id=REVIEW_INTERACTION, pdf_review_offer='pdf-offer',
+                 stop_revision=1, source='hermes', pdf_review_result=verdict, **historical),
+        ])
         for task, tool, result in [('lean', 'evolis_math_lean', {'deliverable': {'head_sha': LEAN}}),
-                                   ('review', land.math.REVIEW, review)]:
-            binding = dict(task_name=task, claim_id=f'claim-{task}', binding_id='binding')
+                                   ('review', land.math.REVIEW, {**deepcopy(verdict), 'interaction_id': REVIEW_INTERACTION})]:
+            binding = historical if task == 'review' else dict(task_name=task, claim_id='claim-lean', binding_id='binding')
             self.snapshot['decisions'].extend([
                 dict(kind='task_tool_finished', call_id=task, status='ok', tool_name=tool, result=result, **binding),
                 dict(kind='checkout', action='success', to='S', metadata={'call_id': task}, **binding),
@@ -46,9 +59,9 @@ class MathLandingTests(unittest.TestCase):
         self.mock(land, 'bound_worktree', self.cwd)
         self.mock(land, 'github_origin', (f'https://github.com/{REPO}.git', REPO))
         self.mock(land.gh, '_origin', None)
-        self.mock(land.math, '_verified_plan', {'reviewer_id': 'configured-member'})
+        self.mock(land.math, '_verified_plan', {'reviewer_id': REVIEWER})
         self.pdf = self.mock(land.math, '_current_pdf', deepcopy(IDENTITY))
-        self.review = self.mock(land.paper, 'read_review', {k: v for k, v in review.items() if k != 'ready'})
+        self.reviewer = self.mock(land.paper, 'require_native_reviewer', None)
         self.write = self.mock(land.gh, '_cli', None)
         self.multica_write = self.mock(land.gh, '_multica_cli', None)
         self.mock(land.gh, '_ref', None).side_effect = lambda cwd, branch: 'refs/heads/' + branch
@@ -92,9 +105,9 @@ class MathLandingTests(unittest.TestCase):
                 self.assertEqual((result['target_branch'], result['base_sha'], result['lean_head_sha']),
                                  ('main', BASE, LEAN))
                 self.assertEqual(result['identity'], IDENTITY)
+                self.assertEqual(result['review_interaction_id'], REVIEW_INTERACTION)
                 self.assertEqual(self.snapshot, before)
-        self.review.assert_called_with(self.root, self.snapshot, self.cwd, IDENTITY,
-                                       reviewer_id='configured-member', decision_comment_id=DECISION)
+        self.reviewer.assert_called_with(self.root, REVIEWER)
 
     def test_legacy_defaults_are_read_only(self):
         result = land.preflight(self.root, self.snapshot)
@@ -111,9 +124,51 @@ class MathLandingTests(unittest.TestCase):
             land.preflight(self.root, self.snapshot)
         self.github.assert_not_called()
 
-    def test_preflight_requires_a_committed_decision_comment(self):
-        del self.snapshot['decisions'][-2]['result']['decision_comment_id']
-        with self.assertRaisesRegex(WorkspaceError, 'committed approval'):
+    def test_historical_comment_requires_fresh_native_review(self):
+        review = self.snapshot['decisions'][-2]['result']
+        del review['interaction_id']
+        review['decision_comment_id'] = DECISION
+        with self.assertRaisesRegex(WorkspaceError, 'legacy comments require fresh native review'):
+            land.preflight(self.root, self.snapshot)
+        self.github.assert_not_called()
+
+    def test_native_approval_must_have_an_exact_historical_offer_wait_and_answer(self):
+        decisions = self.snapshot['decisions']
+        for index, change in (
+            (2, {'late_after_takeover': True}), (2, {'result': {**decisions[2]['result'], 'reviewer_id': DECISION}}),
+            (3, {'pdf_review_offer': 'other-offer'}), (3, {'interaction_id': 'e' * 32}),
+            (4, {'binding_id': 'binding'}), (4, {'claim_id': 'another-claim'}), (4, {'stop_revision': 2}),
+            (4, {'source': 'multica'}), (4, {'pdf_review_result': {'state': 'revision_required'}}),
+            (4, {'pdf_review_result': {**decisions[4]['pdf_review_result'], 'identity': {**IDENTITY, 'head_sha': LEAN}}}),
+        ):
+            with self.subTest(index=index, change=change):
+                self.snapshot['decisions'] = deepcopy(decisions)
+                self.snapshot['decisions'][index].update(change)
+                with self.assertRaisesRegex(WorkspaceError, 'lacks a matching'):
+                    land.preflight(self.root, self.snapshot)
+        for answer_index in (None, -1, len(decisions)):
+            with self.subTest(answer_index=answer_index):
+                self.snapshot['decisions'] = deepcopy(decisions)
+                answer = self.snapshot['decisions'].pop(4)
+                if answer_index is not None:
+                    self.snapshot['decisions'].insert(answer_index, answer)
+                with self.assertRaisesRegex(WorkspaceError, 'lacks a matching committed native PDF decision'):
+                    land.preflight(self.root, self.snapshot)
+        self.github.assert_not_called()
+
+    def test_historical_review_survives_new_landing_binding_and_stop_generation(self):
+        self.enable()
+        self.snapshot['decisions'][4]['source'] = 'evolis_dashboard'
+        self.snapshot['decisions'].extend([{'kind': 'run_stop'}, {'kind': 'run_resume'}])
+        self.snapshot['control']['stop_revision'] = len(self.snapshot['decisions']) - 1
+        offer = self.offer()
+        self.assertEqual(offer['authorization']['scope']['review_interaction_id'], REVIEW_INTERACTION)
+        self.assertIn(REVIEW_INTERACTION, offer['clarify']['questions'][0]['question'])
+        self.authorize.assert_not_called()
+
+    def test_landing_requires_current_native_operator_authorization(self):
+        self.reviewer.side_effect = WorkspaceError('native_reviewer_id is not authorized')
+        with self.assertRaisesRegex(WorkspaceError, 'native_reviewer_id'):
             land.preflight(self.root, self.snapshot)
         self.github.assert_not_called()
 
@@ -124,14 +179,11 @@ class MathLandingTests(unittest.TestCase):
                 land.preflight(self.root, self.snapshot)
         self.github.assert_not_called()
 
-    def test_changed_pdf_or_review_blocks_preflight(self):
+    def test_changed_pdf_blocks_preflight(self):
         self.pdf.return_value = {**IDENTITY, 'attachment_id': DECISION}
         with self.assertRaisesRegex(WorkspaceError, 'PDF differs'):
             land.preflight(self.root, self.snapshot)
-        self.pdf.return_value = IDENTITY
-        self.review.return_value = {'state': 'revision_required'}
-        with self.assertRaisesRegex(WorkspaceError, 'decision is no longer current'):
-            land.preflight(self.root, self.snapshot)
+        self.github.assert_not_called()
 
     def test_source_or_base_drift_blocks_preflight(self):
         for head, base in ((LEAN, BASE), (HEAD, LEAN)):
@@ -262,7 +314,7 @@ class MathLandingTests(unittest.TestCase):
         self.assertEqual(result['state'], 'maintainer_requested')
         self.assertFalse(result['ready'])
         self.assertEqual(result['maintainer_id'], DECISION)
-        for text in (HEAD, BASE, TREE, LEAN, DECISION, IDENTITY['attachment_id'], 'expires at', 'Do not change Draft'):
+        for text in (HEAD, BASE, TREE, LEAN, REVIEW_INTERACTION, IDENTITY['attachment_id'], 'expires at', 'Do not change Draft'):
             self.assertIn(text, comment.call_args.args[-2])
         self.assertEqual(self.run_tool(land=True)['state'], 'paper_landing_unconfirmed')
         comment.assert_called_once()
@@ -293,8 +345,11 @@ class MathLandingTests(unittest.TestCase):
                 return store.commit(run, expected_revision=store.read(run)['revision'], decision=decision,
                                     task_states=states or {})
 
-            for row in self.snapshot['decisions']:
-                add(row)
+            paused = store.set_execution(run, allowed=False)
+            generation = paused['revision']
+            store.set_execution(run, allowed=True)
+            for row in self.snapshot['decisions'][2:]:
+                add({**row, 'stop_revision': generation} if 'stop_revision' in row else row)
             add({'kind': 'fixture'}, {**dict.fromkeys(('intake', 'plan', 'lean', 'writer', 'pdf-builder', 'review'), 'S'),
                                       land.TASK: 'P'})
             checkout = Checkout(service, BUILTIN_ACCEPTANCE)
