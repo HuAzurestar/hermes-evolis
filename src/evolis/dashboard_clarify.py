@@ -5,9 +5,7 @@ import time
 from hmac import compare_digest
 from html import escape
 
-from .builtin_pipeline import approval_context
-from .clarify import _digest, result_decision
-from .release_promotion import approval_context as promotion_approval_context
+from .clarify import _digest, approval_context, result_decision
 from .session_binding import LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block
 
 
@@ -66,8 +64,7 @@ def pending_clarify(snapshot):
             return None
         candidate = None
         if approval := wait.get('development_approval_call'):
-            current = (approval_context(snapshot, task, claim['claim_id'], form)
-                       or promotion_approval_context(snapshot, task, claim['claim_id'], form))
+            current = approval_context(snapshot, task, claim['claim_id'], form)
             if current != approval:
                 return None
             for row in reversed(snapshot['decisions']):

@@ -57,7 +57,7 @@ class BuiltinCollaborationTests(unittest.TestCase):
 
     def authorize(self, *, reserve, write_key):
         self.assertIs(reserve, True)
-        self.assertRegex(write_key, r'^multica-(review|report):[a-f0-9]{40}$')
+        self.assertRegex(write_key, r'^multica-(review|report|maintainer):[a-f0-9]{40}$')
         if write_key in self.intents:
             raise WorkspaceError('Live reservation already exists; no repeat.')
         self.intents.append(write_key)
@@ -300,6 +300,29 @@ class BuiltinCollaborationTests(unittest.TestCase):
             collaboration.report(self.root, stale, None, {**self.delivery, 'summary': 'Changed'}, self.authorize)
         self.roots.append(root)
         self.assertEqual(self.report(), receipt)
+        self.assertEqual(len(self.posts), 1)
+
+    def test_maintainer_request_is_pinned_and_never_confirms_a_merge(self):
+        facts = {**self.facts, 'base_sha': 'b' * 40,
+                 'policy': {'repository': 'Org/Repo', 'base_branch': 'develop'}}
+        policy = {'landing_mode': 'multica', 'merge_method': 'squash',
+                  'multica_workspace_id': self.issue['workspace_id'], 'multica_merge_agent_id': self.agent}
+        with self.assertRaisesRegex(WorkspaceError, 'workspace does not match'):
+            collaboration.request_maintainer(self.root, self.snapshot, None, facts,
+                                             {**policy, 'multica_workspace_id': uid(99)}, self.authorize)
+        self.cli.assert_not_called()
+        def request(**override):
+            return collaboration.request_maintainer(self.root, self.snapshot, None, facts,
+                                                    {**policy, **override}, self.authorize)
+        first = request()
+        self.assertFalse(first['ready'])
+        self.assertEqual(first['state'], 'maintainer_requested')
+        self.assertIn(f'mention://agent/{self.agent}', self.posts[0])
+        self.assertIn(f'Head: {facts["head_sha"]}\nBase ref: develop\nBase SHA: {facts["base_sha"]}\nMethod: squash',
+                      self.posts[0])
+        self.assertEqual(request(), first)
+        with self.assertRaisesRegex(WorkspaceError, 'exact content'):
+            request(merge_method='merge')
         self.assertEqual(len(self.posts), 1)
 
     def test_no_reservation_means_no_write(self):
