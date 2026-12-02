@@ -27,7 +27,7 @@ def _candidate(snapshot, facts, *, promotion=False):
     run = snapshot['run_id']
     gh._require(snapshot['definition']['id'] in (("evolis-release-promote",) if promotion else (dev.GENERIC, dev.EVOLIS))
                 and dev._matches(_RUN_ID, run),
-                'Multica collaboration requires the declared bundled workflow.')
+                'Multica collaboration is scoped to bundled development Runs.')
     url, head = facts.get('pr_url'), facts.get('head_sha')
     pr = _PR.fullmatch(url) if isinstance(url, str) else None
     if pr is None or not _repo(pr[1]) or not dev._matches(gh._OID, head):
