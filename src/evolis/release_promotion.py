@@ -312,7 +312,7 @@ def revision_candidate(snapshot, cwd):
 
 def _revisions(snapshot):
     return [(index, row['promotion_revision']) for index, row in enumerate(snapshot['decisions'])
-            if row.get('kind') == 'checkout' and row.get('task_name') == STAGES[LAND]
+            if row.get('kind') == 'checkout' and row.get('task_name') in (STAGES[REVIEW], STAGES[LAND])
             and row.get('action') == 'revise' and row.get('promotion_revision')]
 
 
