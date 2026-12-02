@@ -212,7 +212,8 @@ class CancellationCLITests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             results = list(pool.map(cancel, range(2)))
         self.assertCountEqual([result['changed'] for result in results], [True, False])
-        self.assertCountEqual([result['worktree']['status'] for result in results], ['removed', 'already_absent'])
+        self.assertCountEqual([result['worktree']['status'] for result in results], ['removed', 'not_requested'])
+        self.assertFalse(Path(run['workspace']['worktree']).exists())
 
     def test_no_workspace_and_missing_run(self):
         run = self.create(git=False)
