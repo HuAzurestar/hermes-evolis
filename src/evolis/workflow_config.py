@@ -18,7 +18,8 @@ ROLES = ('reviewer', 'lean', 'writer', 'pdf-builder', 'maintainer')
 _LANDING = ('landing_mode', 'merge_method', 'auto_ready_on_approve')
 _ROUTE = ('multica_connection', 'multica_cli_path', 'multica_server_url', 'multica_workspace_id')
 _PAPER = ('lean_dir', 'tex_entry', 'reviewer_id')
-_FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', *_LANDING, *_ROUTE, *_PAPER}
+PAPER_LANDING = 'enable_paper_landing'
+_FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', PAPER_LANDING, *_LANDING, *_ROUTE, *_PAPER}
 _LIMIT = 65536
 
 
@@ -56,12 +57,15 @@ def validate_override(payload, workflow) -> dict:
     result = deepcopy(payload)
     if 'repository' in result and not github_repository(result['repository']):
         raise WorkspaceError('Invalid workflow repository slug.')
-    for key in ('auto_ready_on_approve', 'require_remote_preview'):
+    for key in ('auto_ready_on_approve', 'require_remote_preview', PAPER_LANDING):
         if key in result and type(result[key]) is not bool:
             raise WorkspaceError('Workflow policy flags must be JSON booleans.')
     if ('landing_mode' in result and result['landing_mode'] not in ('direct', 'manual', 'multica')
             or 'merge_method' in result and result['merge_method'] not in ('merge', 'squash', 'rebase')):
         raise WorkspaceError('Invalid workflow landing mode or merge method.')
+    if PAPER_LANDING in result and (workflow != MATH_PAPER or
+            result[PAPER_LANDING] and result.get('merge_method', 'merge') != 'merge'):
+        raise WorkspaceError('Protected paper landing requires math-paper and the merge-commit method.')
     if 'multica_connection' in result and not multica._name(result['multica_connection']):
         raise WorkspaceError('Invalid Multica connection name.')
     if 'multica_workspace_id' in result and not multica._uuid(result['multica_workspace_id']):
@@ -218,6 +222,7 @@ def load_effective(root, workflow, repository=None, project_context=None, *, iss
         resources['repositories'] = repository
     return {'schema': SCHEMA, 'repository': repository, 'resources': resources, **fields, **route,
             'roles': roles, 'landing': landing,
+            **({PAPER_LANDING: override[PAPER_LANDING]} if PAPER_LANDING in override else {}),
             'require_remote_preview': override.get('require_remote_preview', False) or (
                 workflow == EVOLIS and (root / 'evolis' / 'preview.json').exists()),
             **({'project_context': deepcopy(project_context)} if project_context is not None else {})}

@@ -73,7 +73,7 @@ def _decode(data):
     return record
 
 
-def _definition(name, workflow, tasks):
+def _definition(name, workflow, tasks, *, paper_landing=False):
     """Use the runtime loader with only the Task routes supported by the shipped plugin."""
     with TemporaryDirectory(prefix='evolis-assets-') as tmp:
         root = Path(tmp)
@@ -82,11 +82,11 @@ def _definition(name, workflow, tasks):
             for key, data in entries.items():
                 _check_id(key)
                 (root / kind / (key + '.yaml')).write_bytes(data)
-        return load_workflow(root, name, CAPABILITIES)
+        return load_workflow(root, name, CAPABILITIES, paper_landing=paper_landing)
 
 
 def _references(definition):
-    return {node.uses for node in definition.tasks}
+    return {node.uses for node in definition.tasks} | ({'math-paper-landing'} if definition.id == 'math-paper' else set())
 
 
 class AssetManager:
@@ -107,11 +107,11 @@ class AssetManager:
                     raise LifecycleError(f'asset name differs only in case: {path}')
         return child(folder, name + '.yaml')
 
-    def _bundle(self, name):
+    def _bundle(self, name, *, paper_landing=False):
         _check_id(name)
         if name not in self.catalog['workflow']:
             raise LifecycleError(f'unknown bundled workflow: {name}')
-        return _definition(name, self.catalog['workflow'][name], self.catalog['task'])
+        return _definition(name, self.catalog['workflow'][name], self.catalog['task'], paper_landing=paper_landing)
 
     def _state(self, kind, name, entry):
         old = _bytes(self._path(kind, name))
@@ -177,7 +177,7 @@ class AssetManager:
         return result
 
     def _write_plan(self, name, record, mode, *, updating=None):
-        definition = self._bundle(name)
+        definition = self._bundle(name, paper_landing=(name == 'math-paper'))
         desired = [('task', dep) for dep in sorted(_references(definition))] + [('workflow', name)]
         if mode == 'upgrade' and name not in record['workflow']:
             raise LifecycleError(f'workflow {name} is not installed; use --add-asset')
@@ -213,7 +213,7 @@ class AssetManager:
         tasks = {dep: _bytes(self._path('task', dep)) for dep in deps}
         if any(raw is None for raw in tasks.values()):
             raise LifecycleError('existing Task dependency is missing')
-        definition = _definition(name, data, tasks)
+        definition = _definition(name, data, tasks, paper_landing=(name == 'math-paper'))
         if _references(definition) != deps:
             raise LifecycleError('configuration must preserve the workflow Task dependencies')
         entry.update(sha256=_digest(data), customized=True)

@@ -1,16 +1,28 @@
-"""Offline checks for the read-only POLA-97 math-paper boundary."""
+"""Offline checks for the POLA-97 math-paper landing boundary."""
 from copy import deepcopy
+from datetime import datetime, timezone
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import evolis.math_landing as land
-from evolis.workspace import WorkspaceError
+from evolis import builtin_collaboration, builtin_pipeline
+from evolis.asset_install import AssetManager, CAPABILITIES
+from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.interaction import begin_interaction, resolve_interaction
+from evolis.session_binding import Caller, SessionBinding
+from evolis.task_tools import dispatch_task_tool
+from evolis.workflow_config import SCHEMA, save_override
+from evolis.workspace import WorkspaceError, _git
 
 
 REPO, BASE, HEAD, LEAN = 'example/paper', 'a' * 40, 'b' * 40, 'c' * 40
 DECISION = '11111111-1111-4111-8111-111111111111'
+TREE, MERGE = 'd' * 40, 'e' * 40
+NOW = 1800000000
 IDENTITY = dict(repository=REPO, pr_number=17, head_sha=HEAD,
                 comment_id='22222222-2222-4222-8222-222222222222',
                 attachment_id='33333333-3333-4333-8333-333333333333',
@@ -54,6 +66,8 @@ class MathLandingTests(unittest.TestCase):
         return p.start()
 
     def read_github(self, cwd, path):
+        if path == f'repos/{REPO}/git/commits/{HEAD}':
+            return {'sha': HEAD, 'tree': {'sha': TREE}}
         for ancestor in (BASE, LEAN):
             if path == f'repos/{REPO}/compare/{ancestor}...{HEAD}':
                 return {'status': 'ahead', 'merge_base_commit': {'sha': ancestor}}
@@ -62,7 +76,8 @@ class MathLandingTests(unittest.TestCase):
         raise AssertionError(f'Unexpected GitHub action: {path}')
 
     def tearDown(self):
-        self.write.assert_not_called()
+        if not getattr(self, 'expects_merge', False):
+            self.write.assert_not_called()
         self.multica_write.assert_not_called()
 
     def test_frozen_preferences_never_authorize_landing(self):
@@ -133,3 +148,204 @@ class MathLandingTests(unittest.TestCase):
                                                          else self.read_github(cwd, path))
             with self.subTest(sha=sha), self.assertRaisesRegex(WorkspaceError, error):
                 land.preflight(self.root, self.snapshot)
+
+    def enable(self, mode='direct', auto_ready=True):
+        self.snapshot['definition']['tasks'] = [{'id': land.TASK, 'task': {'tools': [land.LAND]}}]
+        self.snapshot['execution_scope'] = {'workflow_config': {land.PAPER_LANDING: True, 'landing': {
+            'landing_mode': mode, 'merge_method': 'merge', 'auto_ready_on_approve': auto_ready}}}
+        self.claim = {'task_name': land.TASK, 'claim_id': 'land-claim', 'binding_id': 'binding'}
+        self.snapshot['control'] = {'binding': {'binding_id': 'binding'},
+                                    'claims': {land.TASK: {'claim_id': 'land-claim'}}}
+        self.snapshot['run_id'] = 'a' * 32
+        self.authorize = Mock()
+        self.mock(land.time, 'time', NOW)
+        self.ready = self.mock(land.gh, '_ready_for_review', None)
+        self.permission = self.mock(builtin_pipeline, '_merge_permission', True)
+
+    def run_tool(self, **args):
+        return land.execute(self.root, self.snapshot, self.cwd, land.LAND, args, self.authorize)
+
+    def offer(self):
+        offer = self.run_tool(request_approval=True)
+        self.snapshot['decisions'].append(dict(kind='task_tool_finished', call_id='offer', tool_name=land.LAND,
+                                              status='ok', result=offer, **self.claim))
+        return offer
+
+    def grant(self, **kwargs):
+        self.snapshot['decisions'].append(dict(kind='interaction_result', **{
+            **self.claim, 'development_approval': 'offer', 'approved_at': NOW, **kwargs}))
+
+    def test_no_write_without_active_exact_approval(self):
+        self.enable()
+        self.assertEqual(self.run_tool()['state'], 'paper_landing_preflight')
+        with self.assertRaisesRegex(WorkspaceError, 'No exact landing approval'):
+            self.run_tool(land=True)
+        form = self.offer()['clarify']['questions']
+        self.assertEqual(land.approval_context(self.snapshot, land.TASK, 'land-claim', form), 'offer')
+        self.assertIsNone(land.approval_context(self.snapshot, land.TASK, 'land-claim', [dict(form[0], question='near match')]))
+        for drift in ({'claim_id': 'retired'}, {'binding_id': 'retired'}, {'stop_revision': 8},
+                      {'approved_at': NOW - land.GRANT_TTL}, {'development_approval': 'different'},
+                      {'development_approval': None, 'development_declined': 'offer'}):
+            with self.subTest(drift=drift):
+                self.grant(**drift)
+                with self.assertRaisesRegex(WorkspaceError, 'no longer active'):
+                    self.run_tool(land=True)
+                self.snapshot['decisions'].pop()
+        self.grant()
+        self.pr['base']['ref'] = 'new-target'
+        self.remote.side_effect = lambda cwd, ref: HEAD if ref.endswith('/draft') else BASE
+        with self.assertRaisesRegex(WorkspaceError, 'No exact landing approval'):
+            self.run_tool(land=True)
+        self.ready.assert_not_called()
+        self.authorize.assert_not_called()
+
+    def test_manual_never_merges_and_ready_is_optional(self):
+        self.enable('manual', auto_ready=False)
+        self.offer()
+        self.grant()
+        self.assertEqual(self.run_tool(land=True)['state'], 'manual_landing_required')
+        self.ready.assert_not_called()
+        self.authorize.assert_not_called()
+        self.permission.assert_not_called()
+
+    def test_readback_verifies_exact_merge_parents_and_reviewed_tree_in_real_git(self):
+        with TemporaryDirectory() as tmp:
+            _git(tmp, 'init', '--quiet', '--object-format=sha1')
+            _git(tmp, 'config', 'user.email', 'fixture@example.invalid')
+            _git(tmp, 'config', 'user.name', 'Fixture')
+            empty = _git(tmp, 'write-tree')
+            base = _git(tmp, 'commit-tree', empty, '-m', 'base')
+            lean = _git(tmp, 'commit-tree', empty, '-p', base, '-m', 'proof')
+            (Path(tmp) / 'paper.tex').write_text('Reviewed paper\n')
+            _git(tmp, 'add', 'paper.tex')
+            tree = _git(tmp, 'write-tree')
+            head = _git(tmp, 'commit-tree', tree, '-p', lean, '-m', 'manuscript')
+            merge = _git(tmp, 'commit-tree', tree, '-p', base, '-p', head, '-m', 'merge')
+            wrong_parents = _git(tmp, 'commit-tree', tree, '-p', base, '-m', 'squash')
+            wrong_tree = _git(tmp, 'commit-tree', empty, '-p', base, '-p', head, '-m', 'wrong tree')
+            facts = {'policy': {'repository': REPO, 'url': tmp, 'base_branch': 'main'}, 'head_sha': head,
+                     'base_sha': base, 'tree_sha': tree, 'pr_number': 17, 'source_branch': 'draft', 'target_branch': 'main'}
+            self.pr['head']['sha'] = head
+            self.pr.update(state='closed', merged=True,
+                           merged_at=datetime.fromtimestamp(NOW, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+            grant = ('offer', NOW, NOW + 30)
+            for commit in (merge, wrong_parents, wrong_tree):
+                with self.subTest(commit=commit):
+                    _git(tmp, 'update-ref', 'refs/heads/main', commit)
+                    self.pr['merge_commit_sha'] = commit
+                    if commit == merge:
+                        result = land._verify_merge(tmp, self.pr, facts, grant)
+                        self.assertEqual(result['merge_sha'], merge)
+                        _git(tmp, 'merge-base', '--is-ancestor', lean, result['merge_sha'])
+                    else:
+                        with self.assertRaisesRegex(WorkspaceError, 'tree or parents'):
+                            land._verify_merge(tmp, self.pr, facts, grant)
+
+    def test_multica_dispatch_is_scoped_deduplicated_and_not_merge_evidence(self):
+        self.enable('multica', auto_ready=False)
+        issue = {k: IDENTITY[k] for k in ('issue_id', 'workspace_id')}
+        self.mock(builtin_collaboration, 'binding', {**issue, 'roles': {'maintainer': {'agent_id': DECISION}}})
+        self.mock(builtin_collaboration, '_context', (issue, ['multica', 'issue', 'comment']))
+        comment = self.mock(builtin_collaboration, '_comment', None)
+
+        def dispatch(*args):
+            args[-1](reserve=True, write_key='multica-maintainer:' + HEAD)
+            self.snapshot['decisions'].append(dict(kind='delivery_write_intent', tool_name=land.LAND,
+                                                  write_key='multica-maintainer:' + HEAD,
+                                                  approval_call_id='offer', **self.claim))
+            return DECISION, []
+
+        comment.side_effect = dispatch
+        self.offer()
+        self.grant()
+        result = self.run_tool(land=True)
+        self.assertEqual(result['state'], 'maintainer_requested')
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['maintainer_id'], DECISION)
+        for text in (HEAD, BASE, TREE, LEAN, DECISION, IDENTITY['attachment_id'], 'expires at', 'Do not change Draft'):
+            self.assertIn(text, comment.call_args.args[-2])
+        self.assertEqual(self.run_tool(land=True)['state'], 'paper_landing_unconfirmed')
+        comment.assert_called_once()
+        self.ready.assert_not_called()
+        self.permission.assert_not_called()
+
+    def test_installed_route_native_grant_ready_merge_and_checkout(self):
+        self.enable()
+        self.pr.update(node_id='PR_17', mergeable=True, mergeable_state='clean')
+        with TemporaryDirectory() as tmp:
+            profile = Path(tmp).resolve()
+            AssetManager(profile).mutate('add', 'math-paper')
+            service, user = SessionBinding(profile), Caller('operator', 'route')
+            store = service.store
+            req = {'workflow_name': 'math-paper'}
+            with patch('evolis.run_store.create_workspace', return_value={'repo_dir': '.', 'base_sha': BASE, 'worktree': '.'}):
+                old_run = service.run(Caller('old', 'route'), req, CAPABILITIES)['run_id']
+                save_override(profile, 'math-paper', {'schema': SCHEMA, 'enable_paper_landing': True,
+                                                      'landing_mode': 'direct'})
+                run = service.run(user, req, CAPABILITIES)['run_id']
+            self.assertNotIn(land.TASK, store.read(old_run)['task_states'])
+            initial = store.read(run)
+            self.assertEqual(initial['task_states'][land.TASK], 'C')
+            self.assertEqual(initial['definition']['tasks'][-1]['rely'], ['review'])
+            save_override(profile, 'math-paper', {'schema': SCHEMA, 'enable_paper_landing': False})
+
+            def add(decision, states=None):
+                return store.commit(run, expected_revision=store.read(run)['revision'], decision=decision,
+                                    task_states=states or {})
+
+            for row in self.snapshot['decisions']:
+                add(row)
+            add({'kind': 'fixture'}, {**dict.fromkeys(('intake', 'plan', 'lean', 'writer', 'pdf-builder', 'review'), 'S'),
+                                      land.TASK: 'P'})
+            checkout = Checkout(service, BUILTIN_ACCEPTANCE)
+            self.assertTrue(checkout.submit(user, land.TASK, 'claim')['accepted'])
+            with patch('evolis.task_tools.bound_worktree', return_value=self.cwd):
+                def call(**args):
+                    return dispatch_task_tool(service, user, land.TASK, land.LAND, args)
+
+                offer = call(request_approval=True)
+                self.assertFalse(checkout.submit(user, land.TASK, 'success', {'call_id': offer['call_id']})['accepted'])
+                self.assertIn('error', call(land=True))
+                current = store.read(run)
+                claim = current['control']['claims'][land.TASK]['claim_id']
+                form = offer['clarify']['questions'][0]
+                waiting = begin_interaction(store, run, expected_revision=current['revision'], task_name=land.TASK,
+                                            claim_id=claim, turn_id='turn', call_id='form', mode='question',
+                                            reason='Exact paper landing', questions=[dict(kind='single_select', **form)])
+                self.assertEqual(waiting['decisions'][-1]['development_approval_call'], offer['call_id'])
+                resolve_interaction(store, run, expected_revision=waiting['revision'], claim_id=claim,
+                                    interaction_id=waiting['decisions'][-1]['interaction_id'], source='hermes',
+                                    answers=[builtin_pipeline.APPROVE])
+                self.permission.return_value = False
+                self.assertIn('not permitted', call(land=True)['error'])
+                self.ready.assert_not_called()
+                self.permission.return_value = True
+                self.ready.side_effect = lambda *_: self.pr.update(draft=False)
+                self.assertEqual(call(land=True)['state'], 'github_checks_pending_or_blocked')
+                self.ready.assert_called_once_with(self.cwd, 'PR_17')
+                self.pr['mergeable_state'] = 'blocked'
+                self.assertEqual(call(land=True)['state'], 'github_checks_pending_or_blocked')
+                self.write.assert_not_called()
+                self.pr['mergeable_state'] = 'clean'
+
+                def merge(*args, **kwargs):
+                    self.assertEqual(args[0][-3:], [f'repos/{REPO}/pulls/17/merge', '--input', '-'])
+                    self.assertEqual(json.loads(kwargs['data']), {'sha': HEAD, 'merge_method': 'merge'})
+                    self.pr.update(merged=True, state='closed', merge_commit_sha=MERGE,
+                                   merged_at=datetime.fromtimestamp(NOW, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'))
+                    raise WorkspaceError('response lost')
+
+                self.expects_merge = True
+                self.write.side_effect = merge
+                self.assertEqual(call(land=True)['error'], 'response lost')
+                with patch.object(land.landing, 'read_landing', side_effect=lambda *a, **kw: dict(
+                        a[2], ready=True, merge_sha=MERGE, target_sha=MERGE)) as verify:
+                    receipt = call()
+                self.assertEqual(verify.call_args.kwargs, {'methods': ('merge',), 'expected_tree': TREE})
+                self.assertEqual(receipt['state'], 'paper_landing_verified')
+                self.assertTrue(checkout.submit(user, land.TASK, 'success', {'call_id': receipt['call_id']})['accepted'])
+                self.assertEqual(store.read(run)['task_states'][land.TASK], 'S')
+                self.write.assert_called_once()
+                intents = [row for row in store.read(run)['decisions'] if row['kind'] == 'delivery_write_intent']
+                self.assertEqual([row['write_key'] for row in intents], ['ready:' + HEAD, 'merge:' + HEAD])
+                self.assertEqual({row['approval_call_id'] for row in intents}, {offer['call_id']})

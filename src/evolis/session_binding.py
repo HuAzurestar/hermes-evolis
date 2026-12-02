@@ -133,8 +133,10 @@ def _review_target(snapshot, task_name, issue):
 def blocked_form(snapshot, wait):
     """Only a scoped approval, never an ordinary Checkout, requires a form."""
     from .builtin_pipeline import pending_approval
+    from .math_landing import pending_approval as paper_approval
 
-    if approval := pending_approval(snapshot, wait['task_name'], wait.get('claim_id')):
+    if approval := (pending_approval(snapshot, wait['task_name'], wait.get('claim_id'))
+                    or paper_approval(snapshot, wait['task_name'], wait.get('claim_id'))):
         return approval[1]
     if target := _review_target(snapshot, wait['task_name'], multica_binding(snapshot)):
         pr, head, workflow = target

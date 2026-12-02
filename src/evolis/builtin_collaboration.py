@@ -6,6 +6,7 @@ intent in the Run even if the provider call fails: only readback may recover
 it. These adapters neither publish Git refs nor change Multica issue state.
 """
 
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
@@ -23,9 +24,9 @@ _VERDICT = re.compile(r'(PASS|CHANGES_REQUESTED|FAIL|BLOCKED) ([0-9a-f]{40})')
 _VERDICT_START = re.compile(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b')
 
 
-def _candidate(snapshot, facts):
+def _candidate(snapshot, facts, *, workflows=(dev.GENERIC, dev.EVOLIS)):
     run = snapshot['run_id']
-    gh._require(snapshot['definition']['id'] in (dev.GENERIC, dev.EVOLIS)
+    gh._require(snapshot['definition']['id'] in workflows
                 and dev._matches(_RUN_ID, run),
                 'Multica collaboration is scoped to bundled development Runs.')
     url, head = facts.get('pr_url'), facts.get('head_sha')
@@ -144,13 +145,14 @@ def review(root, snapshot, cwd, facts, authorize):
     return {**result, 'ready': True, 'state': 'approved', 'verdict': 'PASS'}
 
 
-def request_maintainer(root, snapshot, cwd, facts, policy, authorize):
+def request_maintainer(root, snapshot, cwd, facts, policy, authorize, *, paper_deadline=None):
     """Hand off one exact, already-approved candidate on its bound route.
 
     The caller must independently read back GitHub before accepting landing;
     a Multica trigger or agent message is not evidence of a merge.
     """
-    run, url, head, repository = _candidate(snapshot, facts)
+    run, url, head, repository = (_candidate(snapshot, facts) if paper_deadline is None else
+                                  _candidate(snapshot, facts, workflows=('math-paper',)))
     pr_policy = facts.get('policy', {})
     base, base_sha = pr_policy.get('base_branch'), facts.get('base_sha')
     method = policy.get('merge_method')
@@ -178,12 +180,27 @@ def request_maintainer(root, snapshot, cwd, facts, policy, authorize):
     release_checks = ('Verify a fresh successful Release CI after the Ready transition and confirm that the Run '
                       'is attached to this PR, head and base. A non-owner merge also requires an approval '
                       'by a non-author on this exact head. ' if snapshot['definition']['id'] == dev.EVOLIS else '')
+    paper_scope = ''
+    if paper_deadline is not None:
+        attachment = facts['identity']['attachment_id']
+        source = facts['source_branch']
+        gh._require(method == 'merge' and _uuid(attachment) and _uuid(facts.get('decision_comment_id'))
+                    and isinstance(source, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', source))
+                    and all(dev._matches(gh._OID, facts.get(k)) for k in ('lean_head_sha', 'tree_sha')),
+                    'Expected the approved source, PDF, human decision, Lean ancestor and tree.')
+        deadline = datetime.fromtimestamp(paper_deadline, timezone.utc).isoformat()
+        paper_scope = (f'Authorization expires at {deadline}; do not write at or after that time. '
+                       f"Source ref: {source}; reviewed tree: {facts['tree_sha']}; "
+                       f"Lean ancestor: {facts['lean_head_sha']}; PDF attachment: {attachment}; "
+                       f"human PDF decision: {facts['decision_comment_id']}. Before writing, verify the decision "
+                       'and attachment are still current and that the exact target and Lean commit are ancestors '
+                       'of the head. Preserve the reviewed tree and proof history. Do not close the issue. ')
     body = (f'[@Maintainer](mention://agent/{agent})\n{marker}\nPR: {url}\n'
             f'Head: {head}\nBase ref: {base}\nBase SHA: {base_sha}\nMethod: {method}\n\n'
             'This request permits changes only to this exact PR. Verify the repository, PR number, live head '
             'and target ref and SHA before every write. If anything differs, stop. '
             f'{transition}Wait for all required GitHub checks and reviews for the current candidate to pass. '
-            f'{release_checks}'
+            f'{release_checks}{paper_scope}'
             'Use the GitHub merge API with the exact head SHA as the compare value and the stated method. '
             'Do not bypass protections, modify branches directly, retry an uncertain write, or publish a release. '
             'Read back the original PR and reply directly with the result and resulting merge SHA, if any.')

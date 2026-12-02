@@ -8,7 +8,7 @@ from uuid import uuid4
 from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
 from . import builtin_math_paper as math_paper
-from . import math_workflow, release_promotion as promotion
+from . import math_landing, math_workflow, release_promotion as promotion
 from . import secret_executor
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
@@ -28,6 +28,7 @@ TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
                       **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role,
                       **dict.fromkeys(pipeline.STAGES, pipeline.execute), math_paper.PLAN: math_paper.execute_plan,
                       **dict.fromkeys(math_workflow.STAGES, math_workflow.execute),
+                      math_landing.LAND: math_landing.execute,
                       **dict.fromkeys(promotion.STAGES, promotion.execute)}
 
 
@@ -50,6 +51,8 @@ def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
         return None  # Reusable on any frozen Task, with a verified issue binding.
     if tool_name == math_paper.PLAN and (workflow_id != math_paper.WORKFLOW or task_name != 'plan'):
         return 'Tool is scoped to the math-paper plan Task.'
+    if tool_name == math_landing.LAND and (workflow_id, task_name) != (math_paper.WORKFLOW, math_landing.TASK):
+        return 'Tool is scoped to the protected math-paper landing Task.'
     if tool_name in math_workflow.STAGES and (workflow_id != math_paper.WORKFLOW
                                              or task_name != math_workflow.STAGES[tool_name]):
         return 'Tool is scoped to its math-paper stage.'
@@ -107,8 +110,9 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     full = snapshot['definition']['id'] == development.WORKFLOW and tool_name in development.TASKS
     bundled = tool_name in pipeline.STAGES
     math_stage = tool_name in math_workflow.STAGES
+    paper_land = tool_name == math_landing.LAND
     promote = tool_name in promotion.STAGES
-    delivery = tool_name in DELIVERY_TOOLS or full or bundled or math_stage or promote
+    delivery = tool_name in DELIVERY_TOOLS or full or bundled or math_stage or paper_land or promote
 
     args = dict(tool_args)
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
@@ -132,7 +136,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
 
-    def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None):
+    def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None):
         live = store.read(run_id)
         require_execution(live, caller, task_id=task_name, claim_id=claim)
         require_current_turn(store, live, turn_id)
@@ -140,6 +144,10 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             raise ControlDenied('The original delivery call was stopped.')
         if reserve:
             facts = {'stop_revision': control.get('stop_revision')}
+            if paper_land:
+                facts['approval_call_id'] = math_landing.require_live_grant(live, paper_grant)
+                if math_landing.terminal_intent(live):
+                    raise ControlDenied('Read back the original paper landing; no further write is allowed.')
             if full and tool_name == development.ACCEPT:
                 issue = multica_binding(live) or {}
                 if any(other['run_id'] != run_id and other['definition']['id'] == development.WORKFLOW
@@ -149,7 +157,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not (full or bundled or math_stage or promote) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled or math_stage or paper_land or promote) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts['write_key'] = write_key
             if ready_after is not None:
@@ -172,10 +180,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             except RunConflictError as exc:
                 raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
 
-    def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None):
+    def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None):
         lock = store.binding_lock() if reserve and full and tool_name == development.ACCEPT else nullcontext()
         with lock:
-            reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after)
+            reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after,
+                         paper_grant=paper_grant)
 
     error_kind = None
     result: dict
@@ -204,7 +213,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                     result = pipeline.execute(service.profile_root, snapshot, cwd, tool_name, args,
                                               require_live, request_maintainer=request_maintainer)
                 else:
-                    handler = (math_workflow.execute if math_stage
+                    handler = (math_landing.execute if paper_land else math_workflow.execute if math_stage
                                else development.execute if full else execute_delivery)
                     result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
@@ -224,6 +233,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
+    if paper_land:
+        receipt['stop_revision'] = control.get('stop_revision')
     if error_kind is not None:
         receipt['error_kind'] = error_kind
     if status == 'ok':
@@ -251,6 +262,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                     require_current_turn(store, latest, turn_id)
                     if flags:
                         raise ControlDenied('The original Task call was revoked.')
+                    if paper_land and result.get('authorization') and math_landing.terminal_intent(latest):
+                        raise ControlDenied('Read back the original paper landing instead of replacing its approval.')
                     if tool_name in math_workflow.ROLES:
                         try:
                             math_workflow.validate_role_result(latest, task_name, result)
