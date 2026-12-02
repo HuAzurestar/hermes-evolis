@@ -464,7 +464,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if section := _settings_path(path):
             self._profile_settings(path, section, query, data)
             return
-        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake)', path):
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake|cancel)', path):
             self._run_action(path, action[1], action[2], query, data)
             return
         if _RSI_ENDPOINT.fullmatch(path):
@@ -501,6 +501,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
     def _run_action(self, path, run_id, action, query, data):
+        from .dashboard_cancel import submit_cancel
         from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
         from .dashboard_interaction import submit_interaction, submit_recovery
         from .dashboard_runs import ProfileViews
@@ -535,11 +536,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             fields.pop('csrf')
-            handler = {'clarify': submit_clarify, 'interaction': submit_interaction,
-                       'interaction-recover': submit_recovery, 'wake': request_retry}[action]
-            committed = handler(scoped.queries.store, run_id, fields)
+            if action == 'cancel':
+                submit_cancel(scoped.queries.root, run_id, fields)
+                committed = None
+            else:
+                handler = {'clarify': submit_clarify, 'interaction': submit_interaction,
+                           'interaction-recover': submit_recovery, 'wake': request_retry}[action]
+                committed = handler(scoped.queries.store, run_id, fields)
         except (StaleClarify, RunConflictError):
-            self._reply(HTTPStatus.CONFLICT, b'The form changed, expired, or was answered. The first answer is retained. Reload the Run.\n')
+            message = (b'The Run changed or is already terminal. Reload the Run before cancelling.\n'
+                       if action == 'cancel' else
+                       b'The form changed, expired, or was answered. The first answer is retained. Reload the Run.\n')
+            self._reply(HTTPStatus.CONFLICT, message)
             return
         except (ValueError, KeyError):
             self._reply(HTTPStatus.BAD_REQUEST)
@@ -556,6 +564,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header('Content-Length', '0')
         self.send_header('Cache-Control', 'no-store')
         self.end_headers()
+        if committed is None:
+            return  # Terminal control operation, never a detached wake.
         from .continuation import detached_local
         if action != 'interaction-recover' and detached_local(committed['control']):
             Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),

@@ -164,7 +164,7 @@ class RemotePreviewTests(unittest.TestCase):
         task = run + '/tasks/A'
         for path, expected in (
             ('/', (run, '/p/alternate/platform-preview', '/p/default/platform-preview/workflows')),
-            ('/p/default/runs?q=demo', (run, '/p/default/runs')),
+            ('/p/default/runs?q=demo', (run + '?q=demo', '/p/default/runs')),
             (run, (task, run + '#timeline')),
             (task, (run, task + '#timeline')),
             ('/p/default/platform-preview/workflows/demo', ('/p/default/platform-preview/workflows/tasks/card',)),
