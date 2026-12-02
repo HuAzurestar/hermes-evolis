@@ -2,7 +2,6 @@
 from datetime import datetime
 import json
 import re
-from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
 try:
@@ -10,7 +9,7 @@ try:
 except ImportError:  # Python 3.10
     from tomli import loads as load_toml
 
-from . import github_delivery as gh
+from . import github_delivery as gh, landing
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 from .multica_intake import DETAILS, binding
@@ -138,8 +137,11 @@ def _branch(cwd, facts):
 
 
 def _approval_form(facts):
-    return {'question': f"Have you verified {facts['pr_url']} at head {facts['head_sha']} and do you approve merging it into "
-                        f"{facts['policy']['base_branch']} at base {facts['base_sha']}?", 'choices': [DECLINE, APPROVE]}
+    question = (f"Have you verified {facts['pr_url']} at head {facts['head_sha']} and do you approve merging it into "
+                f"{facts['policy']['base_branch']} at base {facts['base_sha']}?")
+    if 'landing_policy' in facts:
+        question += ' ' + landing.approval_summary(facts['landing_policy'])
+    return {'question': question, 'choices': [DECLINE, APPROVE]}
 
 
 def pending_approval(snapshot, task, claim):
@@ -380,22 +382,9 @@ def _child_review(snapshot, facts, operation_id):
 
 
 def _read_landing(cwd, workflow, pr, facts):
-    merged, base, head = pr.get('merge_commit_sha'), facts['base_sha'], facts['head_sha']
-    gh._require(pr.get('state') == 'closed' and pr.get('merged') is True and _matches(gh._OID, merged),
-                'Waiting for the authorized operator to merge the approved PR (not closed without merge).')
-    with TemporaryDirectory(prefix='evolis-pipeline-landing-') as tmp:
-        _git(tmp, 'init', '--quiet', '--bare', '--object-format=sha1')
-        url = facts['policy']['url']
-        _git(tmp, 'remote', 'add', 'origin', url)
-        gh._origin(tmp, url)
-        _git(tmp, 'fetch', '--no-tags', 'origin', gh._ref(tmp, facts['policy']['base_branch']))
-        tip = _git(tmp, 'rev-parse', 'FETCH_HEAD^{commit}')
-        _git(tmp, 'merge-base', '--is-ancestor', merged, tip)
-        expected = [[merged, base]] if workflow == EVOLIS else [[merged, base], [merged, base, head]]
-        gh._require(_git(tmp, 'rev-list', '--parents', '-1', merged).split() in expected and
-                    _git(tmp, 'rev-parse', merged + '^{tree}') == _git(cwd, 'rev-parse', head + '^{tree}'),
-                    'Landed tree or parents do not match the approved candidate.')
-    return {**facts, 'ready': True, 'merge_sha': merged, 'target_sha': tip}
+    policy = facts.get('landing_policy')
+    methods = (policy['merge_method'],) if policy else ('squash',) if workflow == EVOLIS else ('merge', 'squash')
+    return landing.read_landing(cwd, pr, facts, methods=methods, git=_git)
 
 
 def _merge_permission(root, workflow, repository):
@@ -467,12 +456,12 @@ def _evolis_checks(cwd, facts, *, ready_after):
     return True
 
 
-def execute(root, snapshot, cwd, tool, args, authorize):
+def execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=None):
     with gh.project_github_scope(snapshot):
-        return _execute(root, snapshot, cwd, tool, args, authorize)
+        return _execute(root, snapshot, cwd, tool, args, authorize, request_maintainer=request_maintainer)
 
 
-def _execute(root, snapshot, cwd, tool, args, authorize):
+def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=None):
     gh._require(enabled(snapshot), 'Use the seven-stage bundled workflow.')
     workflow = snapshot['definition']['id']
     if tool == PREPARE:
@@ -524,48 +513,49 @@ def _execute(root, snapshot, cwd, tool, args, authorize):
         return _child_review(snapshot, facts, args['operation_id'])
     reviewed = _ready(snapshot, REVIEW)
     path, pr, facts = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=tool == ACCEPT)
+    method = 'squash' if workflow == EVOLIS else 'merge'
+    policy = landing.frozen_policy(snapshot, default_method=method, required_method=method if workflow == EVOLIS else None)
+    if policy is not None:
+        facts['landing_policy'] = policy
     if tool == ACCEPT:
         gh._require(not args, 'Handoff uses the already reviewed PR.')
+        landing.validate_candidate(cwd, facts, policy['merge_method'] if policy else method)
         return {**facts, 'ready': True, 'clarify': {'questions': [_approval_form(facts)]}}
     accepted = _ready(snapshot, ACCEPT)
-    gh._require(all(accepted[k] == v for k, v in facts.items()), 'Requester approval is for a different candidate.')
+    gh._require(all(accepted.get(k) == v for k, v in facts.items()) and accepted.get('landing_policy') == policy,
+                'Requester approval is for a different candidate or landing policy.')
     if tool == LAND:
         gh._require(not args or args.keys() == {'merge'} and args['merge'] is True,
                     'Use empty args to verify landing or merge=true to request it.')
+        if (pr.get('state') == 'open' and pr.get('merged') is False and policy
+                and policy['landing_mode'] == 'multica'
+                and _reserved(snapshot, LAND, 'multica-maintainer:' + facts['head_sha'])):
+            _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
+            return {**facts, 'ready': False, 'state': 'maintainer_landing_unverified'}
         if args and pr.get('merged') is not True:
-            gh._require(_merge_permission(root, workflow, spec['repository']),
-                        'This Profile is not permitted to merge this repository. Ask the authorized operator.')
-            _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
-            ready_key = 'ready:' + facts['head_sha']
-            ready_after = next((row.get('ready_after', 0) for row in snapshot['decisions']
-                                if row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND
-                                and row.get('write_key') == ready_key), 0)
-            if current.get('draft') is True and workflow == EVOLIS:
-                node = current.get('node_id')
-                gh._require(_matches(re.compile(r'[A-Za-z0-9_+/=-]{1,255}'), node),
-                            'GitHub did not identify the exact Draft PR node.')
-                ready_after = _release_ci(cwd, facts).get('id', 0)
-                _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
-                gh._require(current.get('draft') is True and current.get('node_id') == node
-                            and _merge_permission(root, workflow, spec['repository']),
-                            'Draft or merge authorization changed before Ready; no write.')
-                authorize(reserve=True, write_key=ready_key, ready_after=ready_after)
-                gh._ready_for_review(cwd, node)
-                _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
-            if (current.get('draft') is not False or current.get('mergeable') is not True
-                    or current.get('mergeable_state') != 'clean'
-                    or workflow == EVOLIS and not _evolis_checks(cwd, facts, ready_after=ready_after)):
-                return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked'}
-            _, current, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
-            gh._require(current.get('draft') is False and current.get('mergeable') is True
-                        and current.get('mergeable_state') == 'clean' and _merge_permission(root, workflow, spec['repository']),
-                        'PR or merge authorization changed; no merge requested.')
-            authorize(reserve=True, write_key='merge:' + facts['head_sha'])
-            result = gh._cli(['gh', 'api', '--hostname', 'github.com', '--method', 'PUT', path + '/merge', '--input', '-'],
-                             'Exact-head merge', cwd, data=json.dumps({
-                                 'sha': facts['head_sha'], 'merge_method': 'squash' if workflow == EVOLIS else 'merge'}))
-            gh._require(isinstance(result, dict) and result.get('merged') is True,
-                        'Merge unconfirmed. Read back the original PR; do not repeat the write.')
+            def read_open():
+                return _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)[1]
+
+            if policy and policy['landing_mode'] == 'multica':
+                if request_maintainer is None or not binding(snapshot):
+                    raise WorkspaceError('Maintainer landing is unavailable on this Run; no local write was attempted.')
+
+                read_open()
+                landing.validate_candidate(cwd, facts, policy['merge_method'])
+                pending = request_maintainer(root, snapshot, cwd, facts, policy, authorize)
+                # A provider response can never become a ready Landing receipt.
+                return {**pending, **facts, 'ready': False}
+            local_policy = policy or {'landing_mode': 'direct', 'merge_method': method,
+                                      'auto_ready_on_approve': workflow == EVOLIS}
+            checks = ({'release_checkpoint': lambda: _release_ci(cwd, facts).get('id', 0),
+                       'release_checks': lambda after: _evolis_checks(cwd, facts, ready_after=after)}
+                      if workflow == EVOLIS else {})
+            pending = landing.execute_local(cwd, path, facts, local_policy, snapshot=snapshot, tool=LAND,
+                                            read_open=read_open, authorize=authorize,
+                                            merge_allowed=lambda: _merge_permission(root, workflow, spec['repository']),
+                                            **checks)
+            if pending is not None:
+                return pending
             _, pr, _ = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=False)
         return _read_landing(cwd, workflow, pr, facts)
     gh._require(tool == REPORT and args.keys() == {'summary'} and _text(args['summary']), 'Supply the delivery summary.')

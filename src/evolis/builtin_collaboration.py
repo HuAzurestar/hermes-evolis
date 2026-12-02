@@ -144,6 +144,54 @@ def review(root, snapshot, cwd, facts, authorize):
     return {**result, 'ready': True, 'state': 'approved', 'verdict': 'PASS'}
 
 
+def request_maintainer(root, snapshot, cwd, facts, policy, authorize):
+    """Hand off one exact, already-approved candidate on its bound route.
+
+    The caller must independently read back GitHub before accepting landing;
+    a Multica trigger or agent message is not evidence of a merge.
+    """
+    run, url, head, repository = _candidate(snapshot, facts)
+    pr_policy = facts.get('policy', {})
+    base, base_sha = pr_policy.get('base_branch'), facts.get('base_sha')
+    method = policy.get('merge_method')
+    gh._require('pr_number' in facts and dev._matches(gh._OID, base_sha)
+                and isinstance(base, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', base))
+                and pr_policy.get('repository', '').casefold() == repository.casefold()
+                and method in ('merge', 'squash', 'rebase')
+                and policy.get('landing_mode') == 'multica',
+                'Maintainer handoff requires the exact approved PR, base, head and method.')
+    # Use the existing authenticated issue connection, never a new route
+    # supplied by a PR, comment or task invocation.
+    workspace = policy.get('multica_workspace_id')
+    bound = binding(snapshot) or {}
+    gh._require(workspace is None or workspace == bound.get('workspace_id'),
+                'The configured maintainer workspace does not match the Run issue binding.')
+    agent = policy.get('multica_merge_agent_id')
+    if agent is None:
+        agent = bound.get('roles', {}).get('maintainer', {}).get('agent_id')
+    gh._require(_uuid(agent), 'No maintainer Agent is configured on the approved Multica route.')
+    issue, command = _context(root, snapshot, cwd, repository)
+    marker = f'Evolis-Maintainer: {run}:{head}'
+    transition = ('If the exact PR is still a Draft, mark it Ready and re-read it. '
+                  if policy.get('auto_ready_on_approve', True) is True else
+                  'Do not change Draft status; if the PR is Draft, stop. ')
+    release_checks = ('Verify a fresh successful Release CI after the Ready transition and confirm that the Run '
+                      'is attached to this PR, head and base. A non-owner merge also requires an approval '
+                      'by a non-author on this exact head. ' if snapshot['definition']['id'] == dev.EVOLIS else '')
+    body = (f'[@Maintainer](mention://agent/{agent})\n{marker}\nPR: {url}\n'
+            f'Head: {head}\nBase ref: {base}\nBase SHA: {base_sha}\nMethod: {method}\n\n'
+            'This request permits changes only to this exact PR. Verify the repository, PR number, live head '
+            'and target ref and SHA before every write. If anything differs, stop. '
+            f'{transition}Wait for all required GitHub checks and reviews for the current candidate to pass. '
+            f'{release_checks}'
+            'Use the GitHub merge API with the exact head SHA as the compare value and the stated method. '
+            'Do not bypass protections, modify branches directly, retry an uncertain write, or publish a release. '
+            'Read back the original PR and reply directly with the result and resulting merge SHA, if any.')
+    trigger, _ = _comment(snapshot, cwd, issue, command, 'maintainer', marker, head, body, authorize)
+    return {**facts, 'ready': False, 'state': 'maintainer_requested', 'maintainer_id': agent,
+            'trigger_comment_id': trigger, 'workspace_id': issue['workspace_id'], 'issue_id': issue['issue_id']}
+
+
 def _report_text(value, *, max_chars=4000):
     gh._require(isinstance(value, str) and 0 < len(value) <= max_chars and value.strip()
                 and all(c in '\r\n\t' or c.isprintable() for c in value),

@@ -199,8 +199,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 if promote:
                     result = promotion.execute(service.profile_root, snapshot, cwd, tool_name, args,
                                                require_live, store=store)
+                elif bundled:
+                    from .builtin_collaboration import request_maintainer
+                    result = pipeline.execute(service.profile_root, snapshot, cwd, tool_name, args,
+                                              require_live, request_maintainer=request_maintainer)
                 else:
-                    handler = (math_workflow.execute if math_stage else pipeline.execute if bundled
+                    handler = (math_workflow.execute if math_stage
                                else development.execute if full else execute_delivery)
                     result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:

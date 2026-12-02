@@ -1,0 +1,228 @@
+"""Operator-owned workflow overrides and non-secret Run policy snapshots."""
+
+from copy import deepcopy
+import json
+import os
+from pathlib import Path
+import tempfile
+
+from . import multica_integration as multica
+from .project_context import load_projects
+from .workspace import EVOLIS, GENERIC, WorkspaceError, _unique_keys, github_repository, repository_merge_allowed
+
+SCHEMA = 'evolis.workflow-config/v1'
+MATH_PAPER = 'math-paper'
+WORKFLOWS = (GENERIC, EVOLIS, MATH_PAPER)
+DIRECTORY = Path('evolis/workflow-configs')
+ROLES = ('reviewer', 'lean', 'writer', 'pdf-builder', 'maintainer')
+_LANDING = ('landing_mode', 'merge_method', 'auto_ready_on_approve')
+_ROUTE = ('multica_connection', 'multica_cli_path', 'multica_server_url', 'multica_workspace_id')
+_PAPER = ('lean_dir', 'tex_entry', 'reviewer_id')
+_FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', *_LANDING, *_ROUTE, *_PAPER}
+_LIMIT = 65536
+
+
+def _path(root, workflow):
+    if workflow not in WORKFLOWS:
+        raise WorkspaceError('Workflow does not support Profile configuration.')
+    path = Path(root) / DIRECTORY / (workflow + '.json')
+    if any(candidate.is_symlink() for candidate in (path, path.parent, path.parent.parent)):
+        raise WorkspaceError('Refusing a redirected workflow configuration path.')
+    return path
+
+
+def _read(path):
+    try:
+        with path.open('rb') as stream:
+            text = stream.read(_LIMIT + 1)
+        if len(text) <= _LIMIT:
+            data = json.loads(text.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
+            if isinstance(data, dict):
+                return data
+    except FileNotFoundError:
+        if not path.is_symlink():
+            return None
+    except (OSError, ValueError, RecursionError):
+        pass
+    raise WorkspaceError('Missing or invalid workflow configuration data.') from None
+
+
+def validate_override(payload, workflow) -> dict:
+    """Validate an override without provider I/O; return a normalized copy."""
+    if workflow not in WORKFLOWS:
+        raise WorkspaceError('Workflow does not support Profile configuration.')
+    if not isinstance(payload, dict) or payload.keys() - _FIELDS or payload.get('schema') != SCHEMA:
+        raise WorkspaceError('Invalid workflow configuration schema or unknown fields.')
+    result = deepcopy(payload)
+    if 'repository' in result and not github_repository(result['repository']):
+        raise WorkspaceError('Invalid workflow repository slug.')
+    for key in ('auto_ready_on_approve', 'require_remote_preview'):
+        if key in result and type(result[key]) is not bool:
+            raise WorkspaceError('Workflow policy flags must be JSON booleans.')
+    if ('landing_mode' in result and result['landing_mode'] not in ('direct', 'manual', 'multica')
+            or 'merge_method' in result and result['merge_method'] not in ('merge', 'squash', 'rebase')):
+        raise WorkspaceError('Invalid workflow landing mode or merge method.')
+    if 'multica_connection' in result and not multica._name(result['multica_connection']):
+        raise WorkspaceError('Invalid Multica connection name.')
+    if 'multica_workspace_id' in result and not multica._uuid(result['multica_workspace_id']):
+        raise WorkspaceError('Invalid Multica workspace ID.')
+    if 'multica_cli_path' in result:
+        result['multica_cli_path'] = multica._cli_path(result['multica_cli_path'])
+    if 'multica_server_url' in result:
+        result['multica_server_url'] = multica._server(result['multica_server_url'])
+    if 'roles' in result:
+        roles = result['roles']
+        if not isinstance(roles, dict) or roles.keys() - set(ROLES):
+            raise WorkspaceError('Invalid workflow role names.')
+        for name, entry in roles.items():
+            if isinstance(entry, str):
+                entry = roles[name] = {'agent_id': entry}
+            if (not isinstance(entry, dict) or entry.keys() - {'agent_id', 'platform'}
+                    or not multica._uuid(entry.get('agent_id'))
+                    or ('platform' in entry and entry['platform'] not in ('macos', 'windows', 'linux'))):
+                raise WorkspaceError('Invalid workflow role assignment.')
+    if any(key in result for key in _PAPER):
+        if workflow != MATH_PAPER:
+            raise WorkspaceError('Paper settings require the math-paper workflow.')
+        from .builtin_math_paper import _portable_path
+        if ('lean_dir' in result and result['lean_dir'] != '.' and not _portable_path(result['lean_dir'])
+                or 'tex_entry' in result and (not _portable_path(result['tex_entry'])
+                                              or not result['tex_entry'].endswith('.tex'))
+                or 'reviewer_id' in result and not multica._uuid(result['reviewer_id'])):
+            raise WorkspaceError('Invalid math-paper path or reviewer identity.')
+    return result
+
+
+def load_override(root, workflow):
+    """Read the optional Profile file, not overrides supplied by a task."""
+    data = _read(_path(root, workflow))
+    return {'schema': SCHEMA} if data is None else validate_override(data, workflow)
+
+
+def save_override(root, workflow, payload):
+    """Validate and atomically publish a Profile-local override."""
+    value = validate_override(payload, workflow)
+    text = json.dumps(value, indent=2, ensure_ascii=True, allow_nan=False) + '\n'
+    if len(text.encode('utf-8')) > _LIMIT:
+        raise WorkspaceError('Workflow configuration exceeds the size limit.')
+    path = _path(root, workflow)
+    temporary = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(text)
+        os.replace(temporary, path)
+    except OSError:
+        raise WorkspaceError('Could not save the workflow configuration.') from None
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return value
+
+
+def _roles(source):
+    return {name: {key: row[key] for key in ('agent_id', 'platform') if key in row}
+            for name, row in source.items() if name in ROLES}
+
+
+def _route(root, override, issue):
+    """Resolve operator metadata; only issue admission can bind a live route."""
+    route = {key: override[key] for key in _ROUTE if key in override}
+    if issue and not issue.get('connection'):
+        if route or 'roles' in override or override.get('landing_mode') == 'multica':
+            raise WorkspaceError('Workflow Multica settings require a verified named Multica issue route.')
+        return {}, _roles(issue.get('roles', {}))
+    cfg = multica._load(root)
+    if issue:
+        name, workspace = issue['connection'], issue['workspace_id']
+        if route.get('multica_connection', name) != name or route.get('multica_workspace_id', workspace) != workspace:
+            raise WorkspaceError('Workflow Multica settings do not match the verified issue route.')
+        if ('connection_fingerprint' not in issue and not route and 'roles' not in override
+                and override.get('landing_mode') != 'multica'):
+            # Compatibility with bindings that contain only route identity.
+            return {'multica_connection': name, 'multica_workspace_id': workspace}, _roles(issue.get('roles', {}))
+    else:
+        name = None
+        if cfg is not None and cfg['enabled']:
+            name = route.get('multica_connection', cfg['default_connection'])
+            if name is None and len(cfg['connections']) == 1:
+                name = next(iter(cfg['connections']))
+        workspace = route.get('multica_workspace_id')
+        if not route and name is None:
+            return {}, {}
+    connection = multica._named(cfg, name)
+    if workspace is not None and not multica._policy_allows(connection, workspace):
+        raise WorkspaceError('The workflow workspace is outside the configured Multica connection scope.')
+    cli = multica._effective_cli(connection.get('cli_path'))
+    server = connection['server_url']
+    if route.get('multica_cli_path', cli) != cli or route.get('multica_server_url', server) != server:
+        raise WorkspaceError('Workflow CLI and server must match the verified Multica connection.')
+    if (issue and 'connection_fingerprint' in issue
+            and issue['connection_fingerprint'] != multica._bound_fingerprint(cfg, name, cli=cli)):
+        raise WorkspaceError('The Multica connection changed after issue admission.')
+    route.setdefault('multica_connection', name)
+    route.setdefault('multica_server_url', server)
+    if cli != 'multica':
+        route.setdefault('multica_cli_path', cli)
+    if workspace is not None:
+        route.setdefault('multica_workspace_id', workspace)
+    source = issue.get('roles', {}) if issue else connection['roles'].get(workspace, {})
+    return route, _roles(source)
+
+
+def load_effective(root, workflow, repository=None, project_context=None, *, issue=None) -> dict:
+    """Resolve fallback → inherited Project references → Workflow override.
+
+    Repository and issue, when supplied, have already been authorized by Run
+    intake. An override may constrain them but cannot select a different scope.
+    No environment credential is read and no provider command is run here.
+    """
+    root = Path(root)
+    override = load_override(root, workflow)
+    legacy = _read(root / 'evolis' / (workflow + '.json')) or {}
+    if workflow == MATH_PAPER:
+        paper = validate_override({'schema': SCHEMA, **{k: legacy[k] for k in _PAPER if k in legacy}}, workflow)
+    else:
+        paper = {}
+    configured_repo = override.get('repository')
+    resources = deepcopy(project_context.get('resources', {})) if project_context is not None else load_projects(root)[0]
+    inherited_repo = resources.get('repositories') if project_context is not None else None
+    repository = repository or inherited_repo or configured_repo or legacy.get('repository')
+    if repository is not None and not github_repository(repository):
+        raise WorkspaceError('Invalid workflow repository slug.')
+    if configured_repo is not None and (repository is None or configured_repo.casefold() != repository.casefold()):
+        raise WorkspaceError('Workflow repository does not match the authorized repository.')
+    if (workflow == MATH_PAPER and paper.keys() - {'schema'} and 'repository' in legacy
+            and (not github_repository(legacy['repository']) or repository is None
+                 or legacy['repository'].casefold() != repository.casefold())):
+        # A singleton for a different repository cannot supply a human reviewer
+        # or document paths here. A workflow override can supply its own policy.
+        paper = {}
+    route, roles = _route(root, override, issue)
+    roles.update(override.get('roles', {}))
+    fields = {key: override[key] if key in override else paper[key]
+              for key in _PAPER if key in override or key in paper}
+    if fields.get('reviewer_id') in {roles[role]['agent_id'] for role in ('lean', 'writer', 'pdf-builder') if role in roles}:
+        raise WorkspaceError('The human PDF reviewer cannot be a math-paper role Agent.')
+    allow_merge = repository_merge_allowed(root, repository) if repository is not None else False
+    if allow_merge is None:
+        slug = legacy.get('repository')
+        allow_merge = bool(isinstance(slug, str) and github_repository(slug) and repository is not None
+                           and slug.casefold() == repository.casefold()
+                           and legacy.get('allow_merge') is True)
+    landing = {'landing_mode': 'direct' if allow_merge else 'manual',
+               'merge_method': 'squash' if workflow == EVOLIS else 'merge', 'auto_ready_on_approve': True}
+    landing.update({key: override[key] for key in _LANDING if key in override})
+    if repository is not None:
+        resources['repositories'] = repository
+    return {'schema': SCHEMA, 'repository': repository, 'resources': resources, **fields, **route,
+            'roles': roles, 'landing': landing,
+            'require_remote_preview': override.get('require_remote_preview', False) or (
+                workflow == EVOLIS and (root / 'evolis' / 'preview.json').exists()),
+            **({'project_context': deepcopy(project_context)} if project_context is not None else {})}
+
+
+def frozen(snapshot):
+    """Return only committed policy; never reread files for existing Runs."""
+    return (snapshot.get('execution_scope') or {}).get('workflow_config') or {}

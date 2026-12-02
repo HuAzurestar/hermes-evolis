@@ -89,6 +89,7 @@ class DashboardServer(HTTPServer):
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self.integration_token = token_urlsafe(32)
+        self.asset_token = token_urlsafe(32)
         self.run_action_token = token_urlsafe(32)
         self.feedback_token = token_urlsafe(32)
         self.pricing = pricing
@@ -260,13 +261,43 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return bool(expected and len(tokens) == 1 and tokens[0].isascii() and compare_digest(tokens[0], expected))
 
     def _updates_page(self, scoped=None):
-        from .dashboard_runs import page
+        from .dashboard_assets import update_summary
+        from .dashboard_runs import RunViews, page
         target = scoped.scope + '/updates' if scoped is not None else '/updates'
         body, pending, finished = self.dashboard.update_check.render(check_path=target)
+        views = scoped or self.dashboard.run_views
+        if isinstance(views, RunViews) and views.integrations_enabled:
+            body += update_summary(views, self.dashboard.running_version, writable=not finished)
         rendered = (scoped._page('版本更新', body, switch_to='/updates') if scoped is not None else page('版本更新', body))
         self._reply(HTTPStatus.OK, rendered, html=True, refresh=target if pending else None)
         if finished:
             self.dashboard.update_check.close_if_queued()
+
+    def _asset_request(self, path, query, data=None):
+        from .dashboard_assets import request
+        from .dashboard_runs import ProfileViews
+        from .query import QueryNotFound
+
+        views = self.dashboard.run_views
+        try:
+            if isinstance(views, ProfileViews):
+                if not path.startswith('/p/'):
+                    raise QueryNotFound('Explicit Profile required')
+                views, path = views.resolve(path)
+            if views is None or not views.integrations_enabled:
+                raise QueryNotFound('Page not found')
+            operator = self._operator_request()
+            origin = self.dashboard.public_action_origin if operator else self.dashboard.url
+            status, body, location = request(views, path, token=self.dashboard.asset_token,
+                                             version=self.dashboard.running_version, headers=self.headers,
+                                             origin=origin, query=query, data=data)
+            if location and operator:
+                location = self.dashboard.operator_base_path + location
+            self._reply(status, body, html=bool(body), location=location)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+        except (OSError, ValueError):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
 
     def _profile_summary(self, views, path, body):
         from .dashboard_runs import ProfileViews
@@ -406,6 +437,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if section := _settings_path(path):
             self._profile_settings(path, section, query)
             return
+        from .dashboard_assets import CONFIG_ROUTE, UPDATE_ROUTE, WORKFLOWS
+        if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
+            self._asset_request(path, query)
+            return
         if path == '/updates' or (service and service[1] == '/updates' and scoped is not None):
             if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
                 self._reply(HTTPStatus.FORBIDDEN)
@@ -425,8 +460,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             action_token = self.dashboard.run_action_token if self._operator_request() else None
+            assets = None
+            if re.fullmatch(r'(?:/p/[^/]+)?' + WORKFLOWS + r'(?:/tasks)?(?:/[^/]+)?', path):
+                origin = self.dashboard.public_action_origin if action_token else self.dashboard.url
+                if (self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['none'], ['same-origin'])
+                        or self.headers.get_all('Origin', []) not in ([], [origin])):
+                    self._reply(HTTPStatus.FORBIDDEN)
+                    return
+                assets = self.dashboard.running_version, self.dashboard.asset_token
             body = views.render(path, query, action_token=action_token,
-                                feedback_token=self.dashboard.feedback_token, pricing=self.dashboard.pricing)
+                                feedback_token=self.dashboard.feedback_token, pricing=self.dashboard.pricing,
+                                assets=assets)
             summary_path = '/' + path.split('/', 3)[-1] if path.startswith('/p/') else path
             if summary_path in PROFILE_SUMMARY_PATHS:
                 body = self._profile_summary(views, path, body)
@@ -463,6 +507,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if section := _settings_path(path):
             self._profile_settings(path, section, query, data)
+            return
+        from .dashboard_assets import CONFIG_ROUTE, UPDATE_ROUTE
+        if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
+            self._asset_request(path, query, data)
             return
         if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake)', path):
             self._run_action(path, action[1], action[2], query, data)

@@ -59,13 +59,14 @@ def configured_roles(root, snapshot):
     bound = binding(snapshot)
     if not bound:
         raise WorkspaceError('Role workspace must match the verified Run issue binding.')
-    if scope := snapshot.get('execution_scope'):
+    from .workflow_config import frozen
+    if (scope := snapshot.get('execution_scope') or {}).get('issue') or (scope and not frozen(snapshot)):
         original = scope.get('issue') or {}
         gh._require(all(bound.get(k) == original.get(k) for k in ('connection', 'workspace_id', 'issue_id')),
                     'Role workspace must match the verified Run issue binding.')
-        roles = original.get('roles') or {}
+        roles = frozen(snapshot).get('roles', original.get('roles') or {})
     else:
-        roles = legacy_roles(root, bound['workspace_id'])
+        roles = frozen(snapshot).get('roles') or legacy_roles(root, bound['workspace_id'])
     return bound, roles
 
 
@@ -280,7 +281,10 @@ def verify_targeted_test(snapshot, _task, _claim, metadata, values):
                  if 'require_remote_preview' in source]
         if any(type(flag) is not bool for flag in flags):
             return ['require_remote_preview must be a JSON boolean.']
-        if any(flags) or _preview_config_present(snapshot, values['targeted_test']):
+        from .workflow_config import frozen
+        policy = frozen(snapshot)
+        if (any(flags) or policy.get('require_remote_preview') is True
+                or _preview_config_present(snapshot, values['targeted_test'])):
             return _verify_preview(report)
         return []
     except (WorkspaceError, KeyError, AttributeError):

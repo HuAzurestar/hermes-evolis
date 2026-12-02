@@ -38,6 +38,14 @@ PDF 附件回读后父卡进入 `in_review`。人工决定须绑定同一 PR、�
 
 审阅节点先回读待审 `identity`。指定成员直接回复当前 PDF 评论，以 JSON 对象给出原 `identity` 与 `verdict`（`approve` 或 `revise`）；打回加 `category`（`proof`、`writing`、`layout` 或 `latex`）及不超过 4000 字符的 `reason`。只接受这位成员最新且顺序明确的直接回复，提交 Checkout 时再次回读；如需补充说明，请用新的完整裁决回复，不沿用旧批准。该节点不关闭工单或合并 PR。Lean 构建和 PDF 编译指标来自原角色 Run 的已验证评论；GitHub 提交及 Multica 附件元数据独立回读，不把元数据核验当作重跑编译或核验 PDF 字节。
 
+## POLA-97：审阅与合并是两项授权
+
+新 Run 从 Profile 的 `evolis/workflow-configs/math-paper.json`（`schema: evolis.workflow-config/v1`）解析统一配置并冻结入单；未覆写的论文路径和人工审阅身份仍可从同仓库的 `evolis/math-paper.json` 继承。更改 Profile 配置不会改变已经冻结的 Run。三名角色 Agent 不能代替指定的人工审阅成员。
+
+`math-paper` 仍在 PDF Review 结束；已有 Run 和新 Run 都不会因 PDF 批准或配置了 `landing_mode`、`auto_ready_on_approve` 而标记 Ready、调用合并、委派 Maintainer 或关闭工单。宿主可用 `evolis.math_landing.preflight(profile_root, snapshot)` 对已完成 Review 的 Run 做只读预检：回读批准及附件、PR 与实时源／目标分支，要求目标提交和已接受的 Lean 提交都在已审阅 head 的祖先中，并返回该候选及冻结的合并偏好。只支持能保留 Lean 历史的 `merge` 方法；目标若已偏离且不在已审阅 head 的历史中，应先整合并重新审阅。预检不是 GitHub 检查通过的证明，也不是授权凭据。
+
+任何后续落地都必须走适用的受保护渠道，另行获得对仓库、PR、源 head、目标分支及完整 base SHA 的授权，并在写入前重新核对候选与 GitHub 权限／保护规则。要启用原生落地，还需单独的候选授权节点与受控写入／回读流程；当前资产不提供此写入路径。
+
 ## 实机验收资料
 
 需指定专用 Multica 空间中的验收父卡、获准的论文仓库和三名 Agent 的绑定。验收需留存三个子卡及 Run、原 PR、首版及新版 PDF、打回理由和最终人工批准，并核验审批之前 PR 仍未合并。

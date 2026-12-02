@@ -13,6 +13,7 @@ from .external_await import MATH_ROLE_AWAIT
 from .github_delivery import REVIEW_AWAIT
 from .checkout import BUILTIN_ACCEPTANCE
 from .lifecycle import LifecycleError, atomic_write, child, lifecycle
+from .lifecycle_payload import _version
 from .run_store import _writer_lock
 from .task_tools import TASK_TOOL_REGISTRY, preflight_task_tool
 from .workflow import CapabilityRegistry, load_workflow, read_workflow_definition
@@ -125,16 +126,31 @@ class AssetManager:
         candidate = self.catalog[kind].get(name)
         if candidate is None:
             return 'installed'
+        previous, current = _version(entry['version']), _version(self.version)
+        if previous is not None and current is not None and previous > current:
+            return 'newer'
         return 'installed' if entry['version'] == self.version and old == candidate else 'update available'
 
     def list(self):
+        for row in self.status():
+            print(f'{row["kind"]} {row["name"]}: {row["state"]} '
+                  f'(installed {row["installed"] or "-"}; bundled {row["bundled"] or "-"})')
+
+    def status(self):
+        """Machine-readable equivalent of --list-assets; never repairs the Profile."""
         record = _decode(_bytes(self.manifest))
+        rows = []
         for kind in KINDS:
             for name in sorted(self.catalog[kind].keys() | record[kind].keys()):
                 entry = record[kind].get(name)
-                print(f'{kind} {name}: {self._state(kind, name, entry)} '
-                      f'(installed {entry["version"] if entry else "-"}; '
-                      f'bundled {self.version if name in self.catalog[kind] else "-"})')
+                try:
+                    state = self._state(kind, name, entry)
+                except (OSError, LifecycleError):
+                    state = 'conflict'
+                rows.append(dict(kind=kind, name=name, state=state,
+                                 installed=entry['version'] if entry else None,
+                                 bundled=self.version if name in self.catalog[kind] else None))
+        return rows
 
     def preview(self, name):
         definition = self._bundle(name)
@@ -154,13 +170,13 @@ class AssetManager:
             return set()
         result = set()
         for path in sorted(directory.iterdir()):
-            if path.suffix != '.yaml' or path.stem == excluding:
+            if path.suffix != '.yaml' or path.stem in excluding:
                 continue
             child(directory, path.name)
             result.update(_references(read_workflow_definition(self.profile, path.stem)))
         return result
 
-    def _write_plan(self, name, record, mode):
+    def _write_plan(self, name, record, mode, *, updating=None):
         definition = self._bundle(name)
         desired = [('task', dep) for dep in sorted(_references(definition))] + [('workflow', name)]
         if mode == 'upgrade' and name not in record['workflow']:
@@ -176,7 +192,7 @@ class AssetManager:
             if mode == 'add' and old is not None and old != new:
                 raise LifecycleError(f'asset update required: {path}; use --upgrade-asset')
             # A content-changing upgrade cannot silently change another workflow's dependency.
-            if kind == 'task' and old is not None and old != new and key in self._users(name):
+            if kind == 'task' and old is not None and old != new and key in self._users(updating or {name}):
                 raise LifecycleError(f'Task {key} is shared with another workflow; left untouched')
             operations.append((path, old, new))
             record[kind][key] = {'version': self.version, 'sha256': _digest(new), 'customized': False}
@@ -205,7 +221,7 @@ class AssetManager:
 
     def _remove_plan(self, name, record):
         path, old, _, deps = self._owned_workflow(name, record)
-        users = self._users(name)
+        users = self._users({name})
         operations = [(path, old, None)]
         del record['workflow'][name]
         for dep in sorted(deps - users):
@@ -235,11 +251,16 @@ class AssetManager:
             atomic_write(path, new)
         return True
 
+    def _lock(self):
+        lock = child(self.data, 'assets.lock')
+        if lock.exists() and not lock.is_file():
+            raise LifecycleError('Asset writer lock is not a regular file')
+        self.data.mkdir(exist_ok=True)
+        return _writer_lock(lock)
+
     def mutate(self, mode, name, source=None):
         _check_id(name)
-        self.data.mkdir(exist_ok=True)
-        lock = child(self.data, 'assets.lock')
-        with _writer_lock(lock):
+        with self._lock():
             original = _bytes(self.manifest)
             record = _decode(original)
             if mode == 'remove':
@@ -250,25 +271,84 @@ class AssetManager:
                 plan = self._configure_plan(name, record, source)
             else:
                 plan = self._write_plan(name, record, mode)
-            manifest = (json.dumps(record, sort_keys=True, indent=2) + '\n').encode('utf-8')
-            if record == _decode(original):
-                manifest = original
-            applied = []
-            try:
-                for path, expected, new in plan:
-                    if new is not None:
-                        path.parent.mkdir(exist_ok=True)
-                    if self._apply(path, expected, new):
-                        applied.append((path, new, expected))
-                if manifest is not None and manifest != original:
-                    if _bytes(self.manifest) != original:
-                        raise LifecycleError('asset manifest changed while applying the plan')
-                    atomic_write(self.manifest, manifest)
-            except (OSError, LifecycleError):
-                for path, expected, previous in reversed(applied):
-                    with suppress(OSError, LifecycleError):
-                        self._apply(path, expected, previous)
-                raise
+            self._commit(original, record, plan)
+
+    def _commit(self, original, record, plan):
+        manifest = (json.dumps(record, sort_keys=True, indent=2) + '\n').encode('utf-8')
+        applied = []
+        try:
+            for path, expected, new in plan:
+                if new is not None:
+                    path.parent.mkdir(exist_ok=True)
+                if self._apply(path, expected, new):
+                    applied.append((path, new, expected))
+            if record != _decode(original):
+                if _bytes(self.manifest) != original:
+                    raise LifecycleError('asset manifest changed while applying the plan')
+                atomic_write(self.manifest, manifest)
+        except (OSError, LifecycleError):
+            for path, expected, previous in reversed(applied):
+                with suppress(OSError, LifecycleError):
+                    self._apply(path, expected, previous)
+            raise
+
+    def _upgrade_plan(self, name):
+        from .profile import is_managed
+
+        if not is_managed(self.profile):
+            raise LifecycleError('asset changes require an existing, managed Evolis Profile')
+        original = _bytes(self.manifest)
+        record = _decode(original)
+        if name is None:
+            # Synchronize only workflows already opted in and still shipped. A
+            # customized workflow is not an upgrade target; its dependencies
+            # still constrain other upgrades exactly like local workflows do.
+            names = {key for key in record['workflow'].keys() & self.catalog['workflow'].keys()
+                     if not record['workflow'][key]['customized']}
+        else:
+            names = {name}
+        operations = {}
+        for key in sorted(names):
+            mode = 'add' if key not in record['workflow'] else 'upgrade'
+            for op in self._write_plan(key, _decode(original), mode, updating=names):
+                operations[op[0]] = op
+        plan = list(operations.values())
+        changes = []
+        basis = []
+        for path, old, new in plan:
+            kind, key = path.parent.name, path.stem
+            entry = record[kind].get(key)
+            previous = _version(entry['version']) if entry else None
+            current = _version(self.version)
+            if previous is not None and current is not None and previous > current:
+                raise LifecycleError(f'{kind} {key} was installed from a newer package; left untouched')
+            candidate = {'version': self.version, 'sha256': _digest(new), 'customized': False}
+            if old != new or entry != candidate:
+                changes.append(dict(kind=kind, name=key, installed=entry['version'] if entry else None,
+                                    bundled=self.version, content_changed=old != new))
+            record[kind][key] = candidate
+            basis.append((kind, key, _digest(old) if old is not None else None, candidate['sha256']))
+        revision = _digest(json.dumps([str(self.profile), name, self.version,
+                                      _digest(original) if original is not None else None, basis]).encode())
+        return original, record, plan, changes, revision
+
+    def preview_upgrade(self, name=None):
+        """Preview a single upgrade or a Profile sync without writing anything."""
+        _, _, _, changes, revision = self._upgrade_plan(name)
+        return changes, revision
+
+    def apply_upgrade(self, revision, name=None, *, plugin=None):
+        """Recompute a confirmed plan under the same writer lock as the CLI."""
+        self._upgrade_plan(name)  # Refuse before creating a directory/lock if not viable.
+        with self._lock():
+            original, record, plan, changes, current = self._upgrade_plan(name)
+            plugin_revision, update_plugin = plugin() if plugin else (None, None)
+            if (current, plugin_revision) != revision:
+                raise LifecycleError('asset plan changed; preview it again')
+            if update_plugin is not None:
+                update_plugin()
+            if changes:
+                self._commit(original, record, plan)
 
 
 def asset_command(target, action, name=None, source=None):
