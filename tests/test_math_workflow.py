@@ -18,6 +18,45 @@ from test_math_review_regressions import IDENTITY, receipt, uid
 
 
 class MathWorkflowTests(unittest.TestCase):
+    def test_paper_only_frozen_graph_advances_writer_without_lean(self):
+        from evolis.workflow_config import SCHEMA, save_override
+
+        with TemporaryDirectory() as tmp:
+            profile = Path(tmp).resolve()
+            AssetManager(profile).mutate('add', 'math-paper')
+            save_override(profile, 'math-paper', {'schema': SCHEMA, 'mode': 'paper_only'})
+            binding = SessionBinding(profile)
+            with patch('evolis.run_store.create_workspace', return_value={}):
+                run_id = binding.run(Caller('paper-only', 'route'), {'workflow_name': 'math-paper'},
+                                     CAPABILITIES)['run_id']
+            snapshot = binding.store.read(run_id)
+            self.assertEqual(list(snapshot['task_states']),
+                             ['intake', 'plan', 'writer', 'pdf-builder', 'review', 'paper-landing'])
+            self.assertEqual(snapshot['definition']['tasks'][2]['rely'], ['plan'])
+            self.assertIn('paper_only', math._handoff(snapshot, 'writer'))
+
+    def test_dual_review_reuses_verified_links_and_displays_landing_mode(self):
+        links = {key: f'https://example.invalid/{key}' for key in math.paper.REVIEW_LINKS}
+        candidate = {**IDENTITY, **links, 'base_sha': 'c' * 40,
+                     'baseline_attachment_id': 'aaaa0000-0000-4000-8000-000000000000',
+                     'redline_attachment_id': IDENTITY['attachment_id']}
+        snapshot = {'definition': {'id': 'math-paper'},
+                    'control': {'claims': {'review': {'claim_id': 'claim'}}}}
+        with (patch.object(math, '_verified_plan', return_value={'reviewer_id': 'reviewer'}),
+              patch.object(math.paper, 'require_native_reviewer'),
+              patch.object(math, '_current_pdf', return_value=candidate),
+              patch.object(math, '_enter_review') as enter,
+              patch.object(math, 'review_result', return_value=None)):
+            offer = math.execute(Path('.'), snapshot, Path('.'), math.REVIEW, {}, Mock())
+            question = offer['evolis_ask']['questions'][0]['question']
+            for key, url in links.items():
+                self.assertEqual(offer[key], url)
+                self.assertIn(url, question)
+            self.assertIn('review_only', question)
+            self.assertEqual(offer['identity']['baseline_attachment_id'], candidate['baseline_attachment_id'])
+            self.assertEqual(offer['identity']['base_sha'], candidate['base_sha'])
+            enter.assert_called_once()
+
     def test_confirm_review_honors_frozen_credentials_for_both_decisions(self):
         ref = 'EVOLIS_GITHUB_TOKEN_FIXTURE'
         snapshot = {'definition': {'id': 'math-paper'},

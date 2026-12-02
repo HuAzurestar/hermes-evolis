@@ -41,39 +41,52 @@ def preflight(root, snapshot):
                 and snapshot.get('task_states', {}).get('review') == 'S',
                 'Complete the math-paper human PDF Review first.')
 
-    policy = landing.frozen_policy(snapshot, default_method='merge', required_method='merge')
-    if policy is None:
-        policy = {'landing_mode': 'manual', 'merge_method': 'merge', 'auto_ready_on_approve': False}
+    policy = landing_policy(snapshot)
     cwd = bound_worktree(snapshot.get('workspace'), None)
     with gh.project_github_scope(snapshot):
         plan = math._verified_plan(root, snapshot, cwd)
         paper.require_native_reviewer(root, plan['reviewer_id'])
         review = math.accepted_native_review(snapshot, plan['reviewer_id'])
-        identity = math._current_pdf(root, snapshot, cwd, plan)
+        candidate = math._current_pdf(root, snapshot, cwd, plan)
+        identity = paper.review_identity(candidate)
         gh._require(review.get('identity') == identity, 'The current PDF differs from the accepted review.')
         repository, number, head = (identity[k] for k in ('repository', 'pr_number', 'head_sha'))
         url, origin = github_origin(cwd)
         gh._require(origin.casefold() == repository, 'The Git origin does not match the reviewed paper repository.')
         gh._origin(cwd, url)
         source, target, base = _live_refs(cwd, identity)
+        gh._require(identity.get('base_sha', base) == base,
+                    'The live target differs from the reviewed comparison base; rebuild and re-review first.')
         compare = gh._gh(cwd, f'repos/{repository}/compare/{base}...{head}')
         merge_base = compare.get('merge_base_commit') if isinstance(compare, dict) else None
         gh._require(isinstance(merge_base, dict) and merge_base.get('sha') == base
                     and compare.get('status') == 'ahead',
                     'The live target must be an ancestor of the reviewed head; integrate and re-review first.')
-        lean = math._accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']['head_sha']
-        require_proof_ancestor(cwd, repository, lean, head)
+        lean = None
+        if not paper.paper_only(snapshot):
+            lean = math._accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']['head_sha']
+            require_proof_ancestor(cwd, repository, lean, head)
 
         gh._require(_live_refs(cwd, identity) == (source, target, base),
                     'The paper landing candidate changed during preflight.')
     return {'state': 'separate_landing_authorization_required', 'pr_url': f'https://github.com/{repository}/pull/{number}',
+            **{key: candidate[key] for key in paper.REVIEW_LINKS if key in candidate},
             'identity': identity, 'source_branch': source, 'target_branch': target, 'base_sha': base,
             'lean_head_sha': lean, 'landing_policy': policy, 'review_interaction_id': review['interaction_id']}
 
 
+def landing_policy(snapshot):
+    return landing.frozen_policy(snapshot, default_method='merge', required_method='merge') or {
+        'landing_mode': 'manual', 'merge_method': 'merge', 'auto_ready_on_approve': False}
+
+
+def review_landing_mode(snapshot):
+    return landing_policy(snapshot)['landing_mode'] if _enabled(snapshot) else 'review_only'
+
+
 def _enabled(snapshot):
-    return (snapshot['definition']['id'] == paper.WORKFLOW and frozen(snapshot).get(PAPER_LANDING) is True
-            and any(node['id'] == TASK and LAND in node['task']['tools']
+    return (snapshot['definition']['id'] == paper.WORKFLOW and frozen(snapshot).get(PAPER_LANDING) is not False
+            and any(node['id'] == TASK and node.get('rely') == ['review'] and LAND in node['task']['tools']
                     for node in snapshot['definition'].get('tasks', ())))
 
 

@@ -20,3 +20,6 @@ tasks:
   - id: review
     uses: math-paper-review
     rely: [pdf-builder]
+  - id: paper-landing
+    uses: math-paper-landing
+    rely: [review]

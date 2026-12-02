@@ -150,10 +150,14 @@ class RunStore:
         """Validate the template first, then freeze the resolved definition in a new Run."""
         if summary is not None:
             summary = normalize_summary(summary)
-        paper_landing = (workflow_id == 'math-paper' and
-                         ((execution_scope or {}).get('workflow_config') or {}).get('enable_paper_landing') is True)
-        definition = load_workflow(self._profile, workflow_id, registry, paper_landing=True) if paper_landing else (
-            load_workflow(self._profile, workflow_id, registry))
+        graph_options = {}
+        if workflow_id == 'math-paper':
+            config = (execution_scope or {}).get('workflow_config') or {}
+            if 'enable_paper_landing' in config:
+                graph_options['paper_landing'] = config['enable_paper_landing']
+            if config.get('mode') == 'paper_only':
+                graph_options['paper_only'] = True
+        definition = load_workflow(self._profile, workflow_id, registry, **graph_options)
         run_id = uuid4().hex
         path = self._path(run_id)
         snapshot = {

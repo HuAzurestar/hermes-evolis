@@ -17,7 +17,7 @@ DIRECTORY = Path('evolis/workflow-configs')
 ROLES = ('reviewer', 'lean', 'writer', 'pdf-builder', 'maintainer')
 _LANDING = ('landing_mode', 'merge_method', 'auto_ready_on_approve')
 _ROUTE = ('multica_connection', 'multica_cli_path', 'multica_server_url', 'multica_workspace_id')
-_PAPER = ('lean_dir', 'tex_entry', 'reviewer_id')
+_PAPER = ('lean_dir', 'tex_entry', 'reviewer_id', 'mode')
 PAPER_LANDING = 'enable_paper_landing'
 _FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', PAPER_LANDING, *_LANDING, *_ROUTE, *_PAPER}
 _LIMIT = 65536
@@ -88,6 +88,8 @@ def validate_override(payload, workflow) -> dict:
     if any(key in result for key in _PAPER):
         if workflow != MATH_PAPER:
             raise WorkspaceError('Paper settings require the math-paper workflow.')
+        if 'mode' in result and result['mode'] not in ('full', 'paper_only'):
+            raise WorkspaceError('Math-paper mode must be full or paper_only.')
         from .builtin_math_paper import _portable_path
         if ('lean_dir' in result and result['lean_dir'] != '.' and not _portable_path(result['lean_dir'])
                 or 'tex_entry' in result and (not _portable_path(result['tex_entry'])
@@ -207,7 +209,10 @@ def load_effective(root, workflow, repository=None, project_context=None, *, iss
     roles.update(override.get('roles', {}))
     fields = {key: override[key] if key in override else paper[key]
               for key in _PAPER if key in override or key in paper}
-    if fields.get('reviewer_id') in {roles[role]['agent_id'] for role in ('lean', 'writer', 'pdf-builder') if role in roles}:
+    if workflow == MATH_PAPER:
+        fields.setdefault('mode', 'full')
+    paper_roles = ('writer', 'pdf-builder') if fields.get('mode') == 'paper_only' else ('lean', 'writer', 'pdf-builder')
+    if fields.get('reviewer_id') in {roles[role]['agent_id'] for role in paper_roles if role in roles}:
         raise WorkspaceError('The human PDF reviewer cannot be a math-paper role Agent.')
     allow_merge = repository_merge_allowed(root, repository) if repository is not None else False
     if allow_merge is None:

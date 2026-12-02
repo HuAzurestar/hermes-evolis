@@ -46,6 +46,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.children = []
         self.runs = []
         self.comments = []
+        self.messages = {}
+        self.transitions = {}
         self.agent_rows = {uid(i): {'id': uid(i), 'workspace_id': uid(1), 'archived_at': None} for i in range(4, 7)}
         self.events = []
         self.create_error = False
@@ -61,6 +63,21 @@ class MathRoleDispatchTests(unittest.TestCase):
 
     def config(self, name, value):
         (self.root / 'evolis' / f'{name}.json').write_text(json.dumps(value), encoding='utf-8')
+
+    def test_pdf_dispatch_uses_frozen_dual_builder_brief_only_for_new_contract(self):
+        def brief():
+            return _request(self.root, self.snapshot, self.cwd, self.plan, 'pdf-builder', 1, '{}')[6]
+
+        legacy = brief()
+        self.assertIn('comment_id and attachment_id of the parent PDF', legacy)
+        self.assertNotIn('baseline_attachment_id', legacy)
+        self.snapshot['definition']['tasks'].append({
+            'id': 'pdf-builder', 'task': {'guide': 'PDF delivery contract: dual-v2.\n'}})
+        dual = brief()
+        for text in ('full base SHA and head SHA', 'highlighted in red', 'Never render a source diff',
+                     'one review comment', 'both direct attachment URLs and the GitHub PR URL',
+                     'baseline_attachment_id', 'redline_attachment_id', 'Git is read-only'):
+            self.assertIn(text, dual)
 
     def reserve(self, *, reserve, write_key):
         self.assertIs(reserve, True)
@@ -129,6 +146,13 @@ class MathRoleDispatchTests(unittest.TestCase):
         if verb == 'runs':
             self.assertIn(args[0], [r['id'] for r in self.children])
             return [run for run in self.runs if run.get('issue_id') == args[0]]
+        if verb == 'run-messages':
+            self.assertIn(args[0], [r['id'] for r in self.runs])
+            return self.messages.get(args[0], [])
+        if verb == 'timeline':
+            self.assertIn(args[0], [r['id'] for r in self.children])
+            self.assertEqual(args[1:], ['--action', 'status_changed', '--tail', '1', '--output', 'json'])
+            return self.transitions.get(args[0], [])
         if verb == 'comment':
             self.assertEqual(args[0], 'list')
             self.assertIn('--full', args)
@@ -489,7 +513,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         target = {**first, 'dispatch_call_id': 'dispatch-1'}
         with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
             observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
-        self.assertEqual(observed['provider_status'], 'failed')
+        self.assertEqual(observed.kind, 'abnormal_terminal')
+        self.assertIn('provider_failed', observed.summary)
         check = execute({'dispatch_call_id': 'dispatch-1'})
         self.assertEqual(check['failure_reason'], 'provider_failed')
         retry = execute({'retry_dispatch_call_id': 'dispatch-1'})
@@ -559,12 +584,75 @@ class MathRoleDispatchTests(unittest.TestCase):
                 with self.subTest(child_status=child_status, run_status=run_status):
                     self.children[0]['status'] = child_status
                     self.runs[0]['status'] = run_status
-                    self.assertIsNone(math_workflow.observe_role_await(self.root, self.snapshot, target))
+                    observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
+                    self.assertEqual(observed.kind, 'pending')
             self.children[0]['status'] = 'done'
             observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
-        self.assertEqual(observed['provider_status'], 'completed')
-        self.assertTrue(observed['child_done'])
-        self.assertEqual(observed['role_run_id'], uid(301))
+        self.assertEqual(observed.kind, 'done')
+        self.assertIn(self.comments[0]['id'], observed.event_id)
+
+    def test_real_role_progress_and_requests_use_only_verified_provider_rows(self):
+        execute = self.exercise_workflow()
+        receipt = execute({})
+        self.record_role(receipt, 'dispatch')
+        target = {**receipt, 'dispatch_call_id': 'dispatch'}
+        self.assertIn('"evolis_role_event":"help_requested"', self.children[0]['description'])
+
+        def observe():
+            return math_workflow.observe_role_await(self.root, self.snapshot, target)
+
+        with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
+            queued = observe()
+            self.assertEqual(queued.kind, 'pending')
+            run = self.run_row(receipt, 301, 'running')
+            self.runs.append(run)
+            running = observe()
+            self.assertEqual(running.kind, 'pending')
+            self.assertNotEqual(running.progress_key, queued.progress_key)
+            payload = dict(seq=1, task_id=run['id'], issue_id=receipt['child_issue_id'], content='never forwarded')
+            self.messages[run['id']] = [payload]
+            moved = observe()
+            self.assertNotEqual(moved.progress_key, running.progress_key)
+            payload.update(content='edited transcript')
+            self.assertEqual(observe(), moved)
+            payload.update(task_id=uid(304))
+            with self.assertRaisesRegex(WorkspaceError, 'Unverified Multica role progress'):
+                observe()
+            payload.update(task_id=run['id'])
+
+            comment = dict(self.proof_comment(receipt, 301), created_at='2026-01-01T00:01:04Z',
+                           content='{"evolis_role_event":"help_requested"}')
+            for invalid in (dict(author_type='member'), dict(author_id=uid(99)), dict(source_task_id=uid(304)),
+                            dict(issue_id=uid(99)), dict(content='Could you help?'),
+                            dict(content='{"evolis_role_event":"help_requested","evolis_role_event":"resumed"}')):
+                with self.subTest(invalid=invalid):
+                    self.comments[:] = [{**comment, **invalid}]
+                    self.assertEqual(observe().kind, 'pending')
+            self.comments[:] = [comment]
+            self.children[0]['status'] = 'blocked'
+            help_event = observe()
+            self.assertEqual((help_event.kind, help_event.event_id), ('help_requested', comment['id']))
+            self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['request_comment_id'], comment['id'])
+            self.comments.append(dict(comment, id=uid(203), created_at='2026-01-01T00:01:05Z',
+                                      content='{"evolis_role_event":"authorization_requested"}'))
+            self.assertEqual((observe().kind, observe().event_id), ('authorization_requested', uid(203)))
+            self.comments.append(dict(comment, id=uid(204), created_at='2026-01-01T00:01:06Z',
+                                      content='{"evolis_role_event":"resumed"}'))
+            transition = dict(id=uid(504), type='activity', action='status_changed', details={'to': 'in_progress'})
+            self.transitions[receipt['child_issue_id']] = [transition]
+            self.assertIsNone(observe())  # Timeline and issue snapshot disagree.
+            transition['details'] = {'to': 'blocked'}
+            blocked = observe()
+            self.assertEqual((blocked.kind, blocked.event_id), ('blocked', uid(504)))
+            self.assertEqual(observe(), blocked)
+            transition['id'] = uid(505)
+            self.assertNotEqual(observe().event_id, blocked.event_id)
+            self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['state'], 'blocked')
+            self.children[0]['status'] = 'in_progress'
+            self.assertEqual(observe().kind, 'pending')
+            self.assertEqual(execute({'dispatch_call_id': 'dispatch'})['state'], 'awaiting_direct_run')
+        self.assertEqual(self.events.count('issue create'), 1)
+        self.assertNotIn('issue update', self.events)
 
     def retry_fixture(self):
         execute = self.exercise_workflow()
@@ -655,8 +743,8 @@ class MathRoleDispatchTests(unittest.TestCase):
             self.comments[:] = comments
             with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
                 observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
-            self.assertFalse(observed['child_done'])
-            self.assertEqual(observed['failure_reason'], expected)
+            self.assertEqual(observed.kind, 'abnormal_terminal')
+            self.assertIn(expected, observed.summary)
             self.assertEqual(execute(retry)['failure_reason'], expected)
         self.comments[0] = proof
         self.children[0]['status'] = 'in_review'
@@ -728,7 +816,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.comments[-1] = proof
         with patch('evolis.math_role_dispatch.bound_worktree', return_value=self.cwd):
             observed = math_workflow.observe_role_await(self.root, self.snapshot, target)
-        self.assertEqual(observed['report_comment_ids'], [uid(202)])
+        self.assertEqual(observed.kind, 'done')
+        self.assertIn(uid(202), observed.event_id)
         with patch.object(math_workflow.gh, '_remote', return_value='b' * 40):
             with self.assertRaisesRegex(WorkspaceError, 'live Lean work branch'):
                 execute(accept)

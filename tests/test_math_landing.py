@@ -202,7 +202,7 @@ class MathLandingTests(unittest.TestCase):
                 land.preflight(self.root, self.snapshot)
 
     def enable(self, mode='direct', auto_ready=True):
-        self.snapshot['definition']['tasks'] = [{'id': land.TASK, 'task': {'tools': [land.LAND]}}]
+        self.snapshot['definition']['tasks'] = [{'id': land.TASK, 'rely': ['review'], 'task': {'tools': [land.LAND]}}]
         self.snapshot['execution_scope'] = {'workflow_config': {land.PAPER_LANDING: True, 'landing': {
             'landing_mode': mode, 'merge_method': 'merge', 'auto_ready_on_approve': auto_ready}}}
         self.claim = {'task_name': land.TASK, 'claim_id': 'land-claim', 'binding_id': 'binding'}
@@ -331,15 +331,18 @@ class MathLandingTests(unittest.TestCase):
             store = service.store
             req = {'workflow_name': 'math-paper'}
             with patch('evolis.run_store.create_workspace', return_value={'repo_dir': '.', 'base_sha': BASE, 'worktree': '.'}):
-                old_run = service.run(Caller('old', 'route'), req, CAPABILITIES)['run_id']
+                default_run = service.run(Caller('default', 'route'), req, CAPABILITIES)['run_id']
                 save_override(profile, 'math-paper', {'schema': SCHEMA, 'enable_paper_landing': True,
                                                       'landing_mode': 'direct'})
                 run = service.run(user, req, CAPABILITIES)['run_id']
-            self.assertNotIn(land.TASK, store.read(old_run)['task_states'])
+                save_override(profile, 'math-paper', {'schema': SCHEMA, 'enable_paper_landing': False})
+                review_only = service.run(Caller('review-only', 'route'), req, CAPABILITIES)['run_id']
+            self.assertTrue(land._enabled(store.read(default_run)))
+            self.assertNotIn(land.TASK, store.read(review_only)['task_states'])
             initial = store.read(run)
             self.assertEqual(initial['task_states'][land.TASK], 'C')
             self.assertEqual(initial['definition']['tasks'][-1]['rely'], ['review'])
-            save_override(profile, 'math-paper', {'schema': SCHEMA, 'enable_paper_landing': False})
+            self.assertTrue(land._enabled(store.read(run)))
 
             def add(decision, states=None):
                 return store.commit(run, expected_revision=store.read(run)['revision'], decision=decision,
