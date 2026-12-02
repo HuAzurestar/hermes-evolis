@@ -49,6 +49,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.agent_rows = {uid(i): {'id': uid(i), 'workspace_id': uid(1), 'archived_at': None} for i in range(4, 7)}
         self.events = []
         self.create_error = False
+        self.retire_error = False
+        self.retire_applies = True
         self.children_total = None
         self.authorize = Mock(side_effect=self.reserve)
 
@@ -86,12 +88,22 @@ class MathRoleDispatchTests(unittest.TestCase):
             return {'issue': next(row for row in self.children if row['id'] == args[0])}
         if verb == 'children':
             self.assertEqual(args[0], uid(2))
+            children = [r for r in self.children if r['parent_issue_id'] == uid(2)]
             staged = []
-            for stage in sorted({row['stage'] for row in self.children if row['stage'] is not None}):
-                issues = [row for row in self.children if row['stage'] == stage]
+            for stage in sorted({row['stage'] for row in children if row['stage'] is not None}):
+                issues = [row for row in children if row['stage'] == stage]
                 staged.append({'stage': stage, 'total': len(issues), 'issues': issues})
-            return {'total': len(self.children) if self.children_total is None else self.children_total,
-                    'stages': staged, 'unstaged': [row for row in self.children if row['stage'] is None]}
+            return {'total': len(children) if self.children_total is None else self.children_total,
+                    'stages': staged, 'unstaged': [row for row in children if row['stage'] is None]}
+        if verb == 'update':
+            self.assertEqual(self.events[-2], 'reserve')
+            self.assertEqual(args[1:], ['--status', 'cancelled', '--parent=', '--no-start', '--output', 'json'])
+            child = next(r for r in self.children if r['id'] == args[0])
+            if self.retire_applies:
+                child.update(status='cancelled', parent_issue_id=None, stage=None)
+            if self.retire_error:
+                raise WorkspaceError('retirement timeout')
+            return {'issue': child}
         if verb == 'create':
             self.assertEqual(self.events[-2], 'reserve')
             self.assertNotIn('--allow-duplicate', args)
@@ -106,6 +118,9 @@ class MathRoleDispatchTests(unittest.TestCase):
                      'parent_issue_id': value('--parent'), 'stage': int(value('--stage')), 'assignee_type': 'agent',
                      'assignee_id': value('--assignee-id'), 'title': value('--title'), 'description': data,
                      'status': value('--status')}
+            self.assertLessEqual(child['stage'], 12, 'fixture provider rejects oversized ordinals')
+            self.assertFalse(any(row['parent_issue_id'] == child['parent_issue_id'] and row['stage'] == child['stage']
+                                 for row in self.children), 'fixture provider stage is occupied')
             self.assertEqual(child['status'], 'in_progress')
             self.children.append(child)
             if self.create_error:
@@ -500,9 +515,10 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.record_role(second, 'dispatch-2')
         self.assertEqual((second['round_number'], second['attempt_number']), (1, 2))
         self.assertEqual(second['write_key'], 'math-role:1:lean:attempt-2')
-        self.assertNotEqual(second['stage'], first['stage'])
+        self.assertEqual(second['stage'], first['stage'])
         self.assertEqual(self.events.count('issue create'), 2)
-        self.assertEqual(self.children[0], initial_child)
+        self.assertEqual(self.children[0], dict(initial_child, status='cancelled', parent_issue_id=None, stage=None))
+        self.assertEqual(self.events.count('issue update'), 1)
         self.assertEqual(execute({}), second)
         self.runs.append(self.run_row(second, 302, 'completed'))
         self.children[1]['status'] = 'done'
@@ -524,6 +540,12 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.comments.clear()
         with self.assertRaisesRegex(WorkspaceError, 'already has a verified deliverable'):
             execute({'retry_dispatch_call_id': 'dispatch-2'})
+        self.create_error = False
+        writer = self.dispatch('writer')
+        self.assertEqual(writer['stage'], 2)
+        self.assertEqual([(row['id'], row['stage'], row['status']) for row in self.children
+                          if row['parent_issue_id'] == uid(2) and row['stage'] < writer['stage']],
+                         [(second['child_issue_id'], 1, 'done')])
 
     def test_role_observer_waits_for_both_success_signals_in_either_order(self):
         execute = self.exercise_workflow()
@@ -543,6 +565,73 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertEqual(observed['provider_status'], 'completed')
         self.assertTrue(observed['child_done'])
         self.assertEqual(observed['role_run_id'], uid(301))
+
+    def retry_fixture(self):
+        execute = self.exercise_workflow()
+        first = execute({})
+        self.record_role(first, 'dispatch')
+        self.runs.append(self.run_row(first, 301, 'failed'))
+        self.record_role(execute({'retry_dispatch_call_id': 'dispatch'}), 'retry')
+        return execute, first
+
+    def test_retry_does_not_touch_foreign_stage_occupant_or_a_newly_active_attempt(self):
+        execute, first = self.retry_fixture()
+        obsolete = self.children[0]
+        foreign = dict(obsolete, id=uid(201), title='Unrelated role', stage=1)
+        obsolete['stage'] = 2  # Provider moved a durably anchored child.
+        self.children.append(foreign)
+        with self.assertRaisesRegex(WorkspaceError, 'occupied stage'):
+            execute({})
+        self.assertEqual(foreign['stage'], 1)
+        self.assertEqual(obsolete['parent_issue_id'], uid(2))
+        self.assertNotIn('issue update', self.events)
+        foreign['stage'] = 2
+        self.runs.append(dict(self.run_row(first, 302, 'running'), kind='comment'))
+        with self.assertRaisesRegex(WorkspaceError, 'not confirmed terminal'):
+            execute({})
+        self.assertNotIn('issue update', self.events)
+        self.runs.pop()
+        self.assertEqual(execute({})['stage'], 1)
+        self.assertEqual(foreign['parent_issue_id'], uid(2))
+        self.assertEqual(foreign['stage'], 2)
+
+    def test_timeout_after_retirement_recovers_without_replaying_update(self):
+        execute, _ = self.retry_fixture()
+        self.retire_error = True
+        with self.assertRaisesRegex(WorkspaceError, 'retirement timeout'):
+            execute({})
+        self.assertEqual(self.events.count('issue create'), 1)
+        self.assertEqual(execute({})['stage'], 1)
+        self.assertEqual(self.events.count('issue update'), 1)
+        self.assertEqual(self.events.count('issue create'), 2)
+
+    def test_unconfirmed_retirement_blocks_replacement_and_is_not_replayed(self):
+        execute, _ = self.retry_fixture()
+        self.retire_error, self.retire_applies = True, False
+        with self.assertRaisesRegex(WorkspaceError, 'retirement timeout'):
+            execute({})
+        with self.assertRaisesRegex(WorkspaceError, 'retirement is unconfirmed'):
+            execute({})
+        self.assertEqual(self.events.count('issue update'), 1)
+        self.assertEqual(self.events.count('issue create'), 1)
+
+    def test_legacy_retry_stage_is_recovered_but_not_used_for_next_attempt(self):
+        execute, _ = self.retry_fixture()
+        parent, _, _, key, marker, stage, body, _, _ = _request(
+            self.root, self.snapshot, self.cwd, self.plan, 'lean', 1, 'Accepted paper brief', 2)
+        self.reserve(reserve=True, write_key=key)
+        legacy_stage = stage + 3_000_000
+        self.children.append(dict(self.children[0], id=uid(101), identifier='PAPER-101',
+                                  title=marker, description=body, stage=legacy_stage,
+                                  parent_issue_id=parent['issue_id']))
+        second = execute({})
+        self.assertEqual(second['stage'], legacy_stage)
+        self.assertNotIn('issue update', self.events)
+        self.record_role(second, 'dispatch-2')
+        self.runs.append(self.run_row(second, 302, 'failed'))
+        self.record_role(execute({'retry_dispatch_call_id': 'dispatch-2'}), 'retry-2')
+        self.assertEqual(execute({})['stage'], 1)
+        self.assertEqual(self.events.count('issue update'), 2)
 
     def test_retry_distinguishes_pending_ambiguous_missing_invalid_and_valid_reports(self):
         execute = self.exercise_workflow()
@@ -582,6 +671,7 @@ class MathRoleDispatchTests(unittest.TestCase):
             call_id = f'dispatch-{number}'
             receipt = execute({})
             self.assertEqual(receipt['attempt_number'], number)
+            self.assertEqual(receipt['stage'], 1)
             self.record_role(receipt, call_id)
             self.runs.append(self.run_row(receipt, 300 + number, 'failed'))
             retry_args = {'retry_dispatch_call_id': call_id}
@@ -657,13 +747,35 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertEqual([row['payload']['role_run_id'] for row in spans], [uid(301), uid(302)])
         self.assertEqual(child, original)
 
-    def test_unverified_continuation_uses_formal_retry_without_editing_child(self):
+    def test_anchored_stage_edit_and_non_member_trigger_can_deliver(self):
+        execute, receipt, child = self.resumed_role_fixture()
+        child['stage'] = None
+        self.comments[0].update(author_type='agent', author_id=uid(451))
+        status = {'dispatch_call_id': 'dispatch'}
+        self.assertEqual(execute(status)['state'], 'awaiting_continuation')
+        self.runs[1]['status'] = 'completed'
+        self.assertEqual(execute({}), receipt)
+        with patch.object(math_workflow.gh, '_remote', return_value='a' * 40), self.fixture_commit():
+            result = execute(dict(status, report_comment_id=uid(202)))
+        self.assertTrue(result['ready'])
+        self.assertEqual((result['child_issue_id'], result['role_run_id'], result['stage']),
+                         (receipt['child_issue_id'], uid(302), receipt['stage']))
+        self.assertNotIn('issue update', self.events)
+
+    def test_committed_dispatch_rejects_a_substitute_child_even_if_marker_matches(self):
+        execute, _, child = self.resumed_role_fixture()
+        self.children[0] = dict(child, id=uid(201))
+        with self.assertRaisesRegex(WorkspaceError, 'original staged dispatch'):
+            execute({'dispatch_call_id': 'dispatch'})
+        self.assertNotIn('issue update', self.events)
+
+    def test_unverified_continuation_uses_formal_retry_without_rewriting_assignment(self):
         execute, _, child = self.resumed_role_fixture()
         self.runs[1]['status'] = 'completed'
         original = dict(child)
         args = {'dispatch_call_id': 'dispatch', 'report_comment_id': uid(202)}
         variants = [(self.runs[1], 'agent_id', uid(99)), (self.runs[1], 'issue_id', uid(99)),
-                    (self.comments[0], 'author_type', 'agent'), (self.comments[0], 'issue_id', uid(99)),
+                    (self.comments[0], 'created_at', '2025-12-31T23:59:59Z'), (self.comments[0], 'issue_id', uid(99)),
                     (self.comments[1], 'source_task_id', uid(99)), (self.comments[1], 'author_id', uid(99)),
                     (self.comments[1], 'issue_id', uid(99)), (self.comments[1], 'author_type', 'member')]
         for row, field, value in variants:
@@ -681,7 +793,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, 'superseded'):
             execute(args)
         self.assertEqual(execute({})['attempt_number'], 2)
-        self.assertEqual(child, original)
+        self.assertEqual(child, dict(original, status='cancelled', parent_issue_id=None, stage=None))
 
     def test_attachment_must_be_same_child_issue_level_and_not_change_dispatch(self):
         execute, _, child = self.resumed_role_fixture()
