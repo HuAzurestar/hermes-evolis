@@ -190,7 +190,7 @@ class BlockedRevisionTests(unittest.TestCase):
             result = self.submit('revise', {'reason': 'refresh base'})
         self.assertEqual(result['receipt']['promotion_revision'], prior)
         self.assertEqual(result['receipt']['superseded_block']['reason'], 'base moved')
-        self.assertEqual(self.read()['task_states'], dict(zip(self.stages, 'SPC')))
+        self.assertEqual(self.read()['task_states'], dict(zip(self.stages, 'SPCC')))
         self.assertEqual(self.read()['control']['claims'], {})
 
 

@@ -356,7 +356,9 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     owner = snapshot['control']['binding']['binding_id']
     from . import builtin_pipeline as pipeline
     bundled = pipeline.enabled(snapshot)
-    request_tool = pipeline.REVIEW if bundled else REQUEST
+    from . import release_promotion as promotion
+    promoting = snapshot['definition']['id'] == promotion.WORKFLOW and task == 'review'
+    request_tool = promotion.REVIEW if promoting else pipeline.REVIEW if bundled else REQUEST
     receipt = next((d for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
                     and d.get('tool_name') == request_tool and d.get('call_id') == call_id
                     and d.get('task_name') == task and d.get('claim_id') == claim and d.get('binding_id') == owner
@@ -366,6 +368,22 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     pending = facts.get('state') == 'review_run_unconfirmed' and not facts.get('review_run_id')
     if not _uuid(facts.get('trigger_comment_id')) or not (identified or pending):
         raise ControlDenied('Await requires a verified review-request thread from this claim.')
+    if promoting:
+        from .promotion_review import IDENTITY, issue_for, reviewer_for
+        issue = issue_for(snapshot)
+        verified = promotion.prior(snapshot, promotion.VERIFY)
+        reviewer = reviewer_for(issue, facts.get('backup') is True)
+        _require(facts.get('state') in ('review_in_progress', REVIEW_UNCONFIRMED)
+                 and all(facts.get(k) == verified.get(k) for k in IDENTITY)
+                 and all(facts.get(k) == issue.get(k) for k in ('workspace_id', 'issue_id'))
+                 and facts.get('reviewer_id') == reviewer, 'Promotion review identity changed.')
+        if facts.get('backup') is not True:
+            _require(not any(r.get('kind') == 'delivery_write_intent' and r.get('tool_name') == promotion.REVIEW
+                             and r.get('write_key') == 'multica-review-backup:' + facts['head_sha']
+                             for r in snapshot['decisions']), 'Primary review has been superseded.')
+        return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha',
+                                            'workspace_id', 'issue_id', 'pr_number')},
+                'reviewer_id': reviewer, 'request_call_id': call_id}
     if bundled:
         issue = binding(snapshot)
         if not issue or any(facts.get(k) != issue[k] for k in ('workspace_id', 'issue_id')):
@@ -406,7 +424,12 @@ def observe_review(root, snapshot, target):
                                  target['request_call_id'])
     if current != target:
         return None
-    issue = binding(snapshot)
+    from . import release_promotion as promotion
+    if snapshot['definition']['id'] == promotion.WORKFLOW:
+        from .promotion_review import issue_for
+        issue = issue_for(snapshot)
+    else:
+        issue = binding(snapshot)
     cwd = bound_worktree(snapshot['workspace'], None)
     command = _multica(root, cwd, issue)
     rows = _review_runs(command, cwd, issue, target['trigger_comment_id'], target['reviewer_id'])

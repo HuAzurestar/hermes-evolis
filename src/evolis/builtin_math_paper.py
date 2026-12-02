@@ -67,7 +67,10 @@ def configured_plan(root, snapshot, cwd):
     """Resolve a paper plan from operator config and re-read its bound parent."""
     if cwd is None:
         raise WorkspaceError('A math-paper plan requires the bound Git worktree.')
-    config = _read(root / 'evolis' / f'{WORKFLOW}.json')
+    from .workflow_config import frozen
+    resolved = frozen(snapshot)
+    config = ({key: resolved.get(key) for key in ('repository', 'lean_dir', 'tex_entry', 'reviewer_id')}
+              if resolved else _read(root / 'evolis' / f'{WORKFLOW}.json'))
     reviewer_id = config.get('reviewer_id')
     if not _uuid(reviewer_id):
         raise WorkspaceError('Configure an authorized human PDF reviewer.')

@@ -77,7 +77,8 @@ def page(title, content, crumbs='', *, scope='', profile=None, profile_picker=''
             f'{picker_css}</style></head><body>{profile_picker}'
             f'<nav aria-label="Dashboard">{link(runs, label)} · {link(scope + "/trajectory", "Trajectory")} · {link("/requests", "Hook requests")} · '
             f'{link("/updates", "版本更新")}'
-            + (' · ' + link(scope + PROJECTS_PATH, '项目') + ' · ' + link(scope + INTEGRATIONS, '集成配置')
+            + (' · ' + link(scope + '/platform-preview/workflows', '工作流') + ' · '
+               + link(scope + PROJECTS_PATH, '项目') + ' · ' + link(scope + INTEGRATIONS, '集成配置')
                if integrations else '') +
             f'{" · " + crumbs if crumbs else ""}</nav>'
             f'<main><h1>{text(title)}</h1>{content}</main></body></html>').encode('utf-8')
@@ -300,6 +301,10 @@ def run_diagnostics(run, scope):
                      and row['kind'] in ('external_operation_started', 'await_operation')), {})
         reason = ('等待 Multica 独立评审' if wait.get('provider') == 'multica-review' else
                   '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因')
+        if wait.get('provider') == 'multica-review':
+            target = wait.get('target') or {}
+            if type(target.get('pr_number')) is int and isinstance(target.get('head_sha'), str):
+                reason += f" · PR #{target['pr_number']} · {target['head_sha']}"
     else:
         reason = '当前没有等待或阻塞'
     if run['execution_allowed'] is False and task is not None:
@@ -360,14 +365,16 @@ class ProfileViews:
         scoped.preview_profiles = profiles
         return scoped, path
 
-    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True):
+    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True,
+               assets=None):
         from .dashboard_preview import HOME
 
         if not path.startswith('/p/'):
             action_token = None  # Only canonical scoped pages expose POST controls.
         scoped, path = self.resolve(path)
         return scoped.render(HOME if path == '/' else path, query, action_token=action_token,
-                             feedback_token=feedback_token, pricing=pricing, allow_trajectory=allow_trajectory)
+                             feedback_token=feedback_token, pricing=pricing, allow_trajectory=allow_trajectory,
+                             assets=assets)
 
 
 class RunViews:
@@ -410,7 +417,8 @@ class RunViews:
                                  active=(switch_to or '/runs').strip('/'))
         return page(title, body, crumbs, integrations=self.integrations_enabled)
 
-    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True):
+    def render(self, path, query='', *, action_token=None, feedback_token=None, pricing=None, allow_trajectory=True,
+               assets=None):
         if self.platform_preview and not self.scope and path.startswith('/p/'):
             name, _, tail = path[3:].partition('/')
             root = self.preview_profiles.get(name)
@@ -426,10 +434,11 @@ class RunViews:
         if path == '/trajectory' or path.startswith('/trajectory/'):
             from .dashboard_trajectory import render_trajectory
             return render_trajectory(self.queries.root, self.scope + '/trajectory', path, params, self._page)
-        if self.platform_preview and path.startswith('/platform-preview'):
+        if ((self.platform_preview and path.startswith('/platform-preview')) or
+                (assets is not None and path.startswith('/platform-preview/workflows'))):
             from .dashboard_preview import render_preview
             return render_preview(self.queries, path, scope=self.scope, profiles=self.preview_profiles,
-                                  profile=self.profile)
+                                  profile=self.profile, assets=assets if self.integrations_enabled else None)
         if path in ('/', '/runs'):
             if self.profile is not None:
                 return run_listing(self.queries.run_list()['runs'], params, scope=self.scope,

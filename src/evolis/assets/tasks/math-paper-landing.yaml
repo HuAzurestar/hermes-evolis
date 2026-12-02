@@ -1,0 +1,9 @@
+title: Protected paper landing
+guide: |
+  PDF Review is not permission to land. Read the candidate with empty args. Only on an explicit requester directive to land, use {request_approval: true} and present the returned native form exactly. No approval is inferred from chat or a wake.
+  Use {land: true} only after the committed approval. This uses the frozen direct, manual, or Multica route. Empty args verify landing, including after an uncertain write; never repeat an uncertain write. Use only the verified landing receipt call_id for success. No tracker closeout or release publication.
+tools: [{ref: evolis_math_paper_land}]
+acceptance: [{method: evolis.math_paper_landing}]
+checkout:
+  success:
+    metadata: {call_id: string}

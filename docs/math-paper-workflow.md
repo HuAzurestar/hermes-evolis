@@ -38,6 +38,22 @@ PDF 附件回读后父卡进入 `in_review`。人工决定须绑定同一 PR、�
 
 审阅工具以空参数核验当前 PDF 并返回 `evolis_ask` 参数。指定审阅人在 Hermes 原生表单或 Dashboard 批准 PDF，或打回并选择 `proof`、`writing`、`layout`、`latex` 之一，填写不超过 4000 字符的理由。内核把首个有效答复绑定到完整 PDF 身份和当前任务认领；提交后再次以空参数读取裁决，再提交 Checkout。Checkout 重新核验候选，旧附件、旧 PR head 或旧认领的裁决不可复用。Multica 评论及聊天不再作为审阅裁决，未完成的旧评论审阅须改用原生表单。此节点不关闭工单或合并 PR。Lean 构建和 PDF 编译指标来自原角色 Run 的已验证评论；GitHub 提交及 Multica 附件元数据独立回读，不把元数据核验当作重跑编译或核验 PDF 字节。
 
+## POLA-97：审阅与合并是两项授权
+
+新 Run 从 Profile 的 `evolis/workflow-configs/math-paper.json`（`schema: evolis.workflow-config/v1`）解析统一配置并冻结入单；未覆写的论文路径和人工审阅身份仍可从同仓库的 `evolis/math-paper.json` 继承。更改 Profile 配置不会改变已经冻结的 Run。三名角色 Agent 不能代替指定的人工审阅成员。
+
+`math-paper` 默认仍在 PDF Review 结束。现有 Run 不会增加节点；仅设置 `landing_mode` 或 `auto_ready_on_approve` 也不会启用落地。安装或升级 `math-paper` bundled asset 后，在 Workflow override 设置 `"enable_paper_landing": true`，仅新 Run 会在 Review 后冻结独立的 `paper-landing` 节点。
+
+`evolis_math_paper_land` 的空参数调用只读。收到明确的落地指令后，用 `request_approval: true` 获取原生表单：它锁定 PR、源和目标分支及 SHA、审阅树、Lean 提交、PDF 附件、人审决定和落地策略。PDF 批准、聊天中的同意和自动唤醒均不是落地授权。表单 24 小时有效；提交批准后授权有效期为 30 分钟，绑定当前认领和会话。`land: true` 才会执行已批准的动作；每次写入前重新验证候选与授权。若目标不在已审阅 head 的历史中，先整合并重新审阅。只允许保留 Lean 历史和已审阅树的 merge commit。
+
+- `direct`：需要当前 Profile 的仓库合并权限；可按冻结设置将 Draft 标记 Ready，待 GitHub 检查允许合并后再用精确 head 提交合并。
+- `manual`：宿主从不合并；仅在启用自动 Ready 时可转换 Draft。授权操作员在有效期内完成合并。
+- `multica`：只向绑定工作区的 Maintainer 发送一次带候选及截止时间的交接，不在本地写 GitHub。交接不是落地证明。
+
+GitHub 的合并 API 以 head 为条件，不能同时原子锁定目标 SHA；Ready API 也不能以 head 为条件。宿主在写入前回读并拒绝已发现的漂移，写入后以原 PR、实时目标可达性、精确的两个父提交及树验证结果。若写入不确定，空参数回读，不重试写入。落地不会关闭工单、打 tag 或发布 release。
+
+未启用此节点的 Run 如需另行落地，仍须使用适用的受保护渠道，并独立核对候选、授权和 GitHub 保护规则。
+
 ## 实机验收资料
 
 需指定专用 Multica 空间中的验收父卡、获准的论文仓库和三名 Agent 的绑定。验收需留存三个子卡及 Run、原 PR、首版及新版 PDF、打回理由和最终人工批准，并核验审批之前 PR 仍未合并。

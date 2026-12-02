@@ -275,11 +275,11 @@ def _parse_task(raw, source, registry):
 
 
 def load_workflow(profile_root: str | Path, workflow_id: str,
-                  registry: CapabilityRegistry) -> WorkflowDefinition:
+                  registry: CapabilityRegistry, *, paper_landing=False) -> WorkflowDefinition:
     """Validate both YAML layers and require registered runtime capabilities."""
     if not isinstance(registry, CapabilityRegistry):
         raise TypeError('workflow execution requires a CapabilityRegistry')
-    return _load_workflow(profile_root, workflow_id, registry)
+    return _load_workflow(profile_root, workflow_id, registry, paper_landing=paper_landing)
 
 
 def read_workflow_definition(profile_root: str | Path, workflow_id: str) -> WorkflowDefinition:
@@ -319,7 +319,7 @@ def _list_definition_ids(profile_root, kind, field):
     return sorted(ids)
 
 
-def _load_workflow(profile_root, workflow_id, registry):
+def _load_workflow(profile_root, workflow_id, registry, *, paper_landing=False):
     workflow_id = _file_id(workflow_id, 'workflow', 'workflow_id')
     root = Path(profile_root)
     path = f'workflow/{workflow_id}.yaml'
@@ -336,6 +336,10 @@ def _load_workflow(profile_root, workflow_id, registry):
         raise _error(source, 'id', f'必须与入口文件名一致：{workflow_id}')
 
     nodes = _parse_nodes(raw['tasks'], source)
+    if paper_landing:
+        if workflow_id != 'math-paper' or 'review' not in nodes or 'paper-landing' in nodes:
+            raise _error(source, 'tasks', 'Protected paper landing requires the math-paper review chain.')
+        nodes['paper-landing'] = _NodeSpec('paper-landing', 'math-paper-landing', ('review',), None, None)
     ordered = _serial_order(nodes, source)
     workspace = raw.get('workspace')
     cards = {}

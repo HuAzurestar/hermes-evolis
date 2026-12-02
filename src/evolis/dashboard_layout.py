@@ -43,6 +43,7 @@ summary{cursor:pointer}pre{white-space:pre-wrap;overflow-wrap:anywhere}.guide{wh
 dd{margin:0 0 .45rem}dt{font-weight:650}main pre:not(.guide){background:var(--panel);border:1px solid var(--rule);padding:.65rem}
 .controls,.pager,.event-summary{display:flex;flex-wrap:wrap;align-items:center;gap:.35rem .8rem}
 .controls{align-items:end}.controls label{display:grid;gap:.2rem;min-width:0;max-width:100%}
+.table-scroll{max-width:100%;overflow-x:auto}.table-scroll table{width:100%;border-collapse:collapse}.table-scroll :is(th,td){text-align:start;padding:.32rem .48rem;border-block-end:1px solid var(--rule)}
 main :is(input,select,button,textarea){min-width:0;max-width:100%;font:inherit;padding:.35rem;background:var(--panel);color:var(--text);border:1px solid var(--outline)}
 .key-values{grid-template-columns:minmax(7rem,9rem) minmax(0,1fr)}.key-values ul{padding-inline-start:1rem;margin:0}
 .timeline{padding:0;list-style:none}.timeline summary{padding:.25rem .2rem}.event-summary{display:inline-flex;vertical-align:top;max-width:94%}

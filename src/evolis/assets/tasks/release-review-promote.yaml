@@ -1,0 +1,10 @@
+title: 晋级独立复审
+guide: |
+  本任务使用 Run 中冻结的 Multica 来源工单及角色。用 evolis_review_promote({}) 发起或回读当前晋级 PR 的独立复审。若回执已进入 Q，等待唤醒；否则可用同一回执的 call_id 调用 evolis_multica_review_await。不要用 Terminal 派发。
+  唤醒后用空参数回读。已核实评审执行失败时，可用 retry: true 改派冻结的备用角色；若得到绑定当前 PR/head 的 FAIL 或 CHANGES_REQUESTED，则用 Checkout revise 退回 verify-promote。
+  仅以 ready PASS 回执的 call_id 完成 Checkout，然后进入 land-promote。评审不等于合并授权。
+tools: [{ref: evolis_review_promote}, {ref: evolis_multica_review_await}]
+acceptance: [{method: evolis.release_review}]
+checkout:
+  success:
+    metadata: {call_id: string}

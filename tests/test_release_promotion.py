@@ -272,24 +272,45 @@ class ReleasePromotionTests(unittest.TestCase):
         return dict(plan, head_sha=head, tree_sha=self.git('rev-parse', 'HEAD^{tree}'), pr_number=7)
 
     def test_revision_replaces_candidate_in_same_run_and_lands_only_new_draft(self):
+        self.revision_fixture(native=False)
+
+    def test_negative_promotion_review_revises_and_reviews_a_fresh_draft(self):
+        self.revision_fixture(native=True)
+
+    def revision_fixture(self, *, native):
+        from evolis.asset_install import CAPABILITIES
+        from evolis.continuation import Continuation
+        from evolis.external_await import ExternalAwait
+
         root = self.work.parent / 'profile'
         assets = Path(promotion.__file__).with_name('assets')
         for directory, names in {'workflow': [promotion.WORKFLOW], 'task': [
-                'release-prepare-promote', 'release-verify-promote', 'release-land-promote']}.items():
+                'release-prepare-promote', 'release-verify-promote', 'release-review-promote', 'release-land-promote']}.items():
             (root / directory).mkdir(parents=True)
             for name in names:
                 copyfile(assets / (directory + 's') / (name + '.yaml'), root / directory / (name + '.yaml'))
+        # This fixture checks compatibility with already frozen three-stage Runs.
+        workflow_file = root / 'workflow' / (promotion.WORKFLOW + '.yaml')
+        if not native:
+            workflow_file.write_text(workflow_file.read_text().replace(
+                '  - id: review\n    uses: release-review-promote\n    rely: [verify-promote]\n', ''
+            ).replace('    rely: [review]', '    rely: [verify-promote]'))
         worktree = dict(zip(('git_common_dir', 'git_dir'), map(str, _identity(self.work))),
                         worktree=str(self.work), repo_dir=str(self.work), base_sha=self.base)
         service, caller = SessionBinding(root), Caller('session', 'route')
         checkout = Checkout(service, BUILTIN_ACCEPTANCE)
         control = {'binding': {'session_id': 'session', 'session_key': 'route', 'binding_id': 'binding'},
                    'claims': {}, 'execution_allowed': True}
-        registry = CapabilityRegistry(TASK_TOOL_REGISTRY, BUILTIN_ACCEPTANCE, preflight_task_tool)
+        registry = CAPABILITIES
         with patch('evolis.run_store.create_workspace', return_value=worktree):
-            created = service.store.create(promotion.WORKFLOW, registry, control=control)
+            from uuid import uuid4
+            reviewer_id, backup_id = str(uuid4()), str(uuid4())
+            issue = dict(issue_id=str(uuid4()), workspace_id=str(uuid4()),
+                         roles={'reviewer': {'agent_id': reviewer_id}, 'maintainer': {'agent_id': backup_id}})
+            scope = {'tracker': 'multica', 'issue': issue} if native else None
+            created = service.store.create(promotion.WORKFLOW, registry, control=control, execution_scope=scope)
         run_id = created['run_id']
-        prepare, verify, land = promotion.STAGES.values()
+        prepare, verify, land = (promotion.STAGES[t] for t in (promotion.PREPARE, promotion.VERIFY, promotion.LAND))
         repo = promotion.EVOLIS_REPO
         prs, checks = {}, {}
 
@@ -304,6 +325,55 @@ class ReleasePromotionTests(unittest.TestCase):
 
         def stage(tool, **args):
             return dispatch_task_tool(service, caller, promotion.STAGES[tool], tool, args)
+
+        def run_review(candidate, verdict):
+            from uuid import uuid4
+
+            self.assertTrue(submit('review', 'claim')['accepted'])
+            identity = {k: candidate[k] for k in ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')}
+            waiting = dict(identity, ready=False, state='review_in_progress',
+                           reviewer_id=reviewer_id, workspace_id=issue['workspace_id'],
+                           issue_id=issue['issue_id'], trigger_comment_id=str(uuid4()), review_run_id=str(uuid4()))
+            outcome = dict(waiting, ready=verdict == 'PASS', verdict=verdict,
+                           state='approved' if verdict == 'PASS' else 'fail')
+            deliver = Mock(return_value=True)
+            retry = verdict == 'PASS'
+            failed = dict(waiting, state='review_run_not_successful', review_status='failed')
+            backup = dict(waiting, reviewer_id=backup_id,
+                          trigger_comment_id=str(uuid4()), review_run_id=str(uuid4()))
+            states = iter(['failed', 'completed'] if retry else ['completed'])
+            external = ExternalAwait(service, deliver, lambda: True,
+                                     observe=lambda _root, _snapshot, target: {**target, 'review_status': next(states)})
+
+            def dispatch_wait(turn, args, result):
+                initiated = dispatch_task_tool(service, caller, 'review', promotion.REVIEW, args,
+                                               turn_id=turn, external=external)
+                self.assertEqual(initiated['task_state'], 'Q', initiated)
+                self.assertEqual(read()['decisions'][-1]['target']['trigger_comment_id'], result['trigger_comment_id'])
+                external.sweep()
+                self.assertEqual(read()['task_states']['review'], 'R')
+                wake = Continuation(service, deliver).consume(caller, turn + '-wake', deliver.call_args.args[0])
+                self.assertIn(promotion.REVIEW, wake['context'])
+                return stage(promotion.REVIEW)
+
+            turn = f"dispatch-{candidate['pr_number']}"
+            with patch('evolis.builtin_collaboration.review', side_effect=[waiting, failed if retry else outcome]):
+                result = dispatch_wait(turn, {}, waiting)
+            if not retry:
+                return result
+            self.assertEqual(result['review_status'], 'failed')
+
+            def backup_provider(_root, _snapshot, _cwd, facts, authorize, *, reviewer_id, **kwargs):
+                self.assertTrue(kwargs['backup'])
+                self.assertEqual(reviewer_id, backup['reviewer_id'])
+                key = 'multica-review-backup:' + facts['head_sha']
+                if not any(row.get('write_key') == key for row in _snapshot['decisions']):
+                    authorize(reserve=True, write_key=key)
+                    return backup
+                return dict(backup, ready=True, state='approved', verdict='PASS')
+
+            with patch('evolis.builtin_collaboration.review', side_effect=backup_provider):
+                return dispatch_wait(turn + '-backup', {'retry': True}, backup)
 
         def pr_for(number, candidate, draft=True):
             return dict(number=number, state='open', merged=False, draft=draft, node_id=f'node{number}',
@@ -361,32 +431,38 @@ class ReleasePromotionTests(unittest.TestCase):
             old_verify = stage(promotion.VERIFY, pr_number=7)
             self.assertTrue(success(verify, old_verify)['accepted'])
 
-            with self.assertRaisesRegex(ControlDenied, 'Claim land-promote'):
-                submit(land, 'revise', {'reason': 'fix review findings'})
-            submit(land, 'claim')
-            with self.assertRaisesRegex(ControlDenied, 'reason only'):
-                submit(land, 'revise', {'reason': ' '})
-            with self.assertRaisesRegex(ControlDenied, 'reason only'):
-                submit(verify, 'revise', {'reason': 'wrong stage'})
             checks[7] = {'id': 1, 'status': 'completed', 'conclusion': 'success'}
-            old_merge_offer = stage(promotion.LAND, merge=True)
-            grant(land, old_merge_offer)
+            if native:
+                rejected = run_review(old_verify, 'FAIL')
+                self.assertEqual(rejected['verdict'], 'FAIL')
+                self.assertFalse(success('review', rejected)['accepted'])
+            else:
+                with self.assertRaisesRegex(ControlDenied, 'Claim land-promote'):
+                    submit(land, 'revise', {'reason': 'fix review findings'})
+                submit(land, 'claim')
+                with self.assertRaisesRegex(ControlDenied, 'reason only'):
+                    submit(land, 'revise', {'reason': ' '})
+                with self.assertRaisesRegex(ControlDenied, 'reason only'):
+                    submit(verify, 'revise', {'reason': 'wrong stage'})
+                checks[7] = {'id': 1, 'status': 'completed', 'conclusion': 'success'}
+                old_merge_offer = stage(promotion.LAND, merge=True)
+                grant(land, old_merge_offer)
 
-            snap = read()
-            prs[7].update(state='closed', merged=True)
-            with self.assertRaisesRegex(WorkspaceError, 'previous PR is merged'):
-                submit(land, 'revise', {'reason': 'too late'})
-            self.assertEqual(read(), snap)
-            prs[7].update(state='open', merged=False)
+                snap = read()
+                prs[7].update(state='closed', merged=True)
+                with self.assertRaisesRegex(WorkspaceError, 'previous PR is merged'):
+                    submit(land, 'revise', {'reason': 'too late'})
+                self.assertEqual(read(), snap)
+                prs[7].update(state='open', merged=False)
 
-            # An exact write intent must win over a later Checkout even if no
-            # GitHub response is available. Test on a read-only fork of the snapshot.
-            uncertain = {**snap, 'decisions': snap['decisions'] + [
-                dict(kind='delivery_write_intent', tool_name=promotion.LAND, write_key='merge:' + old_head)]}
-            with patch.object(service, 'bound_run', return_value=uncertain):
-                with self.assertRaisesRegex(WorkspaceError, 'outstanding merge'):
-                    submit(land, 'revise', {'reason': 'unknown merge outcome'})
-            self.assertEqual(read(), snap)
+                # An exact write intent must win over a later Checkout even if no
+                # GitHub response is available. Test on a read-only fork of the snapshot.
+                uncertain = {**snap, 'decisions': snap['decisions'] + [
+                    dict(kind='delivery_write_intent', tool_name=promotion.LAND, write_key='merge:' + old_head)]}
+                with patch.object(service, 'bound_run', return_value=uncertain):
+                    with self.assertRaisesRegex(WorkspaceError, 'outstanding merge'):
+                        submit(land, 'revise', {'reason': 'unknown merge outcome'})
+                self.assertEqual(read(), snap)
 
             self.git('switch', 'develop')
             self.version('0.2.12')
@@ -396,10 +472,11 @@ class ReleasePromotionTests(unittest.TestCase):
             prs[7] = pr_for(7, {**old_tests, 'base_sha': new_base})
             self.git('switch', plan['branch'])
 
-            transition = submit(land, 'revise', {'reason': 'fix review findings'})
-            self.assertEqual(transition['receipt']['task_states'], {verify: 'P', land: 'C'})
+            transition = submit('review' if native else land, 'revise', {'reason': 'fix review findings'})
+            expected = {verify: 'P', land: 'C', **({'review': 'C'} if native else {})}
+            self.assertEqual(transition['receipt']['task_states'], expected)
             self.assertEqual(read()['workspace'], worktree)
-            self.assertEqual(read()['task_states'], {prepare: 'S', verify: 'P', land: 'C'})
+            self.assertEqual(read()['task_states'], {prepare: 'S', **expected})
             self.assertEqual(read()['control']['claims'], {})
             with self.assertRaises(ControlDenied):
                 stage(promotion.LAND)
@@ -433,6 +510,11 @@ class ReleasePromotionTests(unittest.TestCase):
             new_verify = stage(promotion.VERIFY, publish=True)
             self.assertEqual((new_verify['ready'], new_verify['pr_number']), (True, 8))
             self.assertTrue(success(verify, new_verify)['accepted'])
+            checks[8] = checks[7].copy()
+            if native:
+                approved = run_review(new_verify, 'PASS')
+                self.assertEqual((approved['pr_number'], approved['head_sha']), (8, new_head))
+                self.assertTrue(success('review', approved)['accepted'])
             submit(land, 'claim')
             merge_offer = stage(promotion.LAND, merge=True)
             self.assertEqual(merge_offer['authorization']['scope']['pr_number'], 8)
