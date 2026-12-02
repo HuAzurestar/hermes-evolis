@@ -8,6 +8,9 @@ tasks:
   - id: verify-promote
     uses: release-verify-promote
     rely: [prepare-promote]
+  - id: review
+    uses: release-review-promote
+    rely: [verify-promote]
   - id: land-promote
     uses: release-land-promote
-    rely: [verify-promote]
+    rely: [review]

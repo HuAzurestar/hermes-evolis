@@ -301,6 +301,10 @@ def run_diagnostics(run, scope):
                      and row['kind'] in ('external_operation_started', 'await_operation')), {})
         reason = ('等待 Multica 独立评审' if wait.get('provider') == 'multica-review' else
                   '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因')
+        if wait.get('provider') == 'multica-review':
+            target = wait.get('target') or {}
+            if type(target.get('pr_number')) is int and isinstance(target.get('head_sha'), str):
+                reason += f" · PR #{target['pr_number']} · {target['head_sha']}"
     else:
         reason = '当前没有等待或阻塞'
     if run['execution_allowed'] is False and task is not None:

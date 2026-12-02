@@ -1,0 +1,7 @@
+# Native review for release promotion
+
+Start a promotion from the confirmed Multica source issue for the published release. The run uses the frozen source issue and reviewer roles. After `verify-promote` checks out the exact candidate and Draft, claim `review` and call `evolis_review_promote` with `{}`; do not create a handoff manually. When the host supports wake delivery, the request receipt and the Q transition are committed together. If a verified dispatch receipt was returned without entering Q, use `evolis_multica_review_await` with that receipt on a wake-capable host.
+
+On wake, read the same review with `{}`. Only a direct, attributed `PASS <full head SHA>` with evidence from the matching completed execution can satisfy Review Checkout. A failed provider execution is not a negative code verdict: read back the failure, then use `retry: true` to dispatch once to the configured, distinct `maintainer` role. If the reviewer requests changes or returns `FAIL`, revise the same Run from `review`; the amended candidate must be verified and reviewed again. An ambiguous provider run is not retry authorization.
+
+After Review Checkout, Landing still requires the exact Release CI result and a separate, candidate-bound merge approval. If the requester has authorized proceeding toward merge, a landing continuation can request that form with `merge: true`; a wake or PASS alone never authorizes a merge. Use empty arguments for read-only reconciliation. Previously frozen workflow definitions are not migrated in place.

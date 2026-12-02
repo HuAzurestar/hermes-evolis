@@ -308,13 +308,15 @@ class Checkout:
                                              metadata, 'revision_required')
                 revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
             elif snapshot['definition']['id'] == promotion.WORKFLOW:
-                if (task_name != promotion.STAGES[promotion.LAND] or set(metadata) != {'reason'}
+                if (task_name not in ('review', promotion.STAGES[promotion.LAND]) or set(metadata) != {'reason'}
                         or evidence or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
-                    raise ControlDenied('Promotion revision requires a current land-promote claim and a reason only.')
+                    raise ControlDenied('Promotion revision requires a current review or land-promote claim and a reason only.')
                 superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
                 cwd = bound_worktree(snapshot.get('workspace'), None)
                 promotion_revision = promotion.revision_candidate(snapshot, cwd)
                 revision_states = {promotion.STAGES[promotion.VERIFY]: 'P', task_name: 'C'}
+                if 'review' in snapshot['task_states']:
+                    revision_states.update(review='C', **{'land-promote': 'C'})
             else:
                 if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
                         or set(metadata) != {'reason'} or evidence
