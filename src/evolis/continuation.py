@@ -16,7 +16,7 @@ from .external_await import _owns, external_candidate
 from .github_delivery import smoke_merge_enabled
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
-from .session_binding import ControlDenied, _view, require_controller, require_execution
+from .session_binding import ControlDenied, _view, require_controller, require_execution, terminal_state
 
 PREFIX = '[Evolis continuation:'
 CLARIFY_WAKE = 'clarify_wake'
@@ -89,7 +89,7 @@ def _offer_scope_current(snapshot, offer):
         if row.get('delivery_id') == offer['delivery_id'] and row['kind'] == 'continuation_offer':
             return True
         if (row['kind'] in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
-                            'run_stop', 'run_resume', 'human_reply_resumed', 'run_unblock')
+                            'run_stop', 'run_resume', 'run_cancel', 'human_reply_resumed', 'run_unblock')
                 or (row.get('task_name') == offer['task_name'] and row.get('from') is not None
                     and row.get('to') is not None and row['from'] != row['to'])
                 or (row['kind'] == 'checkout' and row.get('action') == 'revise'
@@ -183,6 +183,8 @@ def pending_clarify_wake(snapshot, observations):
 
 
 def _candidate(snapshot, caller, observed=(), *, detached_external=False):
+    if terminal_state(snapshot) == 'cancelled':
+        return None, None
     control = require_controller(snapshot, caller)
     binding = control['binding']
     detached = detached_external and detached_local(control)

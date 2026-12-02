@@ -4,7 +4,8 @@ from urllib.parse import unquote
 
 from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from .dashboard_layout import LAYOUT_CSS, STATE
-from .dashboard_runs import link, run_path, segment, text, timestamp, time_label
+from .dashboard_runs import (has_run_filter, link, list_controls, matching_runs, order_runs,
+                             run_path, segment, text, timestamp, time_label, with_run_filters)
 from .query import QueryNotFound
 from .workflow import WorkflowLoadError
 
@@ -72,11 +73,7 @@ def run_badge(run):
 
 
 def recent_runs(queries):
-    def creation_key(run):
-        created = timestamp(run['created_at'])
-        return run.get('control_state', 'active') == 'active', created is not None, created
-
-    return sorted(queries.run_list()['runs'], key=creation_key, reverse=True)
+    return order_runs(queries.run_list()['runs'])
 
 
 def _item(target, selected, label, *, badge='', caption=''):
@@ -85,7 +82,7 @@ def _item(target, selected, label, *, badge='', caption=''):
             f'{badge}</span>{caption}</a></li>')
 
 
-def run_items(queries, scope, selected=None, *, runs=None):
+def run_items(queries, scope, selected=None, *, runs=None, params=None):
     ordered = recent_runs(queries) if runs is None else runs
     rows = []
     for run in ordered:
@@ -94,13 +91,14 @@ def run_items(queries, scope, selected=None, *, runs=None):
 
         task = ('当前步骤：' + text(name)) if name is not None else '全部步骤通过'
         permission = ' · 当前无执行许可' if run['execution_allowed'] is False and name is not None else ''
-        target = scope + run_path(run_id)
+        target = with_run_filters(scope + run_path(run_id), params or {})
         caption = (f'<small>{task}{permission}</small><small class="mono">{text(run["workflow_id"])} · '
                    f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</small>')
         rows.append(_item(target, run_id == selected, run.get('summary') or run['workflow_id'],
                           badge=run_badge(run), caption=caption))
     if not rows:
-        return '<p class="empty muted">还没有运行记录</p>'
+        message = '没有匹配的运行记录' if has_run_filter(params or {}) else '还没有运行记录'
+        return f'<p class="empty muted">{message}</p>'
     return '<ul class="item-list">' + ''.join(rows) + '</ul>'
 
 
@@ -167,7 +165,7 @@ def _asset_items(definitions, base, selected, refs=None, partial=False, statuses
 
 
 def platform_page(title, body, *, scope, profiles, current, unified, items='', item_title='',
-                  active='runs', switch_to=HOME, crumbs='', count=0, badge=''):
+                  active='runs', switch_to=HOME, crumbs='', count=0, badge='', list_params=None):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
     mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects', 'workflow-settings')
             else '只读' if unified else '只读预览')
@@ -186,8 +184,8 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{text(title)} · Evolis</title><style>{LAYOUT_CSS}{PROFILE_CSS}</style></head>
 <body><div class="frame{' no-items' if not items else ''}"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
-{profile_switcher(current, profiles, switch_to)}</div>
-<nav aria-label="主导航">{_nav(scope + HOME, '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active in ('workflows', 'workflow-settings'))}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
+{profile_switcher(current, profiles, with_run_filters(switch_to, list_params or {}))}</div>
+<nav aria-label="主导航">{_nav(with_run_filters(scope + HOME, list_params or {}), '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active in ('workflows', 'workflow-settings'))}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
 <nav aria-label="辅助入口" class="secondary">{aux}</nav></aside>
 <main class="main">{drawer}
 <header class="page-heading"><span class="eyebrow">{text(item_title + ' / ' if item_title else '')}{mode}{demo}</span>
@@ -195,27 +193,36 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
 {sidebar}</div></body></html>'''.encode('utf-8')
 
 
-def render_preview(queries, path, *, scope='', profiles=(), profile=None, assets=None):
+def render_preview(queries, path, *, scope='', profiles=(), profile=None, params=None, assets=None):
+    params = params or {}
     def page(title, body, **kwargs):
         return platform_page(title, body, scope=scope, profiles=profiles, current=profile or queries.root.name,
                              unified=profile is not None, **kwargs)
 
     if path in (HOME, HOME + '/profiles'):  # The former entry shows the Runs page, not a separate Profiles page.
-        runs = recent_runs(queries)
+        available = queries.run_list()['runs']
+        runs = order_runs(matching_runs(available, params), params.get('sort', 'active_first'))
         blocked = [run for run in runs if run['state'] in ('B', 'Q') and run.get('control_state', 'active') == 'active']
-        body = (f'<section><h2>运行概览</h2><div class="overview"><div><strong>{len(runs)}</strong>全部运行</div>'
+        label = '匹配的运行' if has_run_filter(params) else '全部运行'
+        body = (list_controls(available, params, scope + HOME) +
+                f'<section><h2>运行概览</h2><div class="overview"><div><strong>{len(runs)}</strong>{label}</div>'
                 f'<div><strong>{len(blocked)}</strong>等待处理</div></div></section>')
-        focus = (blocked or runs)[:1]
+        priority = blocked if params.get('sort', 'active_first') == 'active_first' else []
+        focus = (priority or runs)[:1]
         if focus:
             run = focus[0]
-            body += ('<section><h2>' + ('优先查看' if blocked else '最近运行') + '</h2><p>'
-                     + link(scope + run_path(run['run_id']), run.get('summary') or run['workflow_id']) + ' · ' + run_badge(run)
+            target = with_run_filters(scope + run_path(run['run_id']), params)
+            body += ('<section><h2>' + ('优先查看' if priority else '最近运行') + '</h2><p>'
+                     + link(target, run.get('summary') or run['workflow_id']) + ' · ' + run_badge(run)
                      + f'</p><p class="muted">当前任务：{text(run["current_task"] or "已完成")}</p></section>')
+        elif has_run_filter(params):
+            body += '<p>没有匹配的运行记录</p>'
         else:
             body += '<p>还没有运行记录；可先浏览已安装的工作流。</p>' + link(scope + WORKFLOWS, '查看工作流')
         if profile is not None:
-            body += f'<p>{link(scope + "/runs", "筛选运行记录")}</p>'
-        return page('运行', body, items=run_items(queries, scope, runs=runs), item_title='运行列表', count=len(runs))
+            body += f'<p>{link(with_run_filters(scope + "/runs", params), "筛选运行记录")}</p>'
+        return page('运行', body, items=run_items(queries, scope, runs=runs, params=params),
+                    item_title='运行列表', count=len(runs), list_params=params)
     cards = path == CARDS or path.startswith(CARDS + '/')
     base = CARDS if cards else WORKFLOWS
     if path != base and not path.startswith(base + '/'):

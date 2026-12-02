@@ -38,7 +38,7 @@ _MIRRORS = {
     'task_tool.finished': 'task_tool_finished',
     **{f'run.{kind}': kind for kind in (
         'route_refresh', 'logout', 'session_ended', 'run_stop', 'run_resume', 'run_takeover',
-        'run_unblock', 'clarify_wait', 'clarify_resolved', 'clarify_result', 'human_reply_resumed',
+        'run_unblock', 'run_cancel', 'clarify_wait', 'clarify_resolved', 'clarify_result', 'human_reply_resumed',
         'await_operation', 'external_operation_started', 'external_operation_finished',
         'external_wake_attempt', 'await_late', 'delivery_write_intent',
         'stalled_alert', 'stalled_alert_cleared',

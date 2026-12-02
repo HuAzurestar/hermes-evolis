@@ -26,6 +26,8 @@ class Caller:
 
 
 def terminal_state(snapshot):
+    if (snapshot.get('control') or {}).get('cancelled') or snapshot.get('status') == 'cancelled':
+        return 'cancelled'
     states = snapshot['task_states'].values()
     if 'F' in states:
         return 'failed'
@@ -464,6 +466,8 @@ class SessionBinding:
             snapshot = self.store.read(run_id)
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError('Run changed; inspect its latest revision before taking over.')
+            if terminal_state(snapshot) == 'cancelled':
+                raise ControlDenied('A cancelled Run cannot be taken over.')
             control = snapshot.get('control') or {}
             old = control.get('binding') or {}
             last = snapshot['decisions'][-1] if snapshot['decisions'] else {}
