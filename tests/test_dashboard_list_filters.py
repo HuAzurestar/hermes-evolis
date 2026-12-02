@@ -149,6 +149,8 @@ class ListFilterTests(unittest.TestCase):
                         items = page.locator('aside.items')
                     self.assertEqual(run_ids(items.inner_html(), '/p/default/runs'), [self.second, self.active])
                     items.get_by_role('link').first.click()
+                    page.locator('.run-summary').get_by_role('link', name='A', exact=True).click()
+                    self.assertEqual(urlsplit(page.url).path, f'/p/default/runs/{self.second}/tasks/A')
                     page.get_by_role('link', name='Back to Runs').click()
                     self.assertEqual(urlsplit(page.url).path, '/p/default/runs')
                     self.assertEqual(page.get_by_label('Status').input_value(), 'active')

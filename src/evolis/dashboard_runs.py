@@ -338,12 +338,13 @@ def milestones(model):
     return section('Independent records', facts(**content) + '<p>Receipt, consumption and Checkout do not imply one another.</p>')
 
 
-def run_diagnostics(run, scope):
+def run_diagnostics(run, scope, params):
     from .dashboard_layout import STATE
 
     task = run['current_task']
     state = run['state']
-    current = link(scope + task_path(run['run_id'], task), task) if task is not None else '全部步骤通过'
+    current = (link(with_run_filters(scope + task_path(run['run_id'], task), params), task)
+               if task is not None else '全部步骤通过')
     decisions = list(reversed(run['decisions']))
     latest = next((row for row in decisions if row['kind'] == 'checkout'), None)
     if latest is None:
@@ -554,7 +555,7 @@ class RunViews:
                       {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope)
+        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope, params)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
                            or bool({'source', 'type', 'task', 'page'} & params.keys()))
