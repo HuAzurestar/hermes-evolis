@@ -401,7 +401,12 @@ class Continuation:
             text = ('The original Multica review reached a terminal provider state: ' + status +
                     '. Call evolis_task_tool with task_name=' + task +
                     ', tool_name=evolis_multica_review_read, tool_args={}. Do not re-dispatch the old head.')
-            if 'pr_number' in draft['target']:
+            if snapshot['definition']['id'] == 'evolis-release-promote':
+                args = {'task_name': candidate['task_name'], 'tool_name': 'evolis_review_promote', 'tool_args': {}}
+                text = ('Read the exact promotion review with evolis_task_tool: ' + json.dumps(args)
+                        + '. Follow the frozen Task Guide: accept a verified PASS, revise on a negative verdict, '
+                          'or use the native retry for an attributable execution failure. Keep merge approval separate.')
+            elif 'pr_number' in draft['target']:
                 args = {'task_name': candidate['task_name'], 'tool_name': 'evolis_development_collaborate',
                         'tool_args': {'pr_number': draft['target']['pr_number']}}
                 text = ('Read the original Multica review with evolis_task_tool: ' + json.dumps(args)
