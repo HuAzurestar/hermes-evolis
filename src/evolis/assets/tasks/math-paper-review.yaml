@@ -1,5 +1,6 @@
 title: 等待人工审阅 PDF
 guide: |
+  只审阅已核验的三件套。在主会话回复中直接列出原本 PDF、正文标红整稿 PDF、GitHub PR 的三个明文直达 URL，并注明工具回执中的合并模式；三件套不齐不得请求合并批准。
   用空参数核验待审的确切 PDF。状态为 in_review 时，原样调用回执中的 evolis_ask 参数，供指定审阅人在 Hermes 或 Dashboard 提交决定。批准时跳过修改分类和理由；打回时两项均须填写。不接受聊天或 Multica 评论作为裁决。
   原生表单提交后再用空参数回读裁决。仅 approved 提交 success；revision_required 用 revise 并提交该回执的 call_id。若候选已变化，重新发起当前 PDF 的审阅。不得合并。
   仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。

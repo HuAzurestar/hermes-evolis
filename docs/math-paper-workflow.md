@@ -14,7 +14,9 @@
 | --- | --- | --- |
 | 1 | Lean（GPT／Codex，优先 Windows） | 工作分支和提交；`lake build` 退出码为零，形式化对象无 `sorry`；定理、关键引理、证明思路和假设的交接摘要 |
 | 2 | Writer（Gemini） | 消费已接受的证明交接；只修改论文，维护术语／符号对应；返回原 PR 和精确 `head`，GitHub 必须证实该 `head` 包含当轮已接受的 Lean 提交 |
-| 3 | PDF Builder（专用，优先 Windows） | 在该 `head` 编译，不改源；回读退出码、缺失引用、严重告警、页数及审批线程的 PDF 附件 |
+| 3 | PDF Builder（专用，优先 Windows） | 从 PR 精确 `base` 编译原稿、从精确 `head` 编译正文标红整稿。两件 PDF 附在父卡同一条评审评论上；拒绝源码 diff 转 PDF。回读两件附件归属、构建报告和 PR 引用。 |
+
+`mode: "full"` 是默认模式。在创建 Run 前将 `math-paper` workflow override 的 `mode` 设为 `"paper_only"`，Plan 即跳过 Lean，从 Writer 开始交付。宿主分页校验 PR 文件清单，发现 `lean_dir` 下的 `.lean` 改动（含改名的旧路径）时拒绝通过；这类改动或证明打回需要用 `full` 新开 Run。
 
 每个角色单独绑定 staged 子卡。先验证实时父卡、scope 和角色；派发时保存写入意图和子卡身份，遇到不确定结果按原请求回读，不再开一张重复卡。不要在上一阶段交付尚未核验时启动下一角色。
 
@@ -32,9 +34,11 @@ Plan 可从 `evolis/repositories.json` 对应条目冻结 `git_author_name` 与 
 
 已有托管资产可用 `evolis install --profile <专用测试 Profile> --upgrade-asset math-paper` 更新；已创建 Run 保留其原有冻结定义。原生注入被拒后才考虑本地 CLI 兜底，默认关闭；操作方可给 Evolis 宿主进程设置 `EVOLIS_ALLOW_LOCAL_CLI_WAKE=1`。兜底只允许当前 Profile 中已验证的本地会话，成功与否以原续行令牌的消费记录为准。
 
+子卡进入 `blocked`、已认证的角色 Agent 发出结构化求助或授权请求、原执行异常终止，或可验证的进展超过阈值未更新时，宿主唤醒原会话并带上简短摘要。`EVOLIS_ROLE_HEARTBEAT_SECONDS` 默认 `900`，设为 `0` 禁用心跳提醒。请求和告警只唤醒，不会代批授权、不改变已验收阶段，也不会创建新子卡。
+
 原生唤醒的拒绝退避默认按宿主进程隔离，同类型的不同进程不会互相阻塞。需要跨进程重启保留退避的长期宿主，可在自己的启动环境设置 `EVOLIS_WAKE_HOST_ID`（1–128 个 ASCII 字母、数字、下划线、点或连字符）。它必须对每个逻辑宿主唯一，同一宿主重启保留原值，不要在多个并行宿主之间共享；没有稳定 ID 的新进程不会继承旧进程的拒绝期限。
 
-PDF 附件回读后父卡进入 `in_review`。人工决定须绑定同一 PR、完整 `head` 与当前附件；同提交重编生成的新附件也须重新审阅。合并权限不交给角色 Agent。证明问题回 Lean，依次重新交接给 Writer 和 Builder；表述、排版及 TeX 编译错误回 Writer，再让 Builder 重编。旧 PDF、旧批准或任一 Agent 的状态都不能替代当前人工审阅。
+双 PDF 验证完成后父卡才进入 `in_review`。评审评论、原生表单与主会话交接均展示原稿 PDF、正文标红整稿 PDF、GitHub PR 三个直达 URL；原生表单还显示有效合并模式。人工决定绑定同一 PR、完整 `base`/`head` 与两件当前附件；同提交重编生成的新附件也须重新审阅。合并权限不交给角色 Agent。证明问题回 Lean，依次重新交接给 Writer 和 Builder；表述、排版及 TeX 编译错误回 Writer，再让 Builder 重编。旧 PDF、旧批准或任一 Agent 的状态都不能替代当前人工审阅。
 
 审阅工具以空参数核验当前 PDF 并返回 `evolis_ask` 参数。指定审阅人在 Hermes 原生表单或 Dashboard 批准 PDF，或打回并选择 `proof`、`writing`、`layout`、`latex` 之一，填写不超过 4000 字符的理由。内核把首个有效答复绑定到完整 PDF 身份和当前任务认领；提交后再次以空参数读取裁决，再提交 Checkout。Checkout 重新核验候选，旧附件、旧 PR head 或旧认领的裁决不可复用。Multica 评论及聊天不再作为审阅裁决，未完成的旧评论审阅须改用原生表单。此节点不关闭工单或合并 PR。Lean 构建和 PDF 编译指标来自原角色 Run 的已验证评论；GitHub 提交及 Multica 附件元数据独立回读，不把元数据核验当作重跑编译或核验 PDF 字节。
 
@@ -42,7 +46,7 @@ PDF 附件回读后父卡进入 `in_review`。人工决定须绑定同一 PR、�
 
 新 Run 从 Profile 的 `evolis/workflow-configs/math-paper.json`（`schema: evolis.workflow-config/v1`）解析统一配置并冻结入单；未覆写的论文路径和人工审阅身份仍可从同仓库的 `evolis/math-paper.json` 继承。更改 Profile 配置不会改变已经冻结的 Run。三名角色 Agent 不能代替指定的人工审阅成员。
 
-`math-paper` 默认仍在 PDF Review 结束。现有 Run 不会增加节点；仅设置 `landing_mode` 或 `auto_ready_on_approve` 也不会启用落地。安装或升级 `math-paper` bundled asset 后，在 Workflow override 设置 `"enable_paper_landing": true`，仅新 Run 会在 Review 后冻结独立的 `paper-landing` 节点。
+新版 `math-paper` 模板默认在 PDF Review 后进入独立的 `paper-landing` 节点，按新 Run 创建时冻结的 `landing_mode` 选择路由。只审不合时在 Workflow override 设置 `"enable_paper_landing": false`。已创建的 Run 不会随模板或设置更新而增减节点。PDF Review 的批准不替代本轮 PR 的独立合并授权。
 
 `evolis_math_paper_land` 的空参数调用只读。收到明确的落地指令后，用 `request_approval: true` 获取原生表单：它锁定 PR、源和目标分支及 SHA、审阅树、Lean 提交、PDF 附件、人审决定和落地策略。PDF 批准、聊天中的同意和自动唤醒均不是落地授权。表单 24 小时有效；提交批准后授权有效期为 30 分钟，绑定当前认领和会话。`land: true` 才会执行已批准的动作；每次写入前重新验证候选与授权。若目标不在已审阅 head 的历史中，先整合并重新审阅。只允许保留 Lean 历史和已审阅树的 merge commit。
 

@@ -12,7 +12,7 @@ from uuid import uuid4
 from .checkout import has_success_payload
 from .child_env import generic_child_env
 from .development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
-from .external_await import _owns, external_candidate
+from .external_await import _owns, external_action, external_candidate, role_wake_guidance
 from .github_delivery import smoke_merge_enabled
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
@@ -221,8 +221,7 @@ def _candidate(snapshot, caller, observed=(), *, detached_external=False):
                 row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
                 for row in observed):
             draft, progress = completion, completion['operation_id']
-            action = ('child_result' if completion['kind'] == 'await_operation' else
-                      'external_role' if completion.get('provider') == 'math-role' else 'external_review')
+            action = external_action(completion)
         else:
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute' if node['hint'] else 'settle'
@@ -441,12 +440,7 @@ class Continuation:
             else:
                 text += ' Only a ready PASS read receipt can satisfy Checkout. Never merge or publish from this wake turn.'
         elif action == 'external_role' and draft is not None:
-            name = candidate['task_name']
-            args = {'task_name': name, 'tool_name': 'evolis_math_' + name.replace('-', '_'),
-                    'tool_args': {'dispatch_call_id': draft['target']['dispatch_call_id']}}
-            text = ('The original Multica role child reached a wake condition. Read the verified dispatch with '
-                    'evolis_task_tool: ' + json.dumps(args, ensure_ascii=True) + '. Do not dispatch again. '
-                    'Wake is not acceptance; read the authenticated report and follow the Task Guide.')
+            text = role_wake_guidance(draft)
         elif action == 'child_result' and draft is not None:
             args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
             text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '

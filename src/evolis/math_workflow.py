@@ -7,7 +7,9 @@ from .builtin_collaboration import _context
 from .builtin_pipeline import _current_receipt, _text
 from .development_delivery import _issue_row
 from .math_git_identity import IDENTITY, _public_pair
-from .math_pdf_candidate import read_candidate, _read_exact_head, require_proof_ancestor
+from .math_pdf_candidate import (read_candidate, _read_exact_head, require_proof_ancestor,
+                                 requires_dual_pdf, validate_dual_pdf_report)
+from .math_lean_gate import require_no_lean_changes
 from .math_role_dispatch import (MAX_ATTEMPTS, dispatch, inspect_attempt, observe_math_role_await,
                                  read_role_reports, verify_completed)
 from .multica_intake import _uuid
@@ -125,13 +127,16 @@ def observe_role_await(root, snapshot, target):
 
 
 def _handoff(snapshot, role):
-    index = paper.ROLE_ORDER.index(role)
+    order = paper.ROLE_ORDER[1:] if paper.paper_only(snapshot) else paper.ROLE_ORDER
+    index = order.index(role)
     if index:
-        previous = paper.ROLE_ORDER[index - 1]
+        previous = order[index - 1]
         tool = next(t for t, stage in ROLES.items() if stage == previous)
         handoff = _accepted(snapshot, previous, tool)['deliverable']
     else:
-        handoff = {'instruction': 'Work within the bound repository and configured Lean directory.'}
+        handoff = {'instruction': ('paper_only: edit the manuscript only; do not change Lean files.'
+                                   if role == 'writer' else
+                                   'Work within the bound repository and configured Lean directory.')}
     revisions = _revisions(snapshot)
     if revisions:
         revision = revisions[-1]['metadata']
@@ -168,6 +173,11 @@ def _report_contract(snapshot, role, content):
     else:
         writer_tool = next(t for t, stage in ROLES.items() if stage == 'writer')
         writer = _accepted(snapshot, 'writer', writer_tool)['deliverable']
+        if requires_dual_pdf(snapshot):
+            try:
+                return validate_dual_pdf_report(report, writer)
+            except WorkspaceError as exc:
+                raise InvalidRoleReport(str(exc)) from exc
         _require_report(report.keys() == {'head_sha', 'pr_number', 'comment_id', 'attachment_id', 'exit_code',
                                       'missing_references', 'serious_warnings', 'page_count'}
                     and all(type(report.get(k)) is int and report[k] == 0 for k in
@@ -228,8 +238,13 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
         repository = plan['repository'].casefold()
         pr = _read_exact_head(cwd, {**report, 'repository': repository})
         _verify_published_head(cwd, plan, role, pr['head'].get('ref'), head)
-        lean = _accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']
-        require_proof_ancestor(cwd, repository, lean['head_sha'], head)
+        if paper.paper_only(snapshot):
+            require_no_lean_changes(cwd, repository, pr, plan['lean_dir'])
+        else:
+            lean = _accepted(snapshot, 'lean', 'evolis_math_lean')['deliverable']
+            require_proof_ancestor(cwd, repository, lean['head_sha'], head)
+        if requires_dual_pdf(snapshot):
+            report = {**report, 'base_sha': pr['base'].get('sha')}
     else:
         identity = read_candidate(root, snapshot, cwd,
                                   {**report, **{k: plan[k] for k in ('workspace_id', 'issue_id', 'repository')}},
@@ -241,22 +256,33 @@ def _role_payload(root, snapshot, cwd, plan, role, completed, comment):
     return report
 
 
-def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt):
-    facts, direct, followups = inspect_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receipt,
-                                               attempt_number=attempt)
+def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt, *, observe=False):
+    from .external_await import RoleObservation
+    from .math_role_dispatch import blocked_event_id, latest_role_request, read_role_activity, role_progress
+
+    facts, direct, followups, command, child_status = inspect_attempt(
+        root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt_number=attempt)
+    authored, runs = read_role_activity(gh._MulticaCommand([*command, 'comment'], command.env), cwd,
+                                        facts, direct, followups) if direct else ([], [])
+
+    def result(state, summary, *, kind='pending', event_id='', **extra):
+        payload = {**facts, 'state': state, **extra}
+        if observe:
+            if kind != 'pending' and event_id:
+                payload['_observation'] = RoleObservation(kind, event_id, summary, event_id)
+            elif kind == 'pending' and isinstance(child_status, str) and child_status:
+                key = role_progress(command, cwd, facts, child_status, runs, authored)
+                if key:
+                    payload['_observation'] = RoleObservation(kind, key, summary)
+        return payload
+
     status = facts['provider_status']
-    if status is None:
-        return {**facts, 'state': 'awaiting_direct_run'}
-    assert direct is not None  # Only an identified direct run has a terminal status.
-    reports, runs = [], [direct]
-    if status == 'completed' or followups:
-        _, command = _context(root, snapshot, cwd, plan['repository'])
-        reports, runs = read_role_reports(command, cwd, facts, direct, followups)
+    reports = [(row, run) for row, run in authored if run.get('status') == 'completed'] if status else []
     statuses = [run.get('status') for run in runs]
     pending = any(not isinstance(value, str) or value not in gh.REVIEW_TERMINAL for value in statuses)
     for run in runs:
         value = run.get('status')
-        if run['id'] != direct['id'] and isinstance(value, str) and value in gh.REVIEW_TERMINAL:
+        if run is not direct and isinstance(value, str) and value in gh.REVIEW_TERMINAL:
             record_child_span(root, snapshot, role, run)
     candidates = set()
     for report, _ in reports:
@@ -265,13 +291,28 @@ def _inspect_role(root, snapshot, cwd, plan, role, round_number, handoff, receip
         except InvalidRoleReport:
             continue
         candidates.add(report['id'])
+    if candidates and facts['child_done']:
+        return result('reports_found', 'The original child is done and has an authenticated role report.',
+                      kind='done', event_id=f"{facts['child_issue_id']}:{min(candidates)}",
+                      report_comment_ids=sorted(candidates)[:20])
+    request = latest_role_request(authored, runs) if not candidates else None
+    if request:
+        kind, comment_id, summary = request
+        return result(kind, summary, kind=kind, event_id=comment_id, request_comment_id=comment_id)
+    if child_status == 'blocked':
+        event_id = blocked_event_id(command, cwd, facts['child_issue_id']) if observe else None
+        return result('blocked', 'Multica reports the original role child as blocked.',
+                      kind='blocked', event_id=event_id or '')
     if candidates:
-        return {**facts, 'state': 'reports_found' if facts['child_done'] else 'awaiting_child_done',
-                'report_comment_ids': sorted(candidates)[:20]}
+        return result('awaiting_child_done', 'The role report is present; the child is not yet done.',
+                      report_comment_ids=sorted(candidates)[:20])
+    if status is None:
+        return result('awaiting_direct_run', 'Waiting for the original role execution to reach a terminal state.')
     if pending:
-        return {**facts, 'state': 'awaiting_continuation'}
+        return result('awaiting_continuation', 'Waiting for a verified continuation of the original role execution.')
     reason = ('invalid_role_report' if reports else 'missing_role_report') if 'completed' in statuses else 'provider_' + status
-    return {**facts, 'state': 'retryable_failure', 'failure_reason': reason}
+    return result('retryable_failure', f'The role execution ended without a usable deliverable ({reason}).',
+                  kind='abnormal_terminal', event_id=f"{facts['role_run_id']}:{reason}", failure_reason=reason)
 
 
 def _verified_plan(root, snapshot, cwd):
@@ -283,9 +324,15 @@ def _verified_plan(root, snapshot, cwd):
 
 def _current_pdf(root, snapshot, cwd, plan):
     pdf = _accepted(snapshot, 'pdf-builder', 'evolis_math_pdf_builder')
-    return read_candidate(root, snapshot, cwd, pdf['deliverable'],
-                          builder_id=plan['roles']['pdf-builder']['agent_id'],
-                          builder_run_id=pdf['role_run_id'])
+    candidate = read_candidate(root, snapshot, cwd, pdf['deliverable'],
+                               builder_id=plan['roles']['pdf-builder']['agent_id'],
+                               builder_run_id=pdf['role_run_id'])
+    if paper.paper_only(snapshot):
+        pr = _read_exact_head(cwd, candidate)
+        gh._require(not requires_dual_pdf(snapshot) or pr['base'].get('sha') == candidate.get('base_sha'),
+                    'The paper_only PR comparison base moved after the Builder handoff.')
+        require_no_lean_changes(cwd, candidate['repository'], pr, plan['lean_dir'])
+    return candidate
 
 
 def review_offer(snapshot, task, claim):
@@ -399,14 +446,21 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     plan = _verified_plan(root, snapshot, cwd)
     stage = STAGES[tool]
     if stage == 'review':
+        from .math_landing import review_landing_mode
+
         gh._require(not args, 'Use empty arguments for native PDF review.')
         paper.require_native_reviewer(root, plan['reviewer_id'])
-        identity = paper.review_identity(_current_pdf(root, snapshot, cwd, plan))
+        candidate = _current_pdf(root, snapshot, cwd, plan)
+        identity = paper.review_identity(candidate)
+        links = {key: candidate[key] for key in paper.REVIEW_LINKS if key in candidate}
+        mode = review_landing_mode(snapshot)
+        form = paper.review_form(identity, paper_only=paper.paper_only(snapshot), links=links, landing_mode=mode)
         _enter_review(root, snapshot, cwd, plan, authorize)
         claim = snapshot['control']['claims']['review']['claim_id']
         return (review_result(snapshot, stage, claim, identity)
                 or dict(state='in_review', identity=identity, reviewer_id=plan['reviewer_id'],
-                        evolis_ask=paper.review_form(identity), ready=False))
+                        evolis_ask=form,
+                        landing_mode=mode, **links, ready=False))
     count, attempt = active_attempt(snapshot, stage)
     handoff = _handoff(snapshot, stage)
     current = snapshot['control']['claims'][stage]['claim_id']
@@ -462,6 +516,8 @@ def revision(snapshot, task, claim, metadata):
     if not got or got.get('state') != 'revision_required':
         raise WorkspaceError('Use the current verified human revision receipt.')
     roles = got['restart_roles']
+    if paper.paper_only(snapshot) and 'lean' in roles:
+        raise WorkspaceError('Proof revisions require a new Run in full mode.')
     states = {role: 'P' if i == 0 else 'C' for i, role in enumerate(roles)}
     return {**states, 'review': 'C'}, {'call_id': metadata['call_id'], 'reason': got['reason'],
                                      'identity': got['identity']}

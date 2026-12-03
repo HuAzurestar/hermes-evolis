@@ -273,7 +273,8 @@ def resolve_interaction(store, run_id, *, expected_revision, claim_id, interacti
                 raise StaleInteraction('The PDF review offer changed.')
             builtin_math_paper.require_native_reviewer(store._profile, offer['reviewer_id'])
             result['pdf_review_offer'] = call
-            result['pdf_review_result'] = builtin_math_paper.native_verdict(offer['identity'], answers)
+            result['pdf_review_result'] = builtin_math_paper.native_verdict(
+                offer['identity'], answers, paper_only=builtin_math_paper.paper_only(snapshot))
         if approval := wait.get('development_approval_call'):
             if _approval(snapshot, task, claim_id, spec) != approval:
                 raise StaleInteraction('Approval candidate changed.')

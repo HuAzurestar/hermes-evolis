@@ -12,7 +12,7 @@ from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis._plugin import _wake_transport_scope
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.continuation import Continuation
-from evolis.external_await import MATH_ROLES, ExternalAwait, WAKE_MAX_SECONDS
+from evolis.external_await import MATH_ROLES, ExternalAwait, RoleObservation, WAKE_MAX_SECONDS
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.run_events import read_observations
 from evolis.task_tools import dispatch_task_tool
@@ -125,6 +125,197 @@ class RoleAwaitTests(unittest.TestCase):
         self.assertIn(original['call_id'], guide)
         self.assertNotEqual(original['call_id'], recovered['call_id'])
 
+    def test_actionable_role_events_wake_same_claim_without_accepting(self):
+        kinds = ('done', 'blocked', 'help_requested', 'authorization_requested', 'abnormal_terminal')
+        for kind in kinds:
+            with self.subTest(kind=kind):
+                service, caller, rid = self.fixture('lean')
+                deliver = Mock(return_value=True)
+                worker = ExternalAwait(service, deliver, lambda: True)
+                dispatch, _ = self.dispatch_fixture(service, caller, 'lean', worker)
+                waiting = service.store.read(rid)
+                signal = RoleObservation(kind, 'progress-1', 'Verified test observation', 'event-1')
+                with patch('evolis.math_workflow.observe_role_await', return_value=signal):
+                    worker.sweep()
+                    worker.sweep()
+                deliver.assert_called_once()
+                snapshot = service.store.read(rid)
+                self.assertEqual(snapshot['task_states']['lean'], 'R')
+                self.assertEqual(snapshot['task_states']['writer'], 'C')
+                self.assertEqual(snapshot['control']['claims'], waiting['control']['claims'])
+                finish, = [r for r in snapshot['decisions'] if r['kind'] == 'external_operation_finished']
+                self.assertEqual(finish['role_event']['kind'], kind)
+                self.assertEqual(finish['operation_id'], dispatch['operation_id'])
+                continuation = Continuation(service, deliver)
+                message = deliver.call_args.args[0]
+                self.assertEqual(continuation.consume(caller, 'dispatch-turn', message), Continuation._blocked())
+                guide = continuation.consume(caller, 'wake-turn', message)['context']
+                for expected in (dispatch['call_id'], MATH_ROLES['lean'], kind, 'Verified test observation',
+                                 'Do not dispatch again', 'not acceptance or authorization'):
+                    self.assertIn(expected, guide)
+                self.assertEqual(continuation.consume(caller, 'other-turn', message), Continuation._blocked())
+
+    def test_provider_rows_drive_heartbeat_rearm_and_completion(self):
+        service, caller, rid = self.fixture('lean')
+        deliver, now = Mock(return_value=True), [100.0]
+        worker = ExternalAwait(service, deliver, lambda: True, clock=lambda: now[0], role_heartbeat_seconds=60)
+        dispatch, facts = self.dispatch_fixture(service, caller, 'lean', worker)
+        claim = service.store.read(rid)['control']['claims']['lean']
+        child = {'status': 'in_progress'}
+        command = github_delivery._MulticaCommand(['multica', 'issue'], None)
+        run = {k: facts[k] for k in ('workspace_id', 'agent_id')}
+        run.update(id=str(uuid4()), kind='direct', status='running', issue_id=facts['child_issue_id'])
+        message = dict(task_id=run['id'], issue_id=run['issue_id'], seq=1, content='private transcript')
+        comments = []
+
+        def provider_read(argv, *_args, **_kwargs):
+            verb = argv[2]
+            if verb == 'runs':
+                self.assertEqual(argv[3], child_id)
+                return [run]
+            if verb == 'run-messages':
+                self.assertEqual(argv[3], run['id'])
+                return [message]
+            self.assertEqual(argv[2:5], ['comment', 'list', child_id])
+            return comments
+
+        child_id = facts['child_issue_id']
+        args = {'dispatch_call_id': dispatch['call_id']}
+        with (patch('evolis.math_role_dispatch.bound_worktree', return_value=service.profile_root),
+              patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch('evolis.math_workflow._verified_plan', return_value={}),
+              patch('evolis.math_role_dispatch._read_attempt', return_value=(facts, command, child)),
+              patch.object(github_delivery, '_cli', side_effect=provider_read)):
+            worker.sweep()
+            now[0] = 159.0
+            message['seq'] = 2
+            worker.sweep()
+            now[0] = 160.0
+            worker.sweep()
+            deliver.assert_not_called()
+            now[0] = 219.0
+            worker.sweep()
+            waiting = service.store.read(rid)
+            self.assertEqual(waiting['task_states']['lean'], 'R')
+            finish, = [row for row in waiting['decisions'] if row['kind'] == 'external_operation_finished']
+            self.assertEqual(finish['role_event']['kind'], 'heartbeat')
+            self.assertNotIn(message['content'], repr(waiting))
+
+            rearmed = dispatch_task_tool(service, caller, 'lean', MATH_ROLES['lean'], args,
+                                         turn_id='read-turn', external=worker)
+            self.assertEqual(rearmed['task_state'], 'Q')
+            run['status'] = 'completed'
+            child['status'] = 'done'
+            comments.append(dict(id=str(uuid4()), issue_id=child_id, author_type='agent',
+                                 author_id=run['agent_id'], source_task_id=run['id'],
+                                 content='{"head_sha":"' + 'a' * 40 + '","branch":"work-proof",'
+                                         '"lake_exit_code":0,"sorry_count":0,"proof_summary":"Checked"}'))
+            restarted = ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True)
+            restarted.sweep()
+            restarted.sweep()
+        finished = service.store.read(rid)
+        events = [row['role_event']['kind'] for row in finished['decisions']
+                  if row['kind'] == 'external_operation_finished']
+        self.assertEqual(events, ['heartbeat', 'done'])
+        self.assertEqual(finished['task_states']['lean'], 'R')
+        self.assertEqual(finished['task_states']['writer'], 'C')
+        self.assertEqual(finished['control']['claims']['lean'], claim)
+        self.assertEqual(deliver.call_count, 2)
+
+    def role_readback(self, service, caller, worker, dispatch, provider, state, *, turn_id='read-turn'):
+        with (patch('evolis.task_tools.bound_worktree', return_value=service.profile_root),
+              patch.object(math_workflow, 'execute', return_value={**provider, 'state': state}) as execute):
+            args = {'dispatch_call_id': dispatch['call_id']}
+            reply = dispatch_task_tool(service, caller, 'lean', MATH_ROLES['lean'], args,
+                                       turn_id=turn_id, external=worker)
+            self.assertEqual(execute.call_args.args[-2], args)
+            return reply
+
+    def test_interim_event_is_not_replayed_after_rearm_but_new_event_wakes(self):
+        service, caller, rid = self.fixture('lean')
+        deliver = Mock(return_value=True)
+        worker = ExternalAwait(service, deliver, lambda: True)
+        dispatch, provider = self.dispatch_fixture(service, caller, 'lean', worker)
+        help_event = RoleObservation('help_requested', 'working', 'Worker needs input', 'comment-1')
+        with patch('evolis.math_workflow.observe_role_await', return_value=help_event):
+            worker.sweep()
+        first_token = deliver.call_args.args[0]
+        self.assertNotIn('operation_id', self.role_readback(service, caller, worker, dispatch, provider,
+                                                            'help_requested'))
+        rearmed = self.role_readback(service, caller, worker, dispatch, provider, 'pending', turn_id='resolved-turn')
+        self.assertEqual(rearmed['task_state'], 'Q')
+        self.assertNotEqual(rearmed['operation_id'], dispatch['operation_id'])
+        restarted = ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True)
+        with patch('evolis.math_workflow.observe_role_await', return_value=help_event):
+            restarted.sweep()
+        deliver.assert_called_once()
+        self.assertEqual(service.store.read(rid)['task_states']['lean'], 'Q')
+        with patch('evolis.math_workflow.observe_role_await', return_value=RoleObservation(
+                'help_requested', 'working', 'Worker needs different input', 'comment-2')):
+            restarted.sweep()
+        self.assertEqual(deliver.call_count, 2)
+        self.assertNotEqual(deliver.call_args.args[0], first_token)
+        guide = Continuation(service, deliver).consume(caller, 'next-wake-turn', deliver.call_args.args[0])['context']
+        self.assertIn(dispatch['call_id'], guide)
+        self.assertIn('different input', guide)
+
+    def test_heartbeat_uses_durable_no_progress_baseline_and_deduplicates(self):
+        service, caller, rid = self.fixture('lean')
+        now = [100.0]
+        deliver = Mock(return_value=True)
+
+        def worker():
+            return ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True,
+                                 clock=lambda: now[0], role_heartbeat_seconds=60)
+
+        dispatch, provider = self.dispatch_fixture(service, caller, 'lean', worker())
+        with patch('evolis.math_workflow.observe_role_await', return_value=RoleObservation(
+                'pending', 'progress-1', 'First progress')):
+            worker().sweep()
+            revision = service.store.read(rid)['revision']
+            now[0] = 150
+            worker().sweep()
+            self.assertEqual(service.store.read(rid)['revision'], revision)
+        signal = RoleObservation('pending', 'progress-2', 'Still building after 2 steps')
+        with patch('evolis.math_workflow.observe_role_await', return_value=signal):
+            worker().sweep()
+            now[0] = 209
+            worker().sweep()
+            deliver.assert_not_called()
+            now[0] = 210
+            worker().sweep()  # Deadline survives restart; a no-progress wake is not failure.
+            self.assertEqual(service.store.read(rid)['task_states']['lean'], 'R')
+            guide = Continuation(service, deliver).consume(caller, 'heartbeat-turn', deliver.call_args.args[0])['context']
+            self.assertIn('heartbeat', guide)
+            self.assertIn(signal.summary, guide)
+            self.assertEqual(self.role_readback(service, caller, worker(), dispatch, provider, 'pending')['task_state'], 'Q')
+            worker().sweep()
+            now[0] = 300
+            worker().sweep()
+            deliver.assert_called_once()
+            self.assertEqual(service.store.read(rid)['task_states']['lean'], 'Q')
+        now[0] = 1000
+        with patch('evolis.math_workflow.observe_role_await', return_value=None):
+            worker().sweep()
+        deliver.assert_called_once()
+
+    def test_heartbeat_disabled_does_not_disable_actionable_events(self):
+        service, caller, rid = self.fixture('lean')
+        deliver, now = Mock(return_value=True), [100.0]
+        with patch.dict(os.environ, {'EVOLIS_ROLE_HEARTBEAT_SECONDS': '0'}):
+            worker = ExternalAwait(service, deliver, lambda: True, clock=lambda: now[0])
+        self.dispatch_fixture(service, caller, 'lean', worker)
+        with patch('evolis.math_workflow.observe_role_await', side_effect=[
+                RoleObservation('pending', 'p1', 'Running'), RoleObservation('pending', 'p1', 'Running'),
+                RoleObservation('blocked', 'p2', 'Blocked', 'event-2')]):
+            worker.sweep()
+            now[0] += 10_000
+            worker.sweep()
+            deliver.assert_not_called()
+            self.assertEqual(service.store.read(rid)['task_states']['lean'], 'Q')
+            worker.sweep()
+        deliver.assert_called_once()
+
     def test_operator_abort_wins_against_inflight_provider_result_and_restart(self):
         service, caller, rid = self.fixture('lean')
         deliver, resume = Mock(), Mock()
@@ -136,7 +327,7 @@ class RoleAwaitTests(unittest.TestCase):
         def finish_after_abort(*_):
             service.store.abort_wait(rid, 'lean', operation_id, expected_revision=waiting['revision'],
                                      reason='Provider unavailable during review window')
-            return {'status': 'completed', 'result': 'not authorized for readback'}
+            return RoleObservation('done', 'finished', 'Not authorized for readback', 'completion')
 
         with patch('evolis.math_workflow.observe_role_await', side_effect=finish_after_abort) as observe:
             worker.sweep()
