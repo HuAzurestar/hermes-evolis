@@ -565,8 +565,33 @@ POLA_100_BASE_PAYLOAD = MappingProxyType({
 })
 
 
+# Remaining exact LF/CRLF blobs from the pre-receipt releases 0.1.1–0.2.8.
+# Include blobs that still match the current payload so that a later source edit
+# cannot silently break upgrades from those releases.
+PRE_RECEIPT_RELEASE_PAYLOAD = MappingProxyType({
+    'await_tool.py': ('4fc96ef4cbba51a5e811cc0fd363b509adf16a55698d2c0825c4780f1ee469a3',),
+    'builtin_development.py': (
+        '07dc7900a7eae2cded32d76af8dc05c34270b5b49a1be297bf78f48f634d5c9a',
+        '56e8b797fbb3fec72eba8be49c3880c2510936be0bac1ff353182777b723a952',
+    ),
+    'checkout.py': ('7405b12d8fc8fe5525d52ef3898fa84ee0cd3bb971b8b12368b7026ed9cb0c44',),
+    'git_experiment.py': ('e2fe64ee8996d4cabd761dce45a08aea8f60cdf005a8f4a99ee71165caa9aa45',),
+    'math_pdf_candidate.py': (
+        'd2c5831d96f68f276734568835ba449f58b7a5736029379c8db574b813619de3',
+        '83cf389730a8fe72fb7e7712f53fa9320c60959ead66253cf5323223cb23ea45',
+    ),
+    'plugin.yaml': (
+        '11e22893b612bc689566dc0722533d3c342b50d3e45cfbf1ac718de56a4dd01b',
+        '44d969d167628d292c9fe9163544ce3a3d9f23ed6b96eb656d42314f1f8b49a8',
+    ),
+    'run_events.py': ('4357f6a540212385e18b75277f03100e0339c924ccc94b3fa1ea7d1b68d40910',),
+    'workflow.py': ('d1ad679e4b5cbb2649e736b3fc9d847409299289e50ff4a8ba06fce312ded6a0',),
+})
+
+
 def is_legacy_payload(name, digest):
     return digest == RELEASE_CRLF.get(name) or any(digest in table.get(name, ()) for table in (
+        PRE_RECEIPT_RELEASE_PAYLOAD,
         POLA104_PARENT_PAYLOAD,
         PROMOTE_0211_PAYLOAD,
         POLA_102_BASE_PAYLOAD,
