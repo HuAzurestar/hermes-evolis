@@ -353,7 +353,13 @@ def run_diagnostics(run, scope, params):
         outcome = ' · 未通过校验' if latest.get('missing') or latest.get('error') else ''
         checkout = (f"{latest['task_name']} · {latest['action']} · {latest['from']} → {latest['to']}"
                     f" · r{latest['revision']}{outcome}")
-    if state == 'B':
+    latest_landing = next((row for row in decisions if row.get('task_name') == task
+                           and row['kind'] == 'task_tool_finished'
+                           and row.get('tool_name') in ('evolis_development_confirm_landing',
+                                                        'evolis_land_promote')), {})
+    if state == 'R' and latest_landing.get('ready_blocker'):
+        reason = '等待人工处理 Ready：' + latest_landing['ready_blocker']
+    elif state == 'B':
         wait = next((row for row in decisions if row.get('task_name') == task and row.get('to') == 'B'
                      and row['kind'] in ('checkout', 'clarify_wait')), {})
         reason = (wait.get('external_question') or (wait.get('metadata') or {}).get('reason')

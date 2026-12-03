@@ -216,6 +216,11 @@ def _candidate(snapshot, caller, observed=(), *, detached_external=False):
         action, progress = 'claim', None
     else:
         history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
+        landing_result = next((d for d in reversed(history) if d['kind'] == 'task_tool_finished'
+                               and d.get('tool_name') in ('evolis_development_confirm_landing',
+                                                          'evolis_land_promote')), {})
+        if landing_result.get('ready_blocker'):
+            return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
         recorded = _checkout_material(history, node)
         if recorded:
             draft = {key: recorded[key] for key in ('metadata', 'evidence')}

@@ -272,8 +272,13 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             number = int(path.rsplit('/', 1)[1]); get(number).update(state='closed')
             operations.append(('close', number))
 
+        ready_attempts = []
+
         def ready(_cwd, node):
             self.assertEqual(node, 'fixture2')
+            ready_attempts.append(node)
+            if len(ready_attempts) == 1:
+                raise pipeline.gh.TransientNetworkError('fixture temporary EOF')
             get(2)['draft'] = False
             operations.append(('ready', 2))
 
@@ -383,6 +388,10 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 encoding='utf-8')
             blocked = self.call('landing', pipeline.LAND, merge=True)
             self.assertEqual(blocked.get('state'), 'github_checks_pending_or_blocked', blocked)
+            markers = [row for row in self.binding.store.read(self.run_id)['decisions']
+                       if row['kind'] == 'delivery_write_intent' and row.get('write_key') == 'ready:' + final_head]
+            self.assertEqual([r['ready_attempt'] for r in markers], [1, 2])
+            self.assertEqual(markers[1]['ready_retry_of'], markers[0]['call_id'])
             self.assertEqual(operations, [('draft', 1), ('draft', 2), ('close', 1), ('ready', 2)])
             ci_pass = True
             landed = self.call('landing', pipeline.LAND, merge=True)

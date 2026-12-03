@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
@@ -165,6 +166,45 @@ def cli_environment(executable, child_env=None):
     return env
 
 
+_BACKOFF = (0.25, 0.5)
+READY_ATTEMPTS = len(_BACKOFF) + 1
+_PERMANENT = re.compile(r'\b(?:401|403|404|407|422)\b|unauthorized|forbidden|permission denied|'
+                        r'bad credentials|authentication failed|certificate verify failed|'
+                        r'x509: certificate|protected branch|resource not accessible', re.I)
+_TRANSIENT = re.compile(r'(?:HTTP\s+|status(?: code)?[=: ]+|\()(?:500|502|503|504)\b|'
+                        r'connection (?:reset|closed|refused)|timed out|timeout|\bEOF\b|'
+                        r'TLS handshake|SSL_ERROR_SYSCALL|temporary failure|could not resolve|'
+                        r'no such host|network is unreachable|internal server error|bad gateway|'
+                        r'service unavailable|gateway timeout|something went wrong while executing your query', re.I)
+
+
+class TransientNetworkError(WorkspaceError):
+    """A redacted remote transport or service failure."""
+
+
+class ReadyTransitionError(WorkspaceError):
+    """GitHub did not confirm a Ready mutation."""
+
+
+def transient_remote(exc):
+    if isinstance(exc, (subprocess.TimeoutExpired, ConnectionError)):
+        return True
+    text = getattr(exc, 'stderr', '') or ''
+    if isinstance(text, bytes):
+        text = text.decode('utf-8', errors='replace')
+    return not _PERMANENT.search(text) and bool(_TRANSIENT.search(text))
+
+
+def remote_read(operation):
+    for delay in (*_BACKOFF, None):
+        try:
+            return operation()
+        except TransientNetworkError:
+            if delay is None:
+                raise
+        time.sleep(delay)
+
+
 def _cli(cmd, label, cwd, data=None, *, child_env=None):
     env = cli_environment(cmd[0], child_env)
     try:
@@ -173,23 +213,41 @@ def _cli(cmd, label, cwd, data=None, *, child_env=None):
                                 check=True, timeout=30)
         return json.loads(result.stdout.decode('utf-8-sig'))
     except (OSError, UnicodeError, ValueError, subprocess.SubprocessError) as exc:
-        raise WorkspaceError(f'{label} failed or did not return JSON. Do not repeat an unknown remote write.') from exc
+        error = (TransientNetworkError(f'{label}: transient network or service failure.') if transient_remote(exc)
+                 else WorkspaceError(f'{label} failed or did not return JSON. Do not repeat an unknown remote write.'))
+    raise error
 
 
 def _gh(cwd, path, *, body=None):
-    return _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'GET' if body is None else 'POST', path,
-                 *([] if body is None else ['--input', '-'])], 'GitHub API', cwd,
-                data=None if body is None else json.dumps(body, ensure_ascii=True))
+    def request():
+        return _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'GET' if body is None else 'POST', path,
+                     *([] if body is None else ['--input', '-'])], 'GitHub API', cwd,
+                    data=None if body is None else json.dumps(body, ensure_ascii=True))
+    return remote_read(request) if body is None else request()
 
 
 def _ready_for_review(cwd, node_id):
-    result = _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'POST', 'graphql', '--input', '-'],
-                  'GitHub Ready transition', cwd, data=json.dumps({
-                      'query': 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}',
-                      'variables': {'id': node_id}}))
-    pull = result.get('data', {}).get('markPullRequestReadyForReview', {}).get('pullRequest', {}) if isinstance(result, dict) else {}
-    _require(pull == {'id': node_id, 'isDraft': False} and not result.get('errors'),
-             'The exact smoke PR could not be marked ready. No merge was requested.')
+    try:
+        result = _cli(['gh', 'api', '--hostname', 'github.com', '--method', 'POST', 'graphql', '--input', '-'],
+                      'GitHub Ready transition', cwd, data=json.dumps({
+                          'query': 'mutation($id:ID!){markPullRequestReadyForReview(input:{pullRequestId:$id}){pullRequest{id isDraft}}}',
+                          'variables': {'id': node_id}}))
+    except TransientNetworkError:
+        raise
+    except WorkspaceError:
+        raise ReadyTransitionError('GitHub rejected or did not confirm Ready. Check permissions and PR state.') from None
+    errors = result.get('errors') if isinstance(result, dict) else None
+    data = (result.get('data') or {}) if isinstance(result, dict) else {}
+    pull = ((data.get('markPullRequestReadyForReview') or {}).get('pullRequest')
+            if isinstance(data, dict) else None)
+    if pull == {'id': node_id, 'isDraft': False} and not errors:
+        return
+    if isinstance(errors, list) and errors and all(isinstance(row, dict) and (
+            str(row.get('type', '')).upper() in {'INTERNAL', 'INTERNAL_SERVER_ERROR', 'SERVICE_UNAVAILABLE'}
+            or (not _PERMANENT.search(str(row.get('message', '')))
+                and _TRANSIENT.search(str(row.get('message', ''))))) for row in errors):
+        raise TransientNetworkError('GitHub Ready transition: transient GraphQL failure.')
+    raise ReadyTransitionError('GitHub rejected or did not confirm Ready. Check permissions and PR state.')
 
 
 def _merge_exact(cwd, path, head):

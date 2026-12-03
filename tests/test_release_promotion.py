@@ -629,10 +629,16 @@ class ReleasePromotionTests(unittest.TestCase):
         pr = dict(state='open', node_id='PR_Node', draft=True, mergeable=True, mergeable_state='clean')
         snapshot = {'decisions': []}
         auth = Mock()
-        ready = lambda *_: pr.update(draft=False)
+        attempts = []
+
+        def ready(*_):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise promotion.gh.TransientNetworkError('fixture connection reset')
+            pr.update(draft=False)
         verified_ci = {'id': 10, 'status': 'completed', 'conclusion': 'success'}
         with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
-              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 9}, {'id': 9}, verified_ci]),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 8}, {'id': 9}, {'id': 9}, verified_ci]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'approval', return_value=None),
               patch.object(promotion, 'pr_facts', return_value=pr),
@@ -642,7 +648,10 @@ class ReleasePromotionTests(unittest.TestCase):
             def land():
                 return promotion.land_direct(None, snapshot, self.work, facts, pr, auth)
             self.assertEqual(land()['state'], 'awaiting_ready_release_ci')
-            snapshot['decisions'].append(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **auth.call_args.kwargs))
+            self.assertEqual([x.kwargs['ready_after'] for x in auth.call_args_list], [8, 9])
+            self.assertTrue(auth.call_args.kwargs['ready_retry'])
+            snapshot['decisions'].extend(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **x.kwargs)
+                                         for x in auth.call_args_list)
             self.assertEqual(land()['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
             self.assertEqual(land(), promotion._DirectLanding(verified_ci))

@@ -553,6 +553,7 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
             pending = landing.execute_local(cwd, path, facts, local_policy, snapshot=snapshot, tool=LAND,
                                             read_open=read_open, authorize=authorize,
                                             merge_allowed=lambda: _merge_permission(root, workflow, spec['repository']),
+                                            retry_transition=workflow == EVOLIS,
                                             **checks)
             if pending is not None:
                 return pending

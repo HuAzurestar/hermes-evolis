@@ -579,10 +579,14 @@ class _DirectLanding:
 def check_ci_tree(cwd, facts, run):
     args = ['gh', 'run', 'view', str(run['id']), '--repo', facts['repository'], '--log']
     env = gh.cli_environment('gh')
-    try:
-        result = subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, timeout=45, env=env)
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise WorkspaceError('Could not verify Release CI integration log.') from exc
+    def read_log():
+        try:
+            return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True, timeout=45, env=env)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            error = (gh.TransientNetworkError('Release CI log: transient network or service failure.')
+                     if gh.transient_remote(exc) else WorkspaceError('Could not verify Release CI integration log.'))
+        raise error
+    result = gh.remote_read(read_log)
     identity = f'tree={facts["tree_sha"]} parents={facts["base_sha"]} {facts["head_sha"]}'
     pattern = re.compile(r'\bcommit=[a-f0-9]{40} ' + re.escape(identity) + r'\s*$')
     if not any(line.split('\t', 2)[1:2] == ['Record integration input'] and pattern.search(line)
@@ -602,26 +606,30 @@ def _matches_ci_tree(cwd, facts, run):
 
 def land_direct(root, snapshot, cwd, facts, pr, authorize):
     from .builtin_pipeline import _evolis_checks, _merge_permission, _release_ci
+    from .landing import ready_intents, retry_ready
     repo, head, base, number = (facts[k] for k in ('repository', 'head_sha', 'base_sha', 'pr_number'))
     gh._require(_merge_permission(root, WORKFLOW, repo), 'Direct merge is not allowed for this Profile; use manual readback.')
     gh._require(pr.get('state') == 'open', 'Only an open PR can be landed.')
     if pending := approval(snapshot, 'merge', facts):
         return pending
     ready_key = 'ready:' + head
-    checkpoint = next((r.get('ready_after', 0) for r in snapshot['decisions']
-                       if r.get('kind') == 'delivery_write_intent' and r.get('tool_name') == LAND
-                       and r.get('write_key') == ready_key), 0)
+    prior = ready_intents(snapshot, LAND, ready_key)
+    checkpoint = prior[-1].get('ready_after', 0) if prior else 0
     gh._require(validate_head(cwd, facts) == (head, facts['tree_sha']), 'Candidate drifted before landing.')
     if pr.get('draft') is True:
-        node = pr.get('node_id')
-        gh._require(isinstance(node, str) and re.fullmatch(r'[A-Za-z0-9_+/=-]{1,255}', node), 'No exact Draft node ID.')
-        checkpoint = _release_ci(cwd, facts).get('id', 0)
-        current = pr_facts(cwd, facts, head, number)
-        gh._require(current.get('node_id') == node and current.get('draft') is True
-                    and approval(snapshot, 'merge', facts) is None, 'Draft or authorization changed.')
-        authorize(reserve=True, write_key=ready_key, ready_after=checkpoint)
-        gh._ready_for_review(cwd, node)
-        gh._require(pr_facts(cwd, facts, head, number).get('draft') is False, 'Ready transition not verified.')
+        def read_open():
+            current = pr_facts(cwd, facts, head, number)
+            gh._require(current.get('state') == 'open' and current.get('merged') is not True,
+                        'The exact PR must still be open before Ready.')
+            return current
+
+        def allowed():
+            return (validate_head(cwd, facts) == (head, facts['tree_sha'])
+                    and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None)
+
+        retry_ready(cwd, pr, facts=facts, read_open=read_open,
+                    authorize=authorize, checkpoint=lambda: max(checkpoint, _release_ci(cwd, facts).get('id', 0)),
+                    allowed=allowed, prior=prior)
         return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
     run = _release_ci(cwd, facts)
     if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
