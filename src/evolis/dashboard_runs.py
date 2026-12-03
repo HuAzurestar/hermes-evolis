@@ -536,6 +536,7 @@ class RunViews:
         from .dashboard_cancel import cancel_form
         from .dashboard_clarify import clarify_form
         from .dashboard_narrative import ANCHOR, render_run_narrative
+        from .dashboard_ready import ready_form
         from .dashboard_wake import wake_panel
 
         def run_controls(snapshot):
@@ -543,7 +544,8 @@ class RunViews:
             wake = wake_panel(self.queries.store, snapshot, profile, action_token)
             actions = ''
             if action_token and self.profile is not None:
-                actions = clarify_form(snapshot, action_token) + cancel_form(snapshot, action_token)
+                actions = (ready_form(snapshot, action_token) + clarify_form(snapshot, action_token)
+                           + cancel_form(snapshot, action_token))
             return actions + wake
 
         run, events, controls = self.queries.run_detail_with(run_id, run_controls)

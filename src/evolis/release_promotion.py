@@ -604,12 +604,14 @@ def _matches_ci_tree(cwd, facts, run):
     return True
 
 
-def land_direct(root, snapshot, cwd, facts, pr, authorize):
+def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     from .builtin_pipeline import _evolis_checks, _merge_permission, _release_ci
-    from .landing import ready_intents, retry_ready
+    from .landing import ready_intents, ready_wait, retry_ready
     repo, head, base, number = (facts[k] for k in ('repository', 'head_sha', 'base_sha', 'pr_number'))
     gh._require(_merge_permission(root, WORKFLOW, repo), 'Direct merge is not allowed for this Profile; use manual readback.')
     gh._require(pr.get('state') == 'open', 'Only an open PR can be landed.')
+    operator = ready_wait(snapshot)[1] if ready_only else None
+    gh._require(not ready_only or operator, 'No current operator request to retry Ready.')
     if pending := approval(snapshot, 'merge', facts):
         return pending
     ready_key = 'ready:' + head
@@ -629,7 +631,10 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize):
 
         retry_ready(cwd, pr, facts=facts, read_open=read_open,
                     authorize=authorize, checkpoint=lambda: max(checkpoint, _release_ci(cwd, facts).get('id', 0)),
-                    allowed=allowed, prior=prior)
+                    allowed=allowed, prior=prior, operator=operator)
+        return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
+    if ready_only:
+        gh._require(pr.get('draft') is False, 'GitHub did not confirm Ready.')
         return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
     run = _release_ci(cwd, facts)
     if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
@@ -737,7 +742,9 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         from .promotion_review import review
         return review(root, snapshot, cwd, prior(snapshot, VERIFY), args, authorize)
     merge = args == {'merge': True} and args.get('merge') is True
-    gh._require(tool == LAND and (not args or merge), 'Use empty args for readback or merge=true for controlled landing.')
+    ready_only = args == {'retry_ready': True} and args.get('retry_ready') is True
+    gh._require(tool == LAND and (not args or merge or ready_only),
+                'Use empty args for readback, merge=true for controlled landing, or retry_ready=true for an operator Ready request.')
     facts = prior(snapshot, VERIFY)
     if 'review' in snapshot.get('task_states', {}):
         reviewed = prior(snapshot, REVIEW)
@@ -752,6 +759,8 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         for _, superseded in revisions:
             _require_unmerged(cwd, superseded)
     run = None
+    if ready_only:
+        return land_direct(root, snapshot, cwd, facts, pr, authorize, ready_only=True)
     if merge and pr.get('merged') is not True:
         if 'review' in snapshot.get('task_states', {}) and not any(
                 row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND

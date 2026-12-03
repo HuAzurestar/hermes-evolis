@@ -2,19 +2,22 @@ from concurrent.futures import ThreadPoolExecutor
 from legacy_block_fixture import legacy_block
 import json
 import os
+import re
 from threading import Event
 from unittest.mock import patch
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
 from legacy_block_fixture import HistoricalClarify
 from evolis.clarify import question_contract
 from evolis.continuation import Continuation
+from evolis.dashboard_ready import ready_form
 from evolis.multica_intake import BIND, DETAILS
 from evolis.session_binding import ControlDenied
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
+import test_dashboard_cancel as operator
 
 git = fixtures.git
 
@@ -277,7 +280,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         def ready(_cwd, node):
             self.assertEqual(node, 'fixture2')
             ready_attempts.append(node)
-            if len(ready_attempts) == 1:
+            if len(ready_attempts) <= 3:
                 raise pipeline.gh.TransientNetworkError('fixture temporary EOF')
             get(2)['draft'] = False
             operations.append(('ready', 2))
@@ -387,11 +390,35 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 'repo_dir': str(self.repo), 'workspace_root': str(self.root / 'trees'), 'allow_merge': True}]}),
                 encoding='utf-8')
             blocked = self.call('landing', pipeline.LAND, merge=True)
-            self.assertEqual(blocked.get('state'), 'github_checks_pending_or_blocked', blocked)
-            markers = [row for row in self.binding.store.read(self.run_id)['decisions']
+            self.assertEqual(blocked.get('state'), 'awaiting_human_ready', blocked)
+            waiting = self.binding.store.read(self.run_id)
+            self.assertIn('请求重试转 Ready', ready_form(waiting, 'fixture'))
+            path = f'/p/default/runs/{self.run_id}'
+            with (patch.dict(os.environ, operator.SETTINGS),
+                  operator.fixtures.serving(data_root=self.profile) as url):
+                status, _, html = operator.request(url, 'GET', path, {operator.PROXY: operator.TOKEN})
+                self.assertEqual(status, 200)
+                form = re.search(rf'<form method="post" action="{self.run_id}/retry-ready">(.*?)</form>', html)
+                self.assertIsNotNone(form)
+                assert form is not None
+                posted = dict(re.findall(r'<input type="hidden" name="(\w+)" value="([^"]*)">', form[1]))
+                endpoint = path + '/retry-ready'
+                self.assertEqual(operator.request(url, 'POST', endpoint, operator.HEADERS,
+                                                  urlencode(dict(posted, csrf='invalid')))[0], 403)
+                self.assertEqual(operator.request(url, 'POST', endpoint, operator.HEADERS, urlencode(posted))[0], 303)
+                self.assertEqual(operator.request(url, 'POST', endpoint, operator.HEADERS, urlencode(posted))[0], 409)
+                self.assertEqual(len(ready_attempts), 3)  # HTTP only registers a request.
+            self.assertIn('已记录一次重试请求', ready_form(self.binding.store.read(self.run_id), 'fixture'))
+            pending = self.call('landing', pipeline.LAND, retry_ready=True)
+            self.assertEqual(pending.get('state'), 'github_checks_pending_or_blocked', pending)
+            current = self.binding.store.read(self.run_id)
+            self.assertEqual(ready_form(current, 'fixture'), '')
+            markers = [row for row in current['decisions']
                        if row['kind'] == 'delivery_write_intent' and row.get('write_key') == 'ready:' + final_head]
-            self.assertEqual([r['ready_attempt'] for r in markers], [1, 2])
+            self.assertEqual([r['ready_attempt'] for r in markers], [1, 2, 3, 4])
             self.assertEqual(markers[1]['ready_retry_of'], markers[0]['call_id'])
+            self.assertEqual(markers[-1]['ready_retry_of'], markers[2]['call_id'])
+            self.assertTrue(markers[-1]['ready_operator_request'])
             self.assertEqual(operations, [('draft', 1), ('draft', 2), ('close', 1), ('ready', 2)])
             ci_pass = True
             landed = self.call('landing', pipeline.LAND, merge=True)

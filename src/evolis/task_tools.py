@@ -142,7 +142,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                            decision={**call, 'kind': 'task_tool_started'})
 
     def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None,
-                     ready_scope=None, ready_retry=False, ready_attempt=None):
+                     ready_scope=None, ready_retry=False, ready_attempt=None, ready_operator_request=None):
         live = store.read(run_id)
         require_execution(live, caller, task_id=task_name, claim_id=claim)
         require_current_turn(store, live, turn_id)
@@ -190,6 +190,14 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                          if tool_name == PUSH and push_scope is not None else None)
                 if ready_retry and ready_scope is not None and ready_after >= previous[-1].get('ready_after', 0):
                     retry = landing.ready_retry_of(live, tool_name, write_key, ready_scope, call)
+                    if ready_operator_request is not None:
+                        wait, request = landing.ready_wait(live)
+                        if (not request or request['request_id'] != ready_operator_request
+                                or request['ready_scope'] != ready_scope or not wait or wait[1] != previous[-1]
+                                or request['tool_name'] != tool_name or args != {'retry_ready': True}):
+                            raise ControlDenied('The operator Ready request no longer matches the exact attempt.')
+                        facts['ready_operator_request'] = ready_operator_request
+                        retry = previous[-1]['call_id']
                     if not retry:
                         raise landing.ReadyRetryBlocked('Prior Ready attempt cannot be retried; inspect the recorded outcome.')
                 if not retry:
@@ -206,12 +214,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
 
     def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None,
-                     ready_scope=None, ready_retry=False, ready_attempt=None):
+                     ready_scope=None, ready_retry=False, ready_attempt=None, ready_operator_request=None):
         lock = store.binding_lock() if reserve and full and tool_name == development.ACCEPT else nullcontext()
         with lock:
             reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after,
                          paper_grant=paper_grant, ready_scope=ready_scope, ready_retry=ready_retry,
-                         ready_attempt=ready_attempt)
+                         ready_attempt=ready_attempt, ready_operator_request=ready_operator_request)
 
     error_kind = None
     result: dict
