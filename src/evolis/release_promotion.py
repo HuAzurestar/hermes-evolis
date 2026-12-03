@@ -292,10 +292,61 @@ def pr_facts(cwd, plan, head, number, *, allow_base_drift=False):
     return pr
 
 
-def _require_unmerged(cwd, facts):
-    pr = pr_facts(cwd, facts, facts['head_sha'], facts['pr_number'], allow_base_drift=True)
+def _assert_unmerged(pr):
     gh._require(pr.get('merged') is False and pr.get('state') in ('open', 'closed'),
                 'The previous PR is merged or its merge status is unconfirmed; read back the landing.')
+
+
+def _require_unmerged(cwd, facts):
+    _assert_unmerged(pr_facts(cwd, facts, facts['head_sha'], facts['pr_number'], allow_base_drift=True))
+
+
+def _close_superseded(snapshot, cwd, facts, authorize, action):
+    from .builtin_pipeline import _patch_pr
+
+    for _, previous in _revisions(snapshot):
+        number, head = previous['pr_number'], previous['head_sha']
+        pr = pr_facts(cwd, previous, head, number, allow_base_drift=True)
+        _assert_unmerged(pr)
+        if pr['state'] == 'closed':
+            continue
+        gh._require(pr.get('draft') is True and approval(snapshot, action, facts) is None,
+                    'Only an unmerged Draft may be retired under current authorization.')
+        authorize(reserve=True, write_key=f'supersede:{number}:{head}')
+        _patch_pr(cwd, f"repos/{previous['repository']}/pulls/{number}", state='closed')
+        closed = pr_facts(cwd, previous, head, number, allow_base_drift=True)
+        gh._require(closed.get('state') == 'closed' and closed.get('merged') is False,
+                    'Superseded Draft closure unconfirmed.')
+
+
+def _merge_time(pr):
+    value = pr.get('merged_at')
+    try:
+        result = datetime.fromisoformat(value.replace('Z', '+00:00')) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return result if result is not None and result.utcoffset() is not None else None
+
+
+def _check_superseded_landing(cwd, revisions, facts, pr, merged):
+    """Allow GitHub's inherited merge marker only after proving the new merge."""
+    for _, previous in revisions:
+        old_head = previous['head_sha']
+        old = pr_facts(cwd, previous, old_head, previous['pr_number'], allow_base_drift=True)
+        if old.get('merged') is not True:
+            _assert_unmerged(old)
+            continue
+        old_time, landed_time = _merge_time(old), _merge_time(pr)
+        # GitHub can report the inherited head itself as merge_commit_sha.
+        # The ordered first parent must not already contain that head.
+        gh._require(old.get('state') == 'closed'
+                    and previous['repository'] == facts['repository']
+                    and previous['base_branch'] == facts['base_branch']
+                    and old_head != facts['head_sha'] and ancestor(cwd, old_head, facts['head_sha'])
+                    and not ancestor(cwd, old_head, facts['base_sha'])
+                    and old.get('merge_commit_sha') in (old_head, merged)
+                    and old_time is not None and landed_time is not None and old_time >= landed_time,
+                    'The previous PR was independently merged or its inherited merge cannot be verified.')
 
 
 def revision_candidate(snapshot, cwd):
@@ -384,17 +435,24 @@ def source_run_for_issue(store, issue):
     return matches[0]
 
 
+def _retirement_scope(snapshot):
+    return [dict(pr_number=old['pr_number'], head_sha=old['head_sha']) for _, old in _revisions(snapshot)]
+
+
 def approval_context(snapshot, task, claim, presentation):
     if snapshot['definition']['id'] != WORKFLOW or not presentation:
         return None
     binding = snapshot['control']['binding']['binding_id']
     for row in reversed(snapshot['decisions']):
-        form = row.get('result', {}).get('clarify', {}).get('questions')
+        result = row.get('result', {})
+        form = result.get('clarify', {}).get('questions')
         if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
                 and row.get('tool_name') in (VERIFY, LAND) and row.get('task_name') == task
                 and row.get('claim_id') == claim and row.get('binding_id') == binding
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
-            return row['call_id'] if form == presentation else None
+            scope = result.get('authorization', {}).get('scope', {})
+            return (row['call_id'] if form == presentation
+                    and scope.get('superseded_drafts', []) == _retirement_scope(snapshot) else None)
     return None
 
 
@@ -413,6 +471,10 @@ def approval(snapshot, action, facts):
     scope = {k: facts[k] for k in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
+    retired = _retirement_scope(snapshot)
+    # An older offer did not authorize any Draft closure, even for the same head.
+    if retired:
+        scope['superseded_drafts'] = retired
     now = time.time()
     decisions = snapshot['decisions']
     for index in range(len(decisions) - 1, -1, -1):
@@ -450,9 +512,11 @@ def approval(snapshot, action, facts):
     deadline = datetime.fromtimestamp(expires, timezone.utc).isoformat()
     label = 'push a new candidate ref and open a Draft Merge PR' if action == 'publish' else (
         f'mark PR #{facts["pr_number"]} Ready and merge it by Merge commit after checks')
+    superseded = ', '.join(f"#{old['pr_number']} at {old['head_sha']}" for old in retired)
+    retirement = f' This also closes any still-open superseded Drafts: {superseded}.' if superseded else ''
     text = (f'Authorize Evolis to {label} in {scope["repository"]} by {deadline}? '
             f'Source {scope["branch"]} at {scope["head_sha"]}, target {scope["base_branch"]} '
-            f'at {scope["base_sha"]}, tested tree {scope["tree_sha"]}. No tag or channel changes.')
+            f'at {scope["base_sha"]}, tested tree {scope["tree_sha"]}.{retirement} No tag or channel changes.')
     choices = [APPROVE_PUBLISH, DECLINE_PUBLISH] if action == 'publish' else [APPROVE, DECLINE]
     return {**facts, 'ready': False, 'state': f'{action}_approval_required',
             'authorization': {'action': action, 'scope': scope, 'expires': expires},
@@ -482,6 +546,10 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     ref = f'refs/heads/{branch}'
     gh._require(not revised or remote is None or _reserved(snapshot, VERIFY, 'push:' + head),
                 'The revised source ref already exists outside this Run’s publishing route.')
+    if revised:
+        gh._require(remote in (None, head) and validate_head(cwd, facts) == (head, facts['tree_sha']),
+                    'Promotion refs no longer match the authorized candidate.')
+        _close_superseded(snapshot, cwd, facts, authorize, 'publish')
     if remote is None:
         gh._require(approval(snapshot, 'publish', facts) is None, 'Draft authorization expired before pushing.')
         authorize(reserve=True, write_key='push:' + head)
@@ -566,6 +634,8 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize):
                 and validate_head(cwd, facts) == (head, facts['tree_sha'])
                 and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None,
                 'Candidate or authorization changed before merge.')
+    _close_superseded(snapshot, cwd, facts, authorize, 'merge')
+    gh._require(approval(snapshot, 'merge', facts) is None, 'Merge authorization expired before merging.')
     authorize(reserve=True, write_key='merge:' + head)
     result = gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head)
     gh._require(isinstance(result, dict) and result.get('merged') is True, 'Merge outcome unconfirmed; read back this PR.')
@@ -598,8 +668,9 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         return prepare(cwd, repository, source, args['target'], source_commit=source_commit)
     plan = prior(snapshot, PREPARE)
     revisions = _revisions(snapshot)
-    for _, superseded in revisions:
-        _require_unmerged(cwd, superseded)
+    if tool != LAND:
+        for _, superseded in revisions:
+            _require_unmerged(cwd, superseded)
     if tool == VERIFY:
         number = args.get('pr_number')
         debugging = args == {'debug': True} and args.get('debug') is True
@@ -669,6 +740,9 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         plan = facts  # The verified receipt pins the fresh branch and refreshed base.
     head, base = facts['head_sha'], facts['base_sha']
     pr = pr_facts(cwd, plan, head, facts['pr_number'])
+    if pr.get('merged') is not True:
+        for _, superseded in revisions:
+            _require_unmerged(cwd, superseded)
     run = None
     if merge and pr.get('merged') is not True:
         if 'review' in snapshot.get('task_states', {}) and not any(
@@ -703,6 +777,7 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     gh._require(ancestor(cwd, merged, tip) and _git(cwd, 'show', '-s', '--format=%P', merged).split() == [base, head]
                 and _git(cwd, 'rev-parse', merged + '^{tree}') == facts['tree_sha'],
                 'Merge commit does not reproduce the tested tree and ordered parents.')
+    _check_superseded_landing(cwd, revisions, facts, pr, merged)
     check_source(cwd, plan)
     fixed = tag_commit(cwd, plan['version'])
     if fixed is None:

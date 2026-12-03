@@ -188,6 +188,45 @@ class ReleasePromotionTests(unittest.TestCase):
                 with patch.object(promotion.time, 'time', return_value=deadline + 1):
                     self.assertIsNotNone(promotion.approval(snapshot, 'merge', facts))
 
+    def test_revised_promotion_requires_scope_for_retiring_exact_drafts(self):
+        facts = dict(repository='org/repo', base_branch='develop', base_sha='a'*40, branch='candidate',
+                     head_sha='b'*40, tree_sha='c'*40, pr_number=9)
+        old = {'pr_number': 7, 'head_sha': 'd'*40}
+        for action, tool in (('publish', promotion.VERIFY), ('merge', promotion.LAND)):
+            with self.subTest(action=action), patch.object(promotion.time, 'time', return_value=1000):
+                task = promotion.STAGES[tool]
+                scope = dict(task_name=task, claim_id='claim', binding_id='binding')
+                decisions: list[dict] = []
+                snap = dict(definition={'id': promotion.WORKFLOW},
+                            control={'claims': {task: scope}, 'binding': scope}, decisions=decisions)
+                legacy = promotion.approval(snap, action, facts)
+                old_pinned = old.copy()
+                revision = dict(kind='checkout', task_name=promotion.STAGES[promotion.LAND],
+                                action='revise', promotion_revision=old_pinned)
+                decisions.append(revision)
+
+                def offer(call_id, result):
+                    decisions.append(dict(kind='task_tool_finished', status='ok', tool_name=tool,
+                                          call_id=call_id, result=result, **scope))
+
+                def approve(call_id):
+                    decisions.append(dict(kind='interaction_result', approved_at=1000,
+                                          development_approval=call_id, **scope))
+
+                offer('legacy', legacy)
+                self.assertIsNone(promotion.approval_context(snap, task, 'claim', legacy['clarify']['questions']))
+                fresh = promotion.approval(snap, action, facts)
+                self.assertEqual(fresh['authorization']['scope']['superseded_drafts'], [old])
+                self.assertIn('#7 at ' + old['head_sha'], fresh['clarify']['questions'][0]['question'])
+                approve('legacy')
+                self.assertEqual(promotion.approval(snap, action, facts), fresh)
+                offer('fresh', fresh)
+                self.assertEqual(promotion.approval_context(snap, task, 'claim', fresh['clarify']['questions']), 'fresh')
+                approve('fresh')
+                self.assertIsNone(promotion.approval(snap, action, facts))
+                old_pinned['head_sha'] = 'e'*40
+                self.assertIsNotNone(promotion.approval(snap, action, facts))
+
     def test_replaced_candidate_cannot_reopen_its_old_approval_form(self):
         task = promotion.STAGES[promotion.LAND]
         row = dict(kind='task_tool_finished', tool_name=promotion.LAND, status='ok', task_name=task,
@@ -312,7 +351,8 @@ class ReleasePromotionTests(unittest.TestCase):
         run_id = created['run_id']
         prepare, verify, land = (promotion.STAGES[t] for t in (promotion.PREPARE, promotion.VERIFY, promotion.LAND))
         repo = promotion.EVOLIS_REPO
-        prs, checks = {}, {}
+        prs: dict[int, dict] = {}
+        checks: dict[int, dict] = {}
 
         def read():
             return service.store.read(run_id)
@@ -385,6 +425,7 @@ class ReleasePromotionTests(unittest.TestCase):
             if body:
                 self.assertTrue(body['draft'])
                 self.assertEqual(body['head'], revised['branch'])
+                self.assertEqual(prs[7]['state'], 'closed')
                 prs[8] = pr_for(8, revised)
                 return {'number': 8}
             if '?' in path:
@@ -400,12 +441,18 @@ class ReleasePromotionTests(unittest.TestCase):
 
         def merge_new(_cwd, path, sha):
             self.assertEqual((path, sha), (f'repos/{repo}/pulls/8', revised['head_sha']))
+            self.assertEqual(prs[7]['state'], 'closed')
             self.git('switch', 'develop')
             self.git('merge', '--no-ff', '--no-edit', sha)
             merged = self.git('rev-parse', 'HEAD')
             self.git('push', 'origin', 'develop')
-            prs[8].update(state='closed', merged=True, merge_commit_sha=merged)
+            prs[8].update(state='closed', merged=True, merge_commit_sha=merged, merged_at='2026-12-02T15:50:07Z')
             return {'merged': True}
+
+        def close_old(_cwd, path, **fields):
+            self.assertEqual((path, fields), (f'repos/{repo}/pulls/7', {'state': 'closed'}))
+            self.assertFalse(prs[7]['merged'])
+            prs[7].update(fields)
 
         with (patch.object(promotion, 'github_origin', return_value=('fixture', repo)),
               patch.object(promotion.gh, '_origin'), patch.object(promotion.gh, '_gh', side_effect=github),
@@ -415,6 +462,7 @@ class ReleasePromotionTests(unittest.TestCase):
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'check_ci_tree') as ci_tree,
               patch.object(promotion.gh, '_ready_for_review', side_effect=lambda *_: prs[8].update(draft=False)),
+              patch('evolis.builtin_pipeline._patch_pr', side_effect=close_old) as close,
               patch.object(promotion.gh, '_merge_exact', side_effect=merge_new) as merge):
             submit(prepare, 'claim')
             plan = stage(promotion.PREPARE, source_branch=self.source, target='develop')
@@ -505,10 +553,12 @@ class ReleasePromotionTests(unittest.TestCase):
             offer = stage(promotion.VERIFY, publish=True)
             self.assertEqual(offer['state'], 'publish_approval_required')
             self.assertEqual(offer['authorization']['scope']['head_sha'], new_head)
+            close.assert_not_called()
             self.assertEqual(self.git('ls-remote', 'origin', f"refs/heads/{revised['branch']}"), '')
             grant(verify, offer)
             new_verify = stage(promotion.VERIFY, publish=True)
             self.assertEqual((new_verify['ready'], new_verify['pr_number']), (True, 8))
+            close.assert_called_once()
             self.assertTrue(success(verify, new_verify)['accepted'])
             checks[8] = checks[7].copy()
             if native:
@@ -526,18 +576,33 @@ class ReleasePromotionTests(unittest.TestCase):
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
             checks[8]['id'] += 1
+            # Before the fix, a revised Draft could exist with the old Draft still open.
+            if not native:
+                prs[7].update(state='open')
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'fixed_tag_pending')
+            self.assertEqual(close.call_count, 1 if native else 2)
             merge.assert_called_once()
             self.git('tag', revised['version'])
             self.git('push', 'origin', revised['version'])
+            if not native:
+                # Read back a legacy landing: GitHub reports the old head itself as the merge SHA.
+                prs[7].update(merged=True, merge_commit_sha=old_head, merged_at='2026-12-02T15:50:10Z')
+                for invalid in ({'merge_commit_sha': new_base}, {'merged_at': '2026-12-02T15:50:06Z'}):
+                    with self.subTest(invalid=invalid):
+                        saved = prs[7].copy()
+                        prs[7].update(invalid)
+                        self.assertIn('independently merged', stage(promotion.LAND)['error'])
+                        prs[7] = saved
             landed = stage(promotion.LAND)
+            self.assertTrue(landed['ready'], landed)
             self.assertTrue(success(land, landed)['accepted'])
             self.assertEqual(landed['pr_number'], 8)
             self.assertEqual({args[1]['head_sha'] for args, _ in ci_tree.call_args_list}, {new_head})
         self.assertEqual(read()['run_id'], run_id)
         self.assertEqual(set(read()['task_states'].values()), {'S'})
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + plan['branch']).split()[0], old_head)
-        self.assertEqual(prs[7], pr_for(7, {**old_tests, 'base_sha': new_base}))
+        self.assertEqual(prs[7]['state'], 'closed')
+        self.assertEqual(prs[7]['head']['sha'], old_head)
         self.assertEqual(promotion.tag_commit(self.work, self.tag), self.heat)
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + self.source).split()[0], self.heat)
 

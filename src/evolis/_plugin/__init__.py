@@ -13,7 +13,7 @@ import re
 from threading import Lock, Thread
 
 from .ask import Ask, PROPERTIES as ASK_PROPERTIES
-from .host_signals import TurnToolProgress, edit_fingerprint, native_async_active, notify_stalled
+from .host_signals import TurnToolProgress, edit_fingerprint, execution_failure, native_async_active, notify_stalled
 
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
@@ -276,6 +276,7 @@ def _register_run_tools(ctx):
     inject = getattr(ctx, 'inject_message', None)
     continuation = Continuation(service, inject)
     tool_progress = TurnToolProgress()
+    tool_failures = TurnToolProgress()
 
     def external_available():
         manager = getattr(ctx, '_manager', None)
@@ -442,15 +443,19 @@ def _register_run_tools(ctx):
             raise ControlDenied(GUIDE_PAUSED)
 
     def observe_tool_progress(*, session_id=None, turn_id=None, tool_call_id=None, parent_session_id=None,
-                              tool_name=None, status=None, args=None, result=None, **_facts):
+                              tool_name=None, status=None, args=None, result=None,
+                              error_type=None, error_message=None, **_facts):
         turn_id = _host_text(turn_id)
         if (parent_session_id or turn_id == UNKNOWN or turn_id.endswith(':side_question')
                 or _host_text(tool_call_id) == UNKNOWN):
             return
         try:
             caller = Caller(*_host_caller(session_id, root))
-            if caller.session_key and (signal := edit_fingerprint(tool_name, status, args, result)):
-                tool_progress.record(caller, turn_id, signal)
+            if caller.session_key:
+                if signal := edit_fingerprint(tool_name, status, args, result):
+                    tool_progress.record(caller, turn_id, signal)
+                if signal := execution_failure(tool_name, status, error_type, error_message):
+                    tool_failures.record(caller, turn_id, signal)
         except (PermissionError, ImportError):
             pass
 
@@ -471,6 +476,7 @@ def _register_run_tools(ctx):
             continuation.finish(caller, turn_id, user_message=user_message,
                                 native_async_active=native_async_active(root, caller),
                                 tool_progress=tool_progress.take(caller, turn_id),
+                                tool_failures=tool_failures.take(caller, turn_id),
                                 on_stalled=lambda _alert: notify_stalled(root, caller),
                                 on_recovered=lambda: notify_stalled(root, caller, active=False))
         except (ControlDenied, PermissionError):
@@ -734,6 +740,7 @@ def _register_run_tools(ctx):
                 result = execute(caller, args)
                 if name == 'evolis_logout':
                     tool_progress.clear_session(caller.session_id)
+                    tool_failures.clear_session(caller.session_id)
                     with recovery_lock:
                         recovered.pop(caller.session_id, None)
                         reply_turns.pop(caller.session_id, None)
@@ -968,6 +975,7 @@ def _register_run_tools(ctx):
                 return
             if _host_text(session_id) != UNKNOWN:
                 tool_progress.clear_session(session_id)
+                tool_failures.clear_session(session_id)
             service.finalize_session(session_id, reason=reason)
         except (ImportError, OSError, ValueError):
             LOG.warning('Could not record Evolis Run session finalization.')

@@ -17,6 +17,7 @@ from evolis.dashboard_wake import ATTEMPT, WakeRetry
 from evolis.external_await import ExternalAwait
 from evolis.run_events import read_observations, record_delivery
 from evolis.session_binding import Caller, ControlDenied, SessionBinding, require_current_turn
+from evolis.task_tools import dispatch_task_tool
 
 
 class ClarifyContinuationTests(unittest.TestCase):
@@ -211,6 +212,37 @@ class ClarifyContinuationTests(unittest.TestCase):
         git('add', 'tracked.txt')
         git('commit', '-m', 'commit edit')
         finish('commit', token, 0)
+
+    def test_failed_task_tool_keeps_stall_until_checkout_moves_claim(self):
+        def fail(turn):
+            with patch('evolis.task_tools.bound_worktree', return_value=self.root), patch(
+                    'evolis.task_tools.execute_multica', side_effect=RuntimeError('fixture failure')):
+                result = dispatch_task_tool(self.binding, self.caller, 'intake',
+                                            'evolis_multica_issue_details', {}, turn_id=turn)
+            self.assertIn('error', result)
+            self.assertEqual(self.read()['decisions'][-1]['error_kind'], 'tool_exec_error')
+
+        fail('manual')  # A failure before the first automatic wake is also part of the streak.
+        self.cont.finish(self.caller, 'manual', user_message='Start')
+        for turn in ('idle-1', 'idle-2'):
+            token = self.deliver.call_args.args[0]
+            self.assertIn('context', self.cont.consume(self.caller, turn, token))
+            self.cont.finish(self.caller, turn, user_message=token)
+        self.assertEqual(self.read()['decisions'][-1]['kind'], 'stalled_alert')
+
+        fail('retry')
+        failed = self.read()
+        self.cont.finish(self.caller, 'retry', user_message='Retry')
+        self.assertEqual(self.read(), failed)
+        self.assertEqual(self.deliver.call_count, 2)
+
+        result = Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(
+            self.caller, 'intake', 'success', metadata={'work_content': 'fixture'})
+        self.assertTrue(result['accepted'], result)
+        self.cont.finish(self.caller, 'checkout', user_message='Use direct scope')
+        self.assertEqual(self.deliver.call_count, 3)
+        self.assertEqual(self.read()['decisions'][-1]['candidate']['action'], 'claim')
+        self.assertEqual(self.read()['task_states']['plan'], 'P')
 
     def test_panel_closes_scheduled_attempt_on_supersession_staleness_and_rejection(self):
         from evolis.dashboard_wake import wake_panel
