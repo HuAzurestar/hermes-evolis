@@ -244,7 +244,7 @@ class Continuation:
         self.deliver = deliver
 
     def finish(self, caller, turn_id, *, user_message=None, native_async_active=False,
-               tool_progress=(), on_stalled=None, on_recovered=None):
+               tool_progress=(), tool_failures=(), on_stalled=None, on_recovered=None):
         if not callable(self.deliver):
             return
         snapshot = self.binding.bound_run(caller)
@@ -305,10 +305,25 @@ class Continuation:
         progress = not automatic or changed
         idle = 0 if progress else motion['consecutive_idle_turns'] + 1
         active_alert = active_alert and _same_scope(alert_row, candidate)
+        # Only actual failures from this Turn and claim count. A failed call
+        # does not replenish the idle budget, even when prompted by a human.
+        failures = set(tool_failures)
+        if turn_id and candidate['claim_id']:
+            failures.update(_fingerprint(['task_tool', d['tool_name']]) for d in decisions
+                            if d['kind'] == 'task_tool_finished' and d.get('turn_id') == turn_id
+                            and d.get('status') == 'error' and d.get('error_kind') == 'tool_exec_error'
+                            and d.get('claim_id') == candidate['claim_id']
+                            and d.get('binding_id') == binding_id and d.get('task_name') == candidate['task_name']
+                            and not (d.get('late_after_stop') or d.get('late_after_takeover')))
         if previous_current and previous['candidate'] == candidate and not changed and not fresh_input:
             if active_alert or any(e['kind'] == 'delivery_rejected'
                                    and e['delivery_id'] == previous['delivery_id'] for e in observed):
                 return
+        if (active_alert and candidate['claim_id'] and previous_current
+                and previous['candidate'] == candidate and not changed
+                and failures and failures <= set(alert_row.get('tool_failures', ()))):
+            return  # Retrying the same failed action does not clear the committed stall.
+        failure_history = failures | set(motion.get('tool_failures', ())) if idle else failures
         scope = {k: candidate[k] for k in ('task_name', 'binding_id', 'claim_id', 'stop_revision')
                  if k in candidate}
         if idle >= _IDLE_LIMIT:
@@ -319,7 +334,8 @@ class Continuation:
                      'timestamp': datetime.now(timezone.utc).isoformat()}
             store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                          decision={'kind': 'stalled_alert', **scope, 'origin_turn_id': turn_id,
-                                   'stalled_alert': alert})
+                                   'stalled_alert': alert,
+                                   **({'tool_failures': sorted(failure_history)} if failure_history else {})})
             if callable(on_stalled):
                 on_stalled(alert)
             return alert
@@ -328,6 +344,7 @@ class Continuation:
                  'origin_turn_id': turn_id,
                  'motion': {'revision': revision, 'worktree': worktree,
                             'tool_signals': sorted(seen_tools | tool_signals),
+                            **({'tool_failures': sorted(failure_history)} if failure_history else {}),
                             'consecutive_idle_turns': idle}}
         # CAS reserves the offer and makes competing callbacks fail without sending twice.
         clear = {'kind': 'stalled_alert_cleared', **scope, 'origin_turn_id': turn_id} if active_alert else None

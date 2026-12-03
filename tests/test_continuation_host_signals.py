@@ -215,3 +215,52 @@ class HostSignalsTests(unittest.TestCase):
         snapshot = RunStore(self.root).read(run)
         self.assertEqual(snapshot['decisions'][-2]['kind'], 'stalled_alert_cleared')
         self.assertEqual(self.cleared, ['evolis.stalled'])
+
+    def test_same_execution_failure_does_not_rearm_stalled_claim(self):
+        host, _ = self.host()
+        (self.root / 'workflow').mkdir()
+        (self.root / 'task').mkdir()
+        (self.root / 'workflow/demo.yaml').write_text(
+            'schema: evolis.workflow/v1\nid: demo\ntasks:\n  - {id: A, uses: a, rely: []}\n', encoding='utf-8')
+        (self.root / 'task/a.yaml').write_text('title: a\nguide: demo\ntools: []\nacceptance: []\n', encoding='utf-8')
+        run = json.loads(host.tools['evolis_run']({'workflow_name': 'demo'}, session_id='main'))['run_id']
+        claim = json.loads(host.tools['evolis_checkout']({'task_name': 'A', 'action': 'claim'}, session_id='main'))
+        self.assertTrue(claim['accepted'], claim)
+        store = RunStore(self.root)
+
+        def fail(turn):
+            self.fire(host, 'post_tool_call', turn_id=turn, tool_call_id=f'call-{turn}', tool_name='terminal',
+                      status='error', error_type='tool_error', error_message=f'private failure-{turn}',
+                      args={'command': f'private command-{turn}'})
+
+        self.fire(host, 'post_llm_call', turn_id='start', user_message='Start')
+        for turn in ('idle-1', 'idle-2'):
+            token = host.sent[-1][0]
+            for callback in host.hooks['pre_llm_call']:
+                callback(session_id='main', turn_id=turn, user_message=token)
+            if turn == 'idle-2':
+                fail(turn)  # The final idle turn must contribute to the stall baseline.
+            self.fire(host, 'post_llm_call', turn_id=turn, user_message=token)
+        stalled = store.read(run)
+        self.assertEqual(stalled['task_states'], {'A': 'R'})
+        self.assertEqual(stalled['decisions'][-1]['kind'], 'stalled_alert')
+        self.assertNotIn('private', json.dumps(stalled))
+        self.assertEqual(len(host.sent), 2)
+        for turn in ('retry-1', 'retry-2'):
+            fail(turn)
+            self.fire(host, 'post_llm_call', turn_id=turn, user_message='Try again')
+            self.assertEqual(store.read(run), stalled)
+            self.assertEqual(len(host.sent), 2)
+            self.assertEqual(self.cleared, [])
+        self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
+
+        fail('edit')  # The same failure must not mask independently confirmed progress.
+        self.fire(host, 'post_tool_call', turn_id='edit', tool_call_id='edit-call', tool_name='write_file',
+                  status='ok', args={'path': 'fixture', 'content': 'changed'}, result={'bytes_written': 7})
+        self.fire(host, 'post_llm_call', turn_id='edit', user_message='Try again')
+        recovered = store.read(run)
+        self.assertEqual(recovered['decisions'][-2]['kind'], 'stalled_alert_cleared')
+        self.assertEqual(recovered['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
+        self.assertEqual(recovered['control']['claims'], stalled['control']['claims'])
+        self.assertEqual(self.cleared, ['evolis.stalled'])
+        self.assertEqual(len(host.sent), 3)

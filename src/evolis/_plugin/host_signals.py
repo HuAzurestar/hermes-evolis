@@ -8,6 +8,11 @@ import sqlite3
 import sys
 from threading import Lock
 
+if __package__ == 'evolis._plugin':
+    from ..trajectory_business import structured_error
+else:
+    from .trajectory_business import structured_error  # type: ignore[import-not-found]  # installed beside this module
+
 
 def native_async_active(root, caller):
     """Read only the pinned host's delegation ledger, not its payloads or queue."""
@@ -35,6 +40,17 @@ def native_async_active(root, caller):
 _MAX_PAYLOAD = 256 * 1024
 _MAX_TURNS = 128
 _MAX_SIGNALS = 64
+
+
+def execution_failure(tool, status, error_type, error_message):
+    # The host supplies status/error fields from the actual tool invocation.
+    # Keep only a digest of the tool identity; never retain args or diagnostics.
+    # Controlled task-tool failures are read from their scoped Run receipts.
+    if (status == 'error' and isinstance(tool, str) and 0 < len(tool) <= 80
+            and tool not in ('evolis_task_tool', 'clarify', 'browser_vault')
+            and structured_error(source=error_type, detail=error_message) in (None, 'tool_exec_error')):
+        return sha256(tool.encode('utf-8', errors='surrogatepass')).hexdigest()
+    return None
 
 
 def edit_fingerprint(tool, status, args, result):
