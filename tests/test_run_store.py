@@ -11,6 +11,7 @@ from unittest.mock import patch
 from evolis.cli import main
 from evolis import run_store
 from evolis.run_store import RunConflictError, RunStore
+from evolis.trajectory import TrajectoryStore
 from evolis.workflow import CapabilityRegistry, WorkflowLoadError
 
 
@@ -91,6 +92,102 @@ class RunStoreTests(unittest.TestCase):
         with self.assertRaises(WorkflowLoadError):
             self.create()
         self.assertFalse((self.profile / 'evolis').exists())
+
+    def test_business_track_projects_only_committed_revisions_and_redacts(self):
+        run_id = self.create()
+        self.store.commit(run_id, expected_revision=0, task_states={'A': 'R'}, decision={
+            'kind': 'checkout', 'task_name': 'A', 'action': 'claim', 'from': 'P', 'to': 'R'})
+        decision = {'kind': 'checkout', 'task_name': 'A', 'action': 'success', 'from': 'R', 'to': 'E',
+                    'metadata': {'password': 'never-write-this', 'reason': '原始失败原因'}}
+        with self.assertRaises(RunConflictError):
+            self.store.commit(run_id, expected_revision=0, task_states={'A': 'F'}, decision=decision)
+        self.store.commit(run_id, expected_revision=1, task_states={'A': 'E'}, decision=decision)
+        log = TrajectoryStore(self.profile)
+        events = list(log.events(run_id=run_id, track='evolis'))
+        self.assertEqual([event['kind'] for event in events], ['run.created', 'task.checkout', 'task.checkout'])
+        self.assertEqual([event.get('outcome') for event in events], [None, None, 'error'])
+        self.assertRegex(events[-1]['workflow'], r'^example@sha256:[a-f0-9]{64}$')
+        self.assertEqual(events[-1]['task'], events[1]['task'])
+        self.assertEqual(log.resolve_payload(events[-1])['decision']['metadata'], {
+            'password': '[REDACTED]', 'reason': '原始失败原因'})
+        self.assertNotIn(b'never-write-this', log.log.read_bytes())
+
+    def test_cancel_is_terminal_and_preserves_task_and_audit_history(self):
+        from evolis.checkout import Checkout
+        from evolis.continuation import _candidate
+        from evolis.external_await import ExternalAwait
+        from evolis.query import Queries
+        from evolis.session_binding import Caller, ControlDenied, SessionBinding, terminal_state
+
+        caller = Caller('session', 'route')
+        for state in ('P', 'R', 'B', 'Q'):
+            with self.subTest(state=state):
+                # Give the fixture valid ownership and preserve a prior control decision.
+                binding = {'session_id': caller.session_id, 'session_key': caller.session_key, 'binding_id': 'binding'}
+                control = {'binding': binding, 'claims': {'A': {'binding_id': 'binding', 'claim_id': 'claim'}},
+                           'execution_allowed': True, 'await': {'operation_id': 'operation'}}
+                run_id = self.store.create('example', self.registry, control=control)['run_id']
+                decision = {'kind': 'checkout', 'task_name': 'A', 'action': 'attempt', 'from': 'R', 'to': 'B',
+                            'status': 'blocked', 'metadata': {'reason': 'test'}, 'missing': [],
+                            'claim_id': 'claim', 'binding_id': 'binding'}
+                if state == 'B':
+                    with patch('evolis.interaction.validate_block_transition'):
+                        before = self.store.commit(run_id, expected_revision=0, task_states={'A': state}, decision=decision)
+                else:
+                    before = self.store.commit(run_id, expected_revision=0, task_states={'A': state}, decision={'kind': 'test'})
+                with self.assertRaises(RunConflictError):
+                    self.store.cancel(run_id, expected_revision=0)
+                result = self.store.cancel(run_id, expected_revision=1, reason='retired test')
+                after = self.store.read(run_id)
+                self.assertTrue(result['changed'])
+                self.assertEqual(after['task_states'], before['task_states'])
+                self.assertEqual(after['decisions'][:-1], before['decisions'])
+                self.assertEqual(after['decisions'][-1]['kind'], 'run_cancel')
+                self.assertEqual(after['control']['stop_revision'], 2)
+                self.assertIsNone(after['control']['binding'])
+                self.assertEqual(after['control']['claims'], {})
+                self.assertFalse(after['control']['execution_allowed'])
+                self.assertEqual(terminal_state(after), 'cancelled')
+                self.assertEqual(Queries(self.profile).run_show(run_id)['control_state'], 'cancelled')
+                self.assertIn('run_cancel', [event['kind'] for event in Queries(self.profile).events(run_id)['events']])
+                self.assertEqual(list(TrajectoryStore(self.profile).events(run_id=run_id, track='evolis'))[-1]['kind'],
+                                 'run.run_cancel')
+                self.assertFalse(self.store.cancel(run_id, expected_revision=1)['changed'])
+                self.assertEqual(self.store.read(run_id), after)
+                self.assertEqual(_candidate(after, caller), (None, None))
+                with self.assertRaisesRegex(ValueError, 'cancelled'):
+                    self.store.commit(run_id, expected_revision=2, task_states={}, control=control,
+                                      decision={'kind': 'route_refresh'})
+                self.assertEqual(self.store.read(run_id), after)
+                service = SessionBinding(self.profile)
+                with self.assertRaises(ControlDenied):
+                    service.takeover(run_id, 'replacement', expected_revision=2)
+                with self.assertRaises(ControlDenied):
+                    Checkout(service, {}).submit(caller, 'A', 'claim')
+                with self.assertRaises(ValueError):
+                    self.store.set_execution(run_id, allowed=True)
+                with self.assertRaises(ValueError):
+                    self.store.unblock(run_id, 'A', expected_revision=2)
+                with self.assertRaises(ValueError):
+                    self.store.abort_wait(run_id, 'A', 'operation', expected_revision=2, reason='test')
+                supervisor = ExternalAwait(service, must_not_run, lambda: True)
+                with patch.object(supervisor, '_reconcile', side_effect=must_not_run), \
+                     patch.object(supervisor, '_wake', side_effect=must_not_run):
+                    supervisor.sweep()
+
+    def test_cancel_allows_unbound_paused_and_ended_but_not_finished(self):
+        control_cases = ({'execution_allowed': False},
+                         {'execution_allowed': False, 'binding': {'session_id': 's', 'binding_id': 'b'}},
+                         {'execution_allowed': True, 'session_ended': {'observed_at': 'fixture'}})
+        for control in control_cases:
+            run_id = self.store.create('example', self.registry, control=control)['run_id']
+            self.assertTrue(self.store.cancel(run_id, expected_revision=0)['changed'])
+        for states in ({'A': 'F'}, {'A': 'S', 'B': 'S'}):
+            run_id = self.create()
+            snapshot = self.store.commit(run_id, expected_revision=0, task_states=states, decision={'kind': 'test'})
+            with self.assertRaises(ValueError):
+                self.store.cancel(run_id, expected_revision=1)
+            self.assertEqual(self.store.read(run_id), snapshot)
 
     def test_partial_state_update_and_stale_revision_are_rejected(self):
         run_id = self.create()

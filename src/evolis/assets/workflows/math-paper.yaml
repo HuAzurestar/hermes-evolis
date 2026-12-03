@@ -1,0 +1,25 @@
+schema: evolis.workflow/v1
+id: math-paper
+workspace: git
+tasks:
+  - id: intake
+    uses: bundled-development-intake
+    rely: []
+  - id: plan
+    uses: math-paper-plan
+    rely: [intake]
+  - id: lean
+    uses: math-paper-lean
+    rely: [plan]
+  - id: writer
+    uses: math-paper-writer
+    rely: [lean]
+  - id: pdf-builder
+    uses: math-paper-pdf-builder
+    rely: [writer]
+  - id: review
+    uses: math-paper-review
+    rely: [pdf-builder]
+  - id: paper-landing
+    uses: math-paper-landing
+    rely: [review]

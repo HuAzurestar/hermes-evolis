@@ -1,0 +1,11 @@
+title: 撰写数学论文
+guide: |
+  空参数派发或回读 Writer 子卡。full 只消费已验 Lean 交付；paper_only 不等待或整合 Lean 分支，只编辑论文，不改 Lean 文件。完成后提供 dispatch_call_id 和 report_comment_id。报告为纯 JSON 对象，包含 pr_number 和完整 head_sha。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+  派发后若返回 Q，等待原会话自动唤醒，不要重复派发；唤醒后可仅传 dispatch_call_id 只读查看原子卡与报告。
+  只有只读回执明确标记 retryable_failure 时，才可用 retry_dispatch_call_id 记录标废决定；收到 retry_authorized 后再用空参数派发下一次。未确认的执行不重派。
+tools: [{ref: evolis_math_writer}, {ref: evolis_math_role_await}]
+acceptance: [{method: evolis.math_paper_writer}]
+checkout:
+  success:
+    metadata: {call_id: string}

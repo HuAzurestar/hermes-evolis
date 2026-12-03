@@ -107,8 +107,8 @@ class PreviewTests(unittest.TestCase):
                     self.assertNotIn(run, empty)
                 self.assertIn('切换 Profile，当前 default', get('/p/default' + HOME))
                 self.assertIn(f'action="{scope}/runs"', get(scope + '/runs?q=' + run))
-                self.assertIn('Run details', get(scope + '/runs/' + run))
-                self.assertIn('Task details', get(scope + '/runs/' + run + '/tasks/a'))
+                self.assertIn('<h1>flow</h1>', get(scope + '/runs/' + run))
+                self.assertIn('<h1>任务详情 · a</h1>', get(scope + '/runs/' + run + '/tasks/a'))
                 self.assertIn('evolisdeliverywin card', get(scope + CARDS + '/card'))
                 for path in ('/p/no-such' + HOME, '/p/%2e%2e' + HOME, '/p/unrelated/runs/' + run,
                              '/p/evolis/runs/' + run):
@@ -140,8 +140,11 @@ class PreviewTests(unittest.TestCase):
             (root / 'task').mkdir()
             (root / 'workflow/flow.yaml').write_text('''schema: evolis.workflow/v1
 id: flow
-tasks: [{id: a, uses: shared, rely: [], prompt: '<em>goal</em>', hint: 'step only'}]
+tasks: [{id: a, uses: shared, rely: [], prompt: '<em>goal</em>', hint: 'step only'},
+        {id: b, uses: shared, rely: [a]}]
 ''', encoding='utf8')
+            (root / 'workflow/another.yaml').write_text(
+                'schema: evolis.workflow/v1\nid: another\ntasks: [{id: a, uses: shared, rely: []}]\n', encoding='utf8')
             fixture = '''title: {title}
 guide: '<script>guide</script>'
 tools: [{{ref: external-tool}}]
@@ -155,14 +158,24 @@ checkout:
             (root / 'task/bad.yaml').write_text('title: []\n', encoding='utf8')
             preview = RunViews(root, platform_preview=True)
             before = {p: p.read_bytes() for p in root.rglob('*.yaml')}
-            workflow = preview.render(WORKFLOWS).decode()
+            landing = preview.render(WORKFLOWS).decode()
+            self.assertIn('<h1>another</h1>', landing)
+            self.assertEqual(landing.count('<ol class="step-list">'), 1)
+            workflow = preview.render(WORKFLOWS + '/flow').decode()
             self.assertIn('&lt;em&gt;goal&lt;/em&gt;', workflow)
             self.assertNotIn('<em>goal</em>', workflow)
             self.assertIn('step only', workflow)
             self.assertIn(CARDS + '/shared', workflow)
+            self.assertIn('依赖步骤：<code>a</code>', preview.render(WORKFLOWS + '/flow').decode())
+            shared = preview.render(CARDS + '/shared').decode()
+            self.assertEqual(shared.count(f'href="{WORKFLOWS}/flow"'), 1)
+            self.assertEqual(shared.count(f'href="{WORKFLOWS}/another"'), 1)
+            self.assertIn(f'href="{CARDS}/shared" aria-current="page"', shared)
             catalog = preview.render(CARDS).decode()
             self.assertIn('Standalone card', catalog)
-            self.assertEqual(catalog.count('>Shared card<'), 1)
+            self.assertIn('<h1>Shared card</h1>', catalog)
+            self.assertNotIn('<h1>Standalone card</h1>', catalog)
+            self.assertEqual(catalog.count('class="references"'), 1)
             self.assertIn('无法读取任务卡', catalog)
             card = preview.render(CARDS + '/standalone').decode()
             self.assertIn('&lt;script&gt;guide&lt;/script&gt;', card)
@@ -170,6 +183,11 @@ checkout:
             self.assertIn('external-tool', card)
             self.assertIn('report: file', card)
             self.assertNotIn('step only', card)
+            self.assertIn('未被使用', card)
             with self.assertRaises(QueryNotFound):
                 preview.render(CARDS + '/%2E%2E%2Fflow')
             self.assertEqual({p: p.read_bytes() for p in root.rglob('*.yaml')}, before)
+            (root / 'workflow/broken.yaml').write_text('id: broken\n', encoding='utf8')
+            partial = preview.render(CARDS + '/standalone').decode()
+            self.assertIn('引用结果可能不完整', partial)
+            self.assertNotIn('未被使用', partial)

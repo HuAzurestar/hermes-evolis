@@ -133,6 +133,23 @@ acceptance: []
         done = self.checkout.submit(self.caller, 'B', 'success')
         self.assertEqual((done['current']['state'], done['current']['next']), ('S', 'logout'))
 
+    def test_record_evidence_attributes_turn_and_claim_without_advancing(self):
+        self.submit('claim')
+        before = self.read()
+        (self.files / 'report.txt').write_text('count=3', encoding='utf-8')
+        result = self.checkout.record_evidence(self.caller, 'A', {'count': 3}, {
+            'report': {'kind': 'file', 'ref': 'report.txt'},
+            'link': {'kind': 'url', 'ref': 'https://example.invalid/report'},
+        }, turn_id='evidence-turn')
+        self.assertTrue(result['recorded'])
+        after = self.read()
+        self.assertEqual(after['task_states'], before['task_states'])
+        decision = after['decisions'][-1]
+        self.assertEqual(decision['kind'], 'checkout_evidence')
+        self.assertEqual(decision['turn_id'], 'evidence-turn')
+        self.assertEqual(decision['binding_id'], before['control']['binding']['binding_id'])
+        self.assertEqual(decision['claim_id'], before['control']['claims']['A']['claim_id'])
+
     def test_malformed_url_escape_cannot_unlock_successor(self):
         self.submit('claim')
         (self.files / 'report.txt').write_text('count=3', encoding='utf-8')
@@ -184,15 +201,12 @@ acceptance: []
         with self.assertRaises(ControlDenied):
             fresh.receipt(Caller('child', 'route'), 'A', 'call-2')
 
-    def test_wait_requires_a_concrete_question_and_records_it(self):
+    def test_external_question_cannot_block_or_modify_claim(self):
         self.submit('claim')
-        self.assertEqual(self.submit('attempt', {'external_question': ' '})['receipt']['to'], 'R')
-        result = self.submit('attempt', {'external_question': 'Which build should be checked?'})
-        self.assertTrue(result['accepted'])
-        self.assertEqual(self.read()['task_states'], {'A': 'B', 'B': 'C'})
-        self.assertEqual(self.read()['decisions'][-1]['external_question'], 'Which build should be checked?')
-        with self.assertRaises(ControlDenied):
-            self.submit('success')
+        before = self.read()
+        with self.assertRaisesRegex(ValueError, 'evolis_ask'):
+            self.submit('attempt', {'external_question': 'Which build?'})
+        self.assertEqual(self.read(), before)
 
     def test_failure_requires_task_verifier_to_confirm(self):
         self.submit('claim')

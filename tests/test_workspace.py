@@ -2,15 +2,103 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+import traceback
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
 
+from evolis.multica_intake import MulticaReadFailure
 from evolis.run_store import RunConflictError, _publish
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
 from evolis.task_tools import dispatch_task_tool
 from evolis.workflow import CapabilityRegistry
-from evolis.workspace import WORKSPACE_TOOLS, WorkspaceError
+from evolis.workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, _git
+
+
+class GitRetryTests(unittest.TestCase):
+    url = 'https://fixture-user:fixture-token@example.invalid/repo.git'
+
+    def exit_failure(self, stderr, code=128):
+        return subprocess.CalledProcessError(code, ['git', self.url],
+                                             output='fixture-private-output', stderr=stderr)
+
+    def test_transient_read_failure_retries_same_command_and_returns_success(self):
+        cases = (
+            ('ls-remote', subprocess.TimeoutExpired(['git', self.url], 30)),
+            ('fetch', self.exit_failure(f'fatal: unable to access {self.url}: Could not resolve proxy')),
+        )
+        for command, error in cases:
+            result = subprocess.CompletedProcess([], 0, stdout='fixture-output\r\n')
+            with (self.subTest(command=command),
+                  patch('evolis.workspace.subprocess.run', side_effect=[error, result]) as run,
+                  patch('evolis.workspace.time.sleep') as sleep):
+                self.assertEqual(_git('.', command, self.url), 'fixture-output')
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(*run.call_args_list)
+                sleep.assert_called_once_with(0.25)
+
+    def test_exhausted_read_reports_only_final_category_and_safe_facts(self):
+        first = self.exit_failure(f'fatal: unable to access {self.url}: Could not resolve proxy')
+        final = self.exit_failure(f'fatal: unable to access {self.url}: Connection reset by peer', code=1)
+        with (patch('evolis.workspace.subprocess.run', side_effect=[first, final]) as run,
+              patch('evolis.workspace.time.sleep') as sleep,
+              self.assertRaises(GitCommandFailure) as raised):
+            _git('.', 'fetch', self.url)
+        self.assertEqual(run.call_count, 2)
+        sleep.assert_called_once_with(0.25)
+        exc = raised.exception
+        self.assertEqual(exc.facts, {'kind': 'exit', 'exit_code': 1, 'command': 'fetch',
+                                     'category': 'proxy_or_network'})
+        self.assertIsNone(exc.__context__)
+        diagnostic = ''.join(traceback.format_exception(exc)) + repr(exc.facts)
+        for fragment in ('fixture-token', 'example.invalid', 'fixture-private-output', 'Connection reset'):
+            self.assertNotIn(fragment, diagnostic)
+
+    def test_permanent_and_unrecognized_read_failures_do_not_retry(self):
+        cases = (
+            (('ls-remote', self.url), self.exit_failure('Authentication failed; connection closed'), 'auth'),
+            (('fetch', self.url), self.exit_failure(b'CONNECT tunnel failed, response 407'), 'auth'),
+            (('fetch', self.url), self.exit_failure("couldn't find remote ref refs/heads/missing"), 'ref_not_found'),
+            (('ls-remote', '--exit-code', self.url), self.exit_failure('', code=2), 'ref_not_found'),
+            (('ls-remote', self.url), self.exit_failure('invalid options', code=2), 'unknown'),
+            (('fetch', self.url), FileNotFoundError(2, self.url), 'unknown'),
+        )
+        for args, error, category in cases:
+            with (self.subTest(category=category, error=type(error).__name__),
+                  patch('evolis.workspace.subprocess.run', side_effect=error) as run,
+                  patch('evolis.workspace.time.sleep') as sleep,
+                  self.assertRaises(GitCommandFailure) as raised):
+                _git('.', *args)
+            self.assertEqual(raised.exception.facts['category'], category)
+            run.assert_called_once()
+            sleep.assert_not_called()
+
+    def test_remote_write_and_local_commands_are_never_retried(self):
+        timeout = subprocess.TimeoutExpired(['git', self.url], 30)
+        network_error = self.exit_failure('Could not resolve host')
+        cases = ((('push', self.url), False, timeout), (('push', self.url), False, network_error),
+                 (('worktree', 'add'), False, timeout), (('fetch', self.url), True, timeout))
+        for args, local_only, error in cases:
+            with (self.subTest(command=args[0], error=type(error).__name__),
+                  patch('evolis.workspace.subprocess.run', side_effect=error) as run,
+                  patch('evolis.workspace.time.sleep') as sleep,
+                  self.assertRaises(GitCommandFailure) as raised):
+                _git('.', *args, local_only=local_only)
+            run.assert_called_once()
+            sleep.assert_not_called()
+            if args[0] == 'push' and error is timeout:
+                self.assertEqual(raised.exception.facts, {'kind': 'timeout', 'command': 'push'})
+            if local_only:
+                self.assertEqual(raised.exception.facts['category'], 'timeout')
+
+    def test_second_failure_can_change_category_from_transient_to_permanent(self):
+        transient = subprocess.TimeoutExpired(['git', self.url], 30)
+        permanent = self.exit_failure('could not read Username for remote: terminal prompts disabled')
+        with (patch('evolis.workspace.subprocess.run', side_effect=[transient, permanent]) as run,
+              patch('evolis.workspace.time.sleep'), self.assertRaises(GitCommandFailure) as raised):
+            _git('.', 'ls-remote', self.url)
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(raised.exception.facts['category'], 'auth')
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -65,8 +153,8 @@ class WorkspaceTests(unittest.TestCase):
         return store.commit(run_id, expected_revision=snapshot['revision'], task_states={name: 'R', **other_states},
                             decision={'kind': 'test_checkout_fixture'}, control=control)
 
-    def dispatch(self, *, name='a', tool='evolis_git_status', args=None, caller=None):
-        return dispatch_task_tool(self.service, caller or self.main, name, tool, args or {})
+    def dispatch(self, *, name='a', tool='evolis_git_status', args=None, caller=None, turn_id=None):
+        return dispatch_task_tool(self.service, caller or self.main, name, tool, args or {}, turn_id=turn_id)
 
     def test_isolation_and_dotenv_drift(self):
         a, b = self.create(), self.create(self.other)
@@ -116,6 +204,30 @@ class WorkspaceTests(unittest.TestCase):
         facts = [d for d in snapshot['decisions'] if d['kind'].startswith('task_tool_')]
         self.assertEqual([d['kind'] for d in facts], ['task_tool_started', 'task_tool_finished'])
         self.assertEqual(facts[0]['call_id'], facts[1]['call_id'])
+        self.assertTrue(all('turn_id' not in d and 'error_kind' not in d for d in facts))
+
+    def test_tool_receipts_store_safe_failure_categories(self):
+        run_id = self.create()['run_id']
+        self.claim(run_id)
+        failures = (
+            (ControlDenied('fixture-sensitive-value'), 'control_denied'),
+            (GitCommandFailure('push', subprocess.TimeoutExpired(['fixture-sensitive-value'], 1)), 'timeout_or_hang'),
+            (MulticaReadFailure('spawn_error', errno=2), 'env_or_network'),
+            (WorkspaceError('command timed out: fixture-sensitive-value'), 'tool_exec_error'),
+            (RuntimeError('fixture-sensitive-value'), 'tool_exec_error'),
+        )
+        for exc, kind in failures:
+            with self.subTest(exception=type(exc).__name__), patch.dict(
+                WORKSPACE_TOOLS, {'evolis_git_status': Mock(side_effect=exc)},
+            ):
+                reply = self.dispatch(turn_id='failure-turn')
+                start, finish = self.service.store.read(run_id)['decisions'][-2:]
+                self.assertEqual(start['call_id'], reply['call_id'])
+                self.assertEqual(finish['call_id'], reply['call_id'])
+                self.assertEqual([row['turn_id'] for row in (start, finish)], ['failure-turn'] * 2)
+                self.assertNotIn('error_kind', start)
+                self.assertEqual((finish['status'], finish['error_kind']), ('error', kind))
+                self.assertNotIn('fixture-sensitive-value', str(finish))
 
     def test_in_flight_tool_result_is_readable_after_takeover(self):
         run_id = self.create()['run_id']
@@ -128,8 +240,11 @@ class WorkspaceTests(unittest.TestCase):
             return {'status': 'fixture'}
 
         with patch.dict(WORKSPACE_TOOLS, {'evolis_git_status': handler}):
-            outcome = self.dispatch()
+            outcome = self.dispatch(turn_id='original-turn')
         self.assertTrue(outcome['late_after_takeover'])
+        finish = store.read(run_id)['decisions'][-1]
+        self.assertEqual(finish['turn_id'], 'original-turn')
+        self.assertEqual(finish['tool_name'], 'evolis_git_status')
         service = SessionBinding(self.profile)
         service.run(self.other, {'run_id': run_id}, self.registry)
         result = service.operation(self.other, outcome['call_id'])

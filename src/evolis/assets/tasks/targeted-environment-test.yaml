@@ -1,0 +1,16 @@
+title: 定向实测与 Multica 协作
+guide: |
+  按需绑定原单并调用 evolis_multica_role 查询已配置的协作角色（例如 Windows 验收）。
+  此只读路由不派单、不批准；协作按授权走原单并记录真实回执。
+  优先在独立 Windows 环境用独立 Profile 和端口实测；经同意可用 macOS 或 Linux。
+  按改动对象运行对应入口：Workflow 核对实际 Run，UI 走真实交互，CLI 执行实际命令，
+  其他功能运行对应场景。确认测试入口从验收节点可达，不启用生产 Profile。
+  用 targeted_test 文件提交同一个候选的证据。见 docs/development-workflows.md 中的字段契约。
+  当前 Profile 存在 evolis/preview.json，或 targeted_test / Checkout metadata 设置 require_remote_preview: true 时，必须用独立非生产 Profile（environment.production_profile: false）。
+  在 environment 记录裸 public_url，把完整 URL 单独列在交接及 remote_preview.handoff_summary 的一行。remote_preview 也须记录 external_reachability（同一 url、status: pass、2xx http_status、checked_from、evidence）和 cleanup（status: scheduled 或 completed、evidence）。Checkout 不访问 URL；须实际从外部测试，用完只清理本次预览。
+  环境、权限、独立结果或必要证据缺失时提交 blocked；不要把自测代作独立实测。
+tools: [{ref: evolis_multica_issue_bind}, {ref: evolis_multica_role}]
+acceptance: [{method: evolis.targeted_test}]
+checkout:
+  success:
+    evidence: {targeted_test: file}

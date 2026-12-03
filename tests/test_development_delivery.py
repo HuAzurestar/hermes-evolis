@@ -104,6 +104,17 @@ class DevelopmentDeliveryTests(unittest.TestCase):
         desc = f.tool('intake', 'evolis_multica_issue_details')
         self.assertIn('description', desc['issue_content'])
 
+    def test_legacy_intake_keeps_migrated_connection_environment_on_all_calls(self):
+        self.start()
+        with self.f.migrated_cli(self.multica) as observed:
+            intake = self.f.tool('intake', d.ACCEPT)
+        self.assertTrue(intake.get('ready'), intake)
+        self.assertEqual(self.updates, ['in_progress'])
+        for label, count in (('Multica reviewer identity read', 1), ('Multica issue read', 2),
+                             ('Multica issue update', 1), ('Multica comment write', 1), ('Multica comment read', 2)):
+            with self.subTest(operation=label):
+                self.assertEqual(observed[label], [True] * count)
+
     def advance(self):
         f = self.f
         self.start()
@@ -189,10 +200,15 @@ class DevelopmentDeliveryTests(unittest.TestCase):
         f = self.f
         old = self.advance()
         first = self.await_review()
+        self.reply(f'BLOCKED {old}\nThe original environment was unavailable.')
+        self.runs[-1]['status'] = 'failed'
+        retry = {**self.runs[-1], 'id': str(uuid4()), 'status': 'waiting_local_directory'}
+        self.runs.append(retry)
         self.reply(f'CHANGES_REQUESTED {old}\nAdjust the output.')
         self.sweep()
         feedback = f.tool('review', g.REVIEW)
         self.assertEqual(feedback.get('state'), 'changes_requested', feedback)
+        self.assertEqual(feedback['review_run_id'], retry['id'])
         self.assertNotIn('Adjust the output.', json.dumps(f.store.read(f.rid)))
         f.accept('review', feedback, success=False)
         new = self.edit(b'corrected candidate\n')
@@ -228,8 +244,8 @@ class DevelopmentDeliveryTests(unittest.TestCase):
         s = f.store.read(f.rid)
         self.assertEqual(list(s['task_states'].values()), ['S']*7)
         self.assertEqual(self.posts, 1)
-        self.assertEqual(len(self.runs), 2)
-        self.assertEqual(len(self.comments), 6)
+        self.assertEqual(len(self.runs), 3)
+        self.assertEqual(len(self.comments), 7)
         self.assertEqual(self.updates, ['in_progress', 'in_review', 'done'])
         self.assertFalse(f.wsdir.parent.exists())
         self.assertTrue(self.ev.is_dir())

@@ -41,8 +41,8 @@ def _comment_once(snapshot, tool, key, command, cwd, issue, body, authorize):
     if found:
         require(_journal(snapshot, tool, key), 'An unowned Multica comment already uses the Run marker.')
         return found[0]
-    written = _once(snapshot, tool, key, authorize, lambda: gh._cli(
-        [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+    written = _once(snapshot, tool, key, authorize, lambda: gh._multica_cli(
+        command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
         'Multica comment write', cwd, data=body))
     require(isinstance(written, dict) and _uuid(written.get('id')), 'Multica comment returned no ID.')
     trigger = written['id']
@@ -90,7 +90,8 @@ def _context(root, snapshot, cwd, *, pin=True):
 
 
 def _issue_row(command, cwd, issue):
-    row = gh._cli([*command[:-1], 'get', issue['issue_id'], '--output', 'json'], 'Multica issue read', cwd)
+    row = gh._multica_cli(command, [*command[:-1], 'get', issue['issue_id'], '--output', 'json'],
+                          'Multica issue read', cwd)
     if isinstance(row, dict) and 'issue' in row:
         row = row['issue']
     require(isinstance(row, dict) and row.get('id') == issue['issue_id'] and
@@ -103,8 +104,8 @@ def _update_issue(snapshot, tool, key, command, cwd, issue, expect, flags, allow
     row = _issue_row(command, cwd, issue)
     if not all(row.get(k) == v for k, v in expect.items()):
         require(allowed(row), 'Multica issue has a conflicting status or owner. No update.')
-        _once(snapshot, tool, key, authorize, lambda: gh._cli(
-            [*command[:-1], 'update', issue['issue_id'], *flags, '--no-start', '--output', 'json'],
+        _once(snapshot, tool, key, authorize, lambda: gh._multica_cli(
+            command, [*command[:-1], 'update', issue['issue_id'], *flags, '--no-start', '--output', 'json'],
             'Multica issue update', cwd))
         row = _issue_row(command, cwd, issue)
     require(all(row.get(k) == v for k, v in expect.items()), 'Multica update could not be read back.')
@@ -169,7 +170,8 @@ def _published(snapshot):
         return gh._receipt(snapshot, PUBLISH, accepted=True)
 
 
-def _review_round(snapshot, cwd, tool, authorize, facts, prepared):
+def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
+    from .trajectory_multica import record_child_span
     issue, policy, url, command, _ = facts
     published = _published(snapshot)
     head, base, number = (published[k] for k in ('head_sha', 'base_sha', 'pr_number'))
@@ -191,6 +193,7 @@ def _review_round(snapshot, cwd, tool, authorize, facts, prepared):
                'merge-commit strategy and exact-head protection. Before merging re-read live base and head; '
                'do not bypass checks, force or delete branches. Reply directly after GitHub verifies merge '
                f'with `MERGED {head} <full merge SHA>` and a separate `Evidence: ...` line. Queueing is not merge.')
+    pinned_id = None
     if tool == gh.REQUEST:
         require(live.get('merged') is not True, 'PR already merged; reconcile the original review receipt.')
         _update_issue(snapshot, tool, 'mark-review', command, cwd, issue,
@@ -202,17 +205,22 @@ def _review_round(snapshot, cwd, tool, authorize, facts, prepared):
         prior = gh._receipt(snapshot, gh.REQUEST, allow_pending=True)
         require(prior['head_sha'] == head, 'The current candidate needs its own review request.')
         trigger = prior['trigger_comment_id']
+        pinned_id = gh._review_pin(snapshot, trigger, head, fallback=prior.get('review_run_id'))
     rows = gh._comments(command, cwd, issue, '--thread', trigger, '--full')
     require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
             'Original review thread was not verified.')
     matches = gh._review_runs(command, cwd, issue, trigger, reviewer)
     result = {'trigger_comment_id': trigger, 'head_sha': head}
-    if len(matches) != 1 or not _uuid(matches[0].get('id')):
-        return {**result, 'ready': False, 'state': 'review_run_unconfirmed'}
-    review_id, status = matches[0]['id'], matches[0].get('status')
+    state, selected = gh._select_review_run(matches, pinned_id=pinned_id)
+    if selected is None:
+        return {**result, 'ready': False, 'state': state}
+    review_id, status = selected['id'], selected['status']
+    record_child_span(root, snapshot, 'review', selected)
     result.update(review_run_id=review_id, review_status=status)
     if tool == gh.REQUEST:
-        return {**result, 'ready': status in gh.REVIEW_ACTIVE or status == 'completed'}
+        if status in gh.REVIEW_ACTIVE or status == 'completed':
+            return {**result, 'ready': True}
+        return {**result, 'ready': False, 'state': 'review_not_successful'}
     if status != 'completed':
         return {**result, 'ready': False, 'state': 'review_in_progress' if status in gh.REVIEW_ACTIVE else 'review_not_successful'}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent' and
@@ -248,8 +256,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     if tool == ACCEPT:
         require(gh._remote(cwd, base_ref) is not None, 'The explicitly configured GitHub target does not exist.')
         if not _journal(snapshot, tool, 'assign') and not _journal(snapshot, tool, 'start-comment'):
-            agent = gh._cli([*command[:-2], 'agent', 'get', policy['reviewer_id'], '--output', 'json'],
-                            'Multica reviewer identity read', cwd)
+            agent = gh._multica_cli(command, [*command[:-2], 'agent', 'get', policy['reviewer_id'], '--output', 'json'],
+                                    'Multica reviewer identity read', cwd)
             if isinstance(agent, dict) and 'agent' in agent:
                 agent = agent['agent']
             require(isinstance(agent, dict) and agent.get('id') == policy['reviewer_id'] and
@@ -304,7 +312,7 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         require(gh._remote(cwd, ref) == head, 'Pushed branch did not read back.')
         return _pr_info(cwd, policy, snapshot, issue, prepared, head, authorize)
     if tool in (gh.REQUEST, gh.REVIEW):
-        return _review_round(snapshot, cwd, tool, authorize, facts, prepared)
+        return _review_round(root, snapshot, cwd, tool, authorize, facts, prepared)
     if tool == UPDATE:
         last = _published(snapshot)
         feedback = gh._receipt(snapshot, gh.REVIEW, allow_pending=True)

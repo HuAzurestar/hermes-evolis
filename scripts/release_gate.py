@@ -1,24 +1,15 @@
 """Evolis PR and release policy (run from a repository checkout)."""
 import argparse
-from datetime import datetime
 from importlib import metadata
 import json
 from pathlib import Path
-import re
 import subprocess
 
-REPO = 'HuAzurestar/hermes-evolis'
-ORIGIN = f'https://github.com/{REPO}.git'
-NUMBER = r'(?:0|[1-9][0-9]*)'
-STABLE = rf'{NUMBER}\.{NUMBER}'
-PREVIEW = rf'{STABLE}\.[1-9][0-9]*'
-HEAT_BRANCH = r'release-([0-9]{14})-([0-9a-f]{3})'
-HEAT_VERSION = rf'({STABLE})\.dev([0-9]{{14}})\+g([0-9a-f]{{3}})'
-
-
-class PolicyError(ValueError):
-    pass
-
+# CI calls this script before installing the candidate wheel.
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+from evolis.release_policy import (HEAT_BRANCH, HEAT_VERSION, ORIGIN, PREVIEW, REPO, STABLE,
+                                   PolicyError, release_plan)
 
 def git(*args):
     return subprocess.check_output(['git', *args], text=True).rstrip('\n')
@@ -39,44 +30,7 @@ def revision_version(revision):
     return package_version(git('show', f'{revision}:pyproject.toml'))
 
 
-def release_plan(pr, old, new):
-    """Return (fixed tag, alias, GitHub merge method); reject incompatible PRs."""
-    base = pr['base']['ref']
-    head = pr['head']['ref']
-    if base in {'main', 'develop'}:
-        if (not head.startswith('release-') or len(head) == len('release-')
-                or (pr['head'].get('repo') or {}).get('full_name') != pr['base']['repo']['full_name']):
-            raise PolicyError(f'{base} only accepts release-* PRs from this repository')
-        if not re.fullmatch(rf'{STABLE}(?:\.{NUMBER})?', old):
-            raise PolicyError(f'unexpected package version on {base}: {old}')
-        if base == 'main':
-            if not re.fullmatch(STABLE, new):
-                raise PolicyError('main needs a stable version x.y')
-            current = tuple(map(int, old.split('.')))
-            current = current if len(current) == 3 else (*current, 0)
-            if (*map(int, new.split('.')), 0) <= current:
-                raise PolicyError('main needs a new version greater than the current stable version')
-            return new, 'latest', 'merge'
-        if not re.fullmatch(PREVIEW, new):
-            raise PolicyError('develop needs a preview version x.y.N, N starts at 1')
-        a, b, n = map(int, new.split('.'))
-        previous = tuple(map(int, old.split('.')))
-        if ((a, b) < previous[:2]
-                or n != (previous[2] + 1 if (a, b) == previous[:2] and len(previous) == 3 else 1)):
-            raise PolicyError('develop must take the next preview batch; a new series starts at .1')
-        return new, 'preview', 'merge'
 
-    branch = re.fullmatch(HEAT_BRANCH, base)
-    if not branch:
-        raise PolicyError('release PR target must be release-yyyymmddhhmmss-sha3')
-    stamp, anchor = branch.groups()
-    datetime.strptime(stamp, '%Y%m%d%H%M%S')
-    version = re.fullmatch(HEAT_VERSION, new)
-    if not version or version.groups()[1:] != (stamp, anchor):
-        raise PolicyError('hot-test package version must match the release branch timestamp and SHA suffix')
-    if old == new:
-        raise PolicyError('this hot-test branch has already taken its squash PR/version')
-    return f'{version[1]}.{stamp}.{anchor}', None, 'squash'
 
 
 def check_pr(event_file, check_installed):

@@ -9,14 +9,21 @@ import stat
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from . import builtin_development as builtin, builtin_pipeline as pipeline
+from . import release_promotion as promotion
+from .builtin_math_paper import PLAN as MATH_PAPER_PLAN
+from .math_landing import LAND as MATH_PAPER_LAND
+from . import math_workflow
 from .git_experiment import EXPERIMENT_ACCEPTANCE, ExperimentVerifier
 from .github_delivery import DELIVERY_ACCEPTANCE, DeliveryVerifier
 from . import development_delivery as development
 from .multica_intake import METHOD as MULTICA_INTAKE_RECEIPT, verify_receipt as verify_intake_receipt
-from .run_store import RunConflictError
-from .session_binding import ControlDenied, require_controller, require_current_turn, require_execution, _view
+from .run_store import RunConflictError, normalize_summary
+from .session_binding import (ControlDenied, active_block, require_controller, require_current_turn,
+                              require_execution, _view)
+from .workspace import WorkspaceError, bound_worktree
 
-ACTIONS = ('claim', 'attempt', 'success', 'fail', 'blocked')
+ACTIONS = ('claim', 'attempt', 'success', 'fail', 'revise')
 RECOVERY = ('Read the committed receipt with evolis_list(instance="workflow_run", task_name=…). '
             'Do not resend Checkout automatically, even if the task is still R.')
 _METADATA_TYPES = {'string': str, 'integer': int, 'boolean': bool, 'object': dict, 'array': list}
@@ -69,8 +76,6 @@ def _file(root, ref):
 def _missing_metadata(rule, action, metadata):
     missing = []
     required_metadata = dict(rule.get('metadata', ()))
-    if action == 'attempt' and 'external_question' in metadata:
-        required_metadata['external_question'] = 'string'
     for name, kind in required_metadata.items():
         value = metadata.get(name)
         if type(value) is not _METADATA_TYPES[kind] or (kind == 'string' and not _text(value)):
@@ -140,7 +145,33 @@ def _nonzero_exit(_metadata, values):
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
 
 
-BUILTIN_ACCEPTANCE = {'evolis.nonzero_exit': _nonzero_exit, **EXPERIMENT_ACCEPTANCE,
+def _verification_passed(snapshot, _task, _claim, _metadata, values):
+    report = values.get('verification_report')
+    if isinstance(report, Path):
+        try:
+            with report.open('rb') as stream:
+                data = stream.read(65537)
+            raw = json.loads(data) if len(data) <= 65536 else None
+        except (OSError, ValueError, RecursionError):
+            raw = None
+        if isinstance(raw, dict) and _text(raw.get('command')):
+            code = raw.get('exit_code')
+            if type(code) is int and code == 0:
+                if snapshot['definition']['id'] in (builtin.GENERIC, builtin.EVOLIS):
+                    return builtin.verify_self_test(snapshot, raw)
+                return []
+    return ['evidence.verification_report: expected a JSON file with command and integer exit_code 0']
+
+
+BUILTIN_ACCEPTANCE = {**builtin.ACCEPTANCE, **pipeline.ACCEPTANCE,
+                      **{f'evolis.release_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
+                         for tool, stage in promotion.STAGES.items()},
+                      'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
+                      'evolis.math_paper_landing': pipeline.StageVerifier(MATH_PAPER_LAND),
+                      **{f'evolis.math_paper_{stage.replace("-", "_")}': pipeline.StageVerifier(tool)
+                         for tool, stage in math_workflow.STAGES.items()},
+                      'evolis.nonzero_exit': _nonzero_exit, 'evolis.verification_passed': _verification_passed,
+                      **EXPERIMENT_ACCEPTANCE,
                       **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt}
 
 
@@ -156,6 +187,32 @@ def _decisions(snapshot, *, task_name=None, call_id=None, turn_id=None):
                 and (call_id is None or record.get('call_id') == call_id)
                 and (turn_id is None or record.get('turn_id') == turn_id)):
             yield _receipt(snapshot, record, revision)
+
+
+def _revision_block(snapshot, caller, task_name, claim, binding_id, before):
+    """Authorize abandoning a candidate, not resuming the blocked claim."""
+    if not (claim_id := claim.get('claim_id')):
+        raise ControlDenied(f'Claim {task_name} before requesting revision.')
+    if before != 'B':
+        require_execution(snapshot, caller, task_id=task_name, claim_id=claim_id)
+        return None
+    # Reuse the claim checks without publishing an intermediate R or enabling
+    # any forward operation while the block is in force.
+    running = {**snapshot, 'task_states': {**snapshot['task_states'], task_name: 'R'}}
+    require_execution(running, caller, task_id=task_name, claim_id=claim_id)
+    wait = active_block(snapshot, task_name, claim_id, binding_id)
+    if not wait:
+        raise ControlDenied('Revision requires a recorded blocker for the current claim.')
+    block = {key: wait[key] for key in ('kind', 'claim_id', 'binding_id', 'turn_id', 'call_id', 'request_id')
+             if key in wait}
+    if wait['kind'] == 'checkout':
+        if wait.get('action') == 'blocked':
+            block['reason'] = wait['metadata']['reason']
+        elif wait.get('external_question'):
+            block['external_question'] = wait['external_question']
+        else:
+            raise ControlDenied('Revision requires a recorded blocker for the current claim.')
+    return block
 
 
 class Checkout:
@@ -182,7 +239,10 @@ class Checkout:
         if missing:
             return {'recorded': False, 'missing': missing}
         decision = {'kind': 'checkout_evidence', 'task_name': task_name, 'claim_id': claim_id,
+                    'binding_id': control['binding']['binding_id'], 'tool_name': 'evolis_record_evidence',
                     'metadata': metadata, 'evidence': verified}
+        if turn_id is not None:
+            decision['turn_id'] = turn_id
         if file_digests:
             decision['evidence_file_digests'] = file_digests
         committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
@@ -201,6 +261,8 @@ class Checkout:
                 'state': snapshot['task_states'][task_name], 'receipts': matches, 'recovery': RECOVERY}
 
     def submit(self, caller, task_name, action, metadata=None, evidence=None, *, call_id=None, turn_id=None):
+        if action == 'blocked' or (action == 'attempt' and isinstance(metadata, dict) and 'external_question' in metadata):
+            raise ValueError('Use evolis_ask for a concrete interaction, or continue the task.')
         if not _text(task_name) or action not in ACTIONS:
             raise ValueError('Expected task_name and one of ' + ', '.join(ACTIONS) + '.')
         metadata, evidence = {} if metadata is None else metadata, {} if evidence is None else evidence
@@ -210,9 +272,6 @@ class Checkout:
         metadata, evidence = json.loads(json.dumps([metadata, evidence], allow_nan=False))
         if action == 'claim' and (metadata or evidence):
             raise ValueError('claim does not accept metadata or evidence.')
-        if action == 'blocked' and (set(metadata) != {'reason'} or not _text(metadata['reason'])
-                                    or len(metadata['reason']) > 1024 or evidence):
-            raise ValueError('blocked requires only metadata.reason (a nonempty reason up to 1024 characters).')
 
         snapshot = self.binding.bound_run(caller)
         control = require_controller(snapshot, caller)
@@ -233,9 +292,44 @@ class Checkout:
 
         before = snapshot['task_states'][task_name]
         claim = control['claims'].get(task_name, {})
-        missing, verified, error, question = [], {}, None, None
+        missing, verified, error = [], {}, None
         file_digests = {}
-        if action == 'claim':
+        revision_states = None
+        promotion_revision = None
+        superseded_block = None
+        if action == 'revise':
+            # Retain the same Run, issue, worktree and branch. Old claims remain
+            # auditable but can never qualify for a later candidate's gates.
+            if snapshot['definition']['id'] == math_workflow.paper.WORKFLOW and not evidence:
+                require_execution(snapshot, caller, task_id=task_name, claim_id=claim.get('claim_id'))
+                if not claim.get('claim_id'):
+                    raise ControlDenied('Claim the current Task before requesting revision.')
+                math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim['claim_id'],
+                                             metadata, 'revision_required')
+                revision_states, metadata = math_workflow.revision(snapshot, task_name, claim['claim_id'], metadata)
+            elif snapshot['definition']['id'] == promotion.WORKFLOW:
+                if (task_name not in ('review', promotion.STAGES[promotion.LAND]) or set(metadata) != {'reason'}
+                        or evidence or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Promotion revision requires a current review or land-promote claim and a reason only.')
+                superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
+                cwd = bound_worktree(snapshot.get('workspace'), None)
+                promotion_revision = promotion.revision_candidate(snapshot, cwd)
+                revision_states = {promotion.STAGES[promotion.VERIFY]: 'P', task_name: 'C'}
+                if 'review' in snapshot['task_states']:
+                    revision_states.update(review='C', **{'land-promote': 'C'})
+            else:
+                if (not pipeline.enabled(snapshot) or task_name not in ('review', 'acceptance', 'landing')
+                        or set(metadata) != {'reason'} or evidence
+                        or not _text(metadata['reason']) or len(metadata['reason']) > 1024):
+                    raise ControlDenied('Revision requires a current review, acceptance or landing claim and a reason only.')
+                superseded_block = _revision_block(snapshot, caller, task_name, claim, binding_id, before)
+                if task_name == 'landing' and any(
+                        pipeline._reserved(snapshot, pipeline.LAND, prefix + pipeline.current_head(snapshot))
+                        for prefix in ('merge:', 'multica-maintainer:')):
+                    raise ControlDenied('Read back the outstanding merge before revising this Run.')
+            after = 'C'
+            del control['claims'][task_name]
+        elif action == 'claim':
             require_execution(snapshot, caller, task_id=task_name)
             claim = {'claim_id': uuid4().hex, 'binding_id': binding_id}
             control['claims'][task_name] = claim
@@ -252,16 +346,25 @@ class Checkout:
                 methods = list(dict.fromkeys([*task['acceptance'], *methods]))
             root = self.binding.profile_root.resolve() / 'evolis' / 'evidence' / snapshot['run_id']
             missing, verified, values = _validate(rule, action, metadata, evidence, root)
-            if action == 'attempt' and not missing and not metadata.get('external_question'):
+            if action == 'attempt' and not missing:
                 file_digests = _file_digests(values, missing)
             if action == 'fail' and not methods:
                 missing.append('failure condition: Task does not define a failure verifier')
+            if (not missing and action == 'success' and task_name == 'review'
+                    and snapshot['definition']['id'] == math_workflow.paper.WORKFLOW):
+                try:
+                    math_workflow.confirm_review(self.binding.profile_root, snapshot, task_name, claim_id,
+                                                 metadata, 'approved')
+                except WorkspaceError as exc:
+                    missing.append(f'Current human PDF decision: {exc}')
             if not missing:
                 for name in methods:
                     try:
                         method = self.acceptance[name]
                         args = (json.loads(json.dumps(metadata)), dict(values))
-                        if isinstance(method, (ExperimentVerifier, DeliveryVerifier)) or method is verify_intake_receipt:
+                        if (isinstance(method, (ExperimentVerifier, DeliveryVerifier, pipeline.StageVerifier))
+                                or method in (verify_intake_receipt, _verification_passed, builtin.verify_targeted_test,
+                                              pipeline.verify_intake, pipeline.verify_develop)):
                             issues = method(snapshot, task_name, claim_id, *args)
                         else:
                             issues = method(*args)
@@ -275,15 +378,12 @@ class Checkout:
             if error:
                 after = 'E'
             elif not missing:
-                if action == 'blocked':
-                    after = 'B'  # Retain the claim; a blockage is not a verdict on the work.
-                elif action == 'attempt' and (question := metadata.get('external_question')):
-                    after = 'B'
-                elif action in ('success', 'fail'):
+                if action in ('success', 'fail'):
                     after = 'S' if action == 'success' else 'F'
                     del control['claims'][task_name]
 
-        states = {task_name: after}
+        states = ((revision_states or {'develop': 'P', **{stage: 'C' for stage in ('review', 'acceptance', 'landing', 'report')}})
+                  if action == 'revise' else {task_name: after})
         if after == 'S':
             projected = {**snapshot['task_states'], **states}
             for successor in nodes:
@@ -294,15 +394,24 @@ class Checkout:
                     'from': before, 'to': after, 'task_states': states, 'binding_id': binding_id,
                     'claim_id': claim['claim_id'], 'call_id': call_id, 'turn_id': turn_id,
                     'metadata': metadata, 'evidence': verified, 'missing': missing}
+        if promotion_revision is not None:
+            decision['promotion_revision'] = promotion_revision
+        if superseded_block is not None:
+            decision['superseded_block'] = superseded_block
         if action == 'attempt' and after == 'R' and not missing and file_digests:
             decision['evidence_file_digests'] = file_digests
-        if question is not None:
-            decision['external_question'] = question
         if error:
             decision['error'] = error
+        summary = None
+        if task_name == 'intake' and action == 'success' and after == 'S' and not snapshot.get('summary'):
+            content = metadata.get('work_content')
+            if isinstance(content, str):
+                first_line = next((line for line in content.splitlines() if line.strip()), '')
+                summary = normalize_summary(first_line, truncate=True)
         try:
             committed = self.binding.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
-                                                  task_states=states, decision=decision, control=control)
+                                                  task_states=states, decision=decision, control=control,
+                                                  summary=summary)
         except (RunConflictError, OSError):
             # Never replay the mutation. The caller can correlate by the original host call ID.
             return {'error': 'Checkout commit not confirmed.', 'run_id': snapshot['run_id'],

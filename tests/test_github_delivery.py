@@ -1,6 +1,8 @@
 """Registered Workflow with real local Git and explicitly simulated provider JSON."""
 
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,10 +10,12 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+from uuid import uuid4
 
 import evolis.github_delivery as g
 import evolis.workspace as workspace
 from evolis.run_store import RunStore
+from evolis.trajectory import TrajectoryStore
 from evolis.workspace import _git
 import test_guides
 
@@ -25,6 +29,33 @@ class DeliveryTransportTests(unittest.TestCase):
             with self.subTest(body=body):
                 result = g._cli([sys.executable, '-c', code], 'fixture', Path.cwd(), data=body)
                 self.assertEqual(result['hex'], body.encode('utf-8').hex())
+
+
+class ReviewSelectionTests(unittest.TestCase):
+    def test_selects_by_execution_state_and_preserves_history_anchor(self):
+        failed = dict(id=str(uuid4()), status='failed', created_at='2026-11-29T11:00:00+08:00')
+        terminal = dict(id=str(uuid4()), status='terminated', created_at='2026-11-29T04:00:00Z')
+        complete = dict(id=str(uuid4()), status='completed')
+        active = dict(id=str(uuid4()), status='waiting_local_directory')
+        cases = [
+            ([], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([failed, complete], None, (None, complete)),
+            ([failed, complete], failed['id'], (None, complete)),
+            ([failed, complete, active], failed['id'], (None, active)),
+            ([active, {**active, 'id': terminal['id'], 'status': 'queued'}], active['id'], (g.REVIEW_AMBIGUOUS, None)),
+            ([complete, {**complete, 'id': terminal['id']}], complete['id'], (g.REVIEW_AMBIGUOUS, None)),
+            ([failed, terminal], failed['id'], (None, terminal)),
+            ([terminal, failed], None, (None, terminal)),
+            ([complete], failed['id'], (g.REVIEW_UNCONFIRMED, None)),
+            ([complete], 'not-an-id', (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'id': 'not-an-id'}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'status': 'unknown'}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, {**failed, 'status': []}], None, (g.REVIEW_UNCONFIRMED, None)),
+            ([complete, dict(complete)], None, (g.REVIEW_UNCONFIRMED, None)),
+        ]
+        for rows, pin, expected in cases:
+            with self.subTest(rows=rows, pin=pin):
+                self.assertEqual(g._select_review_run(rows, pinned_id=pin), expected)
 
 
 class DeliveryTests(unittest.TestCase):
@@ -43,6 +74,10 @@ class DeliveryTests(unittest.TestCase):
         return _git(cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', *args)
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         self.host = test_guides.GuideTests()
         self.addCleanup(self.host.doCleanups)
         self.host.setUp()
@@ -99,6 +134,25 @@ class DeliveryTests(unittest.TestCase):
         (d / 'github-delivery.json').write_text(json.dumps(self.policy), encoding='utf-8')
         (d / 'multica.json').write_text(json.dumps({'scopes': [self.scope] if scopes is None else scopes,
                                                     'server_url': self.server, 'cli_profile': 'fixture'}), encoding='utf-8')
+
+    @contextmanager
+    def migrated_cli(self, provider):
+        config = self.profile / 'evolis/integrations/multica.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps({'enabled': True, 'default_connection': 'fixture', 'connections': {'fixture': {
+            'label': 'Fixture', 'server_url': self.server, 'auth': {'type': 'cli_profile', 'cli_profile': 'fixture'},
+        }}}), encoding='utf-8')
+        observed = {}
+
+        def cli(argv, label, cwd, data=None, *, child_env=None):
+            self.assertEqual(argv[:5], ['multica', '--profile', 'fixture', '--server-url', self.server])
+            observed.setdefault(label, []).append(child_env is not None and 'MULTICA_TOKEN' not in child_env)
+            return provider(argv, label, cwd, data=data)
+
+        with (patch.dict(os.environ, {'MULTICA_TOKEN': 'synthetic-ambient-token'}),
+              patch('evolis.multica_integration._workspaces', return_value=[{'id': self.ws}]),
+              patch.object(g, '_cli', side_effect=cli)):
+            yield observed
 
     def network_git(self, cwd, *args):
         if args[0] in ('fetch', 'ls-remote', 'push') and 'origin' in args:
@@ -231,6 +285,15 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(review.get('ready'), review)
         self.accept('review', review)
         self.claim('merge')
+
+    def test_legacy_review_request_keeps_migrated_connection_environment(self):
+        self.publish()
+        with self.migrated_cli(self.mc) as observed:
+            request = self.tool('review', g.REQUEST)
+        self.assertTrue(request.get('ready'), request)
+        self.assertEqual(observed['Multica review request'], [True])
+        self.assertEqual(observed['Multica comment read'], [True, True])
+        self.assertEqual(observed['Multica reviewer Run read'], [True])
 
     def merge_fixture(self):
         other = self.profile.parent / 'operator'
@@ -384,6 +447,7 @@ class DeliveryTests(unittest.TestCase):
         worker.sweep()
         self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
         self.assertEqual(self.host.host.sent, [])
+        self.assertEqual(list(TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)), [])
         worker.close()
         self.runs[0].update(id=self.review_id, status='completed')
         supervisor().sweep()  # New supervisor, persisted Q, no fresh user turn or request.
@@ -410,6 +474,110 @@ class DeliveryTests(unittest.TestCase):
         self.assertFalse(rejected['ready'])
         self.accept('review', rejected, success=False)
         self.assertEqual(self.store.read(self.rid)['task_states']['merge'], 'C')
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual((span['payload']['role_run_id'], span['outcome']), (self.review_id, 'ok'))
+
+    def test_await_follows_retry_but_read_requires_its_direct_reply(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs[0]['status'] = 'failed'
+        retry = {**self.runs[0], 'id': str(uuid4()), 'status': 'running'}
+        self.runs.append(retry)
+        stale = dict(id=self.reply, issue_id=self.issue, parent_id=self.comment, author_type='agent',
+                     author_id=self.reviewer, source_task_id=self.review_id,
+                     content=f'FAIL {self.head}\nEvidence: local directory unavailable.')
+        self.replies = [stale]
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        retry['status'] = 'completed'
+        worker.sweep()
+        receipt = self.store.operation_receipt(self.store.read(self.rid), wait['operation_id'])['receipt']
+        self.assertEqual(receipt['result']['review_run_id'], retry['id'])
+        self.assertEqual(len(self.host.host.sent), 1)
+        self.assertFalse(self.tool('review', g.REVIEW)['ready'])
+        direct = {**stale, 'id': str(uuid4()), 'source_task_id': retry['id'],
+                  'content': f'PASS {self.head}\nEvidence: ran the fixture.'}
+        self.replies.append(direct)
+        valid = direct['content']
+        for verdict in ('CHANGES_REQUESTED', 'FAIL', 'BLOCKED', 'PASS'):
+            for content in (f'{verdict} {self.head}\n{valid}', f'{valid}\n{verdict} {self.head}'):
+                with self.subTest(verdict=verdict, content=content):
+                    direct['content'] = content
+                    self.assertEqual(self.tool('review', g.REVIEW)['state'], 'not_approved')
+        direct['content'] = valid
+        result = self.tool('review', g.REVIEW)
+        self.assertTrue(result['ready'], result)
+        self.assertEqual(result['reply_comment_id'], direct['id'])
+        self.assertEqual(self.posts, ['draft', 'review'])
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual(span['payload']['role_run_id'], retry['id'])
+
+    def test_ambiguous_await_wakes_once_without_selecting_or_approving(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs.append({**self.runs[0], 'id': str(uuid4()), 'status': 'dispatched'})
+        worker.sweep()
+        worker.sweep()
+        self.assertEqual(len(self.host.host.sent), 1)
+        receipt = self.store.operation_receipt(self.store.read(self.rid), wait['operation_id'])['receipt']['result']
+        self.assertEqual(receipt['state'], g.REVIEW_AMBIGUOUS)
+        self.assertIsNone(receipt['review_run_id'])
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'R')
+        for row in self.runs:
+            row['status'] = 'completed'
+        result = self.tool('review', g.REVIEW)
+        self.assertFalse(result['ready'])
+        self.assertEqual(result['state'], g.REVIEW_AMBIGUOUS)
+        self.assertEqual(list(TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)), [])
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_await_all_failures_reports_newest_failure_without_approval(self):
+        wait = self.queue_await()
+        self.assertEqual(wait.get('task_state'), 'Q', wait)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import SessionBinding
+        worker = ExternalAwait(SessionBinding(self.profile), self.host.host.inject_message, lambda: True)
+        self.runs[0].update(status='failed', created_at='2026-11-29T03:00:00Z')
+        newer = {**self.runs[0], 'id': str(uuid4()), 'status': 'terminated', 'created_at': '2026-11-29T04:00:00Z'}
+        self.runs.append(newer)
+        worker.sweep()
+        run = self.store.read(self.rid)
+        self.assertEqual(run['task_states']['review'], 'R')
+        receipt = self.store.operation_receipt(run, wait['operation_id'])['receipt']['result']
+        self.assertEqual((receipt['review_run_id'], receipt['review_status']), (newer['id'], 'terminated'))
+        result = self.tool('review', g.REVIEW)
+        self.assertEqual((result['ready'], result['state']), (False, 'review_run_not_successful'))
+        self.assertEqual(result['review_run_id'], newer['id'])
+        span, = TrajectoryStore(self.profile).events(kind='child.span', run_id=self.rid)
+        self.assertEqual((span['payload']['role_run_id'], span['outcome']), (newer['id'], 'interrupted'))
+        self.assertEqual(self.posts, ['draft', 'review'])
+
+    def test_external_await_survives_session_end_and_reconnect(self):
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
+        from evolis.external_await import ExternalAwait
+        from evolis.session_binding import Caller, SessionBinding
+        service = SessionBinding(self.profile)
+        service.finalize_session('main', reason='exit')
+        self.runs[0].update(id=self.review_id, status='completed')
+        worker = ExternalAwait(service, self.host.host.inject_message, lambda: True)
+        worker.sweep()
+        self.assertEqual(self.store.read(self.rid)['task_states']['review'], 'Q')
+        self.assertEqual(self.host.host.sent, [])
+        service.run(Caller('main', 'new-route'), {'run_id': self.rid}, None)
+        worker.sweep()
+        resumed = self.store.read(self.rid)
+        self.assertEqual(resumed['task_states']['review'], 'R')
+        finished, = [d for d in resumed['decisions'] if d['kind'] == 'external_operation_finished']
+        self.assertEqual(finished['operation_id'], q['operation_id'])
+        self.assertEqual([route for _, route in self.host.host.sent], ['new-route'])
+        self.assertEqual(self.posts, ['draft', 'review'])
 
     def test_external_await_fences_stop_during_provider_read(self):
         q = self.queue_await()
@@ -458,7 +626,8 @@ class DeliveryTests(unittest.TestCase):
                         workspace._git(cwd, *argv)
             return git(cwd, *argv)
         with patch.object(g, '_git', fail_once):
-            first = self.tool('publish', g.PUSH, head_sha=self.head)
+            with patch.object(test_guides.plugin, '_host_call_ids', return_value={'turn_id': 'push-turn'}):
+                first = self.tool('publish', g.PUSH, head_sha=self.head)
             self.assertIn('error', first)
             again = self.tool('publish', g.PUSH, head_sha=self.head)
             self.assertTrue(again.get('ready'), again)
@@ -468,6 +637,12 @@ class DeliveryTests(unittest.TestCase):
         self.assertTrue(any(s.startswith('--force-with-lease=refs/heads/evolis/runs/') and s.endswith(':') for s in pushes[1]))
         intents = [d for d in self.store.read(self.rid)['decisions'] if d['kind'] == 'delivery_write_intent']
         self.assertEqual(intents[-1]['retry_of'], first['call_id'])
+        records = [d for d in self.store.read(self.rid)['decisions'] if d.get('call_id') == first['call_id']]
+        self.assertEqual([d['kind'] for d in records], [
+            'task_tool_started', 'delivery_write_intent', 'task_tool_finished',
+        ])
+        self.assertTrue(all(d['turn_id'] == 'push-turn' and d['tool_name'] == g.PUSH for d in records))
+        self.assertEqual(records[-1]['error_kind'], 'timeout_or_hang')
 
     def test_scoped_upload_from_multica_needs_no_reviewer_or_pr(self):
         self.base = 'test/evolis-upload-20261126-000000'

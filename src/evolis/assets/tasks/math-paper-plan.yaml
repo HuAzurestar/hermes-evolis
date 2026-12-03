@@ -1,0 +1,10 @@
+title: 核验论文父卡与所选角色
+guide: |
+  对真实论文或演练父卡完成入单绑定后，用空参数调用规划工具。必须使用配置中的仓库、路径、独立 Agent 与人工审阅人。
+  新 Run 使用已冻结的 mode：默认 full；显式 paper_only 仅使用 Writer 和 PDF Builder，PR 不得改动 Lean 目录内的 .lean 文件。
+  仅以当前工具返回的 ready 回执 call_id 提交成功；未完成不得代填证据。
+tools: [{ref: evolis_math_paper_plan}]
+acceptance: [{method: evolis.math_paper_plan}]
+checkout:
+  success:
+    metadata: {call_id: string}

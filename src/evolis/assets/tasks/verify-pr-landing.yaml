@@ -1,0 +1,10 @@
+title: 核对获准合并
+guide: |
+  由有权限的人在适用检查及独立批准满足后执行合并。没有授权或尚未合并时提交 blocked。
+  调用 evolis_development_landing（无参数）独立回读平台及 Git 落地，
+  仅在 ready 时以对应 call_id 提交。不得自动合并、打 tag、关单或删分支。
+tools: [{ref: evolis_development_landing}]
+acceptance: [{method: evolis.builtin_development_landing}]
+checkout:
+  success:
+    metadata: {call_id: string}

@@ -7,12 +7,43 @@ from pathlib import Path
 import subprocess
 
 from .bootstrap import venv_python
+from .child_env import generic_child_env
 from .lifecycle import LifecycleError, resolve_root
+
+# The relocatable uv console entry point has no profile routing of its own.
+# Unknown launchers (including wrappers and Windows executables) still use
+# capability discovery, even if there happens to be a Python beside them.
+_UV_CONSOLE_SCRIPT = b'''#!/bin/sh
+\'\'\'exec\' "$(dirname -- "$(realpath -- "$0")")"/\'python\' "$0" "$@"
+\' \'\'\'
+# -*- coding: utf-8 -*-
+import sys
+from hermes_cli.main import main
+if __name__ == "__main__":
+    if sys.argv[0].endswith("-script.pyw"):
+        sys.argv[0] = sys.argv[0][:-11]
+    elif sys.argv[0].endswith(".exe"):
+        sys.argv[0] = sys.argv[0][:-4]
+    sys.exit(main())
+'''
+
+
+def console_python(bound: Path) -> Path | None:
+    if not bound.is_file():
+        return None
+    try:
+        with bound.open('rb') as stream:
+            if stream.read(len(_UV_CONSOLE_SCRIPT) + 1) != _UV_CONSOLE_SCRIPT:
+                return None
+    except OSError:
+        return None
+    python = bound.with_name('python')
+    return python if python.is_file() else None
 
 
 def cli_root(launcher: Path) -> Path:
     result = subprocess.run([str(launcher), '--profile', 'default', 'config', 'path'],
-                            capture_output=True, encoding='utf-8', errors='replace', timeout=30)
+                            capture_output=True, encoding='utf-8', errors='replace', timeout=30, env=generic_child_env())
     lines = result.stdout.strip().splitlines()
     config = Path(lines[-1]) if lines else Path()
     if result.returncode or not config.is_absolute() or config.name != 'config.yaml' or config.parent.parent == config.parent:
@@ -41,7 +72,8 @@ def reported_project(launcher: Path) -> Path | None:
     # the interpreter it names is only the bootstrap interpreter.
     try:
         result = subprocess.run([str(launcher), '--print-runtime-command'],
-                                capture_output=True, encoding='utf-8', errors='replace', timeout=10)
+                                capture_output=True, encoding='utf-8', errors='replace', timeout=10,
+                                env=generic_child_env())
         if result.returncode:
             return None
         argv = json.loads(result.stdout)
@@ -74,6 +106,14 @@ def discover_runtime(launcher: Path) -> tuple[Path, Path]:
     # A packaged console script normally lives next to its interpreter. A
     # managed source launcher lives under <checkout>/.hermes/bin instead.
     managed = bound.parent.name == 'bin' and bound.parent.parent.name == '.hermes'
+    if not managed:
+        python = console_python(bound)
+        if python is not None:
+            try:
+                if resolve_root(python) == root:
+                    return root, python
+            except (LifecycleError, OSError):
+                pass
     project = bound.parent.parent.parent if managed else reported_project(launcher)
     if project is not None:
         for owner in dict.fromkeys((root, project.parent)):

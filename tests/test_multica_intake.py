@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -20,6 +21,10 @@ class MulticaIntakeTests(unittest.TestCase):
     other = 'd4444444-4444-4444-4444-444444444444'
 
     def setUp(self):
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop('MULTICA_CLI_PATH', None)
         self.host = test_guides.GuideTests()
         self.addCleanup(self.host.doCleanups)
         self.host.setUp()
@@ -433,3 +438,12 @@ class MulticaIntakeTests(unittest.TestCase):
         self.assertEqual(actual['status'], '')
         self.assertEqual(self.calls, [])
         self.assertIsNone(self.bound(rid))
+
+    def test_explicit_untracked_scope_refuses_legacy_bind_before_cli(self):
+        from evolis.multica_intake import execute
+        from evolis.workspace import WorkspaceError
+
+        with self.assertRaisesRegex(WorkspaceError, 'does not use a Multica tracker'):
+            execute(self.host.root, {'decisions': [], 'execution_scope': {'tracker': 'none'}}, None, BIND,
+                    {'workspace_id': self.workspace, 'issue_id': self.issue})
+        self.assertEqual(self.calls, [])

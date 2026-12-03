@@ -7,6 +7,7 @@ from pathlib import Path
 from .multica_intake import binding as multica_binding
 from .run_events import read_observations
 from .run_store import RunStore
+from .session_binding import terminal_state
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
 
 
@@ -18,26 +19,113 @@ def _view(name, **fields):
     return {'schema': f'evolis.query.{name}/v1', **fields}
 
 
+_CONTROL_LABELS = {'cancelled': '已废弃', 'completed': '已通过', 'failed': '验收失败', 'logged_out': '已登出（未绑定）',
+                   'paused': '已暂停', 'session_ended': '会话已结束（待恢复/接管）',
+                   'reconnect_required': '待重新连接'}
+_ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': '等待输入', 'E': '执行异常'}
+_STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
+
+
+def _stalled_record(record, revision) -> dict:
+    """Project only public alert facts, not claim identifiers or detector internals."""
+    alert = record.get('stalled_alert')
+    alert = alert if isinstance(alert, dict) else {}
+    task = alert.get('task_name', record.get('task_name'))
+    at = alert.get('timestamp') or record.get('created_at') or record.get('observed_at')
+    result: dict = dict(kind=record['kind'], revision=revision, task_name=task if isinstance(task, str) else None,
+                        observed_at=at if isinstance(at, str) else None)
+    if record['kind'] == 'stalled_alert':
+        turns = alert.get('consecutive_idle_turns')
+        fingerprint = alert.get('fingerprint')
+        if result['task_name'] and type(turns) is int and turns > 0:
+            result['stalled_alert'] = dict(task_name=task, consecutive_idle_turns=turns,
+                                           timestamp=result['observed_at'],
+                                           **({'fingerprint': fingerprint} if isinstance(fingerprint, str) else {}))
+    return result
+
+
+def _current_stalled_alert(run, task):
+    if task is None or run['task_states'][task] not in ('P', 'R'):
+        return None
+    control = run.get('control') or {}
+    claim = (control.get('claims') or {}).get(task) or {}
+    binding = control.get('binding') or {}
+    scope = dict(claim_id=claim.get('claim_id'), binding_id=binding.get('binding_id'),
+                 stop_revision=control.get('stop_revision'))
+    for revision in range(run['revision'], 0, -1):
+        row = run['decisions'][revision - 1]
+        kind = row.get('kind')
+        if kind in _STALLED_EVENTS:
+            projected = _stalled_record(row, revision)
+            if any(key in row and row[key] != value for key, value in scope.items()):
+                continue  # A late clear for an older scope cannot hide a new alert.
+            if kind == 'stalled_alert_cleared' and projected['task_name'] in (None, task):
+                break
+            if projected['task_name'] == task:
+                if alert := projected.get('stalled_alert'):
+                    return {**alert, 'revision': revision}
+                break
+        # Do not revive an old warning when the same step becomes active again.
+        elif kind in ('logout', 'run_takeover', 'run_stop') or (row.get('task_name') == task and (
+                (kind == 'checkout' and row.get('action') == 'claim')
+                or (row.get('from') is not None and row.get('to') is not None and row['from'] != row['to']))):
+            break
+    return None
+
+
 def _summary(run):
     states = run['task_states']
     active = next((node['id'] for node in run['definition']['tasks']
                    if states[node['id']] not in ('C', 'S')), None)
     control = run.get('control') or {}
     binding = control.get('binding') or {}
+    state = states[active] if active is not None else 'S'
+    control_state = terminal_state(run)
+    if control_state is None:
+        if not binding:
+            control_state = 'logged_out'
+        elif control.get('execution_allowed') is False:
+            control_state = 'paused'
+        elif control.get('session_ended'):
+            control_state = 'session_ended'
+        elif not binding.get('session_key') or control.get('execution_allowed') is not True:
+            control_state = 'reconnect_required'
+        else:
+            control_state = 'active'
+    display_status = (_ACTIVE_LABELS.get(state, state) if control_state == 'active'
+                      else _CONTROL_LABELS[control_state])
+    clarify_status = None
+    if state == 'B':
+        from .dashboard_clarify import pending_clarify
+        if pending := pending_clarify(run):
+            clarify_status = '待审批' if pending[1] else '待确认'
+    stalled_alert = _current_stalled_alert(run, active)
     return dict(run_id=run['run_id'], workflow_id=run['definition']['id'],
-                revision=run['revision'], state=states[active] if active is not None else 'S',
+                revision=run['revision'], state=state,
                 created_at=run.get('created_at'), current_task=active, task_states=states,
-                session_id=binding.get('session_id'),
-                execution_allowed=control.get('execution_allowed'))
+                session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
+                execution_allowed=control.get('execution_allowed'),
+                **({'waiting_operation_id': (control.get('await') or {}).get('operation_id')} if state == 'Q' else {}),
+                **({'clarify_status': clarify_status} if clarify_status else {}),
+                **({'stalled_alert': stalled_alert} if stalled_alert else {}),
+                **({'summary': run['summary']} if 'summary' in run else {}))
 
 
 def _decisions(run, task_name=None):
-    return [{**{k: v for k, v in record.items() if k != 'retry_form'}, 'revision': revision}
-            for revision, record in enumerate(run['decisions'], 1)
-            if task_name is None or record.get('task_name') == task_name]
+    decisions = []
+    for revision, record in enumerate(run['decisions'], 1):
+        if record.get('kind') in _STALLED_EVENTS:
+            decision = _stalled_record(record, revision)
+        else:
+            decision = {**{k: v for k, v in record.items() if k not in ('retry_form', 'dashboard_response', 'interaction_result')},
+                        'revision': revision}
+        if task_name is None or decision.get('task_name') == task_name:
+            decisions.append(decision)
+    return decisions
 
 
-_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'run_stop', 'run_resume', 'run_takeover', 'run_unblock'))
+_RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'session_ended', 'run_stop', 'run_resume',
+                              'run_takeover', 'run_unblock', 'run_cancel'))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
 _CLARIFY_EVENTS = frozenset(('clarify_wait', 'clarify_resolved', 'clarify_result'))
@@ -64,7 +152,8 @@ class Queries:
                      capability_check='not_performed')
 
     def run_list(self):
-        return _view('run_list', runs=[_summary(run) for run in self.store.list_runs()])
+        return _view('run_list', runs=[{**_summary(run), 'updated_at': run['updated_at']}
+                                       for run in self.store.list_runs(include_updated_at=True)])
 
     def task_card_list(self):
         return _view('task_card_list', task_cards=list_task_ids(self.root))
@@ -125,6 +214,11 @@ class Queries:
         run = self.run_snapshot(run_id)
         return self._run_view(run), self._events_view(run)
 
+    def run_detail_with(self, run_id, project):
+        """Add a server-side projection without rereading or exporting the snapshot."""
+        run = self.run_snapshot(run_id)
+        return self._run_view(run), self._events_view(run), project(run)
+
     def task_detail(self, run_id, task_name):
         """Pair a Task with its timeline from one committed Run snapshot."""
         run = self.run_snapshot(run_id)
@@ -143,7 +237,7 @@ class Queries:
                            'observed_at': None, **initial})
         for decision in _decisions(run):
             kind = decision.get('kind')
-            if kind in _RUN_EVENT_KINDS:
+            if kind in _RUN_EVENT_KINDS or kind in _STALLED_EVENTS:
                 details = decision
             elif kind in _TOOL_EVENT_KINDS:
                 # A committed tool fact is not a host Hook or a Checkout verdict.
@@ -151,9 +245,15 @@ class Queries:
                 details = {key: decision[key] for key in _TOOL_EVENT_FIELDS if key in decision}
             elif kind in _CLARIFY_EVENTS:
                 details = {key: decision[key] for key in _CLARIFY_EVENT_FIELDS if key in decision}
+            elif kind == 'human_reply_resumed':
+                details = {key: decision[key] for key in ('turn_id', 'blocked_call_id', 'from', 'to')}
+            elif kind == 'run_abort_wait':
+                keys = ('source', 'operation_id', 'from', 'to', 'status', 'reason', 'provider', 'remote_outcome')
+                details = {key: decision[key] for key in keys if key in decision}
             elif kind in ('await_operation', 'external_operation_started', 'external_operation_finished',
                           'external_wake_attempt', 'await_late', 'delivery_write_intent'):
-                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of')
+                keys = ('operation_id', 'delivery_id', 'status', 'provider', 'tool_name', 'call_id', 'retry_of',
+                        'session_id', 'channel', 'reason', 'backoff_seconds', 'next_retry_at')
                 details = {key: decision[key] for key in keys if key in decision}
             else:
                 continue

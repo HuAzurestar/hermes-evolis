@@ -1,4 +1,5 @@
 from hashlib import sha256
+from legacy_block_fixture import seed_historical
 import json
 from pathlib import Path
 import subprocess
@@ -6,6 +7,7 @@ import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from legacy_block_fixture import legacy_block
 from unittest.mock import patch
 
 from evolis import _plugin as plugin
@@ -96,7 +98,166 @@ tasks:
     def current_context(self):
         return json.loads(self.hook().split('\n', 1)[1])
 
-    def test_native_clarify_matches_call_and_required_answers(self):
+    def viewer_reply(self, turn_id, content, *, viewer=True, submission_id=None, finite: bool | None = False,
+                     unattended=False, role='user', send=True, **row):
+        meta = {'submission_id': turn_id if submission_id is None else submission_id}
+        history = [dict(role=role, content=content, display_metadata=meta, **row)]
+        ingress = SimpleNamespace(viewer_turn=SimpleNamespace(get=lambda: object() if viewer else None))
+        modes = SimpleNamespace(finite_turn_required=lambda: finite, unattended_turn=lambda: unattended)
+        with patch.dict(sys.modules, {'gateway.session_ingress': ingress, 'gateway.session_finite': modes}):
+            guide = self.hook(turn_id=turn_id, user_message=content, conversation_history=history)
+            if send and (result := self.wire({'messages': []}, turn_id=turn_id)):
+                guide = result['request']['messages'][0]['content']
+            return json.loads(guide.split(plugin.GUIDE_PREFIX, 1)[1]) if guide and plugin.GUIDE_PREFIX in guide else None
+
+    def test_manual_text_and_image_resume_same_claim_without_clarify(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        claim = store.read(run)['control']['claims']['A']
+        cases = [('blocked', {'reason': 'Need a test Profile'}, 'use the test Profile'),
+                 ('attempt', {'external_question': 'Can you send a screenshot?'},
+                  [{'type': 'image_url', 'image_url': {'url': 'private-image'}}])]
+        for index, (action, metadata, content) in enumerate(cases):
+            with self.subTest(action=action):
+                self.assertTrue(legacy_block(RunStore(self.root), run, 'A', action, metadata)['accepted'])
+                self.assertEqual(self.current_context()['next'], 'wait_for_human_reply')
+                self.assertNotIn('arguments', self.current_context()['blocker'])
+                turn = f'reply-{index}'
+                guidance = self.viewer_reply(turn, content)
+                assert guidance is not None
+                snapshot = store.read(run)
+                self.assertEqual(guidance['state'], 'R')
+                self.assertEqual(snapshot['task_states'], {'A': 'R', 'B': 'C'})
+                self.assertEqual(snapshot['control']['claims']['A'], claim)
+                decision = snapshot['decisions'][-1]
+                self.assertEqual((decision['kind'], decision['from'], decision['to'], decision['turn_id']),
+                                 ('human_reply_resumed', 'B', 'R', turn))
+                timeline = Queries(self.root).events(run, 'A')['events']
+                resumed = next(e for e in timeline if e['kind'] == 'human_reply_resumed'
+                               and e['decision']['turn_id'] == turn)
+                self.assertTrue(resumed['observed_at'])
+                from evolis.dashboard_runs import event_row
+                self.assertIn('B → R', event_row(resumed))
+                self.assertNotIn('clarify_wait', [d['kind'] for d in snapshot['decisions']])
+                self.assertNotIn('private-image', json.dumps(snapshot))
+        self.assertNotIn('error', self.call('evolis_task_tool', task_name='A', tool_name='evolis_git_status', tool_args={}))
+
+    def test_unproven_machinery_and_replayed_admission_cannot_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        def block():
+            legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need fixture'})
+            return store.read(run)
+
+        blocked = block()
+        self.hook(turn_id='no-provenance', user_message='yes', input_source='human')
+        self.viewer_reply('automation', 'yes', viewer=False)
+        self.viewer_reply('hidden', 'yes', display_kind='hidden')
+        self.viewer_reply('tool', 'yes', role='tool')
+        self.viewer_reply('assistant', 'yes', role='assistant')
+        self.viewer_reply('blank', 'yes', submission_id=' ')
+        self.assertIn('error', self.checkout('A', 'claim'))
+        self.assertEqual(store.read(run), blocked)
+        guidance = self.viewer_reply('human', 'the fixture is ready')
+        assert guidance is not None
+        self.assertEqual(guidance['state'], 'R')
+        blocked_again = block()
+        self.viewer_reply('replay', 'the fixture is ready', submission_id='human')
+        self.assertEqual(store.read(run), blocked_again)
+
+    def test_headless_and_unknown_admissions_do_not_resume(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need a fixture'})
+        store = RunStore(self.root)
+        blocked = store.read(run)
+        for index, (finite, unattended) in enumerate(((True, False), (True, True), (False, True), (None, False))):
+            with self.subTest(finite=finite, unattended=unattended):
+                self.viewer_reply(f'noninteractive-{index}', 'Ready', finite=finite, unattended=unattended)
+                self.assertEqual(store.read(run), blocked)
+
+    def test_human_reply_only_commits_when_main_request_is_prepared(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Need a fixture'})
+        store = RunStore(self.root)
+        blocked = store.read(run)
+        self.viewer_reply('vetoed', 'fixture', send=False)  # Hermes does not build a request after a veto.
+        self.assertEqual(store.read(run), blocked)
+        self.assertIsNone(self.wire({'messages': []}, turn_id='vetoed:side_question'))
+        self.assertEqual(store.read(run), blocked)
+        self.finish('vetoed')
+        self.assertIsNone(self.wire({'messages': []}, turn_id='vetoed'))
+        self.assertEqual(store.read(run), blocked)
+
+        self.compact()
+        self.viewer_reply('real', 'fixture', send=False)
+        with self.assertLogs(plugin.__name__, level='WARNING'):
+            self.assertIsNone(self.wire({'input': None}, 'codex_responses', turn_id='real'))
+        self.assertEqual(store.read(run), blocked)
+        self.assertEqual(self.checkout('A', 'success')['error'], plugin.GUIDE_PAUSED)
+        restored = self.wire({'messages': []}, turn_id='real')['request']
+        self.assertIn('"state": "R"', restored['messages'][0]['content'])
+        resumed = store.read(run)
+        self.assertEqual(resumed['task_states']['A'], 'R')
+        self.assertEqual(self.wire({'messages': []}, turn_id='real')['request'], restored)
+        self.assertEqual(store.read(run), resumed)
+
+    def test_legacy_question_offers_explicit_revision_bound_operator_recovery(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': 'Which fixture?'})
+        store = RunStore(self.root)
+        before = store.read(run)
+        guide = self.hook(turn_id='legacy', user_message='fixture')
+        assert guide is not None
+        self.assertIn('"next": "operator_unblock"', guide)
+        self.assertNotIn('"questions"', guide)
+        self.assertEqual(store.read(run), before)
+        result = store.unblock(run, 'A', expected_revision=before['revision'])
+        self.assertEqual(result['state'], 'R')
+        self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
+
+    def test_staged_reply_does_not_resume_a_replacement_blocker(self):
+        run = self.call('evolis_run', workflow_name='demo')['run_id']
+        self.checkout('A', 'claim')
+        store = RunStore(self.root)
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'first'})
+        initial = store.read(run)
+        self.viewer_reply('stale-reply', 'first answer', send=False)
+        self.assertEqual(store.read(run), initial)
+        store.unblock(run, 'A', expected_revision=initial['revision'])
+        legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'different issue'})
+        replaced = store.read(run)
+        result = self.wire({'messages': []}, turn_id='stale-reply')
+        self.assertIn('different issue', result['request']['messages'][0]['content'])
+        self.assertEqual(store.read(run), replaced)
+
+    def test_multica_entry_only_uses_exact_current_host_input(self):
+        from evolis.session_binding import SessionBinding
+
+        card = 'https://multica.example.test/multica/team/issues/TEST-4'
+        with (patch.object(SessionBinding, 'run', return_value={'accepted': True}) as run,
+              patch.object(plugin, '_host_call_ids', return_value={'turn_id': 'current'}) as dispatch):
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.hook(turn_id='current', user_message='检查一下 ' + card)
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.hook(turn_id='current', user_message=card, parent_session_id='parent')
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card)['error'])
+            self.viewer_reply('current', '开始修复 ' + card + '。使用 Owner/Repo', send=False)
+            self.assertIn('explicitly selected', self.call('evolis_run', issue_url=card, repository='Other/Repo')['error'])
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url='TEST-5')['error'])
+            dispatch.return_value = {'turn_id': 'other'}
+            self.assertIn('explicitly supplied', self.call('evolis_run', issue_url=card, repository='Owner/Repo')['error'])
+            run.assert_not_called()
+            dispatch.return_value = {'turn_id': 'current'}
+            self.assertEqual(self.call('evolis_run', issue_url=card), {'accepted': True})
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[1], {'issue_url': card, 'repository': 'owner/repo'})
+
+    def test_legacy_native_clarify_matches_call_and_required_answers(self):
         from contextvars import ContextVar, copy_context
 
         turn = ContextVar('turn', default='turn')
@@ -140,6 +301,16 @@ tasks:
             run = self.call('evolis_run', workflow_name='demo')['run_id']
             self.checkout('A', 'claim')
             store = RunStore(self.root)
+            # Historical clarify_wait retains its retry contract. New R claims
+            # use the unified interaction suite in test_plugin_interactions.py.
+            from evolis.clarify import question_contract
+            old = store.read(run)
+            claim = old['control']['claims']['A']
+            contract = question_contract(normalize(args['questions'])[0])
+            seed_historical(store, run, expected_revision=old['revision'], task_states={'A': 'B'}, decision={
+                'kind': 'clarify_wait', 'task_name': 'A', 'from': 'R', 'to': 'B', **claim,
+                'request_id': 'historical', 'call_id': 'historical', 'turn_id': 'old', 'stop_revision': None,
+                'questions': contract, 'required_question_ids': ['q0', 'q1'], 'retry_form': args['questions']})
             state = lambda: store.read(run)['task_states']['A']
             before = store.read(run)
             call.set('blocked-before-form')
@@ -219,9 +390,10 @@ tasks:
             self.assertEqual(store.read(run), committed)
             self.assertNotIn('private answer sentinel', json.dumps(committed))
 
-    def finish(self, turn_id):
+    def finish(self, turn_id, *, user_message=None):
         for hook in self.host.hooks['post_llm_call']:
-            self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, assistant_response='DONE!'))
+            self.assertIsNone(hook(session_id=self.session, turn_id=turn_id, user_message=user_message,
+                                   assistant_response='DONE!'))
 
     def record(self, ref='https://example.test/read-only', **metadata):
         return self.call('evolis_record_evidence', task_name='A', metadata=metadata,
@@ -339,7 +511,7 @@ tasks:
             for hook in self.host.hooks['pre_llm_call'])))
         self.assertTrue(self.checkout('A', 'success')['accepted'])
 
-    def test_later_turn_consumes_then_real_checkout_unlocks_b_without_claiming(self):
+    def test_repair_checkout_queues_successor_claim_without_claiming_for_the_agent(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         payload = self.record(value='read marker')
@@ -357,10 +529,11 @@ tasks:
         result = self.call('evolis_checkout', **arguments)
         self.assertTrue(result['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(len(self.host.sent), 2)
         snapshot = store.read(run)
         self.assertEqual(snapshot['task_states'], {'A': 'S', 'B': 'P'})
-        events = {e['kind']: e for e in read_observations(store, snapshot) if 'delivery_id' in e}
+        events = {e['kind']: e for e in read_observations(store, snapshot)
+                  if e.get('task_name') == 'A' and 'delivery_id' in e}
         self.assertEqual(events['delivery_accepted']['delivery_id'], events['delivery_consumed']['delivery_id'])
         self.assertEqual((events['delivery_accepted']['turn_id'], events['delivery_consumed']['turn_id']),
                          ('original', 'repair'))
@@ -457,8 +630,12 @@ tasks:
         for state in ('Q', 'B', 'E'):
             with self.subTest(state=state):
                 before = store.read(run)
-                store.commit(run, expected_revision=before['revision'], task_states={'A': state},
-                             decision={'kind': 'fixture_wait_or_error'})
+                if state == 'B':
+                    seed_historical(store, run, expected_revision=before['revision'], task_states={'A': 'B'},
+                                    decision={'kind': 'historical_wait'})
+                else:
+                    store.commit(run, expected_revision=before['revision'], task_states={'A': state},
+                                 decision={'kind': 'fixture_wait_or_error'})
                 store.set_execution(run, allowed=False)
                 store.set_execution(run, allowed=True)
                 self.finish(state)
@@ -512,31 +689,25 @@ tasks:
         self.assertEqual(start['call_id'], receipt['call_id'])
         self.assertTrue(receipt['late_after_stop'])
 
-    def test_no_progress_ignores_own_hint_and_repeated_payload(self):
+    def test_committed_evidence_resets_idle_without_experiment_result(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         self.finish('execute')
         self.assertIn('next-step hint', self.hook(turn_id='retry', user_message=self.host.sent[0][0]) or '')
         self.finish('retry')
-        self.assertEqual(len(self.host.sent), 1)
-        self.record()
-        self.finish('evidence')
-        self.assertEqual(len(self.host.sent), 2)
-        self.record(value='changed metadata is not new evidence')
-        self.finish('no-progress')
         self.assertEqual(len(self.host.sent), 2)
         store = RunStore(self.root)
-        snapshot = store.read(run)
-        self.assertEqual(sum(e['kind'] == 'continuation_paused' for e in read_observations(store, snapshot)), 2)
-        self.record(ref='https://example.test/another')
+        self.assertEqual(store.read(run)['decisions'][-1]['motion']['consecutive_idle_turns'], 1)
+        self.hook(turn_id='new-evidence', user_message=self.host.sent[-1][0])
+        self.record()
         self.finish('new-evidence')
         self.assertEqual(len(self.host.sent), 3)
+        self.assertEqual(store.read(run)['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
 
     def test_waiting_terminal_and_revoked_do_not_send(self):
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
-        waiting = self.call('evolis_checkout', task_name='A', action='attempt',
-                            metadata={'external_question': 'Need a human answer'})
+        waiting = legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': 'Need a human answer'})
         self.assertEqual(waiting['current']['state'], 'B')
         self.finish('waiting')
         self.assertEqual(self.host.sent, [])
@@ -549,7 +720,7 @@ tasks:
         self.finish('terminal')
         self.assertEqual(self.host.sent, [])
 
-    def test_plain_running_task_continues_without_hint_and_can_checkout_blocked(self):
+    def test_plain_running_task_points_to_ask_and_legacy_block_remains_recoverable(self):
         workflow = self.root / 'workflow/demo.yaml'
         workflow.write_text(workflow.read_text().replace(', hint: advisory-A', ''), encoding='utf-8')
         card = self.root / 'task/a.yaml'
@@ -566,10 +737,9 @@ tasks:
         token, route = self.host.sent[0]
         self.assertEqual(route, 'route')
         context = self.hook(turn_id='continuation', user_message=token)
-        self.assertIn('action=blocked', context or '')
+        self.assertIn('evolis_ask', context or '')
         self.assertIn('Continue this same Task', context or '')
-        result = self.call('evolis_checkout', task_name='A', action='blocked',
-                           metadata={'reason': 'The fixture has no authorized input.'})
+        result = legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'The fixture has no authorized input.'})
         self.assertTrue(result['accepted'])
         self.assertEqual((result['receipt']['from'], result['receipt']['to']), ('R', 'B'))
         self.assertEqual(store.read(run)['control']['claims'], before['control']['claims'])
@@ -588,17 +758,29 @@ tasks:
         self.checkout('A', 'claim')
         self.finish('origin')
         token = self.host.sent[0][0]
-        self.assertIn('action=blocked', self.hook(turn_id='continuation', user_message=token) or '')
+        self.assertIn('evolis_ask', self.hook(turn_id='continuation', user_message=token) or '')
         self.finish('continuation')
-        self.finish('later')
+        self.assertEqual(len(self.host.sent), 2)
+        self.hook(turn_id='second-idle', user_message=self.host.sent[-1][0])
+        self.finish('second-idle')
+        self.finish('unattributed')
         state = RunStore(self.root).read(run)
         self.assertEqual(state['task_states'], {'A': 'R', 'B': 'C'})
-        self.assertEqual(state['decisions'][-1]['kind'], 'continuation_offer')
-        paused = [e for e in read_observations(RunStore(self.root), state) if e['kind'] == 'continuation_paused']
-        self.assertEqual([e['turn_id'] for e in paused], ['continuation'])
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(state['decisions'][-1]['kind'], 'stalled_alert')
+        self.assertEqual(state['decisions'][-1]['stalled_alert']['consecutive_idle_turns'], 2)
+        self.assertEqual(len(self.host.sent), 2)
+        self.finish('human', user_message='Continue')
+        self.assertEqual(len(self.host.sent), 3)
+        state = RunStore(self.root).read(run)
+        self.assertEqual(state['decisions'][-2]['kind'], 'stalled_alert_cleared')
+        self.assertEqual(state['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
 
-    def test_reason_only_blocked_has_a_matched_native_recovery(self):
+    def test_scoped_review_authorization_requires_native_recovery(self):
+        scoped = patch('evolis.session_binding._review_target', return_value=(
+            'https://github.com/example/demo/pull/10', 'a' * 40, 'multica-github-delivery'))
+        scoped.start()
+        self.addCleanup(scoped.stop)
+
         def normalize(questions):
             return ([dict(q, qid=f'q{i}', choices_offered=q.get('choices'), multi_select=False)
                      for i, q in enumerate(questions)], None)
@@ -607,8 +789,7 @@ tasks:
         self.checkout('A', 'claim')
         store = RunStore(self.root)
         claimed = store.read(run)['control']['claims']['A']
-        self.assertTrue(self.call('evolis_checkout', task_name='A', action='blocked',
-                                 metadata={'reason': 'Explicit permission to retry the pending operation is missing.'})['accepted'])
+        self.assertTrue(legacy_block(RunStore(self.root), run, 'A', 'blocked', {'reason': 'Explicit permission to retry the pending operation is missing.'})['accepted'])
         blocked = store.read(run)
         self.finish('generic-retry')
         self.assertEqual(store.read(run), blocked)
@@ -616,9 +797,11 @@ tasks:
         context = self.current_context()
         self.assertEqual(context['next'], 'clarify_blocker')
         blocker = context['blocker']
-        self.assertEqual(blocker['kind'], 'blocked_checkout')
+        self.assertEqual(blocker['kind'], 'approval')
         args = blocker['arguments']
-        self.assertIn(blocker['reason'], args['questions'][0]['question'])
+        self.assertIn('request review', args['questions'][0]['question'])
+        self.viewer_reply('chat-approval', 'I approve')
+        self.assertEqual(store.read(run), blocked)
 
         def exchange(call, outcome, submitted_args, answer):
             def fire(hook, **facts):
@@ -656,18 +839,16 @@ tasks:
         self.assertEqual([e['to'] for e in clear], ['B', 'B', 'B', 'R'])
         self.assertNotIn('retry_form', json.dumps(entries))
 
-    def test_external_question_blocker_prompts_exact_declared_question(self):
+    def test_ordinary_question_cannot_be_unlocked_by_followup_form(self):
         from evolis.clarify import Clarify, question_contract, retry_form
         from evolis.session_binding import Caller, SessionBinding
         run = self.call('evolis_run', workflow_name='demo')['run_id']
         self.checkout('A', 'claim')
         question = 'Which fixture input should be used?'
-        self.assertTrue(self.call('evolis_checkout', task_name='A', action='attempt',
-                                 metadata={'external_question': question})['accepted'])
+        self.assertTrue(legacy_block(RunStore(self.root), run, 'A', 'attempt', {'external_question': question})['accepted'])
         context = self.current_context()
-        self.assertEqual(context['next'], 'clarify_blocker')
-        self.assertEqual(context['blocker']['kind'], 'external_question')
-        self.assertEqual(context['blocker']['arguments'], {'questions': [{'question': question}]})
+        self.assertEqual(context['next'], 'wait_for_human_reply')
+        self.assertEqual(context['blocker'], {'kind': 'human_reply', 'question': question})
         service = SessionBinding(self.root)
         flow, caller = Clarify(service), Caller('main', 'route')
         store = service.store
@@ -679,11 +860,11 @@ tasks:
         flow.resolved(caller, 'turn', 'call', 'request', 'submitted')
         flow.result(caller, 'turn', 'call', json.dumps({'outcome': 'submitted', 'responses': [
             dict(question=question, choices_offered=None, status='answered', user_response='fixture input')]}), check)
-        self.assertEqual(store.read(run)['task_states']['A'], 'R')
+        self.assertEqual(store.read(run)['task_states']['A'], 'B')
         self.assertEqual(store.read(run)['control']['claims']['A'], claim)
 
     def test_review_prompt_pins_only_accepted_draft_head(self):
-        from evolis.session_binding import blocked_confirmation
+        from evolis.session_binding import blocked_form
         from evolis.github_delivery import DRAFT, REQUEST
         from evolis.multica_intake import BIND
         head, pr = 'a' * 40, 'https://github.com/example/demo/pull/10'
@@ -697,11 +878,13 @@ tasks:
             {'kind': 'task_tool_finished', 'tool_name': DRAFT, 'status': 'ok', 'call_id': 'unconfirmed',
              'result': {'ready': True, 'pr_url': 'https://github.com/example/demo/pull/11', 'head_sha': 'b' * 40}},
         ]}
-        form = blocked_confirmation(snapshot, {'task_name': 'review', 'metadata': {'reason': 'Missing permission'}})
+        form = blocked_form(snapshot, {'task_name': 'review', 'metadata': {'reason': 'Missing permission'}})
+        assert form is not None
         question = form['question']
-        for item in (head, pr, issue, 'post one review request', 'does not override policy'):
+        for item in (head, pr, 'request review'):
             self.assertIn(item, question)
-        self.assertNotIn('/pull/11', question)
+        for item in ('/pull/11', issue, 'Missing permission', snapshot['run_id']):
+            self.assertNotIn(item, question)
 
     def test_attempt_evidence_prompts_checkout_without_a_next_step_hint(self):
         workflow = self.root / 'workflow/demo.yaml'
@@ -729,7 +912,7 @@ tasks:
         self.assertEqual(args, dict(task_name='A', action='success', metadata=metadata, evidence=evidence))
         self.assertTrue(self.call('evolis_checkout', **args)['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 2)
+        self.assertEqual(len(self.host.sent), 3)
         self.assertEqual(RunStore(self.root).read(run)['task_states'], {'A': 'S', 'B': 'P'})
 
     def test_changed_file_at_same_ref_counts_only_after_committed_evidence(self):
@@ -817,7 +1000,7 @@ tasks:
         self.assertEqual(restored[1:], [user])
         self.assertTrue(self.call('evolis_checkout', **json.loads(context.split('Arguments: ', 1)[1]))['accepted'])
         self.finish('repair')
-        self.assertEqual(len(self.host.sent), 1)
+        self.assertEqual(len(self.host.sent), 2)
 
     def test_checkout_delivers_frozen_successor_and_preserves_tool_authority(self):
         self.assertEqual(self.host.sections, {'evolis.system-guide': plugin.SYSTEM_GUIDE})

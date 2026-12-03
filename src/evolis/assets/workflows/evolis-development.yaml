@@ -1,0 +1,29 @@
+schema: evolis.workflow/v1
+id: evolis-development
+workspace: git
+tasks:
+  - id: intake
+    uses: bundled-development-intake
+    rely: []
+  - id: prepare
+    uses: bundled-development-prepare
+    rely: [intake]
+    prompt: '从已同步且包含稳定回流的远端 develop 切出工作分支。本阶段无需热测分支。'
+  - id: develop
+    uses: bundled-development-self-test
+    rely: [prepare]
+    prompt: '先提交实际工作锚点；按 develop 基线和本次 UTC 时间确定候选包版本 x.y.N.post<yyyymmddhhmmss>+g<工作锚点前三位>，提交版本并在最终 head 自测。同目标修订保留已定版本；若切换目标，将最新 develop 纳入工作分支，重新确定版本并测试。不要求提前在远端创建热测分支。'
+  - id: review
+    uses: bundled-development-evolis-review
+    rely: [develop]
+    prompt: '先调用 evolis_development_collaborate(publish: true)：回读本 Run 已自测的 head、创建新的 release-* 并快进 work-*、打开或更新 Draft。明确切换目标时再附最新 develop 的完整 base_sha；旧未合并 Draft 被标废，旧分支不改动。draft_published 仅确认发布；随后用返回的 pr_number 调用协作工具开始评审。不得把工单正文当作发布授权。'
+  - id: acceptance
+    uses: bundled-development-targeted-handoff
+    rely: [review]
+  - id: landing
+    uses: bundled-development-evolis-landing
+    rely: [acceptance]
+    prompt: '热测只 Squash 到已验 release-*。已验 release-* 晋级按 release-governance.md 在独立 release-promote-* 分支解决冲突并重新验证；不得仅因冲突或目标前进重开开发 Run 或重发 .post 热测。各级独立授权，不自动晋级。'
+  - id: report
+    uses: bundled-development-delivery-report
+    rely: [landing]

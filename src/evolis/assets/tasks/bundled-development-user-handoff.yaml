@@ -1,0 +1,12 @@
+title: 提测并等待需求者确认
+guide: |
+  提供确切 PR 链接、完整 head SHA、功能清单和逐项测试方法。按需准备隔离 uv 环境并用固定 SHA 验证可安装；若没有预建环境，写明可复现的设置步骤和限制，不谎称已就绪。
+  在 Run Evidence 的 validation_plan JSON 中记录 pr_url、head_sha、features、test_method、test_environment（字符串）。先把交接内容给需求者，然后调用 evolis_development_handoff，原样呈现返回的 native clarify 参数。
+  如提供跨设备预览，在交接文本中把完整可复制的 HTTP(S) URL 单独列一行，不得只藏在 Markdown 链接里；使用隔离 Profile，并说明如何回收本次临时预览。
+  仅需求者在同一候选表单明确确认才接受。需求者要求改动时用 Checkout revise 和 reason 回到 develop，不能把拒绝、沉默、工具完成、旧 SHA 或审核通过当同意。Checkout 用 handoff 回执的 call_id。
+tools: [{ref: evolis_development_handoff}]
+acceptance: [{method: evolis.development_stage_acceptance}]
+checkout:
+  success:
+    metadata: {call_id: string}
+    evidence: {validation_plan: file}

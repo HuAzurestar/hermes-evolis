@@ -1,0 +1,15 @@
+title: 提测并等待需求者确认
+guide: |
+  提供确切 PR 链接、完整 head SHA、功能清单和逐项测试方法。按需准备隔离 uv 环境并用固定 SHA 验证可安装；若没有预建环境，写明可复现的设置步骤和限制，不谎称已就绪。
+  在 Run Evidence 的 validation_plan JSON 中记录 pr_url、head_sha、features、test_method、test_environment（字符串）。先把交接内容给需求者，然后调用 evolis_development_handoff，原样呈现返回的 native clarify 参数。
+  仅需求者在同一候选表单明确确认才接受。需求者要求改动时用 Checkout revise 和 reason 回到 develop，不能把拒绝、沉默、工具完成、旧 SHA 或审核通过当同意。Checkout 用 handoff 回执的 call_id。
+  Evolis 额外记录目标平台隔离 Profile、独立端口及可达性，按实际改动实测 Workflow、UI、CLI 等；在 targeted_test JSON Evidence 录入同 head 的实际测试与环境回执。不能以 CI、安装或单测代替 UI/Workflow 验收。
+  若当前 Profile 存在 evolis/preview.json，或 targeted_test / Checkout metadata 明确设置 require_remote_preview: true，则必须提交远程预览证据；false 不覆盖 Profile 配置。未启用时，旧 targeted_test JSON 可继续使用。
+  使用独立非生产 Profile，在 environment 加入 production_profile: false 和裸 public_url。交接文本及 remote_preview.handoff_summary 中都把完整 URL 单独放一行，不得只藏在 Markdown 链接里。
+  remote_preview.external_reachability 必须包含相同 url、status: pass、2xx http_status、checked_from 和 evidence；确实从外部验收客户端验证后再填写。cleanup 包含 evidence 和 status（scheduled 表示使用后执行的具体清理方法，completed 表示已清理）。只清理此次预览，不改生产设置。Checkout 校验回执结构但不访问 URL。
+tools: [{ref: evolis_development_handoff}]
+acceptance: [{method: evolis.development_stage_acceptance}]
+checkout:
+  success:
+    metadata: {call_id: string}
+    evidence: {validation_plan: file, targeted_test: file}

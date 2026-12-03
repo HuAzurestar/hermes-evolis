@@ -2,8 +2,13 @@
 
 from hashlib import sha256
 import json
+import time
 
-from .session_binding import (RESUME_BLOCKED, active_block, blocked_confirmation, require_controller,
+from .builtin_pipeline import APPROVE, DECLINE, approval_context as development_approval_context
+from .math_landing import approval_context as paper_approval_context
+from .release_promotion import APPROVE_PUBLISH, DECLINE_PUBLISH, approval_context as promotion_approval_context
+
+from .session_binding import (LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block, blocked_form, require_controller,
                               require_current_turn, require_execution)
 
 
@@ -85,26 +90,21 @@ class Clarify:
             require_execution(snapshot, caller, task_id=task, claim_id=claim_id)
             required = [q['question_id'] for q in questions]
         else:
-            # A retry cannot rewrite the task's outstanding requirement. For a
-            # legacy Checkout attempt, require its exact external_question once.
+            # A retry cannot rewrite the outstanding form. Ordinary Checkout
+            # blockers are resumed by a host-confirmed chat reply, not a form.
             wait = active_block(snapshot, task, claim_id, binding_id)
-            if not wait:
+            if not wait or wait['kind'] == 'interaction_wait':
                 return
             if wait['kind'] == 'clarify_wait':
                 if questions != wait['questions']:
                     return
                 required = wait['required_question_ids']
                 require_confirmation = wait.get('require_confirmation', False)
-            elif wait.get('action') == 'blocked':
-                if presentation != [blocked_confirmation(snapshot, wait)] or len(questions) != 1:
+            elif form := blocked_form(snapshot, wait):
+                if presentation != [form] or len(questions) != 1:
                     return
                 required = [questions[0]['question_id']]
-                require_confirmation = True
-            elif wait['kind'] == 'checkout' and wait.get('external_question'):
-                prompt = _digest(wait['external_question'].strip())
-                required = [q['question_id'] for q in questions if q['prompt_digest'] == prompt]
-                if len(required) != 1:
-                    return
+                require_confirmation = RESUME_BLOCKED in form['choices']
             else:
                 return
         record = dict(facts, kind='clarify_wait', request_id=request_id, questions=questions,
@@ -113,6 +113,12 @@ class Clarify:
             record['retry_form'] = presentation
         if require_confirmation:
             record['require_confirmation'] = True
+        if approval := approval_context(snapshot, task, claim_id, presentation):
+            form = presentation[0]
+            if (len(questions) == 1 and questions[0]['prompt_digest'] == _digest(form['question'])
+                    and questions[0]['choices_digest'] == [_digest(c) for c in form['choices']]
+                    and not questions[0]['multi_select']):
+                record['development_approval_call'] = approval
         self._commit(snapshot, record, {task: 'B'})
 
     def _pending(self, caller, turn_id, call_id):
@@ -153,6 +159,7 @@ class Clarify:
         except (ValueError, RecursionError):
             payload = None
         reason = 'form_not_submitted'
+        rows = None
         if resolved['outcome'] == 'submitted':
             rows = payload.get('responses') if isinstance(payload, dict) and payload.get('outcome') == 'submitted' else None
             questions = pending['questions']
@@ -162,10 +169,35 @@ class Clarify:
             elif not all(_answered(q, row) for q, row in zip(questions, rows)
                          if q['question_id'] in pending['required_question_ids']):
                 reason = 'required_answer_missing'
-            elif pending.get('require_confirmation') and rows[0].get('user_response') != RESUME_BLOCKED:
+            elif pending.get('require_confirmation') and not any(
+                    rows[0].get('user_response') == choice and _digest(choice) in questions[0]['choices_digest']
+                    for choice in (RESUME_BLOCKED, LEGACY_RESUME_BLOCKED)):
                 reason = 'recovery_not_confirmed'
             else:
                 reason = 'sufficient'
-        state = 'R' if reason == 'sufficient' else 'B'
-        self._commit(snapshot, dict(facts, kind='clarify_result', request_id=resolved['request_id'],
-                                    reason=reason, **{'from': 'B', 'to': state}), {pending['task_name']: state})
+        decision, states = result_decision(pending, facts, reason, rows if reason == 'sufficient' else None)
+        self._commit(snapshot, decision, states)
+
+
+def approval_context(snapshot, task, claim, presentation):
+    return (development_approval_context(snapshot, task, claim, presentation)
+            or promotion_approval_context(snapshot, task, claim, presentation)
+            or paper_approval_context(snapshot, task, claim, presentation))
+
+
+def result_decision(pending, facts, reason, rows):
+    """Apply the same exact-choice approval rule to authenticated form results."""
+    approval = {}
+    if reason == 'sufficient' and pending.get('development_approval_call'):
+        choice = rows[0].get('user_response')
+        offered = pending['questions'][0]['choices_digest']
+        if choice in (APPROVE, APPROVE_PUBLISH) and _digest(choice) in offered:
+            approval['development_approval'] = pending['development_approval_call']
+            approval['approved_at'] = time.time()
+        elif choice in (DECLINE, DECLINE_PUBLISH) and _digest(choice) in offered:
+            approval['development_declined'] = pending['development_approval_call']
+        else:
+            reason = 'verification_choice_required'
+    state = 'R' if reason == 'sufficient' else 'B'
+    return (dict(facts, kind='clarify_result', request_id=pending['request_id'], reason=reason,
+                 **approval, **{'from': 'B', 'to': state}), {pending['task_name']: state})

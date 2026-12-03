@@ -1,6 +1,9 @@
 """One reviewed GitHub candidate per Run, with Multica handoff and safe cleanup."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
@@ -10,7 +13,9 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
+from .child_env import generic_child_env
 from .multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
+from .project_context import GITHUB_TOKEN_PREFIX, github_token_reference
 from .workspace import WorkspaceError, _git, _identity
 
 PREPARE = 'evolis_github_prepare'
@@ -22,13 +27,29 @@ REVIEW = 'evolis_multica_review_read'
 REVIEW_AWAIT = 'evolis_multica_review_await'
 UPLOAD_WORKFLOW = 'multica-github-upload'
 REVIEW_ACTIVE = frozenset(('queued', 'dispatched', 'running', 'waiting_local_directory'))
-REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out'))
+REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out', 'timeout', 'terminated'))
+REVIEW_UNCONFIRMED = 'review_run_unconfirmed'
+REVIEW_AMBIGUOUS = 'review_run_ambiguous'
 LANDED = 'evolis_github_verify_merge'
 CLEANUP = 'evolis_github_cleanup'
 STAGES = {'prepare': PREPARE, 'develop': CANDIDATE, 'publish': DRAFT, 'review': REVIEW, 'merge': LANDED, 'cleanup': CLEANUP}
 TOOLS = frozenset((*STAGES.values(), PUSH, REQUEST))
 _OID = re.compile('[0-9a-f]{40}')  # GitHub's supported repository object format.
 _BRANCH = re.compile('[A-Za-z0-9][A-Za-z0-9_./-]{0,179}')
+_PROJECT_GITHUB_REF = ContextVar('evolis_project_github_ref', default=None)
+
+
+@contextmanager
+def project_github_scope(snapshot):
+    context = (snapshot.get('execution_scope') or {}).get('project_context') or {}
+    ref = context.get('github_token_ref')
+    if ref is not None and not github_token_reference(ref):
+        raise WorkspaceError('Invalid frozen GitHub credential reference.')
+    marker = _PROJECT_GITHUB_REF.set(ref)
+    try:
+        yield
+    finally:
+        _PROJECT_GITHUB_REF.reset(marker)
 
 
 def _require(ok, message):
@@ -129,8 +150,23 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
     return repo
 
 
-def _cli(cmd, label, cwd, data=None):
-    env = {**os.environ, 'GH_PROMPT_DISABLED': '1', 'GH_NO_UPDATE_NOTIFIER': '1'}
+def cli_environment(executable, child_env=None):
+    env = {key: value for key, value in generic_child_env(child_env).items()
+           if not key.upper().startswith(GITHUB_TOKEN_PREFIX)}
+    env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
+    if executable == 'gh' and (ref := _PROJECT_GITHUB_REF.get()) is not None:
+        token = os.environ.get(ref)
+        if not token or not token.isascii() or any(c.isspace() or not c.isprintable() for c in token):
+            raise WorkspaceError('The frozen GitHub credential reference is unavailable.')
+        for key in list(env):
+            if key.upper() in ('GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN'):
+                del env[key]
+        env['GH_TOKEN'] = token
+    return env
+
+
+def _cli(cmd, label, cwd, data=None, *, child_env=None):
+    env = cli_environment(cmd[0], child_env)
     try:
         payload = None if data is None else data.encode('utf-8')
         result = subprocess.run(cmd, cwd=cwd, env=env, input=payload, capture_output=True,
@@ -219,6 +255,11 @@ def _find_pr(cwd, policy, branch, head, *, create, issue, run_id, require_live):
 
 
 def _multica(root, cwd, issue):
+    from .multica_integration import _load, command_for_bound
+    if issue.get('connection') or _load(root) is not None:
+        _git_scopes(cwd, [issue])
+        command, env = command_for_bound(root, issue)
+        return _MulticaCommand([*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment'], env)
     scopes, command = multica_settings(root)
     _require('--server-url' in command and any(s['workspace_id'] == issue['workspace_id']
              and s['project_id'] == issue['project_id'] for s in _git_scopes(cwd, scopes)),
@@ -226,24 +267,100 @@ def _multica(root, cwd, issue):
     return [*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment']
 
 
+class _MulticaCommand(list):
+    def __init__(self, argv, env):
+        super().__init__(argv)
+        self.env = env
+
+
+def _multica_cli(command, argv, label, cwd, **kwargs):
+    child_env = getattr(command, 'env', None)
+    if child_env is not None:
+        kwargs['child_env'] = child_env
+    return _cli(argv, label, cwd, **kwargs)
+
+
 def _comments(command, cwd, issue, *filters):
-    rows = _cli([*command, 'list', issue['issue_id'], *filters, '--output', 'json'], 'Multica comment read', cwd)
+    rows = _multica_cli(command, [*command, 'list', issue['issue_id'], *filters, '--output', 'json'],
+                        'Multica comment read', cwd)
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica comments response.')
     return [r for r in rows if r.get('issue_id') == issue['issue_id'] and _uuid(r.get('id'))]
 
 
 def _review_runs(command, cwd, issue, trigger, reviewer):
-    rows = _cli([*command[:-1], 'runs', issue['issue_id'], '--output', 'json'], 'Multica reviewer Run read', cwd)
+    rows = _multica_cli(command, [*command[:-1], 'runs', issue['issue_id'], '--output', 'json'],
+                        'Multica reviewer Run read', cwd)
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica runs response.')
     return [r for r in rows if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
             and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]
 
 
+def _failure_time(row):
+    for field in ('created_at', 'started_at', 'completed_at', 'finished_at'):
+        value = row.get(field)
+        if isinstance(value, str) and len(value) <= 64:
+            try:
+                stamp = datetime.fromisoformat(value[:-1] + '+00:00' if value.endswith('Z') else value)
+                if stamp.utcoffset() is not None:
+                    return stamp.astimezone(timezone.utc)
+            except (ValueError, OverflowError):
+                pass
+    return None
+
+
+def _select_review_run(rows, *, pinned_id=None):
+    """Select from scope-checked execution history without trusting replies.
+
+    A prior execution ID anchors the history; it cannot break a tie or be
+    replaced by a response in which it is missing.
+    """
+    ids = set()
+    active, completed = [], []
+    for row in rows:
+        run_id, status = row.get('id'), row.get('status')
+        if (not _uuid(run_id) or run_id in ids or not isinstance(status, str)
+                or (status not in REVIEW_ACTIVE and status not in REVIEW_TERMINAL)):
+            return REVIEW_UNCONFIRMED, None
+        ids.add(run_id)
+        if status in REVIEW_ACTIVE:
+            active.append(row)
+        elif status == 'completed':
+            completed.append(row)
+    if not rows or (pinned_id is not None and (not _uuid(pinned_id) or pinned_id not in ids)):
+        return REVIEW_UNCONFIRMED, None
+    candidates = active or completed
+    if len(candidates) > 1:
+        return REVIEW_AMBIGUOUS, None
+    if candidates:
+        return None, candidates[0]
+    # Compare execution timestamps when available. With missing timestamps
+    # or ties, the CLI's documented full-history order is newest first.
+    timestamps = [(i, stamp) for i, row in enumerate(rows) if (stamp := _failure_time(row)) is not None]
+    if len(timestamps) == len(rows):
+        index, _ = max(timestamps, key=lambda pair: pair[1])
+        return None, rows[index]
+    return None, rows[0]
+
+
+def _review_pin(snapshot, trigger, head, *, fallback=None):
+    for decision in reversed(snapshot['decisions']):
+        if decision['kind'] == 'external_operation_finished' and decision.get('task_name') == 'review':
+            result = decision['result']
+            if result.get('trigger_comment_id') == trigger and result.get('head_sha') == head:
+                return result.get('review_run_id') or decision.get('target', {}).get('review_run_id') or fallback
+    return fallback
+
+
 def review_wait_target(root, snapshot, task, claim, call_id):
     from .session_binding import ControlDenied
     owner = snapshot['control']['binding']['binding_id']
+    from . import builtin_pipeline as pipeline
+    bundled = pipeline.enabled(snapshot)
+    from . import release_promotion as promotion
+    promoting = snapshot['definition']['id'] == promotion.WORKFLOW and task == 'review'
+    request_tool = promotion.REVIEW if promoting else pipeline.REVIEW if bundled else REQUEST
     receipt = next((d for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished'
-                    and d.get('tool_name') == REQUEST and d.get('call_id') == call_id
+                    and d.get('tool_name') == request_tool and d.get('call_id') == call_id
                     and d.get('task_name') == task and d.get('claim_id') == claim and d.get('binding_id') == owner
                     and d.get('status') == 'ok' and not (d.get('late_after_stop') or d.get('late_after_takeover'))), None)
     facts = (receipt or {}).get('result', {})
@@ -251,6 +368,31 @@ def review_wait_target(root, snapshot, task, claim, call_id):
     pending = facts.get('state') == 'review_run_unconfirmed' and not facts.get('review_run_id')
     if not _uuid(facts.get('trigger_comment_id')) or not (identified or pending):
         raise ControlDenied('Await requires a verified review-request thread from this claim.')
+    if promoting:
+        from .promotion_review import IDENTITY, issue_for, reviewer_for
+        issue = issue_for(snapshot)
+        verified = promotion.prior(snapshot, promotion.VERIFY)
+        reviewer = reviewer_for(issue, facts.get('backup') is True)
+        _require(facts.get('state') in ('review_in_progress', REVIEW_UNCONFIRMED)
+                 and all(facts.get(k) == verified.get(k) for k in IDENTITY)
+                 and all(facts.get(k) == issue.get(k) for k in ('workspace_id', 'issue_id'))
+                 and facts.get('reviewer_id') == reviewer, 'Promotion review identity changed.')
+        if facts.get('backup') is not True:
+            _require(not any(r.get('kind') == 'delivery_write_intent' and r.get('tool_name') == promotion.REVIEW
+                             and r.get('write_key') == 'multica-review-backup:' + facts['head_sha']
+                             for r in snapshot['decisions']), 'Primary review has been superseded.')
+        return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha',
+                                            'workspace_id', 'issue_id', 'pr_number')},
+                'reviewer_id': reviewer, 'request_call_id': call_id}
+    if bundled:
+        issue = binding(snapshot)
+        if not issue or any(facts.get(k) != issue[k] for k in ('workspace_id', 'issue_id')):
+            raise ControlDenied('Await requires the original bound Multica issue.')
+        reviewer = pipeline.configured_reviewer(root, snapshot)
+        _require(reviewer == facts.get('reviewer_id') and facts.get('head_sha') == pipeline.current_head(snapshot),
+                 'Bundled development review identity changed.')
+        return {**{k: facts.get(k) for k in ('review_run_id', 'trigger_comment_id', 'head_sha', 'workspace_id', 'issue_id')},
+                'reviewer_id': reviewer, 'request_call_id': call_id, 'pr_number': facts['pr_number']}
     from . import development_delivery as development
     if snapshot['definition']['id'] == development.WORKFLOW:
         issue = binding(snapshot)
@@ -276,26 +418,36 @@ def review_wait_target(root, snapshot, task, claim, call_id):
 
 
 def observe_review(root, snapshot, target):
+    from .trajectory_multica import record_child_span
     from .workspace import bound_worktree
     current = review_wait_target(root, snapshot, 'review', snapshot['control']['claims']['review']['claim_id'],
                                  target['request_call_id'])
     if current != target:
         return None
-    issue = binding(snapshot)
+    from . import release_promotion as promotion
+    if snapshot['definition']['id'] == promotion.WORKFLOW:
+        from .promotion_review import issue_for
+        issue = issue_for(snapshot)
+    else:
+        issue = binding(snapshot)
     cwd = bound_worktree(snapshot['workspace'], None)
     command = _multica(root, cwd, issue)
     rows = _review_runs(command, cwd, issue, target['trigger_comment_id'], target['reviewer_id'])
-    if (len(rows) != 1 or not _uuid(rows[0].get('id'))
-            or target['review_run_id'] not in (None, rows[0]['id'])):
+    state, selected = _select_review_run(rows, pinned_id=target['review_run_id'])
+    if state == REVIEW_AMBIGUOUS:
+        return {**target, 'review_run_id': None, 'review_status': 'ambiguous', 'state': state}
+    if selected is None:
         return None
-    status = rows[0].get('status')
-    if isinstance(status, str) and status in REVIEW_TERMINAL:
+    status = selected['status']
+    if status in REVIEW_TERMINAL:
+        record_child_span(root, snapshot, 'review', selected)
         # Provider completion wakes the reviewer read. It is deliberately not an acceptance receipt.
-        return {**target, 'review_run_id': rows[0]['id'], 'review_status': status}
+        return {**target, 'review_run_id': selected['id'], 'review_status': status}
     return None
 
 
 def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
+    from .trajectory_multica import record_child_span
     published = _receipt(snapshot, DRAFT, accepted=True)
     number, head = published['pr_number'], published['head_sha']
     live = _gh(cwd, f'repos/{policy["repository"]}/pulls/{number}')
@@ -308,6 +460,7 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
                'Please independently review only this exact head. Do not modify the PR or issue. '
                f'Reply directly with `PASS {head}` on its own line and a separate `Evidence: <verification>` line.')
     command = _multica(root, cwd, issue)
+    pinned_id = None
     if tool == REQUEST:
         rows = _comments(command, cwd, issue, '--roots-only', '--full')
         matches = [r['id'] for r in rows if r.get('parent_id') is None and r.get('content') == request]
@@ -315,44 +468,43 @@ def _review(root, cwd, snapshot, policy, issue, branch, tool, require_live):
         if not matches:
             _require(not _prior_write(snapshot, REQUEST), 'Earlier review request is unconfirmed; reconcile the original thread. No repost.')
             require_live(reserve=True)
-            reply = _cli([*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
-                         'Multica review request', cwd, data=request)
+            reply = _multica_cli(command, [*command, 'add', issue['issue_id'], '--content-stdin', '--output', 'json'],
+                                 'Multica review request', cwd, data=request)
             _require(isinstance(reply, dict) and _uuid(reply.get('id')), 'Review request returned no verified comment ID.')
             matches = [reply['id']]
         trigger = matches[0]
     else:
-        trigger = _receipt(snapshot, REQUEST, allow_pending=True)['trigger_comment_id']
+        prior = _receipt(snapshot, REQUEST, allow_pending=True)
+        _require(prior['head_sha'] == head, 'The current candidate needs its own review request.')
+        trigger = prior['trigger_comment_id']
+        pinned_id = _review_pin(snapshot, trigger, head, fallback=prior.get('review_run_id'))
     rows = _comments(command, cwd, issue, '--thread', trigger, '--full')
     _require(len([r for r in rows if r['id'] == trigger and r.get('content') == request]) == 1,
              'The original review request could not be read back.')
     matches = _review_runs(command, cwd, issue, trigger, reviewer)
     facts = {'trigger_comment_id': trigger, 'head_sha': head}
-    if len(matches) != 1 or not _uuid(matches[0].get('id')):
-        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
-    review_id, status = matches[0]['id'], matches[0].get('status')
-    if tool == REVIEW:
-        finishes = [d['result']['review_run_id'] for d in snapshot['decisions']
-                    if d['kind'] == 'external_operation_finished' and d.get('task_name') == 'review']
-        if finishes and finishes[-1] != review_id:
-            return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
+    state, selected = _select_review_run(matches, pinned_id=pinned_id)
+    if selected is None:
+        return {'ready': False, 'state': state, **facts}
+    review_id, status = selected['id'], selected['status']
+    record_child_span(root, snapshot, 'review', selected)
     facts.update(review_run_id=review_id, review_status=status)
-    if not isinstance(status, str) or (status not in REVIEW_ACTIVE and status != 'completed'):
+    if status in REVIEW_TERMINAL and status != 'completed':
         return {'ready': False, 'state': 'review_run_not_successful', **facts}
     if tool == REQUEST:
         return {'ready': True, **facts}
     if status in REVIEW_ACTIVE:
         return {'ready': False, 'state': 'review_in_progress', **facts}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent'
-               and r.get('author_id') == reviewer and _uuid(r.get('source_task_id'))]
+               and r.get('author_id') == reviewer and r.get('source_task_id') == review_id]
     verdict = f'PASS {head}'
     if len(replies) != 1 or not isinstance(content := replies[0].get('content'), str):
         return {'ready': False, 'state': 'waiting_or_ambiguous', **facts}
     lines = [line.strip() for line in content.splitlines() if line.strip()]
-    if (lines.count(verdict) != 1 or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines)
-            or any(line.startswith(('FAIL', 'BLOCKED')) for line in lines)):
+    if (not lines or lines[0] != verdict
+            or any(re.match(r'(?:PASS|CHANGES_REQUESTED|FAIL|BLOCKED)\b', line) for line in lines[1:])
+            or not any(line.startswith('Evidence:') and line[9:].strip() for line in lines[1:])):
         return {'ready': False, 'state': 'not_approved', **facts}
-    if replies[0]['source_task_id'] != review_id:
-        return {'ready': False, 'state': 'review_run_unconfirmed', **facts}
     return {'ready': True, 'reply_comment_id': replies[0]['id'], 'reviewer_id': reviewer, **facts}
 
 

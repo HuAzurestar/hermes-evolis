@@ -1,153 +1,149 @@
 """Install, inspect and unregister the components of the dedicated Evolis profile."""
 
+from ast import literal_eval
+from copy import deepcopy
 from dataclasses import dataclass
 from hashlib import sha256
 from io import StringIO
 import json
 import os
 from pathlib import Path
-import stat
 import subprocess
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+import sys
+from tempfile import TemporaryDirectory
 from typing import Callable
 
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from .child_env import generic_child_env
 from .profile import DEFAULT_PROFILE, OWNER, OWNER_FILE, PLUGIN_ID, is_managed, validate_managed_name
 
+from .lifecycle_legacy import (
+    POLA104_PARENT_PAYLOAD as POLA104_PARENT_PAYLOAD,
+    PROMOTE_0211_PAYLOAD as PROMOTE_0211_PAYLOAD,
+    POLA_102_BASE_PAYLOAD as POLA_102_BASE_PAYLOAD,
+    LEGACY_PAYLOAD as LEGACY_PAYLOAD,
+    RELEASE_CRLF as RELEASE_CRLF,
+    DRAFT41_PAYLOAD as DRAFT41_PAYLOAD,
+    PREVIEW_024_PAYLOAD as PREVIEW_024_PAYLOAD,
+    POLA94_PREVIEW_PAYLOAD as POLA94_PREVIEW_PAYLOAD,
+    PROMOTION_PARENT_PAYLOAD as PROMOTION_PARENT_PAYLOAD,
+    PREVIEW_026_TRAJECTORY_PAYLOAD as PREVIEW_026_TRAJECTORY_PAYLOAD,
+    PREVIEW_027_INTAKE_PAYLOAD as PREVIEW_027_INTAKE_PAYLOAD,
+    MATH_PAPER_PARENT_PAYLOAD as MATH_PAPER_PARENT_PAYLOAD,
+    POLA96_PROMOTION_PAYLOAD as POLA96_PROMOTION_PAYLOAD,
+    POLA99_UPGRADE_PAYLOAD as POLA99_UPGRADE_PAYLOAD,
+    POLA104_UPGRADE_PAYLOAD as POLA104_UPGRADE_PAYLOAD,
+    POLA99_PROMOTION_PARENT_PAYLOAD as POLA99_PROMOTION_PARENT_PAYLOAD,
+    POLA_100_BASE_PAYLOAD as POLA_100_BASE_PAYLOAD,
+)
+from .lifecycle_payload import (
+    FILES, PAYLOAD as PAYLOAD, PLUGIN_RECEIPT, LifecycleError, atomic_write, child,
+    payload_bytes as payload_bytes, payload_state as payload_state,
+    _older_plugin, _text_digest, _version, _write_plugin_receipt, copy_payload, payload_plan, remove_payload,
+)
+
 PERMISSION = "allow_gateway_injection"
-PAYLOAD = Path(__file__).with_name("_plugin")
-FILES = ("plugin.yaml", "workflow.py", "workspace.py", "run_store.py", "session_binding.py",
-         "checkout.py", "task_tools.py", "run_events.py", "git_experiment.py", "continuation.py",
-         "await_tool.py", "external_await.py", "clarify.py", "multica_intake.py", "github_delivery.py",
-         "development_delivery.py", "__init__.py")
-# Exact prior installer payloads; never upgrade an edited or foreign entry.
-LEGACY_PAYLOAD = {
-    "github_delivery.py": {"36b99eeacb6c4742ac183d9fa8eb492f6a70a610007e7606d07a1b226e9cdb48", "fcdb02f9886353da13663726e9ea885e4da76c82110dceeb857731d3429952f2",
-                         "cbbd23aa806d4aa6137e2da5199e527a62860181c9229c33351c0d85a22fb49b"},
-    "multica_intake.py": {"8aa05af0a68984bf6451e40b82dda0326476ce59dd3bffcd1658505b8ede156a",
-                         "845069bca96806dc4e798730a2e88db1bd19fc3c21dea8f507a595351b718784",
-                         "98b16074a8897e32e4c222b5d26c3384199e1e3c4d5e33f9dede48ff0a7007ca",
-                          "5b6b5b9040ce5a0caf49eebb70241b6b113f4dca3fc740c56d847138da54cd06",
-                          "8782dd339f2d691d779c26f9b6395941fb392af6be12387dc815d0250a247fe0",
-                          "8229496b001ee3795d791f2f5f68cccec93e7c2eaef4b3258c3c92a625dc6edc"},
-    "git_experiment.py": {"2656f179b3928451775c09552a75fa21f709cee1bc39525f41abf06e2a8e6d8f"},
-    "checkout.py": {"01a94f9e1e2c484bc6f99f7a253d9e9c4bcc28062f634c5d8d10028763a7e24c",
-                    "94e76ff3a5371d29adc6cc541006778fd3d2f80f53e7022f642c16ed78f58e31",
-                    "e2cbfb293a722a61fcb82a44792c28ae92e3f08451598f9a6a63e88751cb0800",
-                    "d27435d061496d7e81dba66dd526f6929e311d7156912e94d92206f1dd9bf1e4",
-                    "5ac17e8bf51f305493bea81ec7999e6ab51afa03b0873aafe125ec275e08ad62",
-                    "2e3025592a5374380e24def119bd6f9cd04727dfa957639d17b078555768a9a0",
-                    "b40dfa09042b515212855b1842cac426db8f931d3ed191db627d97e856675331"},
-    "external_await.py": {"4b3d31b81df0d9949f0bf3d0a56d1f535b9e44328b560bf2f5ca3771d7cebb14"},
-    "clarify.py": {"737a043b7f7a7713e4b4be37e9210829348ef79aba37cbc2021eb8042fbf0972"},
-    "continuation.py": {"8016dfba39e02d2c0d342935939090e3257042df2fa7e090bb4f5cd80b2df6d5", "59ce11b5c6d789ee70815a0bec962a749cd0da1abcf7c0f0e26ef3ac671e3d72",
-                         "6d0c69a8e022f335784878a8ebe562732f91a98eb4f1ecc62d73e6fa4bd3fb1e",
-                        "d06c6229b1bce5bc85f3619f44bdbb8205db751814b50ed3e966a6e57e48f0fe",
-                        "ca841f1a5a657d90bf51dc79a6d1b26972d51618e3f7c01e781dca840e9979e7",
-                        "8de5b5414991e8178bf846d530cab47ca179df34ac414ec692423956828228b3"},
-    "run_events.py": {"578c7813bb154c9479e1946d42406d690206e626852be576fea54d89d4434d13",
-                      "ea2d6b2bcfea81b79f70823ea5568166b1c699790d148a70e6e11f424ce85439"},
-    "task_tools.py": {"57901fd6f0965d901a083801beb0d9c74d108ab44b7dd378c642b851754df1e3",
-                     "97eaf07ace40253cdd1c78f8bdfd58579d5d55b89dae9928693591013bd48317",
-                         "7b524e57f8d43e1c2f37777aa26cb1fe94d07a8d40cedc704065b8048cbad8f0",
-                      "baa51a70db2a99108e105d75f85be9f3eeeedfa85cc8569e1e809b3a2ec6b84c",
-                      "3ff22b6fff234d9e7d83526f1b5dc9ad75388add394ba8efb5c0d365b829872b",
-                      "6cecd0f9e547139a6bfcf491379a2632d63b0e495e0c9e8282fa2bf45e935694",
-                      "c0d887a2e472f06652cb21d95271412f6a1bbc28a62787ee3ba56f91b5a98b6b",
-                      "68b3c2a8c210c4f8cffbe48fcb2393d6648b21f2ba2d0de7e1785d89a13f74fd",
-                      "2af37689cdf3e05929e29b993c0288476919f029938529fcd31b1474b958fc7e"},
-    "workflow.py": {"f029ef3a8138e531daa1c43fd48950145dba2e43efce519d339861ea6f62958c",
-                    "77bfbd7efe1cd59b34dc0cb54c46fa132f2d34a14d71a254d1be61cd072753b7",
-                    "194704eeb94077e9acc081a6a69e4d907cab263b00750e3ebd53573e7935d664",
-                    "2e7499e16b1ce62037882e0a90e78cfdc264525e2064f50e04a5fff35acc5a9b",
-                    "8bdb485ddc55cde6ed84be6beb2fd848f3516fd1fe8b090bbad57783327d2c71",
-                    "b955711416946662bb9a0bd443e9db65301cfeb8c38b6adfae5b479a786274dc",
-                    "d6966a1abc10d81e1d333fdf7f7516e20d517c5e419bf4a24d7006e5d04d7954"},
-    "run_store.py": {"2e3b5cb4fe37dd28e033dcde53f967da2c48fd70376e884b01381b79cabfd8c8",
-                     "d170819b447b4708940958112a5d4f47e4b671c08db934806e6649eee89f8394",
-                     "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
-                     "d66c5557a3e2a00693fb943a0442e2601656bf5099b57146521e5bb5e15e72c8",
-                     "6408b684a6e560009a3c47f6392e4418084574a799e6851a49674900ec6ea088",
-                     "a0ffd8dab99ab155912caf43bd14d164088197d8e8b1415df73d53fc7b3be8ae",
-                     "76ee8f38dc90e1a91320058af8c0d130d58f879a709266c06bd8ef308559226b",
-                     "3dba4e7ab062cf8d18e2fad04a811e608b8c4b4ab2a4e1b0ebf7144ad20741e4",
-                     "773d693de8ba940811e88f1c7d7699ebc6552a5b3eeab4d1e4572e8798fd33c5",
-                     "e66c1dbcf111a14ca59449d76c53bc50ffaeec42ad60910e09a411594cf791a2"},
-    "session_binding.py": {"b7e40d25d1edaa696eaaf39dcc65e0fcff48efa1ea20c99438084502d134dde5",
-                           "c39c8d32a9d55526dc855ccda01ecf1b1bf42c69bd2cbb10624a99c361d2a1eb",
-                           "8aa1be304dba071dff48bb5bd6d73ba28ff6b5d3878f10793567b3ae343f350c",
-                           "4aeee34bd4d4a580bd75864af6069ab48ab726cb15143527d24f5f938e527703",
-                           "50480c413cc7003d99b696d24505759ec28fdbe902865000578c5c68a37b0f1e",
-                           "984eb204791d7c017e595f2dbaf4d5efc8dd29212bbaab93471b9ba75c13e779",
-                           "3c819d2998c793d946c9204ad9f169fb2c1aa043da98ecf026bc3797bb88ce85",
-                           "10287253ed1c7c78f789f89bc8ac426d18cc096c5ec07df73cf70e34c864d9bb",
-                           "67614203c97def387c3bfa60dfe9c4ae046bb78650a69613d0b4bd7dff174dae",
-                           "925a23eb5d66f65bb7204a2e282b7276ef615a3328c659ad59c2174b9d62b943",
-                           "d299c6d3bcb613d003b7119a8a512b3b3493def56fde821168bea8094b4d6f09",
-                           "f13832f3af2ceb864a0ba5efd9c4694d6e727fea745e42935e1cef43c8368a6b",
-                           "fe210ad11d4be833249efaaeb2a8417985d223caeaae00ecb0a0d3bd93a0ea8f"},
-    "__init__.py": {"b00672d9574b27a46700ceaad1c4e29899693b2387d4ad8380b36ce24b540c89",
-                         "65928dd31dd2e84af9ef1c357c629e5627e2a2671264f23799ed7d61742e5f9c",
-                    "a111a6543fd0b508e2c79a2671bb8af1e5775bfd4409b2f50dd7c6145133c7b7",
-                    "5b1c205d5a218229528f29a2169e3462bf97e9963c79dbf6fe4818d6a8bc8fd1",
-                    "deb2c15305f6d9f91f0478981fa78b0dfc331d866ba51d6829ec61c98ec736b3",
-                    "8c4b0bb89496fee831dc05564ef88c5529b1a0fb989fe734d1ea3517fe17cd27",
-                    "211e32a4af636e7ad165776e2364f39582d00ee234a5b8bb839e185fffc2ed8f",
-                    "c4c06ffee30842e1d8553b145409375234b5eb0d1daac382f12d588bfc46f9ea",
-                    "54d79323a4fa17dec0fd9a51321ef8f7cbbc9e67234ce7d5b7015ffed0ebe814",
-                    "38698b2c023fffc9f08bd4b53e5f31c1ec73942e7343f24ebeed8074a989a22c",
-                    "5dedd5faf80659faae61662891993c1a07aee39eaa49cbcba9cf0f61e3d8a6ef",
-                    "19a77aad9834d981aa91e027a2899dfe44fe92297941f9d27a0e3e86f43eeea4",
-                    "7babb9e9c331824efbaa873f0ea0c227838beb5afb174b78366b3960cef2ca90",
-                    "8d84c7c889fcfdf89233af36aebc50e9317956bb1d93692a057ec6d286faea1e",
-                    "c772272bc7c6ef26306853951b298efe56595606dc88339d392713f934e23082",
-                    "f57885d9f8bcb1eb629d681da6f85ded571761243841b9ea029660e1ca84c4b5",
-                    "f5929c9ff8162b125a6d09f2be9f4581c82183c88072eca70ffde903677f8bdb",
-                    "fd8117306f938fb54502245c23e36a3cad0e03378fdfa6307f974462cc9296e3",
-                    # PR12 plugin entry shipped on main at 1127d7032838.
-                    "7bfb99c31f404966eab5fcb439293d7b3e8fdc0784d08fdac82b7beb7da24985",
-                    "c8e7e5eb3191e3fbc2b203e4a5076f1abc165948cb7480320fdc16ed454ff8ae",
-                    "64fe18d6f2153066f6256c8d3c910956373a76abf84d97a569a95df9b1b8ed79",
-                    "afb387d849318cba88907549be08cdd37f08a8b5428510882a78080c9bc6f4cd",
-                    "8962ba28da3b4d4cb5c80b162d0343906270039d6f0aa1a55a722613077cb023",
-                    "56737a902cd78036091d65441fedd3ddfa7030b68908d3c5827ec6baa5aa5438",
-                    "a8b1252f3462b0020c2fd55441ee0e0216f2a74b9c73d0f9d826b0c29800ee0f",
-                    "b96970bd9991ca7435edbc0cc18584b778ba60f918f7c92084d04e7b52eb8b72"},
-    "plugin.yaml": {"7e91464d91a9c81ba520834caf62fbf92c0ffbbeeb92c2a622d7d214c8e67474"},
-}
 DATA = ("workflow", "evolis", "evolis/runs", "evolis/evidence")
 
 
-def payload_bytes(name):
-    directory = PAYLOAD if name in ("plugin.yaml", "__init__.py") else PAYLOAD.parent
-    return (directory / name).read_bytes()
+def _older_workflows(home, current):
+    asset_dir = child(home, 'evolis')
+    if not asset_dir.is_dir():
+        return []
+    from .asset_install import MANIFEST, _bytes, _catalog, _decode, _references
+    from .workflow import WorkflowLoadError, read_workflow_definition
 
+    manifest = _bytes(child(asset_dir, MANIFEST))
+    if manifest is None:
+        return []
+    record, catalog = _decode(manifest), _catalog()
 
-class LifecycleError(Exception):
-    """Invalid or unsafe installation state."""
+    def stale(kind, name):
+        entry, shipped = record[kind].get(name), catalog[kind].get(name)
+        if entry is None or shipped is None or entry['customized']:
+            return None
+        previous = _version(entry['version'])
+        if previous is None or previous >= current:
+            return None
+        installed = _bytes(child(child(home, kind), name + '.yaml'))
+        if (installed is not None and sha256(installed).hexdigest() == entry['sha256']
+                and _text_digest(installed) != _text_digest(shipped)):
+            return previous
+        return None
 
-
-def child(parent: Path, name: str) -> Path:
-    path = parent / name
-    if path.is_symlink() or path.resolve() != path:
-        raise LifecycleError(f"refusing redirected path: {path}")
-    return path
-
-
-def atomic_write(path: Path, data: bytes) -> None:
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else None
-    with NamedTemporaryFile(dir=path.parent, prefix=".evolis-", delete=False) as stream:
-        temporary = Path(stream.name)
+    result = []
+    for name, entry in sorted(record['workflow'].items()):
         try:
-            stream.write(data)
-            stream.close()
-            if mode is not None:
-                temporary.chmod(mode)
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
+            if name not in catalog['workflow'] or entry['customized']:
+                continue
+            raw = _bytes(child(child(home, 'workflow'), name + '.yaml'))
+            if raw is None or sha256(raw).hexdigest() != entry['sha256']:
+                continue
+            versions = [stale('workflow', name)]
+            versions.extend(stale('task', key) for key in _references(read_workflow_definition(home, name)))
+            older = sorted({version for version in versions if version is not None})
+            if older:
+                result.append((name, ', '.join(map(str, older))))
+        except (LifecycleError, WorkflowLoadError, OSError, ValueError, RuntimeError):
+            continue
+    return result
+
+
+def profile_drift(home: Path, name: str, running_version: str) -> tuple[str, ...]:
+    """Read-only, best-effort advice for a managed Profile, never a repair."""
+    current = _version(running_version)
+    if current is None:
+        return ()
+    try:
+        validate_managed_name(name)
+        if home.name != name or home.parent.name != 'profiles' or home.resolve() != home or not is_managed(home):
+            return ()
+    except (OSError, ValueError, RuntimeError):
+        return ()
+    plugin, workflows = None, []
+    try:
+        plugin = _older_plugin(home, current)
+    except (LifecycleError, OSError, ValueError, RuntimeError):
+        pass
+    try:
+        workflows = _older_workflows(home, current)
+    except (LifecycleError, OSError, ValueError, RuntimeError):
+        pass
+    if not plugin and not workflows:
+        return ()
+    older = ([f'plugin ({plugin})'] if plugin else []) + [f'assets for {key} ({version})' for key, version in workflows]
+    install = f'evolis install --profile {name}'
+    commands = ([install] if plugin else []) + [f'{install} --upgrade-asset {key}' for key, _ in workflows]
+    return (f'WARNING: Evolis CLI {current} is newer than Profile {name}: {"; ".join(older)}.',
+            *commands, 'Then restart the Hermes session to load the updated plugin and assets.')
+
+
+def config_mapping(cfg: dict, key: str) -> dict:
+    value = cfg.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LifecycleError(f"{key} must be a mapping")
+    return value
+
+
+def config_list(value, path: str, *, scalar_name: bool = False) -> list | None:
+    if value is None:
+        return None
+    # Hermes config set on older builds can persist a quoted list literal.
+    if isinstance(value, str):
+        if value.strip().startswith("["):
+            try:
+                value = literal_eval(value.strip())
+            except (SyntaxError, ValueError) as exc:
+                raise LifecycleError(f"{path} must be a list") from exc
+        elif scalar_name:
+            return [value]
+    if not isinstance(value, list):
+        raise LifecycleError(f"{path} must be a list")
+    return value
 
 
 def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
@@ -158,7 +154,7 @@ def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
         "print(json.dumps(str(get_default_hermes_root().resolve())))"
     )
     result = subprocess.run([str(python), "-I", "-c", code], capture_output=True,
-                            encoding="utf-8", errors="replace", env=env)
+                            encoding="utf-8", errors="replace", env=generic_child_env(env))
     if result.returncode:
         raise LifecycleError("HERMES_PYTHON must point to a compatible Hermes runtime")
     try:
@@ -171,11 +167,12 @@ def resolve_root(python: Path, env: dict[str, str] | None = None) -> Path:
 
 
 class Installation:
-    def __init__(self, root: Path, python: Path, profile: str = DEFAULT_PROFILE):
+    def __init__(self, root: Path, python: Path, profile: str = DEFAULT_PROFILE, *, running_version=None):
         validate_managed_name(profile)
         self.python = python
         self.root = root.resolve()
         self.name = profile
+        self.running_version = running_version
         self.home = child(child(self.root, "profiles"), profile)
         self.marker = child(self.home, OWNER_FILE)
         self.config = child(self.home, "config.yaml")
@@ -194,19 +191,20 @@ class Installation:
 
     def ensure_profile(self) -> None:
         if not self.home.exists():
-            env = {**os.environ, "HERMES_HOME": str(self.root)}
+            env = {**generic_child_env(), "HERMES_HOME": str(self.root)}
             # A local install must not be redirected by the invoking TUI's attach URL.
             env.pop("HERMES_TUI_GATEWAY_URL", None)
             command = [str(self.python), "-I", "-m", "hermes_cli.main", "--profile", "default",
                        "profile", "create"]
             options = subprocess.run([*command, "--help"], env=env, check=True,
                                      stdout=subprocess.PIPE).stdout
-            if b"--no-credentials" in options:
+            modern = b"--no-credentials" in options
+            if modern and not os.path.lexists(self.root / 'config.yaml'):
                 subprocess.run([*command, self.name, "--no-alias", "--no-credentials", "--no-skills"],
                                env=env, check=True)
                 self.mark_profile()
             else:
-                self.create_legacy_profile(command, env)
+                self.create_isolated_profile(command, env, no_credentials=modern)
 
         if not self.config.exists():
             atomic_write(self.config, b"{}\n")
@@ -217,58 +215,85 @@ class Installation:
         with self.marker.open("xb") as stream:
             stream.write(OWNER)
 
-    def create_legacy_profile(self, command: list[str], env: dict[str, str]) -> None:
-        # Older fresh-create can seed a model AND inline provider settings from
-        # the default profile. Never retry it against the user's live data root.
+    def create_isolated_profile(self, command: list[str], env: dict[str, str], *, no_credentials=False) -> None:
+        # Fresh-create can seed model settings from default independently of auth.
+        # Never offer it the live default config as a seed.
         self.home.parent.mkdir(parents=True, exist_ok=True)
         # Hermes folds any descendant of its native data root back to that root.
         # Stage beside it, not underneath it; retain a same-volume atomic rename.
         with TemporaryDirectory(prefix=".evolis-bootstrap-", dir=self.root.parent) as temp:
             staging = Path(temp).resolve()
-            isolated = {**env, "HERMES_HOME": str(staging)}
-            if resolve_root(self.python, isolated) != staging:
-                raise LifecycleError("Hermes did not honor isolated profile creation")
-            subprocess.run([*command, self.name, "--no-alias", "--no-skills"], env=isolated, check=True)
+            isolated = {**generic_child_env(env), "HERMES_HOME": str(staging)}
+            # Check isolation and launch in the same interpreter. A mismatch
+            # must exit before importing or running the CLI, never as a retry.
+            code = """\
+import runpy, sys
+from pathlib import Path
+from hermes_constants import get_default_hermes_root
+expected = Path(sys.argv.pop(1))
+if get_default_hermes_root().resolve() != expected:
+    sys.exit('Hermes did not honor isolated profile creation')
+from hermes_cli.plugins_context import PluginContext
+if not callable(PluginContext.inject_message):
+    sys.exit('HERMES_PYTHON must point to a compatible Hermes runtime')
+runpy.run_module('hermes_cli.main', run_name='__main__', alter_sys=True)
+"""
+            flags = ['--no-alias', '--no-skills']
+            if no_credentials:
+                flags.append('--no-credentials')
+            subprocess.run([*command[:2], '-c', code, str(staging), *command[4:], self.name,
+                            *flags], env=isolated, check=True)
             created = Installation(staging, self.python, self.name)
             created.mark_profile()
             if self.home.exists() or self.home.is_symlink():
                 raise LifecycleError("dedicated profile appeared during creation; left untouched")
             created.home.rename(self.home)
 
+    def default_model(self) -> dict[str, str]:
+        """Allowlist scalar selection fields; do not copy the model block or credentials."""
+        path = child(self.root, 'config.yaml')
+        try:
+            config = YAML(typ='safe').load(path.read_text(encoding='utf-8-sig')) if path.is_file() else None
+        except (UnicodeError, YAMLError) as exc:
+            raise LifecycleError('could not parse the default Profile model configuration') from exc
+        raw = config.get('model') if isinstance(config, dict) else None
+        model = (raw.get('default') or raw.get('model')) if isinstance(raw, dict) else raw
+        if not isinstance(model, str) or not model.strip():
+            raise LifecycleError('the default Profile has no configured model to inherit')
+        selected = {'default': str(model)}
+        if isinstance(raw, dict) and isinstance(raw.get('provider'), str) and raw['provider'].strip():
+            selected['provider'] = str(raw['provider'])
+        return selected
+
+    def seed_model(self, selection: dict[str, str]) -> bool:
+        if self.profile()[0] != 'OK':
+            raise LifecycleError('model selection requires a managed Profile')
+        yaml, config, _ = self.read_config()
+        if config.get('model') not in (None, '', {}):
+            return False
+        config['model'] = selection
+        text = StringIO()
+        yaml.dump(config, text)
+        atomic_write(self.config, text.getvalue().encode('utf-8'))
+        return True
+
+    def _payload_plan(self):
+        return payload_plan(self.plugin)
+
     def payload(self) -> tuple[str, str]:
-        if self.plugin.exists() and not self.plugin.is_dir():
-            return "CONFLICT", str(self.plugin)
-        missing = []
-        for name in FILES:
-            path = child(self.plugin, name)
-            if not path.exists():
-                missing.append(name)
-                continue
-            if not path.is_file():
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            data = path.read_bytes()
-            if data == payload_bytes(name):
-                continue
-            if sha256(data).hexdigest() not in LEGACY_PAYLOAD.get(name, ()):
-                return "CONFLICT", f"modified or foreign plugin file: {path}"
-            missing.append(f"{name} (upgrade required)")
+        try:
+            _, states = self._payload_plan()
+        except LifecycleError as exc:
+            return "CONFLICT", str(exc)
+        missing = [name if state == 'missing' else f'{name} (upgrade required)'
+                   for name, state in states.items() if state != 'current']
         return ("MISSING", ", ".join(missing)) if missing else ("OK", str(self.plugin))
 
     def copy_payload(self) -> None:
-        self.plugin.mkdir(parents=True, exist_ok=True)
-        for name in FILES:
-            path = child(self.plugin, name)
-            data = payload_bytes(name)
-            if not path.exists():
-                with path.open("xb") as stream:
-                    stream.write(data)
-            elif sha256(path.read_bytes()).hexdigest() in LEGACY_PAYLOAD.get(name, ()):
-                atomic_write(path, data)
+        return copy_payload(self.plugin)
 
     def remove_payload(self) -> None:
-        for name in FILES:
-            child(self.plugin, name).unlink(missing_ok=True)
-        # Never remove a whole directory: user additions and caches are not ours.
+        return remove_payload(self.plugin)
 
     def read_config(self):
         yaml = YAML()
@@ -298,6 +323,22 @@ class Installation:
                 cfg.setdefault("plugins", {}).setdefault("enabled", []).append(PLUGIN_ID)
             else:
                 plugins["enabled"][:] = [name for name in enabled if name != PLUGIN_ID]
+        elif key == "cli_toolset":
+            toolsets = config_mapping(cfg, "platform_toolsets")
+            cli = config_list(toolsets.get("cli"), "platform_toolsets.cli")
+            if (cli is not None and PLUGIN_ID in cli) == install:
+                return
+            # Detach YAML aliases before editing a list that may be shared with
+            # another platform. Preserve comments and existing toolset order.
+            cli = deepcopy(cli) if cli is not None else ["hermes-cli"]
+            if install:
+                cli.append(PLUGIN_ID)
+            else:
+                for index in reversed(range(len(cli))):
+                    if cli[index] == PLUGIN_ID:
+                        del cli[index]
+            toolsets["cli"] = cli
+            cfg["platform_toolsets"] = toolsets
         else:
             entry = plugins.get("entries", {}).get(PLUGIN_ID, {})
             if install and entry.get(PERMISSION) is not True:
@@ -317,6 +358,25 @@ class Installation:
         if PLUGIN_ID in plugins.get("disabled", []):
             return "CONFLICT", "evolis is explicitly disabled in plugins.disabled"
         return ("OK" if PLUGIN_ID in plugins.get("enabled", []) else "MISSING", "plugins.enabled[evolis]")
+
+    def cli_toolset(self) -> tuple[str, str]:
+        # Native Ink reads platform_toolsets.cli, not the legacy top-level toolsets.
+        _, cfg, plugins = self.read_config()
+        key = "platform_toolsets.cli"
+        cli = config_list(config_mapping(cfg, "platform_toolsets").get("cli"), key) or []
+        disabled = config_list(config_mapping(cfg, "agent").get("disabled_toolsets"),
+                               "agent.disabled_toolsets", scalar_name=True) or []
+        if any(str(name).strip() == PLUGIN_ID for name in disabled):
+            return "CONFLICT", "evolis is explicitly disabled in agent.disabled_toolsets"
+        if PLUGIN_ID in cli:
+            return "OK", f"{key}[{PLUGIN_ID}]"
+        # Hermes records plugin toolsets offered by its picker. For an active
+        # plugin, absence from the selection after it was offered is an opt-out.
+        known = config_list(config_mapping(cfg, "known_plugin_toolsets").get("cli"),
+                            "known_plugin_toolsets.cli") or []
+        if PLUGIN_ID in known and PLUGIN_ID in plugins.get("enabled", []):
+            return "CONFLICT", "evolis is known in known_plugin_toolsets.cli but not selected in platform_toolsets.cli"
+        return "MISSING", f"{key}[{PLUGIN_ID}]"
 
     def injection(self) -> tuple[str, str]:
         _, _, plugins = self.read_config()
@@ -354,6 +414,8 @@ COMPONENTS = (
     Component("plugin_entry", Installation.payload, Installation.copy_payload, Installation.remove_payload),
     Component("plugin_enabled", Installation.enabled,
               lambda i: i.update_config("plugin_enabled", True), lambda i: i.update_config("plugin_enabled", False)),
+    Component("cli_toolset", Installation.cli_toolset,
+              lambda i: i.update_config("cli_toolset", True), lambda i: i.update_config("cli_toolset", False)),
     Component("message_injection", Installation.injection,
               lambda i: i.update_config("message_injection", True), lambda i: i.update_config("message_injection", False)),
     Component("data_directories", Installation.data, Installation.ensure_data),
@@ -372,6 +434,19 @@ def inspect(target: Installation) -> dict[str, tuple[str, str]]:
     return result
 
 
+def inherit_model(target: Installation) -> int:
+    status, _ = target.profile()
+    if status == 'CONFLICT':
+        return lifecycle('install', target)
+    existing = target.read_config()[1].get('model')
+    selection = target.default_model() if existing in (None, '', {}) else None
+    result = lifecycle('install', target)
+    if not result:
+        print('Inherited the default Profile model selection.' if selection and target.seed_model(selection)
+              else 'Kept the target Profile model selection.')
+    return result
+
+
 def lifecycle(command: str, target: Installation) -> int:
     before = inspect(target)
     conflict = any(status == "CONFLICT" for status, _ in before.values())
@@ -384,6 +459,17 @@ def lifecycle(command: str, target: Installation) -> int:
             if component.uninstall is not None:
                 component.uninstall(target)
     after = inspect(target) if command != "doctor" and not conflict else before
+    if command == 'doctor' or (command == 'install' and all(status == 'OK' for status, _ in after.values())):
+        from .updates import package_version
+
+        version = target.running_version if target.running_version is not None else package_version()
+        if command == 'install':
+            _write_plugin_receipt(target.plugin, version)
+        else:
+            if os.environ.get('EVOLIS_SECRET_ALLOW_KEYFILE') == '1' or (target.home / 'evolis/secrets.key').exists():
+                print('WARNING: local secret keyfile mode stores the encryption key on disk; protect profile backups.', file=sys.stderr)
+            for line in profile_drift(target.home, target.name, version):
+                print(line, file=sys.stderr)
     for component in COMPONENTS:
         status, detail = after.get(component.name, ("SKIPPED", "profile is not managed"))
         if command == "uninstall" and not conflict:

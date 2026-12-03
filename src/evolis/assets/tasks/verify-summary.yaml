@@ -1,0 +1,9 @@
+title: 汇总验证证据
+guide: |
+  回读本 Run 已提交的验证裁决和 Evidence。记录实际命令、退出码、证据引用与未验证范围，
+  将汇总写入 Run 的 Evidence 目录并作为 summary 文件提交。汇总不触发任何发布操作。
+tools: []
+acceptance: []
+checkout:
+  success:
+    evidence: {summary: file}

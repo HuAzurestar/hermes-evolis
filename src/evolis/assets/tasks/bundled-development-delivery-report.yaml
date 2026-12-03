@@ -1,0 +1,9 @@
+title: 报告实际交付
+guide: |
+  交付摘要要含功能、测试和限制、核验后的 PR/完整合并 SHA、实际发布和安装结果（如有）。晋级或稳定发布/回流按需独立授权。已验 release-* 的晋级冲突在 release-promote-* 候选内解决；不要因此重开开发 Run 或重发 .post 热测。只报告已回读的各级事实。
+  调用 evolis_development_report 参数 summary，绑定工单时在原单汇报并核验评论；不另建单、不自动关单。直接需求保留 Run 内报告并在当前会话回复。以 ready 回执的 call_id Checkout。
+tools: [{ref: evolis_development_report}]
+acceptance: [{method: evolis.development_stage_report}]
+checkout:
+  success:
+    metadata: {call_id: string}
