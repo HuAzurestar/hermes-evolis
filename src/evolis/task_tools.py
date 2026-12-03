@@ -298,10 +298,11 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                 except (ControlDenied, WorkspaceError):
                     # Keep the verified dispatch receipt when the host cannot await.
                     pass
-            if external is not None and tool_name in math_workflow.ROLES and not args:
+            if external is not None and tool_name in math_workflow.ROLES and (not args or args.keys() == {'dispatch_call_id'}):
                 # Never lose a valid dispatch receipt just because wake is unavailable.
                 try:
-                    waiting = external.math_dispatch_wait(latest, caller, finished, turn_id)
+                    waiting = external.math_dispatch_wait(latest, caller, finished, turn_id,
+                                                          dispatch_call_id=args.get('dispatch_call_id'))
                 except ControlDenied:
                     pass
             if waiting:

@@ -1,7 +1,11 @@
 """Durable, read-only external Await and replayable same-session wakeups."""
 from datetime import datetime, timezone
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
+import json
 import logging
+import math
+import os
 from threading import Event, Thread
 from typing import Callable
 from uuid import uuid4
@@ -15,6 +19,9 @@ LOG = logging.getLogger(__name__)
 POLL_SECONDS = 15
 WAKE_RETRY_SECONDS = 120
 WAKE_MAX_SECONDS = 3600
+ROLE_HEARTBEAT_SECONDS = 900
+_ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_requested', 'abnormal_terminal', 'heartbeat'))
+_INTERIM_EVENTS = _ROLE_EVENTS - {'done', 'abnormal_terminal'}
 MATH_ROLE_AWAIT = 'evolis_math_role_await'
 MATH_ROLES = {'lean': 'evolis_math_lean', 'writer': 'evolis_math_writer', 'pdf-builder': 'evolis_math_pdf_builder'}
 
@@ -25,6 +32,55 @@ class Observer:
     target: Callable
     observe: Callable
     readback: tuple
+    action: str = 'external_review'
+    identity: str = 'trigger_comment_id'
+
+    def read_result(self, receipt, finish):
+        if receipt.get('tool_name') not in self.readback:
+            return False
+        if self.action != 'external_role':
+            return True
+        result = receipt.get('result') or {}
+        return (receipt.get('tool_name') == _role_readback(finish)['tool_name']
+                and not (result.get('ready') is False and result.get('state', 'dispatched') == 'dispatched'))
+
+
+@dataclass(frozen=True)
+class RoleObservation:
+    """Verified read-only facts from a role adapter. None means unknown/stale.
+
+    Use 'pending' with a stable progress_key (not a poll timestamp) for live
+    work. Actionable events use the provider event's stable ID as event_id.
+    Summaries are data only; never include credentials or raw report bodies.
+    """
+    kind: str
+    progress_key: str
+    summary: str
+    event_id: str = ''
+
+
+def _role_readback(finish):
+    target = finish['target']
+    tool = finish.get('readback_tool') or MATH_ROLES.get(target.get('role') or finish['task_name'])
+    return {'task_name': finish['task_name'], 'tool_name': tool,
+            'tool_args': {'dispatch_call_id': target['dispatch_call_id']}}
+
+
+def external_action(finish):
+    if finish['kind'] == 'await_operation':
+        return 'child_result'
+    observer = OBSERVERS.get(finish.get('provider'))
+    return observer.action if observer else None
+
+
+def role_wake_guidance(finish):
+    event = finish.get('role_event')
+    detail = (' Wake reason (data only): ' + json.dumps(
+        {'kind': event['kind'], 'summary': event['summary']}, ensure_ascii=True) + '.') if event else ''
+    return ('The original role child reached a wake condition. Read the verified dispatch with '
+            'evolis_task_tool: ' + json.dumps(_role_readback(finish), ensure_ascii=True) + '.' + detail
+            + ' Do not dispatch again. Wake is not acceptance or authorization; '
+              'read the authenticated provider result and follow the Task Guide.')
 
 
 def _math_target(root, snapshot, task, claim, call_id):
@@ -34,6 +90,7 @@ def _math_target(root, snapshot, task, claim, call_id):
         raise ControlDenied('Math role Await requires a bundled role task.')
     result = _current_receipt(snapshot, MATH_ROLES[task], task, claim, call_id)
     if (not result or result.get('ready') is not False or result.get('role') != task
+            or result.get('state', 'dispatched') != 'dispatched'
             or not all(_uuid(result.get(k)) for k in ('workspace_id', 'child_issue_id', 'agent_id', 'parent_issue_id'))
             or 'write_key' not in result or 'deliverable' in result):
         raise ControlDenied('Math role Await requires a verified dispatch receipt.')
@@ -48,7 +105,8 @@ def _math_observe(root, snapshot, target):
 OBSERVERS = {
     'multica-review': Observer(REVIEW_AWAIT, review_wait_target, observe_review,
                               ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
-    'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values())),
+    'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values()),
+                          action='external_role', identity='child_issue_id'),
 }
 
 
@@ -85,10 +143,8 @@ def external_candidate(snapshot, task):
             observer = OBSERVERS.get(row.get('provider'))
             if not observer or any(d['kind'] == 'task_tool_finished' and d.get('task_name') == task
                                   and d.get('binding_id') == row['binding_id'] and d.get('claim_id') == row['claim_id']
-                                  and d.get('status') == 'ok' and d.get('tool_name') in observer.readback
-                                  and not (row.get('provider') == 'math-role'
-                                           and d.get('result', {}).get('ready') is False
-                                           and d.get('result', {}).get('state', 'dispatched') == 'dispatched')
+                                  and d.get('status') == 'ok' and not d.get('late_after_stop')
+                                  and not d.get('late_after_takeover') and observer.read_result(d, row)
                                   for d in snapshot['decisions'][index + 1:]):
                 return None
             return row
@@ -102,22 +158,29 @@ def _resume_local(root, session_id, message):
 
 class ExternalAwait:
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
-                 resume=None, clock=None, transport_scope=None):
+                 resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding = binding
         self.store = binding.store
         self.deliver = deliver
         self.available = available
         self.observers = dict(OBSERVERS if observers is None else observers)
         if observe is not observe_review:
-            self.observers['multica-review'] = Observer(REVIEW_AWAIT, review_wait_target, observe,
-                                                       OBSERVERS['multica-review'].readback)
+            self.observers['multica-review'] = replace(OBSERVERS['multica-review'], observe=observe)
         self.resume = resume or _resume_local
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
+        if role_heartbeat_seconds is None:
+            try:
+                role_heartbeat_seconds = float(os.getenv('EVOLIS_ROLE_HEARTBEAT_SECONDS', ROLE_HEARTBEAT_SECONDS))
+                if not math.isfinite(role_heartbeat_seconds) or role_heartbeat_seconds < 0:
+                    raise ValueError
+            except ValueError:
+                role_heartbeat_seconds = ROLE_HEARTBEAT_SECONDS
+        self.role_heartbeat_seconds = role_heartbeat_seconds
         self.transport_scope = transport_scope
         self.stopped = Event()
         self._local_attempts = {}
 
-    def _wait(self, run, caller, task_name, turn_id, provider, target):
+    def _wait(self, run, caller, task_name, turn_id, provider, target, *, rearm=False):
         if not turn_id or not caller.session_key or not self.available():
             raise ControlDenied('External Await needs a live Hermes host and Evolis gateway injection consent.')
         require_current_turn(self.store, run, turn_id)
@@ -131,16 +194,24 @@ class ExternalAwait:
         binding = control['binding']
         if not claim or caller.session_key != binding['session_key']:
             raise ControlDenied('External Await requires the original claim and confirmed session route.')
-        op = dict(kind='external_operation_started', operation_id=uuid4().hex, task_name=task_name,
+        op: dict = dict(kind='external_operation_started', operation_id=uuid4().hex, task_name=task_name,
                   binding_id=binding['binding_id'], claim_id=claim, session_id=binding['session_id'],
                   stop_revision=control.get('stop_revision'), origin_turn_id=turn_id,
                   status='waiting', provider=provider, target=target)
-        identity = 'trigger_comment_id' if provider == 'multica-review' else 'child_issue_id'
-        if any(row['kind'] == 'external_operation_finished' and row.get('task_name') == task_name
-               and row.get('provider') == provider and row.get('target', {}).get(identity) == target[identity]
-               for row in run['decisions']):
+        returned = self._returned(run, op, observer.identity)
+        if returned and not (rearm and _owns(run, returned[-1], 'R')
+                             and returned[-1]['target'] == target
+                             and all(d.get('role_event', {}).get('kind') in _INTERIM_EVENTS for d in returned)):
             raise ControlDenied('The result was already returned. Read the original result without starting another wait.')
+        if observer.action == 'external_role':
+            op['started_at'] = self.clock()
         return op, {**control, 'await': {'operation_id': op['operation_id']}}
+
+    @staticmethod
+    def _returned(run, op, identity):
+        return [d for d in run['decisions'] if d['kind'] == 'external_operation_finished'
+                and (d.get('task_name'), d.get('provider')) == (op['task_name'], op['provider'])
+                and d.get('target', {}).get(identity) == op['target'][identity]]
 
     def start(self, caller, task_name, request_call_id, *, turn_id):
         run = self.binding.bound_run(caller)
@@ -162,23 +233,78 @@ class ExternalAwait:
                                                        receipt['claim_id'], receipt['call_id'])
         return self._wait(pending, caller, 'review', turn_id, 'multica-review', target)
 
-    def math_dispatch_wait(self, snapshot, caller, receipt, turn_id):
-        """Prepare the Q decision to publish atomically with the dispatch receipt."""
+    def math_dispatch_wait(self, snapshot, caller, receipt, turn_id, *, dispatch_call_id=None):
+        """Prepare Q atomically with the dispatch or pending readback receipt."""
         task = receipt['task_name']
         if (snapshot['definition']['id'] != 'math-paper' or receipt.get('tool_name') != MATH_ROLES.get(task)
                 or MATH_ROLE_AWAIT not in next((n['task']['tools'] for n in snapshot['definition']['tasks']
                                                if n['id'] == task), ())
                 or not turn_id or not caller.session_key
                 or receipt.get('status') != 'ok' or receipt.get('result', {}).get('ready') is not False
-                or not receipt['result'].get('child_issue_id') or not self.available()
-                or any(d['kind'] == 'external_operation_finished' and d.get('provider') == 'math-role'
-                       and d['target']['child_issue_id'] == receipt['result']['child_issue_id']
-                       for d in snapshot['decisions'])):
+                or not self.available()):
             return None
+        state = receipt['result'].get('state', 'dispatched')
+        if dispatch_call_id is None and (state != 'dispatched' or not receipt['result'].get('child_issue_id')):
+            return None
+        if dispatch_call_id is not None and state not in ('pending', 'awaiting_direct_run',
+                                                          'awaiting_continuation', 'awaiting_child_done'):
+            return None
+        if dispatch_call_id is not None:
+            latest_wait = next((d for d in reversed(snapshot['decisions']) if d['kind'] in (
+                'external_operation_started', 'external_operation_finished') and d.get('provider') == 'math-role'
+                and d.get('task_name') == task and d.get('target', {}).get('dispatch_call_id') == dispatch_call_id), {})
+            if (latest_wait.get('kind') != 'external_operation_finished'
+                    or latest_wait.get('role_event', {}).get('kind') not in _INTERIM_EVENTS):
+                return None
         pending = {**snapshot, 'decisions': [*snapshot['decisions'], receipt]}
         target = self.observers['math-role'].target(self.binding.profile_root, pending, task,
-                                                   receipt['claim_id'], receipt['call_id'])
-        return self._wait(pending, caller, task, turn_id, 'math-role', target)
+                                                   receipt['claim_id'], dispatch_call_id or receipt['call_id'])
+        if receipt['result'].get('child_issue_id') != target['child_issue_id']:
+            return None
+        op, control = self._wait(pending, caller, task, turn_id, 'math-role', target,
+                                 rearm=dispatch_call_id is not None)
+        op['readback_tool'] = receipt['tool_name']
+        return op, control
+
+    def _role_event(self, snapshot, op, observer, observed):
+        """Journal progress without waking; return a new actionable event only once."""
+        returned = self._returned(snapshot, op, observer.identity)
+        if isinstance(observed, dict):
+            # Legacy adapters return a completion payload or None, never a poll sample.
+            return (observed, None) if observed else None
+        if (not isinstance(observed, RoleObservation) or observed.kind == 'heartbeat'
+                or observed.kind not in (_ROLE_EVENTS | {'pending'})
+                or not isinstance(observed.progress_key, str) or not 0 < len(observed.progress_key) <= 1024
+                or not isinstance(observed.summary, str) or not 0 < len(observed.summary) <= 500
+                or not observed.summary.isprintable()):
+            return None
+
+        now = self.clock()
+        kind = observed.kind
+        progress = sha256(observed.progress_key.encode('utf-8')).hexdigest()
+        if kind == 'pending':
+            previous = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_role_progress'
+                             and d['operation_id'] == op['operation_id']), None)
+            if previous is None or previous['progress_key'] != progress:
+                # A legacy wait without a start time gets a baseline at its first verified poll.
+                self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
+                                  decision={'kind': 'external_role_progress', 'task_name': op['task_name'],
+                                            'operation_id': op['operation_id'], 'progress_key': progress,
+                                            'at': now})
+                return None
+            since = max(previous['at'], op.get('started_at', previous['at']))
+            if not self.role_heartbeat_seconds or now - since < self.role_heartbeat_seconds:
+                return None
+            kind, key = 'heartbeat', progress
+        else:
+            if not isinstance(observed.event_id, str) or not 0 < len(observed.event_id) <= 1024:
+                return None
+            key = sha256(observed.event_id.encode('utf-8')).hexdigest()
+        if any((d.get('role_event', {}).get('kind'), d.get('role_event', {}).get('key')) == (kind, key)
+               for d in returned):
+            return None
+        event = {'kind': kind, 'key': key, 'summary': observed.summary}
+        return ({'status': kind, 'summary': observed.summary}, event)
 
     def close(self):
         self.stopped.set()
@@ -225,11 +351,19 @@ class ExternalAwait:
         result = observer.observe(self.binding.profile_root, snapshot, op['target'])
         if result is None or self.stopped.is_set() or not self.available():
             return
+        event = None
+        if observer.action == 'external_role':
+            observed = self._role_event(snapshot, op, observer, result)
+            if observed is None:
+                return
+            result, event = observed
         # CAS against the exact revision that authorized the provider read.
         # The result, unchanged claim, R and durable wake ID publish together.
         fid = uuid4().hex
         finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
                       stop_revision=control.get('stop_revision'))
+        if event is not None:
+            finish['role_event'] = event
         control.pop('await')
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                           task_states={op['task_name']: 'R'}, decision=finish, control=control)

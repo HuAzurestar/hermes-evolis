@@ -184,21 +184,29 @@ def request_maintainer(root, snapshot, cwd, facts, policy, authorize, *, paper_d
                       'by a non-author on this exact head. ' if snapshot['definition']['id'] == dev.EVOLIS else '')
     paper_scope = ''
     if paper_deadline is not None:
+        from .builtin_math_paper import paper_only
+
+        only_paper = paper_only(snapshot)
+        lean = facts.get('lean_head_sha')
         attachment = facts['identity']['attachment_id']
         source = facts['source_branch']
         review = facts.get('review_interaction_id')
         gh._require(method == 'merge' and _uuid(attachment)
                     and isinstance(review, str) and bool(re.fullmatch(r'[0-9a-f]{32}', review))
                     and isinstance(source, str) and bool(re.fullmatch(r'[A-Za-z0-9._/+\-]{1,255}', source))
-                    and all(dev._matches(gh._OID, facts.get(k)) for k in ('lean_head_sha', 'tree_sha')),
+                    and dev._matches(gh._OID, facts.get('tree_sha'))
+                    and (lean is None if only_paper else dev._matches(gh._OID, lean)),
                     'Expected the approved source, PDF, human decision, Lean ancestor and tree.')
         deadline = datetime.fromtimestamp(paper_deadline, timezone.utc).isoformat()
+        scope = ('Mode: paper_only (no Lean stage); ' if only_paper else f'Lean ancestor: {lean}; ')
+        ancestry = ('the exact target is an ancestor of the head. Preserve the reviewed tree. '
+                    if only_paper else 'the exact target and Lean commit are ancestors of the head. '
+                    'Preserve the reviewed tree and proof history. ')
         paper_scope = (f'Authorization expires at {deadline}; do not write at or after that time. '
                        f"Source ref: {source}; reviewed tree: {facts['tree_sha']}; "
-                       f"Lean ancestor: {facts['lean_head_sha']}; PDF attachment: {attachment}; "
+                       f"{scope}PDF attachment: {attachment}; "
                        f'host-verified native PDF approval: {review} (not a Multica comment). Before writing, verify '
-                       'the attachment is still current and that the exact target and Lean commit are ancestors '
-                       'of the head. Preserve the reviewed tree and proof history. Do not close the issue. ')
+                       f'the attachment is still current and that {ancestry}Do not close the issue. ')
     body = (f'[@Maintainer](mention://agent/{agent})\n{marker}\nPR: {url}\n'
             f'Head: {head}\nBase ref: {base}\nBase SHA: {base_sha}\nMethod: {method}\n\n'
             'This request permits changes only to this exact PR. Verify the repository, PR number, live head '

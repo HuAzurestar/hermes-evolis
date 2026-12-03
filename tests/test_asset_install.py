@@ -30,6 +30,14 @@ class AssetInstallTests(unittest.TestCase):
         self.workflow = self.home / 'workflow' / 'verify-only.yaml'
         self.task = self.home / 'task' / 'verify-change.yaml'
 
+    def test_math_paper_preview_shows_default_landing(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.manager.preview('math-paper')
+        self.assertIn('  paper-landing:', out.getvalue())
+        self.assertIn('depends on: review', out.getvalue())
+        self.assertFalse(self.manager.manifest.exists())
+
     def test_add_reentrant_and_read_only_preview(self):
         out = io.StringIO()
         with redirect_stdout(out):
