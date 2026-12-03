@@ -84,6 +84,33 @@ class HeatApprovalContinuationTests(unittest.TestCase):
         self.commit(result)
         self.assertEqual(_heat_approval_phase(self.read(), candidate), 'decided')
 
+    def test_resolved_nonapproval_forms_do_not_hide_missing_heat_approval(self):
+        self.advance_to_settle()
+        candidate, _ = _candidate(self.read(), self.caller)
+        scope = {k: candidate[k] for k in ('task_name', 'claim_id', 'binding_id')}
+        for family in ('interaction', 'clarify'):
+            with self.subTest(family=family):
+                self.commit(dict(scope, kind=family + '_wait', **{'from': 'R', 'to': 'B'}))
+                self.commit(dict(scope, kind=family + '_result', **{'from': 'B', 'to': 'R'}))
+                self.assertEqual(_heat_approval_phase(self.read(), candidate), 'handoff_missing')
+        self.commit(dict(scope, kind='interaction_wait', development_approval_call='handoff'))
+        self.assertEqual(_heat_approval_phase(self.read(), candidate), 'existing_wait')
+
+    def test_legacy_handoff_without_stop_revision_matches_after_resume(self):
+        self.advance_to_settle()
+        candidate, _ = _candidate(self.read(), self.caller)
+        candidate['stop_revision'] = 17
+        scope = {k: candidate[k] for k in ('task_name', 'claim_id', 'binding_id')}
+        receipt = dict(scope, kind='task_tool_finished', status='ok',
+                       tool_name='evolis_development_handoff', result={'ready': True})
+        self.commit(dict(receipt, dashboard_approval=True, stop_revision=12))
+        self.commit(dict(scope, kind='interaction_wait', stop_revision=12, development_approval_call='old'))
+        self.assertEqual(_heat_approval_phase(self.read(), candidate), 'handoff_missing')
+        self.commit(dict(receipt, late_after_stop=True))
+        self.assertEqual(_heat_approval_phase(self.read(), candidate), 'handoff_missing')
+        self.commit(receipt)
+        self.assertEqual(_heat_approval_phase(self.read(), candidate), 'form_missing')
+
 
 class ClarifyContinuationTests(unittest.TestCase):
     def setUp(self):

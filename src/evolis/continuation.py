@@ -47,15 +47,20 @@ def _heat_approval_phase(snapshot, candidate):
     from .builtin_pipeline import ACCEPT
     handoff = False
     for row in reversed(snapshot['decisions']):
-        if (not _same_scope(row, candidate) or row.get('late_after_stop') or row.get('late_after_takeover')):
+        if (row.get('late_after_stop') or row.get('late_after_takeover')
+                or any(row.get(k) != candidate[k] for k in ('task_name', 'binding_id', 'claim_id'))):
+            continue
+        is_handoff = row['kind'] == 'task_tool_finished' and row.get('tool_name') == ACCEPT
+        # Legacy handoff receipts omit the execution fence. Match the same
+        # compatibility contract as pending_approval; do not apply it to waits.
+        if not (is_handoff and not row.get('dashboard_approval')) and not _same_scope(row, candidate):
             continue
         if row['kind'] in ('interaction_result', 'clarify_result'):
             if row.get('development_approval') or row.get('development_declined'):
                 return 'decided'
-        if row['kind'] in ('interaction_wait', 'clarify_wait'):
+        if row['kind'] in ('interaction_wait', 'clarify_wait') and row.get('development_approval_call'):
             return 'existing_wait'
-        if (row['kind'] == 'task_tool_finished' and row.get('tool_name') == ACCEPT
-                and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True):
+        if is_handoff and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True:
             handoff = True
     # A legacy ready handoff may still be missing the separate form call.
     return 'form_missing' if handoff else 'handoff_missing'
