@@ -435,17 +435,24 @@ def source_run_for_issue(store, issue):
     return matches[0]
 
 
+def _retirement_scope(snapshot):
+    return [dict(pr_number=old['pr_number'], head_sha=old['head_sha']) for _, old in _revisions(snapshot)]
+
+
 def approval_context(snapshot, task, claim, presentation):
     if snapshot['definition']['id'] != WORKFLOW or not presentation:
         return None
     binding = snapshot['control']['binding']['binding_id']
     for row in reversed(snapshot['decisions']):
-        form = row.get('result', {}).get('clarify', {}).get('questions')
+        result = row.get('result', {})
+        form = result.get('clarify', {}).get('questions')
         if (row.get('kind') == 'task_tool_finished' and row.get('status') == 'ok'
                 and row.get('tool_name') in (VERIFY, LAND) and row.get('task_name') == task
                 and row.get('claim_id') == claim and row.get('binding_id') == binding
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
-            return row['call_id'] if form == presentation else None
+            scope = result.get('authorization', {}).get('scope', {})
+            return (row['call_id'] if form == presentation
+                    and scope.get('superseded_drafts', []) == _retirement_scope(snapshot) else None)
     return None
 
 
@@ -464,6 +471,10 @@ def approval(snapshot, action, facts):
     scope = {k: facts[k] for k in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
+    retired = _retirement_scope(snapshot)
+    # An older offer did not authorize any Draft closure, even for the same head.
+    if retired:
+        scope['superseded_drafts'] = retired
     now = time.time()
     decisions = snapshot['decisions']
     for index in range(len(decisions) - 1, -1, -1):
@@ -501,7 +512,7 @@ def approval(snapshot, action, facts):
     deadline = datetime.fromtimestamp(expires, timezone.utc).isoformat()
     label = 'push a new candidate ref and open a Draft Merge PR' if action == 'publish' else (
         f'mark PR #{facts["pr_number"]} Ready and merge it by Merge commit after checks')
-    superseded = ', '.join(f"#{old['pr_number']}" for _, old in _revisions(snapshot))
+    superseded = ', '.join(f"#{old['pr_number']} at {old['head_sha']}" for old in retired)
     retirement = f' This also closes any still-open superseded Drafts: {superseded}.' if superseded else ''
     text = (f'Authorize Evolis to {label} in {scope["repository"]} by {deadline}? '
             f'Source {scope["branch"]} at {scope["head_sha"]}, target {scope["base_branch"]} '

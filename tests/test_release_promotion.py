@@ -188,6 +188,44 @@ class ReleasePromotionTests(unittest.TestCase):
                 with patch.object(promotion.time, 'time', return_value=deadline + 1):
                     self.assertIsNotNone(promotion.approval(snapshot, 'merge', facts))
 
+    def test_revised_promotion_requires_scope_for_retiring_exact_drafts(self):
+        facts = dict(repository='org/repo', base_branch='develop', base_sha='a'*40, branch='candidate',
+                     head_sha='b'*40, tree_sha='c'*40, pr_number=9)
+        old = {'pr_number': 7, 'head_sha': 'd'*40}
+        for action, tool in (('publish', promotion.VERIFY), ('merge', promotion.LAND)):
+            with self.subTest(action=action), patch.object(promotion.time, 'time', return_value=1000):
+                task = promotion.STAGES[tool]
+                scope = dict(task_name=task, claim_id='claim', binding_id='binding')
+                snap = dict(definition={'id': promotion.WORKFLOW},
+                            control={'claims': {task: scope}, 'binding': scope}, decisions=[])
+                legacy = promotion.approval(snap, action, facts)
+                decisions = snap['decisions']
+                revision = dict(kind='checkout', task_name=promotion.STAGES[promotion.LAND],
+                                action='revise', promotion_revision=old.copy())
+                decisions.append(revision)
+
+                def offer(call_id, result):
+                    decisions.append(dict(kind='task_tool_finished', status='ok', tool_name=tool,
+                                          call_id=call_id, result=result, **scope))
+
+                def approve(call_id):
+                    decisions.append(dict(kind='interaction_result', approved_at=1000,
+                                          development_approval=call_id, **scope))
+
+                offer('legacy', legacy)
+                self.assertIsNone(promotion.approval_context(snap, task, 'claim', legacy['clarify']['questions']))
+                fresh = promotion.approval(snap, action, facts)
+                self.assertEqual(fresh['authorization']['scope']['superseded_drafts'], [old])
+                self.assertIn('#7 at ' + old['head_sha'], fresh['clarify']['questions'][0]['question'])
+                approve('legacy')
+                self.assertEqual(promotion.approval(snap, action, facts), fresh)
+                offer('fresh', fresh)
+                self.assertEqual(promotion.approval_context(snap, task, 'claim', fresh['clarify']['questions']), 'fresh')
+                approve('fresh')
+                self.assertIsNone(promotion.approval(snap, action, facts))
+                revision['promotion_revision']['head_sha'] = 'e'*40
+                self.assertIsNotNone(promotion.approval(snap, action, facts))
+
     def test_replaced_candidate_cannot_reopen_its_old_approval_form(self):
         task = promotion.STAGES[promotion.LAND]
         row = dict(kind='task_tool_finished', tool_name=promotion.LAND, status='ok', task_name=task,
