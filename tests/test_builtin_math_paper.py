@@ -8,6 +8,7 @@ from evolis import builtin_math_paper as math_paper
 from evolis.builtin_math_paper import preflight
 from evolis.multica_intake import BIND
 from evolis.task_tools import preflight_task_tool
+from evolis.workflow_config import SCHEMA, load_effective, save_override, validate_override
 from evolis.workspace import WorkspaceError
 
 WORKSPACE = '00000000-0000-4000-8000-000000000001'
@@ -56,6 +57,47 @@ class MathPaperPreflightTests(unittest.TestCase):
         self.configure()
         with self.assertRaisesRegex(WorkspaceError, 'pdf-builder'):
             self.run_preflight()
+
+    def test_paper_only_plan_uses_two_distinct_roles_without_lean(self):
+        self.snapshot['execution_scope'] = {'workflow_config': {
+            **self.policy, 'mode': 'paper_only', 'reviewer_id': LEAN,
+            'roles': {'writer': {'agent_id': WRITER}, 'pdf-builder': {'agent_id': PDF}}}}
+        with (patch.object(math_paper, '_context', return_value=(self.bound, ['cli'])),
+              patch.object(math_paper, '_issue_row')):
+            result = math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
+            self.assertTrue(result['ready'])
+            self.assertEqual(result['mode'], 'paper_only')
+            self.assertEqual(result['roles'], {'writer': {'agent_id': WRITER, 'stage': 1},
+                                              'pdf-builder': {'agent_id': PDF, 'stage': 2}})
+            config = self.snapshot['execution_scope']['workflow_config']
+            config['roles']['pdf-builder']['agent_id'] = WRITER
+            with self.assertRaisesRegex(WorkspaceError, 'distinct'):
+                math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
+            config['roles']['pdf-builder']['agent_id'] = PDF
+            config['mode'] = 'full'
+            with self.assertRaisesRegex(WorkspaceError, 'Configure lean'):
+                math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
+
+    def test_absent_frozen_mode_stays_full_after_profile_edit(self):
+        config = self.root / 'evolis' / 'math-paper.json'
+        config.write_text(json.dumps({**self.policy, 'mode': 'paper_only', 'reviewer_id': ISSUE}), encoding='utf-8')
+        with (patch.object(math_paper, '_context', return_value=(self.bound, ['cli'])),
+              patch.object(math_paper, '_issue_row')):
+            result = math_paper.execute_plan(self.root, self.snapshot, 'worktree', {})
+        self.assertNotIn('mode', result)
+        self.assertEqual(tuple(result['roles']), ('lean', 'writer', 'pdf-builder'))
+
+    def test_workflow_config_defaults_and_validates_mode(self):
+        default = load_effective(self.root, 'math-paper')
+        self.assertEqual(default['mode'], 'full')
+        for invalid in (None, False, 1, [], 'PAPER_ONLY', 'skip'):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(WorkspaceError, 'full or paper_only'):
+                validate_override({'schema': SCHEMA, 'mode': invalid}, 'math-paper')
+        with self.assertRaisesRegex(WorkspaceError, 'require the math-paper'):
+            validate_override({'schema': SCHEMA, 'mode': 'paper_only'}, 'generic-pr-development')
+        save_override(self.root, 'math-paper', {'schema': SCHEMA, 'mode': 'paper_only'})
+        self.assertEqual(load_effective(self.root, 'math-paper')['mode'], 'paper_only')
+        self.assertEqual(default['mode'], 'full')
 
     def test_wrong_workspace_and_absent_binding_rejected(self):
         self.configure(workspace=ISSUE)
@@ -113,6 +155,15 @@ class MathPaperPreflightTests(unittest.TestCase):
 
 
 class MathPaperReviewTests(unittest.TestCase):
+    def test_paper_only_disallows_proof_revision_but_can_revise_writing(self):
+        identity = {'repository': 'owner/paper', 'pr_number': 4, 'head_sha': 'a' * 40, 'attachment_id': PDF}
+        form = math_paper.review_form(identity, paper_only=True)
+        self.assertEqual(form['questions'][1]['choices'], ['writing', 'layout', 'latex'])
+        with self.assertRaisesRegex(ValueError, 'new Run in full mode'):
+            math_paper.native_verdict(identity, ['Return for revision', 'proof', 'Revise'], paper_only=True)
+        result = math_paper.native_verdict(identity, ['Return for revision', 'writing', 'Revise'], paper_only=True)
+        self.assertEqual(result['restart_roles'], ['writer', 'pdf-builder'])
+
     def test_revision_routes_and_invalid_answers(self):
         identity = {'attachment_id': PDF}
         for category, roles in [('proof', ['lean', 'writer', 'pdf-builder']),

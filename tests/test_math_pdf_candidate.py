@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import call, patch
 
 import evolis.github_delivery as gh
-from evolis.math_pdf_candidate import read_candidate
+from evolis.math_pdf_candidate import read_candidate, validate_dual_pdf_report
 from evolis.multica_intake import BIND
 from evolis.workspace import WorkspaceError
 
@@ -17,6 +17,8 @@ def uid(number):
 
 WORKSPACE, ISSUE, PROJECT, COMMENT, ATTACHMENT, BUILDER, OTHER = map(uid, range(1, 8))
 HEAD = 'ab' * 20
+BASE = 'cd' * 20
+BASELINE, BUILDER_RUN = map(uid, range(8, 10))
 
 
 class MathPdfCandidateTests(unittest.TestCase):
@@ -156,3 +158,87 @@ class MathPdfCandidateTests(unittest.TestCase):
                 with self.assertRaisesRegex(WorkspaceError, 'provider failed'):
                     self.read()
                 self.assertEqual(cli.call_args_list, self.calls[:idx + 1])
+
+    def dual_fixture(self):
+        self.snapshot['definition']['tasks'] = [
+            {'id': 'pdf-builder', 'task': {'guide': 'PDF delivery contract: dual-v2.\n'}}]
+        self.pr['base']['sha'] = BASE
+        self.report = dict(pr_number=1, head_sha=HEAD, base_sha=BASE, comment_id=COMMENT,
+                           baseline_attachment_id=BASELINE, redline_attachment_id=ATTACHMENT,
+                           exit_code=0, missing_references=0, serious_warnings=0, baseline_page_count=12,
+                           page_count=14, redline_method='latexdiff', full_manuscript=True, body_highlighted=True)
+        self.dual = {**self.candidate, **self.report}
+        self.route = 'https://multica.example/deploy'
+        redline_path = f'/api/attachments/{ATTACHMENT}/download'
+        self.redline = {**self.pdf, 'download_url': redline_path, 'markdown_url': self.route + redline_path}
+        self.baseline = {k: v for k, v in self.pdf.items() if k != 'download_url'}
+        self.baseline.update(id=BASELINE, filename='baseline.pdf')
+        self.delivery = {**self.comment, 'source_task_id': BUILDER_RUN,
+                         'attachments': [self.baseline, self.redline], 'content': '\n'.join((
+                             f'{self.route}/api/attachments/{BASELINE}/download',
+                             self.redline['markdown_url'], 'https://github.com/owner/paper/pull/1'))}
+
+    def test_dual_candidate_returns_only_verified_links_and_keeps_redline_alias(self):
+        self.dual_fixture()
+        with patch.object(gh, '_cli', side_effect=[self.issue, self.pr, [self.delivery]]) as cli:
+            result = self.read(builder_run_id=BUILDER_RUN, candidate={
+                **self.dual, 'pr_url': 'not used', 'baseline_pdf_url': 'not used', 'redline_pdf_url': 'not used'})
+        self.assertEqual(cli.call_args_list, self.calls)
+        self.assertEqual(result, {**self.candidate, 'repository': 'owner/paper', 'base_sha': BASE,
+                                 'baseline_attachment_id': BASELINE, 'redline_attachment_id': ATTACHMENT,
+                                 'baseline_pdf_url': f'{self.route}/api/attachments/{BASELINE}/download',
+                                 'redline_pdf_url': self.redline['markdown_url'],
+                                 'pr_url': 'https://github.com/owner/paper/pull/1'})
+
+    def test_dual_contract_refuses_downgrades_and_invalid_evidence_before_io(self):
+        self.dual_fixture()
+        invalid = [self.candidate]
+        for field in ('baseline_attachment_id', 'redline_attachment_id', 'base_sha', 'body_highlighted'):
+            invalid.append({k: v for k, v in self.dual.items() if k != field})
+        invalid.extend({**self.dual, key: value} for key, value in (
+            ('baseline_attachment_id', ATTACHMENT), ('attachment_id', BASELINE), ('base_sha', HEAD),
+            ('redline_method', 'source_diff'), ('body_highlighted', False), ('full_manuscript', 1),
+            ('missing_references', 1), ('baseline_page_count', True), ('page_count', 0)))
+        with patch.object(gh, '_cli') as cli:
+            for candidate in invalid:
+                with self.subTest(candidate=candidate), self.assertRaises(WorkspaceError):
+                    self.read(candidate=candidate, builder_run_id=BUILDER_RUN, require_dual=False)
+            with self.assertRaisesRegex(WorkspaceError, 'completed builder Run ID'):
+                self.read(candidate=self.dual)
+            cli.assert_not_called()
+
+    def test_dual_report_pins_writer_candidate_and_rejects_unknown_fields(self):
+        self.dual_fixture()
+        writer = dict(head_sha=HEAD, pr_number=1, base_sha=BASE)
+        self.assertEqual(validate_dual_pdf_report(self.report, writer), self.report)
+        for key, value in [('head_sha', 'ef' * 20), ('pr_number', 2), ('base_sha', 'ef' * 20),
+                           ('attachment_id', ATTACHMENT), ('exit_code', False)]:
+            with self.subTest(key=key), self.assertRaises(WorkspaceError):
+                validate_dual_pdf_report({**self.report, key: value}, writer)
+
+    def test_dual_candidate_rejects_live_base_drift_before_reading_pdf(self):
+        self.dual_fixture()
+        self.pr['base']['sha'] = 'ef' * 20
+        with patch.object(gh, '_cli', side_effect=[self.issue, self.pr]) as cli:
+            with self.assertRaisesRegex(WorkspaceError, 'exact PR base'):
+                self.read(candidate=self.dual, builder_run_id=BUILDER_RUN)
+        self.assertEqual(cli.call_args_list, self.calls[:2])
+
+    def test_dual_candidate_rejects_off_thread_or_unattributed_or_unverified_attachment(self):
+        self.dual_fixture()
+        rows = [
+            ([{**self.delivery, 'attachments': [self.redline]},
+              {**self.delivery, 'id': OTHER, 'parent_id': COMMENT}], 'one exact PDF attachment'),
+            ([{**self.delivery, 'source_task_id': OTHER}], 'current completed builder Run'),
+            ([{**self.delivery, 'content': ''}], 'all three verified direct URLs'),
+            ([{**self.delivery, 'parent_id': OTHER}], 'parent review comment'),
+        ]
+        for key, value, error in [('comment_id', OTHER, 'bound paper comment'),
+                                  ('uploader_id', OTHER, 'bound paper comment'),
+                                  ('content_type', 'text/plain', 'nonempty PDF'),
+                                  ('markdown_url', 'https://storage.example/false', 'direct download URL')]:
+            rows.append(([{**self.delivery, 'attachments': [{**self.baseline, key: value}, self.redline]}], error))
+        for thread, error in rows:
+            with self.subTest(error=error), patch.object(gh, '_cli', side_effect=[self.issue, self.pr, thread]):
+                with self.assertRaisesRegex(WorkspaceError, error):
+                    self.read(candidate=self.dual, builder_run_id=BUILDER_RUN)

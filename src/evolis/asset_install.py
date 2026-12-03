@@ -73,7 +73,7 @@ def _decode(data):
     return record
 
 
-def _definition(name, workflow, tasks, *, paper_landing=False):
+def _definition(name, workflow, tasks, *, paper_landing=None):
     """Use the runtime loader with only the Task routes supported by the shipped plugin."""
     with TemporaryDirectory(prefix='evolis-assets-') as tmp:
         root = Path(tmp)
@@ -107,7 +107,7 @@ class AssetManager:
                     raise LifecycleError(f'asset name differs only in case: {path}')
         return child(folder, name + '.yaml')
 
-    def _bundle(self, name, *, paper_landing=False):
+    def _bundle(self, name, *, paper_landing=None):
         _check_id(name)
         if name not in self.catalog['workflow']:
             raise LifecycleError(f'unknown bundled workflow: {name}')
