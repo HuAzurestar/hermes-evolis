@@ -613,6 +613,7 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     operator = ready_wait(snapshot)[1] if ready_only else None
     gh._require(not ready_only or operator, 'No current operator request to retry Ready.')
     if pending := approval(snapshot, 'merge', facts):
+        gh._require(not ready_only, 'Merge authorization expired or changed before Ready; no write.')
         return pending
     ready_key = 'ready:' + head
     prior = ready_intents(snapshot, LAND, ready_key)
@@ -632,15 +633,15 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
         retry_ready(cwd, pr, facts=facts, read_open=read_open,
                     authorize=authorize, checkpoint=lambda: max(checkpoint, _release_ci(cwd, facts).get('id', 0)),
                     allowed=allowed, prior=prior, operator=operator)
-        return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
+        return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
     if ready_only:
         gh._require(pr.get('draft') is False, 'GitHub did not confirm Ready.')
-        return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci'}
+        return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
     run = _release_ci(cwd, facts)
     if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
             or run.get('id', 0) <= checkpoint or run.get('status') != 'completed' or run.get('conclusion') != 'success'
             or not _evolis_checks(cwd, facts, ready_after=checkpoint)):
-        return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked'}
+        return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked', 'draft': pr.get('draft')}
     check_ci_tree(cwd, facts, run)
     current = pr_facts(cwd, facts, head, number)
     gh._require(current.get('mergeable_state') == 'clean' and current.get('draft') is False
@@ -761,6 +762,10 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     run = None
     if ready_only:
         return land_direct(root, snapshot, cwd, facts, pr, authorize, ready_only=True)
+    if not args and pr.get('state') == 'open' and pr.get('draft') is False:
+        from .landing import ready_blocker
+        if ready_blocker(snapshot):
+            return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
     if merge and pr.get('merged') is not True:
         if 'review' in snapshot.get('task_states', {}) and not any(
                 row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND

@@ -272,7 +272,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
-    if paper_land:
+    if paper_land or tool_name in landing.READY_TOOLS.values():
         receipt['stop_revision'] = control.get('stop_revision')
     if error_kind is not None:
         receipt['error_kind'] = error_kind

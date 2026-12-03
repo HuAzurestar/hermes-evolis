@@ -11,7 +11,7 @@ from evolis import builtin_pipeline as pipeline, development_entry as entry
 from evolis.asset_install import AssetManager, CAPABILITIES
 from legacy_block_fixture import HistoricalClarify
 from evolis.clarify import question_contract
-from evolis.continuation import Continuation
+from evolis.continuation import Continuation, _candidate
 from evolis.dashboard_ready import ready_form
 from evolis.multica_intake import BIND, DETAILS
 from evolis.session_binding import ControlDenied
@@ -391,13 +391,16 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 encoding='utf-8')
             blocked = self.call('landing', pipeline.LAND, merge=True)
             self.assertEqual(blocked.get('state'), 'awaiting_human_ready', blocked)
+            self.assertIn('Waiting for the authorized operator', self.call('landing', pipeline.LAND)['error'])
             waiting = self.binding.store.read(self.run_id)
+            self.assertEqual(_candidate(waiting, self.caller), (None, None))
             self.assertIn('请求重试转 Ready', ready_form(waiting, 'fixture'))
             path = f'/p/default/runs/{self.run_id}'
             with (patch.dict(os.environ, operator.SETTINGS),
                   operator.fixtures.serving(data_root=self.profile) as url):
                 status, _, html = operator.request(url, 'GET', path, {operator.PROXY: operator.TOKEN})
                 self.assertEqual(status, 200)
+                self.assertIn('等待人工处理 Ready：', html)
                 form = re.search(rf'<form method="post" action="{self.run_id}/retry-ready">(.*?)</form>', html)
                 self.assertIsNotNone(form)
                 assert form is not None
@@ -409,6 +412,12 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.assertEqual(operator.request(url, 'POST', endpoint, operator.HEADERS, urlencode(posted))[0], 409)
                 self.assertEqual(len(ready_attempts), 3)  # HTTP only registers a request.
             self.assertIn('已记录一次重试请求', ready_form(self.binding.store.read(self.run_id), 'fixture'))
+            with patch.object(pipeline.gh, '_gh', side_effect=pipeline.gh.TransientNetworkError('readback EOF')):
+                failure = self.call('landing', pipeline.LAND, retry_ready=True)
+                self.assertEqual(failure.get('error_kind'), 'transient_network_error', failure)
+            waiting = self.binding.store.read(self.run_id)
+            self.assertIn('已记录一次重试请求', ready_form(waiting, 'fixture'))
+            self.assertEqual(_candidate(waiting, self.caller), (None, None))
             pending = self.call('landing', pipeline.LAND, retry_ready=True)
             self.assertEqual(pending.get('state'), 'github_checks_pending_or_blocked', pending)
             current = self.binding.store.read(self.run_id)

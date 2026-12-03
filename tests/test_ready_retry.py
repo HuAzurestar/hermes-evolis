@@ -93,6 +93,32 @@ class ReadyRecoveryTests(unittest.TestCase):
         self.assertIsNone(plan())
 
 
+    def test_blocker_ignores_late_or_wrong_scope_progress(self):
+        scope = dict(task_name='landing', tool_name=pipeline.LAND, stop_revision=5,
+                     binding_id='binding', claim_id='claim')
+        facts = dict(FACTS, base_sha='b' * 40)
+        start = dict(scope, kind='delivery_write_intent', write_key=KEY,
+                     ready_scope=dict(SCOPE, candidate=facts))
+        blocker = dict(scope, kind='task_tool_finished', status='error', ready_blocker='stopped')
+        progress = dict(scope, kind='task_tool_finished', status='ok', result=dict(facts, draft=False))
+        control = {'binding': {'binding_id': 'binding'}, 'claims': {'landing': {'claim_id': 'claim'}},
+                   'stop_revision': 5, 'execution_allowed': True}
+        rows = [start, blocker, dict(progress, late_after_stop=True), dict(progress, late_after_takeover=True),
+                dict(progress, binding_id='foreign')]
+        snapshot = {'control': control, 'task_states': {'landing': 'R'}, 'decisions': rows}
+        self.assertEqual(landing.ready_blocker(snapshot), blocker)
+        control['claims']['landing']['claim_id'] = 'revised'
+        self.assertIsNone(landing.ready_blocker(snapshot))
+        control['claims']['landing']['claim_id'] = 'claim'
+        control['stop_revision'] = 6
+        self.assertIsNone(landing.ready_blocker(snapshot))
+        control['stop_revision'] = 5
+        rows.append(dict(progress, result=dict(facts, draft=False, pr_number=99)))
+        self.assertEqual(landing.ready_blocker(snapshot), blocker)
+        rows.append(progress)
+        self.assertIsNone(landing.ready_blocker(snapshot))
+
+
 class RemoteReadRetryTests(unittest.TestCase):
     def test_get_retries_redacted_transport_failure_but_posts_do_not_retry(self):
         failure = subprocess.CalledProcessError(1, ['gh', 'api'], stderr=b'HTTP 503; confidential')

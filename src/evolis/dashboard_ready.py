@@ -17,7 +17,7 @@ def submit_retry(store, run_id, fields):
     return store.commit(run_id, expected_revision=snapshot['revision'], task_states={}, decision={
         'kind': 'ready_retry_requested', 'source': 'evolis_dashboard', 'request_id': uuid4().hex,
         'blocked_call_id': blocker['call_id'],
-        **{key: intent[key] for key in ('task_name', 'tool_name', 'claim_id', 'binding_id', 'ready_scope')},
+        **{key: intent[key] for key in ('task_name', 'tool_name', 'claim_id', 'binding_id', 'ready_scope', 'stop_revision')},
     })
 
 

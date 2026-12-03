@@ -86,34 +86,49 @@ def ready_intents(snapshot, tool, key):
 READY_TOOLS = {'landing': 'evolis_development_confirm_landing', 'land-promote': 'evolis_land_promote'}
 
 
-def ready_wait(snapshot):
-    """Resolve the blocked attempt from the active claim, not browser input."""
+def _ready_history(snapshot):
     control = snapshot.get('control') or {}
     binding = (control.get('binding') or {}).get('binding_id')
     if not binding or control.get('execution_allowed') is not True:
-        return None, None
+        return [], None, None
     rows = snapshot['decisions']
     for task, tool in READY_TOOLS.items():
         claim = (control.get('claims', {}).get(task) or {}).get('claim_id')
         if not claim or snapshot['task_states'].get(task) != 'R':
             continue
-        owned = [r for r in rows if (r.get('task_name'), r.get('tool_name'), r.get('binding_id'), r.get('claim_id'))
-                 == (task, tool, binding, claim)]
-        blocker = next((r for r in reversed(owned) if r['kind'] == 'task_tool_finished'), None)
-        if (not blocker or not blocker.get('ready_blocker') or blocker.get('late_after_stop')
-                or blocker.get('late_after_takeover')):
-            continue
+        owned = [r for r in rows if (r.get('task_name'), r.get('tool_name'), r.get('binding_id'), r.get('claim_id'),
+                                    r.get('stop_revision')) == (task, tool, binding, claim, control.get('stop_revision'))
+                 and not (r.get('late_after_stop') or r.get('late_after_takeover'))]
         prior = next((r for r in reversed(owned) if r['kind'] == 'delivery_write_intent'
                       and (r.get('write_key') or '').startswith('ready:')), None)
-        if (not prior or not prior.get('ready_scope')
-                or prior.get('stop_revision') != control.get('stop_revision')
-                or any(r.get('ready_operator_request') for r in owned)):
+        if not prior or not prior.get('ready_scope'):
             continue
-        request = next((r for r in reversed(owned) if r['kind'] == 'ready_retry_requested'
-                        and r.get('blocked_call_id') == blocker['call_id']
-                        and r.get('ready_scope') == prior['ready_scope']), None)
-        return (blocker, prior), request
-    return None, None
+        candidate = prior['ready_scope']['candidate']
+        for row in reversed(owned):
+            if row['kind'] != 'task_tool_finished':
+                continue
+            result = row.get('result') or {}
+            if (row.get('status') == 'ok' and (result.get('draft') is False or result.get('ready') is True)
+                    and all(result.get(k) == candidate[k] for k in ('pr_number', 'head_sha', 'base_sha'))):
+                break
+            if row.get('ready_blocker'):
+                return owned, row, prior
+    return [], None, None
+
+
+def ready_blocker(snapshot):
+    return _ready_history(snapshot)[1]
+
+
+def ready_wait(snapshot):
+    """Resolve a repeatable request without clearing it on a read or transient error."""
+    owned, blocker, prior = _ready_history(snapshot)
+    if not blocker or any(r.get('ready_operator_request') for r in owned):
+        return None, None
+    request = next((r for r in reversed(owned) if r['kind'] == 'ready_retry_requested'
+                    and r.get('blocked_call_id') == blocker['call_id']
+                    and r.get('ready_scope') == prior['ready_scope']), None)
+    return (blocker, prior), request
 
 
 def ready_retry_of(snapshot, tool, key, scope, call):
@@ -215,7 +230,8 @@ def execute_local(cwd, path, facts, policy, *, snapshot, tool, read_open, author
     operator = ready_wait(snapshot)[1] if ready_only else None
     gh._require(not ready_only or operator, 'No current operator request to retry Ready.')
     if ready_only and current.get('draft') is False:
-        return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked', 'draft': False}
+        return {**facts, 'ready': False, 'state': ('manual_landing_required' if mode == 'manual'
+                                                  else 'github_checks_pending_or_blocked'), 'draft': False}
     if current.get('draft') is True and policy['auto_ready_on_approve']:
         if retry_transition:
             retry_ready(cwd, current, facts=facts, read_open=read_open, authorize=authorize,

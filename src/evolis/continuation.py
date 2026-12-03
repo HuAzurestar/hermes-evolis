@@ -14,6 +14,7 @@ from .child_env import generic_child_env
 from .development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
 from .external_await import _owns, external_action, external_candidate, role_wake_guidance
 from .github_delivery import smoke_merge_enabled
+from .landing import ready_blocker
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
 from .session_binding import (
@@ -216,10 +217,7 @@ def _candidate(snapshot, caller, observed=(), *, detached_external=False):
         action, progress = 'claim', None
     else:
         history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
-        landing_result = next((d for d in reversed(history) if d['kind'] == 'task_tool_finished'
-                               and d.get('tool_name') in ('evolis_development_confirm_landing',
-                                                          'evolis_land_promote')), {})
-        if landing_result.get('ready_blocker'):
+        if ready_blocker(snapshot):
             return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
         recorded = _checkout_material(history, node)
         if recorded:
