@@ -15,6 +15,19 @@ from .workflow import list_workflow_ids
 from .workflow_config import MATH_PAPER, WORKFLOWS as CONFIGURABLE, load_effective
 
 
+_LOCAL_DM_ROUTE = re.compile(r'agent:([^:\s]+):local:dm:[^:\s]+')
+
+
+def local_route_profile(session_key: str) -> str | None:
+    """Return the Profile of a well-formed local direct session route."""
+    match = _LOCAL_DM_ROUTE.fullmatch(session_key)
+    return match[1] if match else None
+
+
+def is_local_route(session_key: str) -> bool:
+    return local_route_profile(session_key) is not None
+
+
 class ControlDenied(ValueError):
     """This call has no authority to perform the requested operation."""
 
@@ -547,9 +560,11 @@ class SessionBinding:
                 # Detach the route without advancing the operator stop fence:
                 # durable waits still belong to this binding after reconnect.
                 ended: dict[str, str | bool] = {'reason': reason, 'observed_at': datetime.now(timezone.utc).isoformat()}
-                if binding['session_key'].startswith('agent:main:local:dm:'):
+                profile = local_route_profile(binding['session_key'])
+                if profile is not None:
                     # Preserve eligibility, not the retired native route.
                     ended['local_wake'] = True
+                    ended['local_profile'] = profile
                 binding['session_key'] = ''
                 control['session_ended'] = ended
                 try:

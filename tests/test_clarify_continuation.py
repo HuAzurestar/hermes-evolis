@@ -307,12 +307,25 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.assertEqual([obs['kind'] for obs in self.observed()], ['delivery_consumed'])
 
     def test_detached_consumption_restores_only_original_local_session(self):
-        message = self.publish(development_approval='private-approval-receipt')
-        self.binding.finalize_session(self.caller.session_id, reason='exit')
+        original = Caller(self.caller.session_id, 'agent:evolis:local:dm:original')
+        self.binding.run(original, {'run_id': self.run_id}, CAPABILITIES)
+        self.caller = original
+        _, result, states = self.form_result()
+        self.assertEqual(self.read()['task_states']['intake'], 'B')
+        self.binding.finalize_session(self.caller.session_id, reason='ws_orphan_reap')
+        detached = self.read()
+        result['development_approval'] = 'private-approval-receipt'
+        offer = clarify_wake_offer(detached, result)
+        assert offer is not None
+        self.store.commit(self.run_id, expected_revision=detached['revision'], task_states=states,
+                          decision=result, followup=offer)
+        self.assertEqual(self.read()['task_states']['intake'], 'R')
+        message = _message(offer['delivery_id'])
         for caller in (Caller('other-session', self.caller.session_key),
+                       Caller(self.caller.session_id, 'agent:main:local:dm:other'),
                        Caller(self.caller.session_id, 'agent:main:telegram:dm:other')):
             self.assertEqual(self.cont.consume(caller, 'wake', message)['action'], 'block')
-        resumed = Caller(self.caller.session_id, 'agent:main:local:dm:resumed')
+        resumed = Caller(self.caller.session_id, 'agent:evolis:local:dm:resumed')
 
         def resume(root, session_id, token):
             self.assertEqual((root, session_id, token), (self.root, self.caller.session_id, message))

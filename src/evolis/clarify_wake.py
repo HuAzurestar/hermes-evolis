@@ -5,10 +5,11 @@ import re
 from time import time
 from uuid import uuid4
 
-from .continuation import LOCAL_ROUTE, _message, detached_local, in_place_takeover
+from .continuation import _message, detached_local, in_place_takeover
 from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate
 from .external_wake_cli import resume_local_session
 from .run_events import read_observations, record_delivery
+from .session_binding import is_local_route
 from .run_store import RunConflictError
 
 
@@ -221,7 +222,7 @@ class WakeRetry:
                     # A transport that raises might already have enqueued it.
                     reason = 'native_injection_error'
             if (reason in ('native_refused', 'detached_local_session')
-                    and (offline or binding['session_key'].startswith(LOCAL_ROUTE))):
+                    and (offline or is_local_route(binding['session_key']))):
                 if self._still_current(reservation, target) is None:
                     try:
                         fallback = self.resume(self.binding.profile_root, binding['session_id'], message)

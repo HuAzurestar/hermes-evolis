@@ -9,10 +9,11 @@ from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
 from legacy_block_fixture import HistoricalClarify
 from evolis.clarify import question_contract, retry_form
+from evolis.continuation import detached_local
 from evolis.dashboard_wake import ATTEMPT, RESERVED, WakeRetry, wake_diagnostics
 from evolis.external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS
 from evolis.run_events import read_observations, record_delivery
-from evolis.session_binding import Caller, SessionBinding
+from evolis.session_binding import Caller, ControlDenied, SessionBinding, is_local_route
 
 
 class DashboardWakeTests(unittest.TestCase):
@@ -128,11 +129,36 @@ class DashboardWakeTests(unittest.TestCase):
         self.resume.assert_not_called()
 
     def test_detached_local_route_uses_only_the_opt_in_resumer(self):
-        self.fixture()
-        self.binding.finalize_session(self.caller.session_id, reason='exit')
+        self.fixture('agent:evolis:local:dm:private-route')
+        self.binding.finalize_session(self.caller.session_id, reason='ws_orphan_reap')
+        control = self.read()['control']
+        self.assertTrue(control['session_ended']['local_wake'])
+        self.assertTrue(detached_local(control))
+        diagnostics = self.wake.diagnostics(self.run_id)
+        self.assertTrue(diagnostics['current_pending'])
+        self.assertTrue(diagnostics['retry_eligible'])
         self.assertEqual(self.retry(), {'status': 'refused', 'channel': 'cli_resume', 'reason': 'disabled'})
         self.resume.assert_called_once_with(self.binding.profile_root, self.caller.session_id, self.message)
         self.deliver.assert_not_called()
+
+    def test_invalid_routes_never_get_local_wake_or_cli_fallback(self):
+        self.assertFalse(is_local_route(''))
+        with self.assertRaisesRegex(ControlDenied, 'confirmed host session and delivery route'):
+            self.fixture('')
+        for route in ('agent:evolis:telegram:dm:x', 'agent:main:telegram:dm:x',
+                      'agent:evolis:discord:dm:x', 'agent:a:b:local:dm:x',
+                      'agent::local:dm:x', 'agent:evolis:local:dm:',
+                      'agent:e volis:local:dm:x', 'agent:main:local:dm:x\n'):
+            with self.subTest(route=route):
+                self.fixture(route)
+                self.retry()
+                self.resume.assert_not_called()
+                self.binding.finalize_session(self.caller.session_id, reason='ws_orphan_reap')
+                control = self.read()['control']
+                self.assertNotIn('local_wake', control['session_ended'])
+                self.assertFalse(detached_local(control))
+                self.retry()
+                self.resume.assert_not_called()
 
     def test_default_local_resumer_requires_explicit_opt_in(self):
         self.fixture()
