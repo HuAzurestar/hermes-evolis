@@ -165,6 +165,12 @@ class WorkflowConfigTests(unittest.TestCase):
                 self.assertIs(second['landing']['auto_ready_on_approve'], True)
                 self.assertEqual(config.frozen({'execution_scope': {'repository': REPO}}), {})
 
+    def test_default_project_is_not_a_workflow_resource_without_project_context(self):
+        self.write('projects.json', {'global': {'hosts': 'default-host'}, 'default_project': 'app',
+                                     'projects': {'app': {'repositories': {'app': EVOLIS_REPO}}}})
+        policy = config.load_effective(self.root, EVOLIS, EVOLIS_REPO)
+        self.assertEqual(policy['resources'], {'hosts': 'default-host', 'repositories': EVOLIS_REPO})
+
     def test_existing_preview_requirement_cannot_be_weakened_by_override(self):
         self.save(EVOLIS, require_remote_preview=False)
         self.assertIs(config.load_effective(self.root, EVOLIS, EVOLIS_REPO)['require_remote_preview'], False)

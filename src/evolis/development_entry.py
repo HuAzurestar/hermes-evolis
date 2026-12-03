@@ -134,6 +134,8 @@ def _named_selection(issue, repository, entries, projects):
                 return next(iter(options.values())), 'project_rule', None
         raise RepositoryChoice(issue, options.values())
 
+    if len(native) > 1 and entries is not None:
+        raise RepositoryChoice(issue, (entries[key][0] for key in native))
     if default := projects[0].get('default_project'):
         options = _project_options(projects, default, entries)
         if selected := _project_selection(projects, default, None, options):
@@ -144,8 +146,6 @@ def _named_selection(issue, repository, entries, projects):
     if entries and len(entries) == 1:
         return next(iter(entries)), 'single_registered_repository', None
     if entries:
-        if len(native) > 1:
-            raise RepositoryChoice(issue, (entries[key][0] for key in native))
         mentions = _body_repositories(issue, entries)
         if len(mentions) == 1:
             return next(iter(mentions)), 'issue_body_allowlist', None

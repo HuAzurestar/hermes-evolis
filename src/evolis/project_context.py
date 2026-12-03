@@ -280,13 +280,17 @@ def project_repository(registry, project, selection=None):
     raise WorkspaceError('The repository is not in the mapped project.')
 
 
+def global_resources(registry):
+    defaults = registry[0]
+    return {kind: defaults[kind] for kind in _RESOURCES if kind in defaults}
+
+
 def freeze_project_context(registry, project, workflow_config, repository):
     """Return copied reference IDs, not provider settings or credential material."""
-    global_defaults, projects, _ = registry
+    _, projects, _ = registry
     row = projects[project]
     overrides = row.get('workflow_configs', {}).get(workflow_config, {})
-    defaults = {**{kind: global_defaults[kind] for kind in _RESOURCES if kind in global_defaults},
-                **row.get('defaults', {}), **overrides}
+    defaults = {**global_resources(registry), **row.get('defaults', {}), **overrides}
     # The authorized launch selection is the final authority for the repository.
     defaults['repositories'] = repository
     snapshot = {'project': project, 'workflow_config': workflow_config, 'resources': deepcopy(defaults)}

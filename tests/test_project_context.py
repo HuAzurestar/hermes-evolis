@@ -152,6 +152,21 @@ class ProjectContextTests(unittest.TestCase):
         self.assertNotIn('project_repos', issue)
         self.assertEqual(self.resolve(repository=PAPER)[:2], (PAPER, 'explicit'))
 
+    def test_ambiguous_native_resources_do_not_fall_back_to_unrelated_defaults(self):
+        self.read_issue.return_value.update(project_id=None, routing_project_id=I,
+                                            project_repos=[PAPER, EXTRA], routing_description=EV)
+        for profile_default, connection_default in (('evolis', None), (None, EV), ('evolis', EV)):
+            with self.subTest(profile=profile_default, connection=connection_default):
+                self.data.pop('default_project', None)
+                if profile_default:
+                    self.data['default_project'] = profile_default
+                self.save()
+                self.read_issue.return_value['repository'] = connection_default
+                with self.assertRaises(RepositoryChoice) as choice:
+                    self.resolve()
+                self.assertEqual(set(choice.exception.options), {PAPER, EXTRA})
+        self.assertEqual(self.resolve(repository=EXTRA)[:2], (EXTRA, 'explicit'))
+
     def test_project_rule_and_default_outrank_body(self):
         self.data['projects']['evolis']['match'] = {'title_prefix': 'Evolis |'}
         self.data['default_project'] = 'paper'
