@@ -16,7 +16,9 @@ from .external_await import _owns, external_action, external_candidate, role_wak
 from .github_delivery import smoke_merge_enabled
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
-from .session_binding import ControlDenied, _view, require_controller, require_execution, terminal_state
+from .session_binding import (
+    ControlDenied, _view, local_route_profile, require_controller, require_execution, terminal_state,
+)
 
 PREFIX = '[Evolis continuation:'
 CLARIFY_WAKE = 'clarify_wake'
@@ -109,12 +111,15 @@ def _checkout_material(history, node):
     return None
 
 
-LOCAL_ROUTE = 'agent:main:local:dm:'
-
-
 def detached_local(control):
     return ((control.get('session_ended') or {}).get('local_wake') is True
             and not (control.get('binding') or {}).get('session_key'))
+
+
+def _matches_detached_profile(control, session_key):
+    # Before the Profile was stored, only main routes could set local_wake.
+    profile = local_route_profile(session_key)
+    return profile is not None and profile == control['session_ended'].get('local_profile', 'main')
 
 
 def _clarify_offer(result, session_id, delivery_id):
@@ -380,7 +385,7 @@ class Continuation:
             observed = read_observations(store, snapshot)
             control = snapshot['control']
             if detached_local(control):
-                if not caller.session_key.startswith(LOCAL_ROUTE):
+                if not _matches_detached_profile(control, caller.session_key):
                     return self._blocked()
                 detached_candidate, original = _candidate(snapshot, caller, observed, detached_external=True)
                 if (not detached_candidate or not original or original['delivery_id'] != match[1]
@@ -495,7 +500,7 @@ class Continuation:
                 raise ControlDenied('Clarify wake is not current.')
             candidate = offer['candidate']
             if detached_local(control):
-                if not caller.session_key.startswith(LOCAL_ROUTE):
+                if not _matches_detached_profile(control, caller.session_key):
                     raise ControlDenied('Clarify wake requires its original local session.')
             else:
                 if caller.session_key != control['binding']['session_key']:

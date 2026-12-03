@@ -439,9 +439,9 @@ class RoleAwaitTests(unittest.TestCase):
             self.assertNotEqual(first, _wake_transport_scope(manager))
 
     def test_detached_local_wait_wakes_original_session_once_without_native_injection(self):
-        service, caller, rid = self.fixture('pdf-builder')
+        service, caller, rid = self.fixture('pdf-builder', route='agent:evolis-test:local:dm:math')
         deliver = Mock(return_value=False)
-        resumed = Caller(caller.session_id, 'agent:main:local:dm:resumed')
+        resumed = Caller(caller.session_id, 'agent:evolis-test:local:dm:resumed')
         continuation = Continuation(service, deliver)
 
         def cli_resume(root, session_id, message):
@@ -452,6 +452,8 @@ class RoleAwaitTests(unittest.TestCase):
                              Continuation._blocked())
             self.assertEqual(continuation.consume(Caller('wrong-session', resumed.session_key), 'wrong-turn', message),
                              Continuation._blocked())
+            self.assertEqual(continuation.consume(Caller(session_id, 'agent:main:local:dm:math'), 'wrong-profile', message),
+                             Continuation._blocked())
             self.assertEqual(service.store.read(rid)['revision'], snapshot['revision'])
             self.assertIn('accepted continuation', continuation.consume(resumed, 'wake-turn', message)['context'])
             self.assertEqual(continuation.consume(resumed, 'replay-turn', message), Continuation._blocked())
@@ -460,7 +462,7 @@ class RoleAwaitTests(unittest.TestCase):
         resume = Mock(side_effect=cli_resume)
         worker = ExternalAwait(service, deliver, lambda: True, resume=resume)
         self.dispatch_fixture(service, caller, 'pdf-builder', worker)
-        service.finalize_session(caller.session_id, reason='exit')
+        service.finalize_session(caller.session_id, reason='tui_close')
         waiting = service.store.read(rid)
         with self.assertRaisesRegex(ControlDenied, 'cannot transfer'):
             service.takeover(rid, 'different-session', expected_revision=waiting['revision'])
@@ -477,6 +479,7 @@ class RoleAwaitTests(unittest.TestCase):
         self.assertEqual(consumed['delivery_id'], completion['delivery_id'])
         self.assertEqual(completion['operation_id'], waiting['control']['await']['operation_id'])
         self.assertEqual(snapshot['task_states']['pdf-builder'], 'R')
+        self.assertNotIn('session_ended', snapshot['control'])
         self.assertEqual(snapshot['control']['binding']['binding_id'], waiting['control']['binding']['binding_id'])
 
     def test_operator_resume_reconciles_same_provider_wait_under_new_fence(self):
