@@ -369,8 +369,8 @@ class ExternalAwait:
                           task_states={op['task_name']: 'R'}, decision=finish, control=control)
 
     def _wake(self, snapshot):
-        from .continuation import LOCAL_ROUTE, _candidate, _message, detached_local
-        from .session_binding import Caller
+        from .continuation import _candidate, _message, detached_local
+        from .session_binding import Caller, is_local_route
         control = snapshot.get('control') or {}
         binding = control.get('binding') or {}
         offline = detached_local(control)
@@ -435,7 +435,7 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if offline or binding['session_key'].startswith(LOCAL_ROUTE):
+            if offline or is_local_route(binding['session_key']):
                 current = self.store.read(snapshot['run_id'])
                 if (not self.stopped.is_set() and self.available() and current['revision'] == snapshot['revision']
                         and _candidate(current, caller, read_observations(self.store, current),
