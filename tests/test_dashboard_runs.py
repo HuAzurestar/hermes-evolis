@@ -2,6 +2,7 @@ from contextlib import contextmanager
 from legacy_block_fixture import legacy_block
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import re
 import tempfile
@@ -177,6 +178,8 @@ class DashboardRunTests(unittest.TestCase):
             self.assertIn('2 consecutive idle turns', notice)
             self.assertIn('2026-11-30 12:34:56.000 UTC', notice)
             self.assertIn('controlling Hermes TUI session', notice)
+            self.assertIn('send a message to continue', notice)
+            self.assertNotIn('approval form', notice)
             self.assertNotIn('<form', notice)
             legacy = self.get(url, path + '?type=stalled_alert')
             self.assertIn('<strong>Run stalled</strong>', legacy)
@@ -192,6 +195,78 @@ class DashboardRunTests(unittest.TestCase):
             legacy = self.get(url, path + '?type=stalled_alert')
             self.assertIn('<strong>Run stalled</strong>', legacy)
             self.assertNotIn('<strong>Stalled alert cleared</strong>', legacy)
+
+    def heat_stall(self):
+        actor, run = self.create(0)
+        self.assertTrue(self.checkout.submit(actor, 'A', 'claim')['accepted'])
+        store = self.binding.store
+        snapshot = store.read(run)
+        alert = dict(task_name='A', consecutive_idle_turns=2, timestamp='2026-11-30T12:34:56+00:00',
+                     reason='heat_approval_not_requested')
+        scope = {'task_name': 'A', **snapshot['control']['claims']['A']}
+        current = store.commit(run, expected_revision=snapshot['revision'], task_states={},
+                               decision=dict(kind='stalled_alert', stalled_alert=alert, **scope))
+        return store, run, current, scope
+
+    def test_heat_stall_is_visible_with_read_only_recovery(self):
+        store, run, current, scope = self.heat_stall()
+        reason = 'Heat-test merge approval has not been requested.'
+        path = f'/p/default/runs/{run}'
+        with serving(data_root=self.root) as url:
+            listing = self.get(url, '/p/default/runs?state=R')
+            row = listing.split('class="run-row"', 1)[1].split('</article>', 1)[0]
+            self.assertIn('State: Stalled', row)
+            self.assertIn(reason, row)
+            self.assertIn(f'href="{path}?state=R"', row)
+            self.assertIn('<span class="status wait">Stalled</span>', listing)
+
+        # Explicit preview mode is read-only; it must still show recovery guidance.
+        with serving(self.root, platform_preview=True) as url:
+            page = self.get(url, f'/runs/{run}?state=R')
+            notice = page.split('id="stalled-title"', 1)[1].split('</section>', 1)[0]
+            self.assertIn('<span class="status wait">Stalled</span>', page)
+            self.assertIn(reason, notice)
+            self.assertIn('open the required approval form', notice)
+            self.assertIn('resuming the session does not approve the merge', notice)
+            self.assertIn('hermes --profile default chat --resume session-0', notice)
+            self.assertIn(f'href="/runs/{run}/tasks/A?state=R"', notice)
+            self.assertNotIn('<form', notice)
+            self.assertNotIn('heat_approval_not_requested', page)
+            self.assertEqual(store.read(run), current)
+
+        store.commit(run, expected_revision=current['revision'], task_states={},
+                     decision=dict(kind='stalled_alert_cleared', **scope))
+        with serving(data_root=self.root) as url:
+            listing = self.get(url, '/p/default/runs?state=R')
+            self.assertIn('State: 执行中', listing)
+            self.assertNotIn(reason, listing)
+            page = self.get(url, path)
+            self.assertNotIn('id="stalled-title"', page)
+            self.assertNotIn('chat --resume session-0', page)
+
+    @unittest.skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1 for browser tests')
+    def test_browser_follows_stalled_recovery_task_link(self):
+        from playwright.sync_api import sync_playwright
+
+        store, run, current, _ = self.heat_stall()
+        with serving(data_root=self.root) as url, sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            for width in (1280, 390):
+                with self.subTest(width=width):
+                    page = browser.new_page(viewport={'width': width, 'height': 800})
+                    page.goto(url + '/p/default/runs?state=R')
+                    row = page.locator('article.run-row')
+                    self.assertIn('State: Stalled', row.inner_text())
+                    row.get_by_role('link', name='demo').click()
+                    notice = page.get_by_role('region', name='Run stalled')
+                    self.assertIn('hermes --profile default chat --resume session-0', notice.inner_text())
+                    notice.get_by_role('link', name='A', exact=True).click()
+                    self.assertEqual(page.url, f'{url}/p/default/runs/{run}/tasks/A?state=R')
+                    page.get_by_role('link', name='Back to Runs').click()
+                    self.assertEqual(page.get_by_label('State', exact=True).input_value(), 'R')
+                    page.close()
+            browser.close()
+        self.assertEqual(store.read(run), current)
 
     def test_timeline_pages_filter_and_preserve_records(self):
         actor, run = self.create(0)

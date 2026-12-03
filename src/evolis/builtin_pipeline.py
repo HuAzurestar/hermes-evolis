@@ -153,6 +153,11 @@ def pending_approval(snapshot, task, claim):
                 and row.get('claim_id') == claim and row.get('binding_id') == bid
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
             facts = row['result']
+            if row.get('dashboard_approval') and (row.get('stop_revision') != snapshot['control'].get('stop_revision')
+                    or any(d.get('claim_id') == claim and d.get('binding_id') == bid
+                           and row['call_id'] in (d.get('development_approval'), d.get('development_declined'))
+                           for d in snapshot['decisions'])):
+                return None
             return (row['call_id'], _approval_form(facts)) if facts.get('ready') else None
     return None
 
@@ -160,6 +165,25 @@ def pending_approval(snapshot, task, claim):
 def approval_context(snapshot, task, claim, presentation):
     approval = pending_approval(snapshot, task, claim)
     return approval[0] if approval and presentation == [approval[1]] else None
+
+
+def handoff_approval_answer(snapshot, task, claim, *, include_legacy):
+    """Do not issue a second form on an approval or decline continuation."""
+    control = snapshot['control']
+    binding = control['binding']['binding_id']
+    offers = {row['call_id'] for row in snapshot['decisions']
+              if row.get('tool_name') == ACCEPT and row.get('kind') == 'task_tool_finished'
+              and row.get('status') == 'ok' and row.get('task_name') == task and row.get('claim_id') == claim
+              and row.get('binding_id') == binding and (include_legacy or row.get('dashboard_approval'))}
+    for row in reversed(snapshot['decisions']):
+        if (row.get('kind') not in ('interaction_result', 'clarify_result') or row.get('task_name') != task
+                or row.get('claim_id') != claim or row.get('binding_id') != binding
+                or row.get('stop_revision') != control.get('stop_revision')):
+            continue
+        for field, answer in (('development_approval', 'approved'), ('development_declined', 'declined')):
+            if row.get(field) in offers:
+                return dict(outcome='approval_already_answered', approval_decision=answer, approval_call_id=row[field])
+    return None
 
 
 def current_head(snapshot):
@@ -518,8 +542,17 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
     if policy is not None:
         facts['landing_policy'] = policy
     if tool == ACCEPT:
-        gh._require(not args, 'Handoff uses the already reviewed PR.')
+        dashboard = workflow == EVOLIS and args.keys() == {'request_approval'} and args['request_approval'] is True
+        gh._require(not args or dashboard, 'Handoff uses the already reviewed PR; Evolis accepts request_approval=true for Dashboard.')
         landing.validate_candidate(cwd, facts, policy['merge_method'] if policy else method)
+        if dashboard:
+            gh._require(reviewed.get('ready') is True
+                        and all(reviewed.get(k) == facts[k] for k in ('pr_number', 'head_sha', 'base_sha', 'policy')),
+                        'Dashboard approval requires Review Checkout for the exact live candidate.')
+            ci = _release_ci(cwd, facts)
+            gh._require(ci.get('status') == 'completed' and ci.get('conclusion') == 'success',
+                        'Dashboard approval requires passing Release CI for this exact PR, head, base and target.')
+            return {**facts, 'ready': True}
         return {**facts, 'ready': True, 'clarify': {'questions': [_approval_form(facts)]}}
     accepted = _ready(snapshot, ACCEPT)
     gh._require(all(accepted.get(k) == v for k, v in facts.items()) and accepted.get('landing_policy') == policy,

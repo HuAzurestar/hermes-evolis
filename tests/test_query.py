@@ -128,12 +128,16 @@ checkout:
                                 decision=dict(kind=kind, **{**scope, **extra}))['revision']
 
         alert = dict(task_name='A', consecutive_idle_turns=2, fingerprint='a' * 64, timestamp=started)
-        first = record('stalled_alert', stalled_alert={**alert, 'secret_signal': 'do-not-project'},
+        first = record('stalled_alert', stalled_alert={**alert, 'secret_signal': 'do-not-project',
+                                                      'reason': 'unrecognized-private-reason'},
                        origin_turn_id='private-origin', created_at='2026-11-30T00:00:00+00:00')
         snapshot_path = self.root / 'evolis/runs' / run / 'run.json'
         before = snapshot_path.read_bytes()
         shown, timeline = self.queries.run_detail(run)
         self.assertEqual(shown['state'], 'P')
+        self.assertEqual(shown['display_status'], 'Stalled')
+        self.assertEqual(shown['control_state'], 'active')
+        self.assertTrue(shown['execution_allowed'])
         self.assertEqual(shown['stalled_alert'], {**alert, 'revision': first})
         self.assertEqual(self.queries.run_list()['runs'][0]['stalled_alert'], shown['stalled_alert'])
         self.assertEqual(self.cli('run', 'show', run)['stalled_alert'], shown['stalled_alert'])
@@ -142,17 +146,21 @@ checkout:
         self.assertEqual(event['decision']['stalled_alert'], alert)
         self.assertEqual(self.queries.events(run, 'A')['events'][-1], event)
         self.assertEqual(self.queries.events(run, 'B')['events'], [])
-        for secret in ('do-not-project', 'private-origin'):
+        for secret in ('do-not-project', 'private-origin', 'unrecognized-private-reason'):
             self.assertNotIn(secret, json.dumps((shown, timeline, self.queries.task_show(run, 'A'))))
         self.assertEqual(snapshot_path.read_bytes(), before)
 
         self.assertTrue(self.checkout.submit(self.actor, 'A', 'claim')['accepted'])
         self.assertNotIn('stalled_alert', self.queries.run_show(run))
-        active = record('stalled_alert', stalled_alert=alert)
+        heat_alert = {**alert, 'reason': 'heat_approval_not_requested'}
+        active = record('stalled_alert', stalled_alert=heat_alert)
         record('stalled_alert_cleared', claim_id='stale-claim')
-        self.assertEqual(self.queries.run_show(run)['stalled_alert']['revision'], active)
+        self.assertEqual(self.queries.run_show(run)['stalled_alert'], {**heat_alert, 'revision': active})
+        self.assertEqual(self.queries.run_list()['runs'][0]['stalled_alert'], {**heat_alert, 'revision': active})
+        self.assertEqual(self.queries.events(run, 'A')['events'][-2]['decision']['stalled_alert'], heat_alert)
         cleared = record('stalled_alert_cleared')
         self.assertNotIn('stalled_alert', self.queries.run_show(run))
+        self.assertEqual(self.queries.run_show(run)['display_status'], '执行中')
         self.assertEqual(self.queries.events(run, 'A')['events'][-1]['revision'], cleared)
 
         record('stalled_alert', stalled_alert=alert)

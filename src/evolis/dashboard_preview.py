@@ -5,7 +5,7 @@ from urllib.parse import unquote
 from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from .dashboard_layout import LAYOUT_CSS, STATE
 from .dashboard_runs import (has_run_filter, link, list_controls, matching_runs, order_runs,
-                             run_path, segment, text, timestamp, time_label, with_run_filters)
+                             run_path, segment, stalled_reason, text, timestamp, time_label, with_run_filters)
 from .query import QueryNotFound
 from .workflow import WorkflowLoadError
 
@@ -67,6 +67,8 @@ def status_badge(state):
 def run_badge(run):
     if run.get('clarify_status'):
         return f'<span class="status wait">{text(run["clarify_status"])}</span>'
+    if run.get('stalled_alert') and run.get('control_state') == 'active':
+        return f'<span class="status wait">{text(run["display_status"])}</span>'
     if run.get('control_state', 'active') == 'active' or not run.get('display_status'):
         return status_badge(run['state'])
     return f'<span class="status idle">{text(run["display_status"])}</span>'
@@ -94,6 +96,8 @@ def run_items(queries, scope, selected=None, *, runs=None, params=None):
         target = with_run_filters(scope + run_path(run_id), params or {})
         caption = (f'<small>{task}{permission}</small><small class="mono">{text(run["workflow_id"])} · '
                    f'{time_label(timestamp(run["created_at"]))} · r{run["revision"]} · {text(run_id[:8])}</small>')
+        if reason := stalled_reason(run):
+            caption += f'<small>{text(reason)}</small>'
         rows.append(_item(target, run_id == selected, run.get('summary') or run['workflow_id'],
                           badge=run_badge(run), caption=caption))
     if not rows:

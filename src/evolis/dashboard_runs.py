@@ -6,6 +6,7 @@ from html import escape
 import json
 from pathlib import Path
 import re
+import shlex
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
 from .checkout import _file, _url
@@ -17,6 +18,7 @@ from .query import Queries, QueryNotFound
 UNKNOWN = 'Unknown — not recorded'
 PREVIEW_LIMIT = 64 * 1024
 PAGE_SIZE = 25
+STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.'}
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'clarify_wait': 'Clarify requested', 'clarify_resolved': 'Clarify form ended',
                 'clarify_result': 'Clarify result', 'run_unblock': 'Task unblocked by operator',
@@ -280,7 +282,10 @@ def order_runs(runs, sort='active_first'):
 
 
 def list_controls(runs, params, listing):
-    states = sorted({(filter_state(run), run.get('display_status', run['state'])) for run in runs})
+    from .dashboard_layout import STATE
+    # The State filter still selects a Task/lifecycle state, not a diagnostic overlay.
+    states = sorted({(state, STATE[state][0] if state in STATE else run.get('display_status', state))
+                     for run in runs if (state := filter_state(run))})
     workflows = sorted({run['workflow_id'] for run in runs})
     query = params.get('q', '')
     return (f'<form class="controls" method="get" action="{text(listing)}">'
@@ -308,9 +313,11 @@ def run_listing(runs, params, *, platform_preview=False, scope='', render_page=N
         values = list(run['task_states'].values())
         title = run.get('summary') or run['workflow_id']
         badge = f'<mark>{text(run["clarify_status"])}</mark>' if run.get('clarify_status') else ''
+        reason = stalled_reason(run)
         target = with_run_filters(scope + run_path(run_id), params)
         rows.append(f'<article class="run-row"><h2>{link(target, title)}</h2>'
                     f'<p>State: {text(run.get("display_status", run["state"]))} {badge}</p>'
+                    + (f'<p>{text(reason)}</p>' if reason else '') +
                     f'<p>{time_heading}: {time_label(run_time(run, sort))}</p>'
                     f'<p>Workflow: {text(run["workflow_id"])} · {text(run_id[:8])}</p>'
                     f'<p>Revision: {run["revision"]} · Current task: {text(run["current_task"])} · '
@@ -367,11 +374,13 @@ def run_diagnostics(run, scope, params):
             target = wait.get('target') or {}
             if type(target.get('pr_number')) is int and isinstance(target.get('head_sha'), str):
                 reason += f" · PR #{target['pr_number']} · {target['head_sha']}"
+    elif run.get('stalled_alert'):
+        reason = stalled_reason(run) or 'Automatic continuation stopped making progress.'
     else:
         reason = '当前没有等待或阻塞'
     if run['execution_allowed'] is False and task is not None:
         reason = '运行无执行许可。' + (reason if state in ('B', 'Q') else '')
-    _, tone = STATE.get(state, ('未知状态', 'idle'))
+    tone = 'wait' if run.get('stalled_alert') else STATE.get(state, ('未知状态', 'idle'))[1]
     return (f'<section class="run-summary {tone}" aria-labelledby="run-summary-title">'
             '<h2 id="run-summary-title">运行摘要</h2><dl>'
             f'<div><dt>当前任务</dt><dd>{current}</dd></div>'
@@ -379,17 +388,34 @@ def run_diagnostics(run, scope, params):
             f'<div class="reason"><dt>等待 / 阻塞原因</dt><dd>{text(reason)}</dd></div></dl></section>')
 
 
-def stalled_notice(run, scope):
+def stalled_reason(run):
+    reason = (run.get('stalled_alert') or {}).get('reason')
+    return STALL_REASONS.get(reason) if isinstance(reason, str) else None
+
+
+def stalled_notice(run, scope, profile, params):
     if not (alert := run.get('stalled_alert')):
         return ''
     task = alert['task_name']
-    target = link(scope + task_path(run['run_id'], task), task)
+    target = link(with_run_filters(scope + task_path(run['run_id'], task), params), task)
+    reason = stalled_reason(run)
+    if reason:
+        guidance = ('If you want to proceed toward the heat-test merge, ask the controlling Hermes TUI session '
+                    'to open the required approval form. Review and submit the decision yourself; '
+                    'resuming the session does not approve the merge.')
+    else:
+        guidance = ('In the controlling Hermes TUI session, send a message to continue or give a specific '
+                    'next step, or stop the Run to pause execution.')
+    recovery = ''
+    if session := run.get('session_id'):
+        command = shlex.join(['hermes', '--profile', profile, 'chat', '--resume', session])
+        recovery = f'<p>To reopen the controlling session: <code>{text(command)}</code></p>'
     return ('<section class="run-summary wait" aria-labelledby="stalled-title">'
             '<h2 id="stalled-title">Run stalled</h2>'
             f'<p>{target} · {text(alert["consecutive_idle_turns"])} consecutive idle turns · '
             f'{time_label(timestamp(alert["timestamp"]))}</p>'
-            '<p>Automatic continuation stopped making progress. In the controlling Hermes TUI session, '
-            'send a message to continue or give a specific next step, or stop the Run to pause execution.</p>'
+            f'<p>{text(reason or "Automatic continuation stopped making progress.")} {text(guidance)}</p>'
+            f'{recovery}'
             '</section>')
 
 
@@ -532,8 +558,9 @@ class RunViews:
         from .dashboard_narrative import ANCHOR, render_run_narrative
         from .dashboard_wake import wake_panel
 
+        profile = self.profile or (self.queries.root.name if self.queries.root.parent.name == 'profiles' else 'default')
+
         def run_controls(snapshot):
-            profile = self.profile or (self.queries.root.name if self.queries.root.parent.name == 'profiles' else 'default')
             wake = wake_panel(self.queries.store, snapshot, profile, action_token)
             actions = ''
             if action_token and self.profile is not None:
@@ -555,7 +582,7 @@ class RunViews:
                       {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope, params)
+        body = stalled_notice(run, self.scope, profile, params) + controls + body + run_diagnostics(run, self.scope, params)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
                            or bool({'source', 'type', 'task', 'page'} & params.keys()))
