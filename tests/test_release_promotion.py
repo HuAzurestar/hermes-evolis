@@ -196,12 +196,13 @@ class ReleasePromotionTests(unittest.TestCase):
             with self.subTest(action=action), patch.object(promotion.time, 'time', return_value=1000):
                 task = promotion.STAGES[tool]
                 scope = dict(task_name=task, claim_id='claim', binding_id='binding')
+                decisions: list[dict] = []
                 snap = dict(definition={'id': promotion.WORKFLOW},
-                            control={'claims': {task: scope}, 'binding': scope}, decisions=[])
+                            control={'claims': {task: scope}, 'binding': scope}, decisions=decisions)
                 legacy = promotion.approval(snap, action, facts)
-                decisions = snap['decisions']
+                old_pinned = old.copy()
                 revision = dict(kind='checkout', task_name=promotion.STAGES[promotion.LAND],
-                                action='revise', promotion_revision=old.copy())
+                                action='revise', promotion_revision=old_pinned)
                 decisions.append(revision)
 
                 def offer(call_id, result):
@@ -223,7 +224,7 @@ class ReleasePromotionTests(unittest.TestCase):
                 self.assertEqual(promotion.approval_context(snap, task, 'claim', fresh['clarify']['questions']), 'fresh')
                 approve('fresh')
                 self.assertIsNone(promotion.approval(snap, action, facts))
-                revision['promotion_revision']['head_sha'] = 'e'*40
+                old_pinned['head_sha'] = 'e'*40
                 self.assertIsNotNone(promotion.approval(snap, action, facts))
 
     def test_replaced_candidate_cannot_reopen_its_old_approval_form(self):
