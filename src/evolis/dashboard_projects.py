@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from .dashboard import PROJECTS_PATH
 from .dashboard_multica import _ConfigChanged, _configuration_write, _parse as parse_form
 from .dashboard_runs import text
-from .project_context import PROJECTS, _RESOURCES, _key, _parse as validate_registry
+from .project_context import PROJECTS, PROJECTS_YAML, _RESOURCES, _key, _parse as validate_registry
 from .project_discovery import list_agents, list_runtimes, list_workspaces
 from .multica_integration import MulticaReadFailure
 from .run_store import _replace
@@ -27,6 +27,9 @@ def _check_paths(path):
     # Do not follow linked Profile storage, the registry, or the writer lock.
     if path.parent.resolve() != path.parent:
         raise ValueError('Linked registry directory')
+    yaml_path = path.with_name(PROJECTS_YAML.name)
+    if yaml_path.exists() or yaml_path.is_symlink():
+        raise ValueError('The YAML project registry is managed outside the Dashboard')
     for entry in (path, path.with_suffix('.lock')):
         try:
             mode = entry.lstat().st_mode

@@ -136,6 +136,62 @@ class ProjectContextTests(unittest.TestCase):
         self.assertEqual(load_projects(self.root), ({}, {}, {}))
         self.assertEqual(development_selection(self.root, issue_url='TEST-10')[1], PAPER)
 
+    def resolve(self, **options):
+        routing = {}
+        _, slug, _, issue = development_selection(self.root, issue_url='TEST-10', routing=routing, **options)
+        self.assertEqual(routing['repository'], slug)
+        return slug, routing['source'], issue
+
+    def test_native_resource_filters_unregistered_and_child_binding_is_unchanged(self):
+        self.read_issue.return_value.update(project_id=None, routing_project_id=B,
+                                            project_repos=['unregistered/other', EXTRA.upper()],
+                                            routing_description=EV)
+        slug, source, issue = self.resolve()
+        self.assertEqual((slug, source, issue['project_id']), (EXTRA, 'multica_project_resource', None))
+        self.assertNotIn('routing_project_id', issue)
+        self.assertNotIn('project_repos', issue)
+        self.assertEqual(self.resolve(repository=PAPER)[:2], (PAPER, 'explicit'))
+
+    def test_project_rule_and_default_outrank_body(self):
+        self.data['projects']['evolis']['match'] = {'title_prefix': 'Evolis |'}
+        self.data['default_project'] = 'paper'
+        self.data['projects']['paper']['defaults']['repositories'] = 'app'
+        self.save()
+        self.read_issue.return_value.update(project_id=None, repository=None, routing_description=EXTRA,
+                                            routing_title='Evolis | Fix startup')
+        self.assertEqual(self.resolve()[:2], (EV, 'project_rule'))
+        self.read_issue.return_value['routing_title'] = 'Other issue'
+        self.assertEqual(self.resolve()[:2], (PAPER, 'default_project'))
+        self.assertEqual(self.resolve(repository=EXTRA)[:2], (EXTRA, 'explicit'))
+
+    def test_body_whitelist_fallback_and_conflict(self):
+        self.file.unlink()
+        self.read_issue.return_value.update(project_id=None, repository=None)
+        for body in (f'Repo: `{EV}`.', f'See {EV.upper()}.', f'[repo](https://github.com/{EV}.git)'):
+            with self.subTest(body=body):
+                self.read_issue.return_value['routing_description'] = body
+                self.assertEqual(self.resolve()[:2], (EV, 'issue_body_allowlist'))
+                self.assertEqual(self.resolve(repository=PAPER)[:2], (PAPER, 'explicit'))
+        for body in ('unregistered/other', f'{EV}, {PAPER}', f'https://example.com/{EV}',
+                     f'{EV}/tree/main', f'{EV}.backup'):
+            with self.subTest(body=body), self.assertRaises(RepositoryChoice) as choice:
+                self.read_issue.return_value['routing_description'] = body
+                self.resolve()
+            self.assertEqual(set(choice.exception.options), {EV, PAPER, EXTRA})
+            self.assertNotIn('routing_description', choice.exception.issue)
+
+    def test_session_records_automatic_source_without_serializing_issue_content(self):
+        self.file.unlink()
+        self.read_issue.return_value.update(project_id=None, repository=None, routing_description=f'private {EV}')
+        session = SessionBinding(self.root)
+        with patch.object(session.store, 'create') as create, patch('evolis.session_binding._view', return_value={}):
+            result = session.run(Caller('session', 'route'), {'issue_url': 'TEST-10'}, None)
+        scope = create.call_args.kwargs['execution_scope']
+        self.assertEqual(result['repository_resolution'], {'repository': EV, 'source': 'issue_body_allowlist'})
+        self.assertEqual(scope['repository_resolution'], result['repository_resolution'])
+        self.assertNotIn('private', json.dumps(scope))
+        self.assertNotIn('project_context', scope)
+
     def test_host_policy_is_frozen_and_disallows_userinfo_or_embedded_tokens(self):
         preview = {'exposure_mode': 'tailscale', 'public_origin': 'https://example.ts.net:8443',
                    'allowed_tailscale_users': ['tester@example.test'], 'ports': [8443],

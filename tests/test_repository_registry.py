@@ -314,9 +314,12 @@ class RepositoryRegistryTests(unittest.TestCase):
                                             'https://multica.example', '--workspace-id', self.W1])
                 row = {'id': self.live_id, 'identifier': self.NUMBER, 'workspace_id': self.W1,
                        'project_id': self.PROJECT, 'status': 'todo', 'title': 'Math workflow',
-                       'description': 'Use POLA-999 and Other/untrusted.'}
+                       'description': getattr(self, 'routing_description', 'Use POLA-999 and Other/untrusted.')}
                 if argv[7:9] == ['issue', 'get']:
                     rows = {'issue': row}
+                elif argv[7:10] == ['project', 'resource', 'list']:
+                    self.assertEqual(argv[10:], [self.PROJECT, '--output', 'json'])
+                    rows = []
                 else:
                     self.assertEqual(argv[7:], ['issue', 'search', '--limit', '4', '--output', 'json', '--', 'Math workflow'])
                     rows = {'issues': [row]}
@@ -336,6 +339,16 @@ class RepositoryRegistryTests(unittest.TestCase):
             ctx.start()
             self.addCleanup(ctx.stop)
         plugin._register_run_tools(self.host)
+
+    def test_unique_body_mention_creates_run_without_repository_selector(self):
+        self.start_host()
+        self.routing_description = f'Process the issue in `{self.EVOLIS}`.'
+        self.observe(f'Start {self.NUMBER}')
+        result = self.tool(issue_url=self.NUMBER)
+        self.assert_started(result, self.EVOLIS)
+        self.assertNotIn('clarify', result)
+        self.assertEqual(result['repository_resolution'],
+                         {'repository': self.EVOLIS, 'source': 'issue_body_allowlist'})
 
     def observe(self, text, *, turn='start', viewer=True, finite=False, unattended=False, role='user',
                 parent=None, content=None, submission=None, display_kind=None):
@@ -602,6 +615,10 @@ class RepositoryRegistryTests(unittest.TestCase):
             if argv[5:] == ['workspace', 'list', '--output', 'json']:
                 return SimpleNamespace(stdout=json.dumps([{'id': self.W1, 'slug': 'first'},
                                                          {'id': self.W2, 'slug': 'second'}]).encode())
+            if argv[7:10] == ['project', 'resource', 'list']:
+                self.assertEqual(argv[5:], ['--workspace-id', self.W1, 'project', 'resource', 'list',
+                                            self.PROJECT, '--output', 'json'])
+                return SimpleNamespace(stdout=b'[]')
             return read_issue([argv[0], *argv[3:]], **kwargs)
 
         with self.provider(read):

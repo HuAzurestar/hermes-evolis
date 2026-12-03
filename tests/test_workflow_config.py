@@ -186,7 +186,12 @@ class WorkflowConfigTests(unittest.TestCase):
             {key: issue[key] for key in ('connection', 'workspace_id', 'project_id')}]}}})
         self.save(roles={'reviewer': OTHER, 'maintainer': AGENT})
         service = SessionBinding(self.root)
-        with (patch('evolis.development_entry.development_selection', return_value=(GENERIC, REPO, None, issue)),
+
+        def selection(*args, routing, **kwargs):
+            routing.update(repository=REPO, source='multica_project_mapping', project='paper')
+            return GENERIC, REPO, None, issue
+
+        with (patch('evolis.development_entry.development_selection', side_effect=selection),
               patch('evolis.run_store.create_workspace', return_value={})):
             run = service.run(Caller('test', 'route'), {'issue_url': 'TEST-1'}, CAPABILITIES)
         self.save(roles={'reviewer': AGENT})
