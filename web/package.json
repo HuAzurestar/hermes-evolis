@@ -1,0 +1,18 @@
+{
+  "name": "@evolis/dashboard",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./api": { "types": "./src/api.ts" }
+  },
+  "scripts": {
+    "generate": "openapi-typescript ../docs/contracts/dashboard-openapi.v1.json -o src/generated/dashboard-api.v1.ts",
+    "check:generated": "openapi-typescript ../docs/contracts/dashboard-openapi.v1.json -o src/generated/dashboard-api.v1.ts --check",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}
