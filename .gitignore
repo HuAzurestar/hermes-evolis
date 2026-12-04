@@ -13,3 +13,5 @@ __pycache__/
 build/
 dist/
 /.agent-loop-tests/
+node_modules/
+*.tsbuildinfo

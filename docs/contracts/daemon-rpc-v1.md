@@ -1,0 +1,47 @@
+# Evolis daemon JSON-RPC v1
+
+The contract and codec live in `evolis.contracts.rpc`. This change starts no listener, changes no Hermes hooks, and does not route existing tool calls through a daemon.
+
+## Transport and negotiation
+
+- Local IPC only. On Unix use a Profile-owned Unix domain socket in a private directory, with socket mode `0600` and a peer UID check against the daemon owner. On Windows use a local named pipe with an owner-only ACL and remote clients rejected. A path, request ID, session ID, or Run ID is not authentication. No TCP fallback.
+- Each frame is one UTF-8 JSON object followed by LF (`\n`), at most 1,048,576 bytes including the delimiter. Embedded newlines must be escaped. No CR, BOM, duplicate keys, non-finite numbers, batches, or notifications. The receiver must enforce the limit before buffering an unbounded line.
+- Every request has exactly `jsonrpc: "2.0"`, `id`, `method`, and `params`. IDs are nonempty bounded strings without whitespace/control characters or integers in the JSON safe-integer range; they are unique among outstanding requests on a connection. A response has `jsonrpc`, the same typed `id`, and exactly one of `result` or `error`. A `null` response ID is reserved for parse and invalid-request errors when correlation is unavailable.
+- The first request on each connection is `handshake` with `{"versions":[1]}`; a successful result is `{"version":1}`. Only an offered and implemented version may be selected. v1 is the first daemon version; there is no implicit v0. No overlap yields `-32002` and no negotiated session. Non-handshake requests before negotiation yield `-32001`; reconnects negotiate again. Future implementations supporting v1 must speak this exact contract when selecting 1. Clients predating daemon RPC keep their existing in-process entry points; do not silently reinterpret rejected v1 requests as legacy calls.
+
+## Methods
+
+| Method | `params` | `result` |
+| --- | --- | --- |
+| `handshake` | `versions`: nonempty array of positive integer versions | `version`: integer `1` |
+| `hook.event` | Context plus `hook`, optional `observe_only` (default `false`); tool hooks also require `call_id` and `tool_name` | One Hook Decision below |
+| `tool.list` | Context | `tools`: array of `name`, `description`, `input_schema` (JSON Schema object) |
+| `tool.proxy` | `context` (Context plus required `call_id`), `name`, `arguments` (JSON object) | `output`: validated, public JSON tool result |
+
+Context requires `session_id` and `turn_id`; `run_id` is optional (32 lowercase hex characters when present). `call_id` is the original host tool-call identifier, not the JSON-RPC request ID. Turn hooks are `pre_llm_call` and `post_llm_call`; tool hooks are `pre_tool_call` and `post_tool_call`. Hook events carry metadata, not prompts, raw host facts, args, or tool outputs. Future dispatch must verify active context, bindings and authorization rather than trusting these identifiers. Listing a tool is not an execution grant. The proxy must validate arguments against the negotiated tool's contract and must not accept credentials as arguments or return them as output.
+
+| Hook Decision | Extra fields | Meaning |
+| --- | --- | --- |
+| `{"decision":"pass"}` | none | Continue normally |
+| `{"decision":"intercept",...}` | `reason` | Stop the normal path and present a safe reason |
+| `{"decision":"resume",...}` | `continuation_id` | Resume the identified continuation after host verification |
+| `{"decision":"prompt",...}` | `prompt` | Deliver an approved prompt through the host, not a shell or executable |
+
+Observe-only events can only receive `pass`. When offline, a host may spool their nonsecret metadata for bounded best-effort observation and allow the original operation to continue. Replayed observations cannot apply a decision. Never treat a missing authoritative decision as `pass`; surface unavailability and do not proceed with daemon-controlled work. Tool listing/proxy failures surface as errors, not empty successes, and must not fall back to an unverified tool or automatically resend a potentially mutating call after an ambiguous disconnect. This document specifies host behavior; the codec does not implement spooling, authorization, transport, or retries.
+
+## Errors
+
+Errors have exactly `code` and the fixed `message` below; there is no `data` field. Do not include raw input, validator messages, exceptions, credentials, or subprocess output in diagnostics.
+
+| Code | Message |
+| --- | --- |
+| `-32700` | Parse error |
+| `-32600` | Invalid request |
+| `-32601` | Method not found |
+| `-32602` | Invalid params |
+| `-32603` | Internal error |
+| `-32001` | Handshake required |
+| `-32002` | Unsupported protocol version |
+| `-32003` | Daemon unavailable |
+| `-32004` | Tool not allowed |
+| `-32005` | Tool execution failed |

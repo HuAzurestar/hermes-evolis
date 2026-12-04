@@ -1,0 +1,10 @@
+{
+  "name": "evolis-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.15.0",
+  "scripts": {
+    "generate:dashboard": "python -m evolis.contracts.dashboard docs/contracts/dashboard-openapi.v1.json && pnpm --filter @evolis/dashboard generate",
+    "check:dashboard": "python -m evolis.contracts.dashboard --check docs/contracts/dashboard-openapi.v1.json && pnpm --filter @evolis/dashboard check:generated",
+    "typecheck": "pnpm -r run typecheck"
+  }
+}
