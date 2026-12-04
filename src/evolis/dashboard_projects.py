@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from .dashboard import PROJECTS_PATH
 from .dashboard_multica import _ConfigChanged, _configuration_write, _parse as parse_form
 from .dashboard_runs import text
-from .project_context import PROJECTS, PROJECTS_YAML, _RESOURCES, _key, _parse as validate_registry
+from .project_context import PROJECTS, PROJECTS_YAML, _RESOURCES, _key, validate_project_registry as validate_registry
 from .project_discovery import list_agents, list_runtimes, list_workspaces
 from .multica_integration import MulticaReadFailure
 from .run_store import _replace
