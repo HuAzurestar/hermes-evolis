@@ -512,7 +512,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
             self._asset_request(path, query, data)
             return
-        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake|cancel)', path):
+        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake|cancel|retry-ready)', path):
             self._run_action(path, action[1], action[2], query, data)
             return
         if _RSI_ENDPOINT.fullmatch(path):
@@ -552,6 +552,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from .dashboard_cancel import submit_cancel
         from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
         from .dashboard_interaction import submit_interaction, submit_recovery
+        from .dashboard_ready import submit_retry
         from .dashboard_runs import ProfileViews
         from .dashboard_wake import detached_retry, request_retry
         from .query import QueryNotFound
@@ -589,7 +590,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 committed = None
             else:
                 handler = {'clarify': submit_clarify, 'interaction': submit_interaction,
-                           'interaction-recover': submit_recovery, 'wake': request_retry}[action]
+                           'interaction-recover': submit_recovery, 'wake': request_retry,
+                           'retry-ready': submit_retry}[action]
                 committed = handler(scoped.queries.store, run_id, fields)
         except (StaleClarify, RunConflictError):
             message = (b'The Run changed or is already terminal. Reload the Run before cancelling.\n'
@@ -615,7 +617,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if committed is None:
             return  # Terminal control operation, never a detached wake.
         from .continuation import detached_local
-        if action != 'interaction-recover' and detached_local(committed['control']):
+        if action not in ('interaction-recover', 'retry-ready') and detached_local(committed['control']):
             Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
                    daemon=True, name='evolis-dashboard-wake').start()
 
