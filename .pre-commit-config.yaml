@@ -1,0 +1,28 @@
+minimum_pre_commit_version: '4.0.0'
+repos:
+  - repo: local
+    hooks:
+      - id: evolis-import-linter
+        name: Evolis five-layer imports
+        entry: sh -c 'cd src && PYTHONPATH=. lint-imports --config ../.importlinter --no-cache'
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: evolis-architecture
+        name: Evolis architecture ratchets
+        entry: python scripts/architecture_guard.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: evolis-quality
+        name: Evolis Ruff and Pyright ratchets
+        entry: python scripts/quality_guard.py
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: evolis-storage-sql
+        name: Evolis storage SQL (no exemptions)
+        entry: python -m ruff check --select S608 --ignore-noqa src/evolis/storage
+        language: system
+        pass_filenames: false
+        always_run: true

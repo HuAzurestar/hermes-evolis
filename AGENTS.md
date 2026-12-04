@@ -4,13 +4,13 @@
 
 | 层 | 实现目录 |
 | --- | --- |
-| L1 内核 | `core/`（含 `trajectory/`、`config/`、`secrets/`、`assets/`；预留 `ports/`、`cost/`） |
+| L1 内核 | `core/`（含 `trajectory/`、`config/`、`secrets/`、`assets/`；预留 `cost/`） |
 | L2 连接器 | `connectors/git/`、`connectors/github/`、`connectors/multica/` |
 | L3 工作流 | `workflows/development/`、`workflows/release_promote/`、`workflows/math_paper/`；预留 `merge_train/` |
 | L4 适配器 | `adapters/hermes/`，Hermes 原有安装入口 `_plugin/` 保持原位；预留 `claude_code/`、`pi/`、`mcp_generic/` |
 | L5 用户入口 | `surfaces/cli/`、`surfaces/dashboard/`；预留 `daemon/`、`dashboard_api/` |
 
-这次迁移不改变已有依赖方向；分层守卫和依赖倒置在后续任务中处理。
+`ports/`、`contracts/`、`storage/` 是 L1 支撑模块；`_plugin/` 属于 L4。各层只能依赖同层或下层。根目录兼容入口只保留转发，不作为新依赖的入口；随包 `assets/` 只放资源，不放业务实现。
 
 | 代码位置 | 职责 | 对应测试 |
 | --- | --- | --- |
@@ -35,9 +35,17 @@
 在仓库根目录、已激活的开发虚拟环境中运行：
 
 ```sh
-python -m pip install -e .
+python -m pip install -e ".[quality]"
+pre-commit install
+pre-commit run --all-files
 python -m unittest discover -s tests -v
 python -m unittest discover -s tests -p "test_workflow.py" -v
 ```
 
 定向测试时，将 `test_workflow.py` 换成上表对应的测试文件名。
+
+## 代码守卫
+
+- 新模块通过 `__all__` 声明模块公开接口；跨模块不要导入 `_` 开头的私有成员。Python 新文件不超过 500 行；已有大文件不得增行。
+- Ruff 复杂度上限 10；库内不使用 `print`，避免 `yaml.load`、`shell=True`、拼接 SQL；读取进程环境统一走配置层。`core/` 和 `ports/` 按 Pyright strict 检查，其余源码按 basic 检查。
+- 已有问题按身份冻结，不是可复用的额度。修复时同步删除对应基线记录，不为新问题扩大基线。详见 [架构与代码质量门禁](docs/architecture-quality.md)。

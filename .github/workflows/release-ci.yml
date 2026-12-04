@@ -35,10 +35,6 @@ jobs:
         run: |
           python -m pip install 'tomli>=2,<3'
           python scripts/release_gate.py --event "$GITHUB_EVENT_PATH"
-      - name: Check storage for interpolated SQL
-        run: |
-          python -m pip install 'ruff==0.15.7'
-          python -m ruff check --select S608 src/evolis/storage
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '24'
@@ -56,10 +52,24 @@ jobs:
       - name: Build and install the wheel
         run: |
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/evolis-wheel" .
-          python -m pip install --force-reinstall --no-deps "$RUNNER_TEMP"/evolis-wheel/*.whl
+          for wheel in "$RUNNER_TEMP"/evolis-wheel/*.whl; do
+            python -m pip install --force-reinstall "${wheel}[quality]"
+          done
           python -I -c 'from importlib.resources import files; assert files("evolis.surfaces.dashboard").joinpath("static", "react", "index.html").is_file()'
           python scripts/release_gate.py --event "$GITHUB_EVENT_PATH" --installed
           evolis --help
+      - name: Check five-layer imports and architecture ratchets
+        env:
+          EVOLIS_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: |
+          (cd src && PYTHONPATH=. lint-imports --config ../.importlinter --no-cache)
+          python scripts/architecture_guard.py
+      - name: Check Ruff and Pyright ratchets
+        env:
+          EVOLIS_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/quality_guard.py
+      - name: Check storage for interpolated SQL (no exemptions)
+        run: python -m ruff check --select S608 --ignore-noqa src/evolis/storage
       - name: Run unit tests against the installed package
         env:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.

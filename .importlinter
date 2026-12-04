@@ -1,0 +1,83 @@
+[importlinter]
+root_package = evolis
+
+[importlinter:contract:five-layers]
+name = Evolis five-layer dependency direction
+type = layers
+containers = evolis
+layers =
+    surfaces
+    adapters : _plugin
+    workflows
+    connectors
+    core : ports : contracts : storage : assets
+unmatched_ignore_imports_alerting = error
+
+# Exact historical direct edges only. Remove an exception when its edge is removed.
+ignore_imports =
+    evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap
+    evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env
+    evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline
+    evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery
+    evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.promotion_review
+    evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.release_promotion
+    evolis.connectors.multica.multica_integration -> evolis.adapters.hermes.child_env
+    evolis.core.assets.asset_install -> evolis.adapters.hermes.await_tool
+    evolis.core.assets.asset_install -> evolis.adapters.hermes.external_await
+    evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle
+    evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle_payload
+    evolis.core.assets.asset_install -> evolis.connectors.github.github_delivery
+    evolis.core.checkout -> evolis.connectors.git.git_experiment
+    evolis.core.checkout -> evolis.connectors.git.workspace
+    evolis.core.checkout -> evolis.connectors.github.github_delivery
+    evolis.core.checkout -> evolis.connectors.multica.multica_intake
+    evolis.core.checkout -> evolis.workflows.development.builtin_development
+    evolis.core.checkout -> evolis.workflows.development.builtin_pipeline
+    evolis.core.checkout -> evolis.workflows.development.development_delivery
+    evolis.core.checkout -> evolis.workflows.math_paper.builtin_math_paper
+    evolis.core.checkout -> evolis.workflows.math_paper.math_landing
+    evolis.core.checkout -> evolis.workflows.math_paper.math_workflow
+    evolis.core.checkout -> evolis.workflows.release_promote.release_promotion
+    evolis.core.config.project_context -> evolis.connectors.git.workspace
+    evolis.core.config.project_discovery -> evolis.connectors.multica.multica_integration
+    evolis.core.config.workflow_config -> evolis.connectors.git.workspace
+    evolis.core.config.workflow_config -> evolis.connectors.multica.multica_integration
+    evolis.core.config.workflow_config -> evolis.workflows.math_paper.builtin_math_paper
+    evolis.core.continuation -> evolis.adapters.hermes.child_env
+    evolis.core.continuation -> evolis.adapters.hermes.external_await
+    evolis.core.continuation -> evolis.connectors.github.github_delivery
+    evolis.core.continuation -> evolis.workflows.development.builtin_pipeline
+    evolis.core.continuation -> evolis.workflows.development.development_delivery
+    evolis.core.continuation -> evolis.workflows.development.landing
+    evolis.core.interaction -> evolis.adapters.hermes.clarify
+    evolis.core.interaction -> evolis.workflows.development.builtin_pipeline
+    evolis.core.interaction -> evolis.workflows.math_paper.builtin_math_paper
+    evolis.core.interaction -> evolis.workflows.math_paper.math_workflow
+    evolis.core.interaction -> evolis.workflows.release_promote.release_promotion
+    evolis.core.query -> evolis.connectors.multica.multica_intake
+    evolis.core.query -> evolis.surfaces.dashboard.dashboard_clarify
+    evolis.core.run_cancel -> evolis.connectors.git.workspace
+    evolis.core.run_store -> evolis.connectors.git.workspace
+    evolis.core.session_binding -> evolis.connectors.git.workspace
+    evolis.core.session_binding -> evolis.connectors.github.github_delivery
+    evolis.core.session_binding -> evolis.connectors.multica.multica_intake
+    evolis.core.session_binding -> evolis.workflows.development.builtin_pipeline
+    evolis.core.session_binding -> evolis.workflows.development.development_delivery
+    evolis.core.session_binding -> evolis.workflows.development.development_entry
+    evolis.core.session_binding -> evolis.workflows.math_paper.math_landing
+    evolis.core.session_binding -> evolis.workflows.release_promote.release_promotion
+    evolis.core.task_tools -> evolis.connectors.git.git_experiment
+    evolis.core.task_tools -> evolis.connectors.git.workspace
+    evolis.core.task_tools -> evolis.connectors.github.github_delivery
+    evolis.core.task_tools -> evolis.connectors.multica.multica_intake
+    evolis.core.task_tools -> evolis.workflows.development.builtin_collaboration
+    evolis.core.task_tools -> evolis.workflows.development.builtin_development
+    evolis.core.task_tools -> evolis.workflows.development.builtin_pipeline
+    evolis.core.task_tools -> evolis.workflows.development.development_delivery
+    evolis.core.task_tools -> evolis.workflows.development.landing
+    evolis.core.task_tools -> evolis.workflows.math_paper.builtin_math_paper
+    evolis.core.task_tools -> evolis.workflows.math_paper.math_landing
+    evolis.core.task_tools -> evolis.workflows.math_paper.math_workflow
+    evolis.core.task_tools -> evolis.workflows.release_promote.release_promotion
+    evolis.workflows.math_paper.math_workflow -> evolis.adapters.hermes.external_await
+    evolis.workflows.release_promote.release_promotion -> evolis.adapters.hermes.child_env

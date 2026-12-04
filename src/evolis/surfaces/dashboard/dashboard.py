@@ -15,12 +15,13 @@ import sqlite3
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from threading import Thread
-
 from typing import cast
 from urllib.parse import parse_qs, unquote
 
-from . import dashboard_react
+from evolis.core.query import QueryNotFound
 
+from . import dashboard_react
+from .dashboard_deprecation import ResponseOptions, send_response
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -230,29 +231,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
-               location: str | None = None, filename: str | None = None,
-               content_type: str | None = None, cache_control: str = 'no-store', csp: str | None = None):
+               location: str | None = None, filename: str | None = None):
         prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
-        if prefix:
-            body = _mount_operator(body, prefix.encode('ascii'))
-            if refresh and refresh.startswith('/') and not refresh.startswith('//'):
-                refresh = prefix + refresh
-        self.send_response(status)
-        self.send_header("Content-Type", content_type or
-                         ("application/json" if filename else "text/html" if html else "text/plain") + "; charset=utf-8")
-        if filename:
-            self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
-        if location:
-            self.send_header('Location', location)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", cache_control)
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", csp or
-                         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
-        if refresh:
-            self.send_header('Refresh', '1; url=' + refresh)
-        self.end_headers()
-        self.wfile.write(body)
+        options = ResponseOptions(html=html, refresh=refresh, location=location, filename=filename)
+        send_response(self, status, body, options, operator_prefix=prefix)
 
     def _local_request(self) -> bool:
         if self.headers.get_all("Host") != [self.dashboard.authority]:
@@ -281,7 +263,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _asset_request(self, path, query, data=None):
         from .dashboard_assets import request
         from .dashboard_runs import ProfileViews
-        from ...core.query import QueryNotFound
 
         views = self.dashboard.run_views
         try:
@@ -332,7 +313,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _profile_settings(self, path, section, query, data=None):
         from .dashboard_runs import ProfileViews, page
-        from ...core.query import QueryNotFound
 
         views = self.dashboard.run_views
         try:
@@ -363,7 +343,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from .dashboard_rsi import (BENCHMARK_FILENAME, MAX_FORM_BYTES, AnnotationError, FeedbackForbidden,
                                    benchmark_bytes, render_bad_case_preview, submit_feedback)
         from .dashboard_runs import ProfileViews, run_path, task_path
-        from ...core.query import QueryNotFound
 
         try:
             views = self.dashboard.run_views
@@ -411,57 +390,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
 
-    def _react_get(self, path, views):
-        """Return the legacy dispatch path, or None if a response was sent."""
-        from .dashboard_runs import ProfileViews
-        from ...core.query import QueryNotFound
-
-        route = dashboard_react.page_route(path)
-        static = path == '/dashboard-react' or path.startswith('/dashboard-react/')
-        if not (route or static):
-            return path
-        # BaseHTTPRequestHandler normalizes leading //; do not accept aliases
-        # of the new routes or match a fragment sent on the wire.
-        target = self.requestline.split()[1]
-        if not isinstance(views, ProfileViews) or target != self.path or '#' in target:
-            self._reply(HTTPStatus.NOT_FOUND)
-            return None
-        if static:
-            entry = dashboard_react.asset(path)
-            if entry is None:
-                self._reply(HTTPStatus.NOT_FOUND)
-            else:
-                body, content_type = entry
-                self._reply(HTTPStatus.OK, body, content_type=content_type,
-                            cache_control='public, max-age=31536000, immutable')
-            return None
-
-        assert route is not None
-        mode, fallback = route
-        operator = self._operator_request()
-        # The SPA and Vite bundle use root-relative routes. Keep subpath-mounted
-        # operator proxies on the existing renderer until the client supports it.
-        if mode == 'legacy' or (operator and self.dashboard.operator_base_path):
-            return fallback
-        try:
-            views.resolve(path)
-        except QueryNotFound:
-            self._reply(HTTPStatus.NOT_FOUND)
-            return None
-        except (OSError, ValueError):
-            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
-            return None
-        body = dashboard_react.shell()
-        if body is None:
-            return fallback
-        origin = self.dashboard.public_action_origin if operator else self.dashboard.url
-        if (self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['none'], ['same-origin'])
-                or self.headers.get_all('Origin', []) not in ([], [origin])):
-            self._reply(HTTPStatus.FORBIDDEN)
-        else:
-            self._reply(HTTPStatus.OK, body, html=True, csp=dashboard_react.SHELL_CSP)
-        return None
-
     def do_GET(self):
         if not self._local_request():
             return
@@ -469,58 +397,74 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if path == '/favicon.ico':
             self._reply(HTTPStatus.NO_CONTENT)
             return
+        from .dashboard_runs import ProfileViews
+
         views = self.dashboard.run_views
-        path = self._react_get(path, views)
-        if path is None:
-            return
-        from .dashboard_runs import ProfileViews, page
-        from ...core.query import QueryNotFound
+        resolve = views.resolve if isinstance(views, ProfileViews) else None
+        origin = self.dashboard.url
+        if self._operator_request():
+            origin = None if self.dashboard.operator_base_path else self.dashboard.public_action_origin
+        legacy_path = dashboard_react.dispatch(self, path, resolve=resolve, origin=origin)
+        if legacy_path is not None and not self._get_service(legacy_path, query, resolve):
+            self._get_profile_page(legacy_path, query, views)
+
+    def _get_service(self, path, query, resolve):
         service = re.fullmatch(r'(?:/p/[^/]+)?(/requests|/updates)', path)
         scoped = None
-        if service and isinstance(views, ProfileViews):
+        if service and resolve is not None:
             try:
-                scoped, _ = views.resolve(path)
+                scoped, _ = resolve(path)
             except QueryNotFound:
                 self._reply(HTTPStatus.NOT_FOUND)
-                return
+                return True
+        views = self.dashboard.run_views
         if service and service[1] == '/requests' and scoped is not None:
             body = _hook_body(self.dashboard.events)
             self._reply(HTTPStatus.OK, scoped._page('诊断（服务级）', body, switch_to='/requests'), html=True)
-            return
-        if path == '/requests' or (path == '/' and views is None):
+        elif path == '/requests' or (path == '/' and views is None):
             self._reply(HTTPStatus.OK, _render(self.dashboard.events, show_runs=views is not None), html=True)
-            return
-        if views is None:
+        elif views is None:
             self._reply(HTTPStatus.NOT_FOUND)
+        elif path == '/updates' or (service and service[1] == '/updates' and scoped is not None):
+            self._get_update_check(query, scoped)
+        else:
+            return False
+        return True
+
+    def _get_update_check(self, query, scoped):
+        if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
+            self._reply(HTTPStatus.FORBIDDEN)
             return
+        limit = 8
+        params = parse_qs(query, max_num_fields=limit) if query.count('&') < limit else {}
+        if params.get('check') == ['1']:
+            self.dashboard.update_check.check(params.get('test') == ['1'])
+        self._updates_page(scoped)
+
+    def _get_profile_page(self, path, query, views):
         if section := _settings_path(path):
             self._profile_settings(path, section, query)
             return
         from .dashboard_assets import CONFIG_ROUTE, UPDATE_ROUTE, WORKFLOWS
+
+        # Insights and the inline Run narrative share captured conversation data.
         if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
             self._asset_request(path, query)
-            return
-        if path == '/updates' or (service and service[1] == '/updates' and scoped is not None):
-            if self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'}:
-                self._reply(HTTPStatus.FORBIDDEN)
-                return
-            params = parse_qs(query, max_num_fields=8) if query.count('&') < 8 else {}
-            if params.get('check') == ['1']:
-                self.dashboard.update_check.check(params.get('test') == ['1'])
-            self._updates_page(scoped)
-            return
-        # Insights and the inline Run narrative share captured conversation data.
-        if (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
-                re.match(r'^(?:/p/[^/]+)?/(?:trajectory(?:/|$)|runs/[0-9a-f]{32}(?:/|$))', path)):
+        elif (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
+              re.match(r'^(?:/p/[^/]+)?/(?:trajectory(?:/|$)|runs/[0-9a-f]{32}(?:/|$))', path)):
             self._reply(HTTPStatus.FORBIDDEN)
-            return
-        if _RSI_ENDPOINT.fullmatch(path):
+        elif _RSI_ENDPOINT.fullmatch(path):
             self._rsi(path, query)
-            return
+        else:
+            self._render_profile_page(path, query, views, WORKFLOWS)
+
+    def _render_profile_page(self, path, query, views, workflows_route):
+        from .dashboard_runs import page
+
         try:
             action_token = self.dashboard.run_action_token if self._operator_request() else None
             assets = None
-            if re.fullmatch(r'(?:/p/[^/]+)?' + WORKFLOWS + r'(?:/tasks)?(?:/[^/]+)?', path):
+            if re.fullmatch(r'(?:/p/[^/]+)?' + workflows_route + r'(?:/tasks)?(?:/[^/]+)?', path):
                 origin = self.dashboard.public_action_origin if action_token else self.dashboard.url
                 if (self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['none'], ['same-origin'])
                         or self.headers.get_all('Origin', []) not in ([], [origin])):
@@ -614,7 +558,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from .dashboard_ready import submit_retry
         from .dashboard_runs import ProfileViews
         from .dashboard_wake import detached_retry, request_retry
-        from ...core.query import QueryNotFound
         from ...core.run_store import RunConflictError
 
         views = self.dashboard.run_views
@@ -668,11 +611,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # A missing kernel/secure store must never fall back to recording the form body.
             self._reply(HTTPStatus.SERVICE_UNAVAILABLE)
             return
-        self.send_response(HTTPStatus.SEE_OTHER)
-        self.send_header('Location', '../' + run_id)
-        self.send_header('Content-Length', '0')
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
+        self._redirect_to_run(run_id)
         if committed is None:
             return  # Terminal control operation, never a detached wake.
         from ...core.continuation import detached_local
@@ -680,17 +619,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
                    daemon=True, name='evolis-dashboard-wake').start()
 
+    def _redirect_to_run(self, run_id: str) -> None:
+        self.send_response(HTTPStatus.SEE_OTHER)
+        self.send_header('Location', '../' + run_id)
+        self.send_header('Content-Length', '0')
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+
 
 _PREVIEW_LINK = re.compile(rb'<a href="(/(?!/)[^"]*)"([^>]*>)(.*?)</a>', re.DOTALL)
 _PREVIEW_FORM = re.compile(rb'(<form class="controls" method="get" action=")(/(?!/)[^"]*)"')
-
-
-_OPERATOR_TARGET = re.compile(rb'(<a href="|<form\b[^>]*?\saction=")(/(?!/)[^"]*)"')
-
-
-def _mount_operator(body, prefix):
-    """Mount root-relative template links/forms, not external or relative URLs."""
-    return _OPERATOR_TARGET.sub(lambda match: match[1] + prefix + match[2] + b'"', body)
 
 
 def _mount_preview(body, prefix):
@@ -781,8 +719,6 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
         return True
 
     def do_GET(self):
-        from ...core.query import QueryNotFound
-
         target = self.requestline.split()[1]
         path, _, query = target.partition('?')
         if self.preview.direct is not None and self.preview.path_prefix:

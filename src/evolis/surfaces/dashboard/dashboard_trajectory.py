@@ -76,18 +76,22 @@ def _timeline(store, path, filters, number):
     controls = select('track', 'Track', list(TRACK_LABELS.items()), filters.get('track', ''))
     controls += ''.join(f'<label>{label}<input name="{key}" value="{text(filters.get(key, ""))}"></label>'
                         for key, label in FILTER_FIELDS)
-    body = ('<p>Recorded Agent and Evolis events, oldest first. Only recorded associations are shown.</p>'
-            f'<form class="controls" method="get" action="{text(path)}">{controls}'
-            '<button type="submit">Filter events</button>' + link(path, 'Clear filters') + '</form>')
+    body = ('<aside role="note"><strong>Deprecated:</strong> The legacy trajectory timeline will be '
+            'removed in v0.5. Use ' + link(path, 'Insights') + ' instead.</aside>'
+            '<p>Recorded Agent and Evolis events, oldest first. Only recorded associations are shown.</p>'
+            f'<form class="controls" method="get" action="{text(path)}">'
+            f'<input type="hidden" name="view" value="legacy">{controls}'
+            '<button type="submit">Filter events</button>' + link(path + '?view=legacy', 'Clear filters') + '</form>')
+    view_filters = {'view': 'legacy', **filters}
     start = (number - 1) * PAGE_SIZE
     with closing(store.events(**filters)) as events:
         rows = list(islice(events, start, start + PAGE_SIZE + 1))
     nav = []
     if number > 1:
-        nav.append(link(path + _query(filters, number - 1), 'Previous') if rows
-                   else link(path + _query(filters, 1), 'First page'))
+        nav.append(link(path + _query(view_filters, number - 1), 'Previous') if rows
+                   else link(path + _query(view_filters, 1), 'First page'))
     if len(rows) > PAGE_SIZE:
-        nav.append(link(path + _query(filters, number + 1), 'Next'))
+        nav.append(link(path + _query(view_filters, number + 1), 'Next'))
     if nav:
         body += '<nav class="pager" aria-label="Trajectory pages">' + ''.join(nav) + '</nav>'
     if not rows:
@@ -95,7 +99,7 @@ def _timeline(store, path, filters, number):
                        '<p>No matching trajectory events.</p>' if filters else '<p>No trajectory events recorded.</p>')
     rows = rows[:PAGE_SIZE]
     return (body + f'<p>Showing events {start + 1}–{start + len(rows)}</p><ol class="timeline">'
-            + ''.join(_row(path, event, _query(filters, number)) for event in rows) + '</ol>')
+            + ''.join(_row(path, event, _query(view_filters, number)) for event in rows) + '</ol>')
 
 
 def _json_block(value):
@@ -331,6 +335,7 @@ def render_trajectory(root, path, target, params, render_page):
         filters = {key: params[key] for key in INSIGHT_KEYS if params.get(key)}
         back_label = 'Back to Insights'
     else:
+        filters = {'view': 'legacy', **filters}
         back_label = 'Back to trajectory timeline'
     body = '<p>' + link(path + _query(filters, number), back_label) + '</p>'
     body += '<p>This is the stored record. Recognized credentials were redacted at capture.</p>'
