@@ -1,0 +1,12 @@
+# One maintainer until separate module owners are registered.
+*                       @HuAzurestar
+/src/evolis/core/       @HuAzurestar
+/src/evolis/ports/      @HuAzurestar
+/src/evolis/contracts/  @HuAzurestar
+/src/evolis/storage/    @HuAzurestar
+/src/evolis/connectors/ @HuAzurestar
+/src/evolis/workflows/  @HuAzurestar
+/src/evolis/adapters/   @HuAzurestar
+/src/evolis/_plugin/    @HuAzurestar
+/src/evolis/surfaces/   @HuAzurestar
+/.github/               @HuAzurestar

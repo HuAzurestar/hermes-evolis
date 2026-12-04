@@ -2,6 +2,8 @@
 
 - 关联工单：
 - 目标与改动：
+- 触及模块／层（L1–L5，没有则注明）：
+- 修改公开契约（API、Port、配置、存储或 RPC）？如有，链接契约文档及兼容性测试。
 - 晋级类型：工作 → 热测 release（Squash） / release → develop（Merge） / release → main（Merge）
 - 目标包版本（已随本 PR 写入 `pyproject.toml`）：
 
