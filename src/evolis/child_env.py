@@ -1,12 +1,7 @@
-"""Environment copies for subprocesses that do not own the secret vault."""
+"""Compatibility import for :mod:`evolis.adapters.hermes.child_env`."""
 
-import os
-from collections.abc import Mapping
+import sys
 
-MASTER_KEY_ENV = 'EVOLIS_SECRET_MASTER_KEY'
+from .adapters.hermes import child_env as _implementation
 
-
-def generic_child_env(source: Mapping[str, str] | None = None) -> dict[str, str]:
-    if source is None:
-        source = os.environ
-    return {key: value for key, value in source.items() if key.upper() != MASTER_KEY_ENV}
+sys.modules[__name__] = _implementation

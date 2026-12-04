@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-evolis"
-version = "0.3.6.post20261204054641+ge68"
+version = "0.3.9"
 description = "Launch Hermes Agent with a dedicated Evolis profile"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -19,3 +19,4 @@ where = ["src"]
 [tool.setuptools.package-data]
 "evolis._plugin" = ["plugin.yaml"]
 "evolis.assets" = ["workflows/*.yaml", "tasks/*.yaml"]
+"evolis.storage" = ["migrations/*.sql"]

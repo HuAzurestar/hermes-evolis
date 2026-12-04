@@ -12,7 +12,7 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, GetPydanticS
                       ValidationInfo, field_validator, model_validator)
 
 from ..profile import DEFAULT_PROFILE
-from ..project_context import validate_project_registry
+from ..core.config.project_context import validate_project_registry
 
 __all__ = [
     'DAEMON_CONFIG', 'PROJECTS_CONFIG', 'ConfigModel', 'DaemonConfig', 'DashboardConfig',

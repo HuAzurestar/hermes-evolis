@@ -26,4 +26,4 @@ This numbering is for the new shared SQLite store only, not the existing traject
 | `030`–`039` | Merge train |
 | `040`–`049` | Secrets and grants |
 
-Use zero-padded IDs in filenames; gaps are reserved, not implied migrations. The storage ticket must define reconciliation for a lower-numbered migration introduced after a higher-numbered migration already shipped: a `user_version` high-water mark alone does not identify which reserved IDs were applied. Never edit an already-shipped migration; coordinate reservations and compatibility changes in contract PRs.
+These ranges are planning reservations, not executable migration IDs. The shipped [SQLite runner](../sqlite-storage.md#migration-contract) requires consecutive four-digit IDs, starting with `0001_foundation.sql`. Allocate the next consecutive ID at integration, regardless of module range. Activating sparse ranges would require a separate contract change and runner support; a `user_version` high-water mark alone cannot identify which out-of-order IDs were applied. Never edit or renumber an already-shipped migration.

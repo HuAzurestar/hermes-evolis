@@ -1,6 +1,16 @@
 # Evolis 代码导航
 
-下表的 Python 模块路径相对 `src/evolis/`；测试路径相对 `tests/`，其他路径相对仓库根目录。
+源码位于 `src/evolis/` 的五层目录。下表用模块文件名索引对应测试；根目录同名 `.py` 文件只为兼容旧导入，不应在其中添加实现。
+
+| 层 | 实现目录 |
+| --- | --- |
+| L1 内核 | `core/`（含 `trajectory/`、`config/`、`secrets/`、`assets/`；预留 `ports/`、`cost/`） |
+| L2 连接器 | `connectors/git/`、`connectors/github/`、`connectors/multica/` |
+| L3 工作流 | `workflows/development/`、`workflows/release_promote/`、`workflows/math_paper/`；预留 `merge_train/` |
+| L4 适配器 | `adapters/hermes/`，Hermes 原有安装入口 `_plugin/` 保持原位；预留 `claude_code/`、`pi/`、`mcp_generic/` |
+| L5 用户入口 | `surfaces/cli/`、`surfaces/dashboard/`；预留 `daemon/`、`dashboard_api/` |
+
+这次迁移不改变已有依赖方向；分层守卫和依赖倒置在后续任务中处理。
 
 | 代码位置 | 职责 | 对应测试 |
 | --- | --- | --- |
@@ -10,13 +20,14 @@
 | `workflow.py`、`run_store.py`、`workspace.py` | Workflow／Task 定义加载、Run 快照与修订、Git worktree | `test_workflow.py`、`test_run_store.py`、`test_workspace.py` |
 | `session_binding.py`、`checkout.py`、`task_tools.py` | 主会话绑定、任务认领与裁决、受控工具分发 | `test_session_binding.py`、`test_checkout.py`、`test_guides.py` |
 | `_plugin/`、`continuation.py`、`clarify.py`、`await_tool.py`、`external_await.py`、`tui_control.py` | Hermes 插件与 Hook、续行、原生澄清、操作等待、TUI 控制 | `test_hooks.py`、`test_guides.py`、`test_await_tool.py`、`test_tui_control.py` |
+| `storage/` | SQLite/WAL、编号迁移、Run 快照、blob 与统一审计；扩展约定见 `docs/sqlite-storage.md` | `test_storage.py`、`test_storage_legacy.py` |
 | `query.py`、`run_events.py` | 只读查询与 Run 事件记录 | `test_query.py`、`test_read_views_regression.py` |
 | `dashboard.py`、`dashboard_runs.py`、`dashboard_preview.py` | 本机 HTTP 与 Hook 查看器、Run 页面、工作流与任务卡界面 | `test_dashboard.py`、`test_dashboard_runs.py`、`test_dashboard_preview.py` |
 | `dashboard_multica.py`、`multica_integration.py` | Dashboard 的 Profile 级 Multica 设置；连接、认证引用、工作区与角色 | `test_dashboard_multica.py`、`test_multica_integration.py` |
 | `git_experiment.py`、`github_delivery.py`、`development_delivery.py`、`multica_intake.py` | Git 实验、GitHub 交付工具、Multica 入单 | `test_git_experiment.py`、`test_github_delivery.py`、`test_development_delivery.py`、`test_multica_intake.py`、`test_multica_pr_smoke_recovery.py` |
 | 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
-| 正式内置资产目录（规划中，尚未创建） | 随包分发的 Workflow／Task，与 `examples/` 分开 | — |
-| `ports/`、`contracts/`；根目录 `docs/contracts/` | v0.4 跨模块接口、守护进程 RPC、Dashboard OpenAPI、配置与密钥契约、SQLite 迁移编号预留 | `test_v04_*.py` |
+| `assets/` | 随包分发的 Workflow／Task 资源，保留原打包路径，与 `examples/` 分开 | `test_builtin_assets.py` |
+| `ports/`、`contracts/`；根目录 `docs/contracts/` | v0.4 跨模块接口、守护进程 RPC、Dashboard OpenAPI、配置与密钥契约、SQLite 迁移规划 | `test_v04_*.py` |
 | 根目录 `docs/`、`tests/` | 内部设计说明、`unittest` 测试入口 | `test_*.py` |
 
 ## 本地测试
