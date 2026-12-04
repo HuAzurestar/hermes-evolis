@@ -1,0 +1,57 @@
+import type { components } from "../api.js";
+
+type RunSummary = components["schemas"]["RunSummary"];
+
+const activities: Record<RunSummary["activity"], string> = {
+  active: "Active",
+  awaiting_human: "Awaiting human",
+  stalled: "Stalled",
+  pending_wake: "Pending wake",
+  inactive: "Inactive",
+};
+
+export function Activity({ value }: { value: RunSummary["activity"] }) {
+  return (
+    <span
+      className={
+        value === "active"
+          ? "font-semibold text-emerald-700 dark:text-emerald-300"
+          : "font-medium"
+      }
+    >
+      {activities[value]}
+    </span>
+  );
+}
+
+export function Timestamp({ value }: { value: string | null }) {
+  return value === null ? (
+    <>—</>
+  ) : (
+    <time dateTime={value}>{new Date(value).toLocaleString()}</time>
+  );
+}
+
+export function ReadError({
+  message,
+  retry,
+}: {
+  message: string;
+  retry: () => void;
+}) {
+  return (
+    <div role="alert" className="my-3 rounded border border-red-500/50 p-3">
+      <p>{message}</p>
+      <button className={buttonClass} type="button" onClick={retry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
+export const buttonClass =
+  "rounded border border-slate-500/50 px-3 py-1 text-sm hover:bg-slate-500/10 disabled:opacity-50";
+export const fieldClass =
+  "rounded border border-slate-500/50 bg-transparent px-2 py-1";
+export const linkClass = "underline underline-offset-2";
+export const cellClass = "border-b border-slate-500/25 p-2 align-top";

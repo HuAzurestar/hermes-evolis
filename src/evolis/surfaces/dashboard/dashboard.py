@@ -19,6 +19,8 @@ from threading import Thread
 from typing import cast
 from urllib.parse import parse_qs, unquote
 
+from . import dashboard_react
+
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -228,22 +230,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
-               location: str | None = None, filename: str | None = None):
+               location: str | None = None, filename: str | None = None,
+               content_type: str | None = None, cache_control: str = 'no-store', csp: str | None = None):
         prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
         if prefix:
             body = _mount_operator(body, prefix.encode('ascii'))
             if refresh and refresh.startswith('/') and not refresh.startswith('//'):
                 refresh = prefix + refresh
         self.send_response(status)
-        self.send_header("Content-Type", ("application/json" if filename else "text/html" if html else "text/plain") + "; charset=utf-8")
+        self.send_header("Content-Type", content_type or
+                         ("application/json" if filename else "text/html" if html else "text/plain") + "; charset=utf-8")
         if filename:
             self.send_header('Content-Disposition', f'attachment; filename="{filename}"')
         if location:
             self.send_header('Location', location)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+        self.send_header("Content-Security-Policy", csp or
+                         "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
         if refresh:
             self.send_header('Refresh', '1; url=' + refresh)
         self.end_headers()
@@ -406,6 +411,57 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (OSError, sqlite3.Error):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
 
+    def _react_get(self, path, views):
+        """Return the legacy dispatch path, or None if a response was sent."""
+        from .dashboard_runs import ProfileViews
+        from ...core.query import QueryNotFound
+
+        route = dashboard_react.page_route(path)
+        static = path == '/dashboard-react' or path.startswith('/dashboard-react/')
+        if not (route or static):
+            return path
+        # BaseHTTPRequestHandler normalizes leading //; do not accept aliases
+        # of the new routes or match a fragment sent on the wire.
+        target = self.requestline.split()[1]
+        if not isinstance(views, ProfileViews) or target != self.path or '#' in target:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return None
+        if static:
+            entry = dashboard_react.asset(path)
+            if entry is None:
+                self._reply(HTTPStatus.NOT_FOUND)
+            else:
+                body, content_type = entry
+                self._reply(HTTPStatus.OK, body, content_type=content_type,
+                            cache_control='public, max-age=31536000, immutable')
+            return None
+
+        assert route is not None
+        mode, fallback = route
+        operator = self._operator_request()
+        # The SPA and Vite bundle use root-relative routes. Keep subpath-mounted
+        # operator proxies on the existing renderer until the client supports it.
+        if mode == 'legacy' or (operator and self.dashboard.operator_base_path):
+            return fallback
+        try:
+            views.resolve(path)
+        except QueryNotFound:
+            self._reply(HTTPStatus.NOT_FOUND)
+            return None
+        except (OSError, ValueError):
+            self._reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+            return None
+        body = dashboard_react.shell()
+        if body is None:
+            return fallback
+        origin = self.dashboard.public_action_origin if operator else self.dashboard.url
+        if (self.headers.get_all('Sec-Fetch-Site', []) not in ([], ['none'], ['same-origin'])
+                or self.headers.get_all('Origin', []) not in ([], [origin])):
+            self._reply(HTTPStatus.FORBIDDEN)
+        else:
+            self._reply(HTTPStatus.OK, body, html=True, csp=dashboard_react.SHELL_CSP)
+        return None
+
     def do_GET(self):
         if not self._local_request():
             return
@@ -414,6 +470,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.NO_CONTENT)
             return
         views = self.dashboard.run_views
+        path = self._react_get(path, views)
+        if path is None:
+            return
         from .dashboard_runs import ProfileViews, page
         from ...core.query import QueryNotFound
         service = re.fullmatch(r'(?:/p/[^/]+)?(/requests|/updates)', path)

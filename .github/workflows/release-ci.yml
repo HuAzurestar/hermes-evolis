@@ -39,10 +39,25 @@ jobs:
         run: |
           python -m pip install 'ruff==0.15.7'
           python -m ruff check --select S608 src/evolis/storage
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Check and build the React Dashboard
+        run: |
+          npm install --global pnpm@12.15.0
+          pnpm install --frozen-lockfile
+          python -m pip install .
+          pnpm check:dashboard
+          pnpm typecheck
+          pnpm --filter @evolis/dashboard lint
+          pnpm --filter @evolis/dashboard format:check
+          pnpm --filter @evolis/dashboard test
+          pnpm --filter @evolis/dashboard build
       - name: Build and install the wheel
         run: |
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/evolis-wheel" .
-          python -m pip install "$RUNNER_TEMP"/evolis-wheel/*.whl
+          python -m pip install --force-reinstall --no-deps "$RUNNER_TEMP"/evolis-wheel/*.whl
+          python -I -c 'from importlib.resources import files; assert files("evolis.surfaces.dashboard").joinpath("static", "react", "index.html").is_file()'
           python scripts/release_gate.py --event "$GITHUB_EVENT_PATH" --installed
           evolis --help
       - name: Run unit tests against the installed package
@@ -50,3 +65,12 @@ jobs:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.
           NO_PROXY: localhost,127.0.0.1
         run: python -m unittest discover -s tests -v
+
+      - name: Exercise the installed React Dashboard in Chromium
+        env:
+          NO_PROXY: localhost,127.0.0.1
+          EVOLIS_TEST_BROWSER: '1'
+        run: |
+          python -m pip install 'playwright==1.65.3'
+          python -m playwright install --with-deps chromium
+          python -m unittest discover -s tests -p test_dashboard_react.py -v
