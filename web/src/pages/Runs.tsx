@@ -1,0 +1,225 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { listRuns } from "../api/client.js";
+import type { operations } from "../api.js";
+import {
+  Activity,
+  ReadError,
+  Timestamp,
+  buttonClass,
+  cellClass,
+  fieldClass,
+  linkClass,
+} from "./readViews.js";
+
+type Filters = Omit<
+  NonNullable<operations["listRuns"]["parameters"]["query"]>,
+  "cursor" | "limit"
+>;
+const statuses = ["active", "completed", "inactive"] as const;
+const states = ["C", "P", "R", "Q", "B", "E", "F", "S"] as const;
+const sorts = {
+  active_first: "Active first",
+  created_desc: "Newest created",
+  updated_desc: "Recently updated",
+} as const;
+
+function readFilters(): Filters {
+  const params = new URLSearchParams(window.location.search);
+  const status = statuses.find((value) => value === params.get("status"));
+  const state = states.find((value) => value === params.get("state"));
+  const sort = (Object.keys(sorts) as (keyof typeof sorts)[]).find(
+    (value) => value === params.get("sort"),
+  );
+  const workflow_id = params.get("workflow_id")?.trim();
+  return {
+    ...(status && { status }),
+    ...(state && { state }),
+    ...(sort && { sort }),
+    ...(workflow_id && { workflow_id }),
+  };
+}
+
+export default function Runs({
+  profile,
+  root,
+}: {
+  profile: string;
+  root: string;
+}) {
+  const [filters] = useState(readFilters);
+  const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
+  const cursor = pages.at(-1);
+  const params = { ...filters, ...(cursor !== undefined && { cursor }) };
+  const runs = useQuery({
+    queryKey: [profile, "runs", params],
+    queryFn: () => listRuns(profile, params),
+  });
+  const next = runs.data?.next_cursor;
+
+  return (
+    <section className="space-y-4">
+      <h1 className="text-2xl font-semibold">Runs</h1>
+      <form
+        method="get"
+        action={`${root}/runs`}
+        className="flex flex-wrap items-end gap-3"
+      >
+        <label className="grid gap-1">
+          Status
+          <select
+            className={fieldClass}
+            name="status"
+            defaultValue={filters.status ?? ""}
+          >
+            <option value="">All</option>
+            {statuses.map((status) => (
+              <option key={status} value={status}>
+                {status}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1">
+          Task state
+          <select
+            className={fieldClass}
+            name="state"
+            defaultValue={filters.state ?? ""}
+          >
+            <option value="">All</option>
+            {states.map((state) => (
+              <option key={state}>{state}</option>
+            ))}
+          </select>
+        </label>
+        <label className="grid gap-1">
+          Workflow
+          <input
+            className={fieldClass}
+            name="workflow_id"
+            defaultValue={filters.workflow_id ?? ""}
+          />
+        </label>
+        <label className="grid gap-1">
+          Sort
+          <select
+            className={fieldClass}
+            name="sort"
+            defaultValue={filters.sort ?? "active_first"}
+          >
+            {Object.entries(sorts).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button className={buttonClass} type="submit">
+          Apply filters
+        </button>
+        <a className={linkClass} href={`${root}/runs`}>
+          Clear
+        </a>
+      </form>
+      {runs.isPending && <p role="status">Loading runs…</p>}
+      {runs.isError && (
+        <ReadError
+          message="Could not load runs."
+          retry={() => {
+            void runs.refetch();
+          }}
+        />
+      )}
+      {runs.data?.items.length === 0 && <p>No runs match these filters.</p>}
+      {!!runs.data?.items.length && (
+        <div className="overflow-x-auto">
+          <table aria-label="Runs" className="w-full text-left text-sm">
+            <thead>
+              <tr>
+                {[
+                  "Run",
+                  "Workflow",
+                  "Activity",
+                  "Control state",
+                  "Task",
+                  "Task state",
+                  "Updated",
+                ].map((label) => (
+                  <th key={label} scope="col" className={cellClass}>
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {runs.data.items.map((run) => (
+                <tr key={run.run_id}>
+                  <th scope="row" className={`${cellClass} font-normal`}>
+                    <a
+                      className={`${linkClass} font-mono`}
+                      href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
+                    >
+                      {run.run_id}
+                    </a>
+                  </th>
+                  <td className={cellClass}>{run.workflow_id}</td>
+                  <td className={cellClass}>
+                    <Activity value={run.activity} />
+                  </td>
+                  <td className={cellClass}>
+                    {run.control_state.replaceAll("_", " ")}
+                  </td>
+                  <td className={cellClass}>{run.current_task ?? "—"}</td>
+                  <td className={cellClass}>{run.state}</td>
+                  <td className={cellClass}>
+                    <Timestamp value={run.updated_at} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <nav
+        aria-label="Runs pagination"
+        className="flex flex-wrap items-center gap-3"
+      >
+        <button
+          className={buttonClass}
+          type="button"
+          disabled={pages.length === 1}
+          onClick={() => {
+            setPages((current) => current.slice(0, -1));
+          }}
+        >
+          Previous
+        </button>
+        <span>Page {pages.length}</span>
+        <button
+          className={buttonClass}
+          type="button"
+          disabled={next == null || pages.includes(next) || runs.isFetching}
+          onClick={() => {
+            if (next != null)
+              setPages((current) =>
+                current.includes(next) ? current : [...current, next],
+              );
+          }}
+        >
+          Next
+        </button>
+        <button
+          className={buttonClass}
+          type="button"
+          onClick={() => {
+            if (cursor === undefined) void runs.refetch();
+            else setPages([undefined]);
+          }}
+        >
+          {cursor === undefined ? "Refresh" : "Back to first page"}
+        </button>
+      </nav>
+    </section>
+  );
+}

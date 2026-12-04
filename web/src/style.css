@@ -1,0 +1,29 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    @apply bg-slate-50 text-slate-900 antialiased;
+  }
+  a {
+    @apply text-blue-800 underline underline-offset-2;
+  }
+  a[aria-current="page"] {
+    @apply font-bold text-slate-900;
+  }
+  :focus-visible {
+    @apply outline-2 outline-offset-2 outline-blue-700;
+  }
+  h1 {
+    @apply mb-4 text-2xl font-bold;
+  }
+  h2 {
+    @apply mb-2 text-lg font-semibold;
+  }
+  button {
+    @apply rounded border border-slate-400 bg-white px-3 py-1.5 hover:bg-slate-100 disabled:opacity-60;
+  }
+  select,
+  input {
+    @apply rounded border border-slate-400 bg-white px-2 py-1;
+  }
+}
