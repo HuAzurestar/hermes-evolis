@@ -827,7 +827,9 @@ def _register_run_tools(ctx):
                 entry.pending = (ref, choice.issue, choice.options)
                 entry.choose_repo = IssueOffer(f"Which GitHub repository should Evolis use to start {choice.issue['identifier']}?",
                                                choice.options)
-                return {'error': str(choice), 'issue_url': ref, 'repositories': list(choice.options), **entry.choose_repo.form()}
+                return {'error': str(choice), 'issue_url': ref, 'repositories': list(choice.options),
+                        'routing_hint': 'To remember a repository, configure a project match rule in the Profile registry.',
+                        **entry.choose_repo.form()}
         with issue_entry_lock:
             if issue_turn(caller, turn) is entry:
                 entry.pending, entry.finished = None, True

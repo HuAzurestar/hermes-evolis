@@ -7,7 +7,7 @@ from pathlib import Path
 import tempfile
 
 from . import multica_integration as multica
-from .project_context import load_projects
+from .project_context import global_resources, load_projects
 from .workspace import EVOLIS, GENERIC, WorkspaceError, _unique_keys, github_repository, repository_merge_allowed
 
 SCHEMA = 'evolis.workflow-config/v1'
@@ -193,7 +193,8 @@ def load_effective(root, workflow, repository=None, project_context=None, *, iss
     else:
         paper = {}
     configured_repo = override.get('repository')
-    resources = deepcopy(project_context.get('resources', {})) if project_context is not None else load_projects(root)[0]
+    resources = (deepcopy(project_context.get('resources', {})) if project_context is not None
+                 else global_resources(load_projects(root)))
     inherited_repo = resources.get('repositories') if project_context is not None else None
     repository = repository or inherited_repo or configured_repo or legacy.get('repository')
     if repository is not None and not github_repository(repository):

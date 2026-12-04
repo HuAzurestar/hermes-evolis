@@ -8,11 +8,11 @@ from uuid import uuid4
 from . import builtin_development as builtin, builtin_pipeline as pipeline
 from . import development_delivery as development
 from . import builtin_math_paper as math_paper
-from . import math_landing, math_workflow, release_promotion as promotion
+from . import landing, math_landing, math_workflow, release_promotion as promotion
 from . import secret_executor
 from .git_experiment import PUBLISH, READ, PublishFailure, execute, is_experiment_tool
 from .github_delivery import (CLEANUP, PUSH, TOOLS as DELIVERY_TOOLS, cleanup_recovery_source,
-                              execute as execute_delivery, project_github_scope, push_retry_of)
+                              execute as execute_delivery, project_github_scope, push_retry_of, TransientNetworkError)
 from .multica_intake import (BIND, BINDING_FIELDS, BINDING_IDENTITY, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
@@ -76,6 +76,11 @@ def _failure_kind(exc):
         seen.add(id(exc))
         if isinstance(exc, ControlDenied):
             return 'control_denied'
+        if (isinstance(exc, TransientNetworkError) or isinstance(exc, GitCommandFailure)
+                and exc.facts.get('category') in ('proxy_or_network', 'transient_network_error')):
+            return 'transient_network_error'
+        if isinstance(exc, landing.ReadyRetryBlocked):
+            return 'ready_retry_blocked'
         if (isinstance(exc, (TimeoutError, TimeoutExpired))
                 or isinstance(exc, (GitCommandFailure, MulticaReadFailure)) and exc.facts.get('kind') == 'timeout'):
             return 'timeout_or_hang'
@@ -144,7 +149,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
 
-    def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None):
+    def reserve_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None,
+                     ready_scope=None, ready_retry=False, ready_attempt=None, ready_operator_request=None):
         live = store.read(run_id)
         require_execution(live, caller, task_id=task_name, claim_id=claim)
         require_current_turn(store, live, turn_id)
@@ -173,26 +179,55 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                         or type(ready_after) is not int or ready_after < 0):
                     raise ControlDenied('Invalid Ready CI checkpoint.')
                 facts['ready_after'] = ready_after
+            if ready_scope is not None:
+                candidate = ready_scope['candidate']
+                if (tool_name not in (pipeline.LAND, promotion.LAND) or ready_after is None
+                        or write_key != 'ready:' + candidate['head_sha']):
+                    raise ControlDenied('Invalid scoped Ready reservation.')
+                if tool_name == promotion.LAND and promotion.approval(live, 'merge', candidate) is not None:
+                    raise ControlDenied('Merge authorization expired or changed before Ready; no write.')
+                facts['ready_scope'] = ready_scope
+                facts['ready_attempt'] = ready_attempt
             if push_scope is not None:
                 facts['push_scope'] = push_scope
-            if any(d['kind'] == 'delivery_write_intent' and d.get('tool_name') == tool_name and d.get('write_key') == write_key
-                   for d in live['decisions']):
+            previous = landing.ready_intents(live, tool_name, write_key)
+            if ready_scope is not None and ready_attempt != len(previous) + 1:
+                raise ControlDenied('Another Ready attempt was reserved; read back before retrying.')
+            if previous:
                 retry = (push_retry_of(live, push_scope, claim, call['binding_id'])
                          if tool_name == PUSH and push_scope is not None else None)
+                if ready_retry and ready_scope is not None and ready_after >= previous[-1].get('ready_after', 0):
+                    retry = landing.ready_retry_of(live, tool_name, write_key, ready_scope, call)
+                    if ready_operator_request is not None:
+                        wait, request = landing.ready_wait(live)
+                        if (not request or request['request_id'] != ready_operator_request
+                                or request['ready_scope'] != ready_scope or not wait or wait[1] != previous[-1]
+                                or request['tool_name'] != tool_name or args != {'retry_ready': True}):
+                            raise ControlDenied('The operator Ready request no longer matches the exact attempt.')
+                        facts['ready_operator_request'] = ready_operator_request
+                        retry = previous[-1]['call_id']
+                    if not retry:
+                        raise landing.ReadyRetryBlocked('Prior Ready attempt cannot be retried; inspect the recorded outcome.')
                 if not retry:
                     raise ControlDenied('An earlier delivery write may have occurred; read it back. No repeat.')
                 facts['retry_of'] = retry
+                if ready_retry:
+                    facts['ready_retry_of'] = retry
+            elif ready_retry:
+                raise ControlDenied('No prior Ready write to retry.')
             try:
                 store.commit(run_id, expected_revision=live['revision'], task_states={},
                              decision={**call, **facts, 'kind': 'delivery_write_intent'})
             except RunConflictError as exc:
                 raise ControlDenied('Delivery control changed before the write; no request sent.') from exc
 
-    def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None):
+    def require_live(*, reserve=False, push_scope=None, write_key=None, ready_after=None, paper_grant=None,
+                     ready_scope=None, ready_retry=False, ready_attempt=None, ready_operator_request=None):
         lock = store.binding_lock() if reserve and full and tool_name == development.ACCEPT else nullcontext()
         with lock:
             reserve_live(reserve=reserve, push_scope=push_scope, write_key=write_key, ready_after=ready_after,
-                         paper_grant=paper_grant)
+                         paper_grant=paper_grant, ready_scope=ready_scope, ready_retry=ready_retry,
+                         ready_attempt=ready_attempt, ready_operator_request=ready_operator_request)
 
     error_kind = None
     result: dict
@@ -232,6 +267,10 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         error_kind = _failure_kind(exc)
         result = {'error': str(exc) if isinstance(exc, (WorkspaceError, ControlDenied))
                   else 'Workspace tool execution failed.'}
+        if error_kind in ('transient_network_error', 'ready_retry_blocked'):
+            result['error_kind'] = error_kind
+        if error_kind == 'ready_retry_blocked':
+            result.update(state='awaiting_human_ready', reason=str(exc), ready=False)
         for failure, key in ((PublishFailure, 'experiment_failure'), (MulticaReadFailure, 'multica_failure'),
                              (GitCommandFailure, 'git_failure')):
             if isinstance(exc, failure):
@@ -241,7 +280,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
-    if paper_land or dashboard_approval:
+    if paper_land or dashboard_approval or tool_name in landing.READY_TOOLS.values():
         receipt['stop_revision'] = control.get('stop_revision')
     if error_kind is not None:
         receipt['error_kind'] = error_kind
@@ -254,6 +293,8 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
         receipt['multica_failure'] = result['multica_failure']
     elif 'git_failure' in result:
         receipt['git_failure'] = result['git_failure']
+    if error_kind == 'ready_retry_blocked':
+        receipt['ready_blocker'] = result['reason']
     latest = started
     for _ in range(8):
         try:
