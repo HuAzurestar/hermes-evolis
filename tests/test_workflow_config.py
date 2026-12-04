@@ -165,6 +165,12 @@ class WorkflowConfigTests(unittest.TestCase):
                 self.assertIs(second['landing']['auto_ready_on_approve'], True)
                 self.assertEqual(config.frozen({'execution_scope': {'repository': REPO}}), {})
 
+    def test_default_project_is_not_a_workflow_resource_without_project_context(self):
+        self.write('projects.json', {'global': {'hosts': 'default-host'}, 'default_project': 'app',
+                                     'projects': {'app': {'repositories': {'app': EVOLIS_REPO}}}})
+        policy = config.load_effective(self.root, EVOLIS, EVOLIS_REPO)
+        self.assertEqual(policy['resources'], {'hosts': 'default-host', 'repositories': EVOLIS_REPO})
+
     def test_existing_preview_requirement_cannot_be_weakened_by_override(self):
         self.save(EVOLIS, require_remote_preview=False)
         self.assertIs(config.load_effective(self.root, EVOLIS, EVOLIS_REPO)['require_remote_preview'], False)
@@ -186,7 +192,12 @@ class WorkflowConfigTests(unittest.TestCase):
             {key: issue[key] for key in ('connection', 'workspace_id', 'project_id')}]}}})
         self.save(roles={'reviewer': OTHER, 'maintainer': AGENT})
         service = SessionBinding(self.root)
-        with (patch('evolis.development_entry.development_selection', return_value=(GENERIC, REPO, None, issue)),
+
+        def selection(*args, routing, **kwargs):
+            routing.update(repository=REPO, source='multica_project_mapping', project='paper')
+            return GENERIC, REPO, None, issue
+
+        with (patch('evolis.development_entry.development_selection', side_effect=selection),
               patch('evolis.run_store.create_workspace', return_value={})):
             run = service.run(Caller('test', 'route'), {'issue_url': 'TEST-1'}, CAPABILITIES)
         self.save(roles={'reviewer': AGENT})
