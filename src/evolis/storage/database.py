@@ -99,13 +99,19 @@ class Database:
                 raise ValueError(f'Unsupported database schema version: {version}')
             if version == len(scripts):
                 return
-            conn.set_authorizer(_migration_authorizer)
+            restricting = True
+
+            def authorize(*args):
+                return _migration_authorizer(*args) if restricting else sqlite3.SQLITE_OK
+
+            # Python 3.10 cannot reliably uninstall an authorizer with None.
+            conn.set_authorizer(authorize)
             try:
                 for path in scripts[version:]:
                     for statement in _statements(path.read_text(encoding='utf-8')):
                         conn.execute(statement)
             finally:
-                conn.set_authorizer(None)
+                restricting = False
             # PRAGMA assignment cannot bind parameters; this value is an integer
             # derived solely from the number of validated bundled migrations.
             conn.execute(f'PRAGMA user_version = {len(scripts)}')
