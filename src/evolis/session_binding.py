@@ -389,7 +389,7 @@ class SessionBinding:
         from .builtin_pipeline import freeze_scope
         from .release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
         from .workspace import EVOLIS_REPO, WorkspaceError
-        from .project_context import freeze_project_context, load_projects, project_route
+        from .project_context import freeze_project_context, load_projects
         workflow = args.get('workflow_name')
         repository = args.get('repository')
         if workflow == PROMOTION:
@@ -397,18 +397,24 @@ class SessionBinding:
                 raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
             repository = EVOLIS_REPO
         selection = scope = None
+        routing = {}
+        resolution = None
         if workflow in (*WORKFLOWS, LOCAL_WORKFLOW) or 'issue_url' in args or repository is not None:
             projects = load_projects(self.profile_root) if 'issue_url' in args else None
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=repository, expected_issue=expected_issue, include_title=summary is None, projects=projects)
+                repository=repository, expected_issue=expected_issue, include_title=summary is None,
+                projects=projects, routing=routing)
             if issue:
                 title = normalize_summary(issue.pop('title', None), truncate=True)
                 if summary is None and title:
                     summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
 
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
-            if projects is not None and (project := project_route(projects, issue)) is not None:
+            if routing:
+                resolution = {key: routing[key] for key in ('repository', 'source')}
+                scope['repository_resolution'] = resolution
+            if (project := routing.get('project')) is not None:
                 scope['project_context'] = freeze_project_context(projects, project, workflow, repo)
             if issue and workflow == PROMOTION:
                 scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
@@ -441,7 +447,8 @@ class SessionBinding:
         snapshot = self.store.create(workflow, registry, control=control,
                                      execution_scope=scope, workspace_selection=selection, summary=summary)
         self._logged_out.pop(caller.session_id, None)
-        return {**_view(snapshot), **({'summary': summary} if summary is not None else {})}
+        return {**_view(snapshot), **({'summary': summary} if summary is not None else {}),
+                **({'repository_resolution': resolution} if resolution else {})}
 
     def reopen_candidate(self, caller, turn_id):
         """Capture only the opportunity already available at human input admission."""

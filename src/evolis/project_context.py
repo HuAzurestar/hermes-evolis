@@ -6,11 +6,19 @@ import re
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from ruamel.yaml import YAML
+from ruamel.yaml.constructor import SafeConstructor
+from ruamel.yaml.error import YAMLError
+
 from .workspace import WorkspaceError, _unique_keys, github_repository, local_repository
 
 PROJECTS = Path('evolis/projects.json')
+PROJECTS_YAML = PROJECTS.with_suffix('.yaml')
 _KEY = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
 _RESOURCES = ('repositories', 'collaboration', 'trackers', 'hosts')
+_MATCH_FIELDS = {'multica_project_id', 'issue_prefix', 'title_prefix', 'label'}
+_ISSUE_PREFIX = re.compile(r'[A-Za-z0-9]{1,64}')
+_ROUTING_IDENTIFIER = re.compile(rf'({_ISSUE_PREFIX.pattern})-[0-9]{{1,20}}')
 GITHUB_TOKEN_PREFIX = 'EVOLIS_GITHUB_TOKEN_'
 _GITHUB_TOKEN_REF = re.compile(GITHUB_TOKEN_PREFIX + r'[A-Z][A-Z0-9_]{0,63}', re.ASCII)
 
@@ -35,6 +43,26 @@ def _uuid(value):
     if not isinstance(value, str) or str(UUID(value)) != value:
         raise ValueError('Invalid Multica identity.')
     return value
+
+
+def _rule_values(value):
+    return [value] if isinstance(value, str) else value
+
+
+def _validate_match(rules):
+    if not isinstance(rules, dict) or not rules or rules.keys() - _MATCH_FIELDS:
+        raise ValueError('Invalid project match rules.')
+    for field, value in rules.items():
+        values = _rule_values(value)
+        if not isinstance(values, list) or not values:
+            raise ValueError('Invalid project match values.')
+        for item in values:
+            if not isinstance(item, str) or not item.strip():
+                raise ValueError('Invalid project match value.')
+            if field == 'multica_project_id':
+                _uuid(item)
+            if field == 'issue_prefix' and not _ISSUE_PREFIX.fullmatch(item):
+                raise ValueError('Invalid issue namespace.')
 
 
 def _hosts(rows):
@@ -82,19 +110,27 @@ def _hosts(rows):
 
 
 def _parse(payload):
-    if not isinstance(payload, dict) or payload.keys() - {'global', 'projects'} or 'projects' not in payload:
+    if (not isinstance(payload, dict) or payload.keys() - {'global', 'projects', 'default_project'}
+            or 'projects' not in payload):
         raise ValueError('Invalid project registry.')
     global_defaults = _context(payload.get('global', {}))
     projects = payload['projects']
     if not isinstance(projects, dict):
         raise ValueError('Invalid projects.')
+    if 'default_project' in payload:
+        default = _key(payload['default_project'])
+        if default not in projects:
+            raise ValueError('Unknown default project.')
+        global_defaults['default_project'] = default
     routes = {}
     for project, row in projects.items():
         _key(project)
         if not isinstance(row, dict) or row.keys() - {
                 'repositories', 'defaults', 'multica', 'workflow_configs', 'hosts', 'multica_inventory',
-                'repository_auth'}:
+                'repository_auth', 'match'}:
             raise ValueError('Invalid project entry.')
+        if 'match' in row:
+            _validate_match(row['match'])
         _hosts(row.get('hosts', {}))
         repos = row.get('repositories')
         if not isinstance(repos, dict) or not repos:
@@ -145,27 +181,83 @@ def _parse(payload):
     return global_defaults, projects, routes
 
 
-def load_projects(root):
-    path = Path(root) / PROJECTS
+class _ProjectYamlConstructor(SafeConstructor):
+    def flatten_mapping(self, node):
+        if any(key.tag == 'tag:yaml.org,2002:merge' for key, _ in node.value):
+            raise ValueError('YAML merge keys are not supported in the project registry.')
+        super().flatten_mapping(node)
+
+
+def _configured(path):
     try:
-        raw = path.read_text(encoding='utf-8')
+        path.lstat()
     except FileNotFoundError:
-        if not path.is_symlink():
-            return {}, {}, {}
-        raise WorkspaceError('Invalid evolis/projects.json.') from None
-    except (OSError, ValueError):
-        raise WorkspaceError('Invalid evolis/projects.json.') from None
+        return False
+    return True
+
+
+def load_projects(root):
+    """Load one Profile registry. Two configured files are ambiguous, even if identical."""
+    root = Path(root)
+    configured = []
+    for config in (PROJECTS, PROJECTS_YAML):
+        try:
+            if _configured(root / config):
+                configured.append(config)
+        except OSError:
+            raise WorkspaceError(f'Invalid {config.as_posix()}.') from None
+    if not configured:
+        return {}, {}, {}
+    if len(configured) != 1:
+        raise WorkspaceError('Configure only one of evolis/projects.json or evolis/projects.yaml.')
+    config, = configured
+    path = root / config
     try:
+        if not path.is_file():
+            raise ValueError('Expected a registry file.')
+        raw = path.read_text(encoding='utf-8')
+        if config == PROJECTS_YAML:
+            yaml = YAML(typ='safe', pure=True)
+            yaml.Constructor = _ProjectYamlConstructor
+            return _parse(yaml.load(raw))
         return _parse(json.loads(raw, object_pairs_hook=_unique_keys))
-    except (ValueError, TypeError, RecursionError):
-        # Do not expose arbitrary input, including unexpected credential fields.
-        raise WorkspaceError('Invalid evolis/projects.json.') from None
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError, YAMLError):
+        # Parser diagnostics can contain raw configuration, including credentials.
+        raise WorkspaceError(f'Invalid {config.as_posix()}.') from None
 
 
 def project_route(registry, issue):
     if not issue:
         return None
     return registry[2].get(tuple(issue.get(key) for key in ('connection', 'workspace_id', 'project_id')))
+
+
+def matched_projects(registry, issue):
+    """Return sorted, distinct rule matches, independently of routes and defaults."""
+    if not issue:
+        return ()
+    project_id = issue.get('routing_project_id') or issue.get('project_id')
+    identifier = issue.get('identifier')
+    namespace = _ROUTING_IDENTIFIER.fullmatch(identifier) if isinstance(identifier, str) else None
+    title = issue.get('routing_title')
+    title = title.casefold() if isinstance(title, str) else ''
+    labels = issue.get('routing_labels')
+    labels = ({label.casefold() for label in labels if isinstance(label, str)}
+              if isinstance(labels, (list, tuple)) else set())
+
+    def matches(field, value):
+        if field == 'multica_project_id':
+            return project_id == value
+        folded = value.casefold()
+        if field == 'issue_prefix':
+            return namespace is not None and namespace[1].casefold() == folded
+        if field == 'title_prefix':
+            return title.startswith(folded)
+        return folded in labels
+
+    return tuple(sorted(project for project, row in registry[1].items()
+                        if any(matches(field, value) for field, values in row.get('match', {}).items()
+                               for value in _rule_values(values))))
 
 
 def project_repository(registry, project, selection=None):
@@ -188,12 +280,17 @@ def project_repository(registry, project, selection=None):
     raise WorkspaceError('The repository is not in the mapped project.')
 
 
+def global_resources(registry):
+    defaults = registry[0]
+    return {kind: defaults[kind] for kind in _RESOURCES if kind in defaults}
+
+
 def freeze_project_context(registry, project, workflow_config, repository):
     """Return copied reference IDs, not provider settings or credential material."""
-    global_defaults, projects, _ = registry
+    _, projects, _ = registry
     row = projects[project]
     overrides = row.get('workflow_configs', {}).get(workflow_config, {})
-    defaults = {**global_defaults, **row.get('defaults', {}), **overrides}
+    defaults = {**global_resources(registry), **row.get('defaults', {}), **overrides}
     # The authorized launch selection is the final authority for the repository.
     defaults['repositories'] = repository
     snapshot = {'project': project, 'workflow_config': workflow_config, 'resources': deepcopy(defaults)}

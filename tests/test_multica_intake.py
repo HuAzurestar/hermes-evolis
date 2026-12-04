@@ -3,11 +3,16 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from uuid import UUID
 
+from evolis.multica_intake import BINDING_FIELDS, read_issue, resolve_issue
+from evolis.multica_integration import MulticaReadFailure, save_config
 from evolis.query import Queries
 from evolis.run_store import RunStore
+from evolis.workspace import WorkspaceError
 import test_guides
 
 FLOW, NODE = 'evolis-multica-intake', 'intake'
@@ -441,9 +446,176 @@ class MulticaIntakeTests(unittest.TestCase):
 
     def test_explicit_untracked_scope_refuses_legacy_bind_before_cli(self):
         from evolis.multica_intake import execute
-        from evolis.workspace import WorkspaceError
 
         with self.assertRaisesRegex(WorkspaceError, 'does not use a Multica tracker'):
             execute(self.host.root, {'decisions': [], 'execution_scope': {'tracker': 'none'}}, None, BIND,
                     {'workspace_id': self.workspace, 'issue_id': self.issue})
         self.assertEqual(self.calls, [])
+
+
+class NamedRouteFactsTests(unittest.TestCase):
+    workspace, foreign, project, issue, parent, ancestor = (str(UUID(int=n)) for n in range(1, 7))
+    server = 'https://multica.example/team'
+    target = {'issue_url': f'{server}/authorized/issues/TEST-1'}
+    text = 'PRIVATE test prose about Org/Unregistered'
+
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        save_config(self.root, {'enabled': True, 'default_connection': 'other', 'connections': {
+            'named': {'label': 'Named', 'server_url': self.server, 'auth': {'type': 'cli_profile', 'cli_profile': 'named'},
+                      'workspace_policy': 'allowlist', 'allowed_workspace_ids': [self.workspace],
+                      'defaults': {self.workspace: {'project_id': self.project, 'repository': 'Org/Default'}}},
+            'other': {'label': 'Other', 'server_url': 'https://other.example', 'auth': {'type': 'cli_profile'}},
+        }})
+        self.rows = {'TEST-1': self.row(self.issue, 'TEST-1', self.project, parent_issue_id=self.parent,
+                                      title='Evolis | Test', description=self.text,
+                                      labels=[{'name': 'feature', 'private': self.text}, 'urgent', 'urgent', 7],
+                                      private=self.text)}
+        self.resources = []
+        self.failures = {}
+        self.calls = []
+        for fixture in (patch.dict(os.environ, {}, clear=True),
+                        patch('evolis.multica_integration.subprocess.run', side_effect=self.cli)):
+            fixture.start()
+            self.addCleanup(fixture.stop)
+
+    def row(self, issue_id, identifier, project_id=None, **fields):
+        return {'workspace_id': self.workspace, 'id': issue_id, 'identifier': identifier,
+                'project_id': project_id, 'status': 'todo', **fields}
+
+    def resource(self, url, kind='github_repo'):
+        return {'workspace_id': self.workspace, 'project_id': self.project, 'resource_type': kind,
+                'resource_ref': {'url': url, 'ref': 'main'}, 'label': self.text}
+
+    def cli(self, command, **kwargs):
+        self.assertEqual(command[:5], ['multica', '--profile', 'named', '--server-url', self.server])
+        self.assertEqual(command[-2:], ['--output', 'json'])
+        args = command[5:-2]
+        if args == ['workspace', 'list']:
+            self.calls.append(tuple(args))
+            data = [{'id': self.workspace, 'slug': 'authorized'}, {'id': self.foreign, 'slug': 'foreign'}]
+        else:
+            self.assertEqual(args[:2], ['--workspace-id', self.workspace])
+            args = args[2:]
+            self.calls.append(tuple(args))
+            if code := self.failures.get(tuple(args)):
+                raise subprocess.CalledProcessError(code, command, stderr=self.text)
+            if len(args) == 3 and args[:2] == ['issue', 'get']:
+                data = self.rows[args[2]]
+            else:
+                self.assertEqual(args, ['project', 'resource', 'list', self.project])
+                data = self.resources
+        return subprocess.CompletedProcess(command, 0, stdout=json.dumps(data).encode())
+
+    def facts(self):
+        return resolve_issue(self.root, self.target, include_routing=True)
+
+    def test_attached_resources_are_scoped_and_projected_without_fetching_urls(self):
+        self.resources = [self.resource(url) for url in (
+            'https://github.com/Org/Repo.git', 'https://github.com/org/repo', 'https://github.com/Org/Second',
+            'https://github.com/Org/Repo/tree/main', 'https://github.com/Org/Repo?query=1',
+            'https://user@github.com/Org/Repo', 'https://github.com.evil.example/Org/Repo',
+            'https://github.com/Org/%52epo', 'https://github.com/Org/..',
+        )] + [self.resource('https://github.com/Org/WrongType', 'link')]
+        baseline = resolve_issue(self.root, self.target)
+        usual_calls = [('workspace', 'list'), ('issue', 'get', 'TEST-1')]
+        self.assertEqual(self.calls, usual_calls)
+        self.calls.clear()
+        self.assertEqual(self.facts(), {**baseline, 'routing_project_id': self.project,
+                                       'project_repos': ('Org/Repo', 'Org/Second'), 'routing_title': 'Evolis | Test',
+                                       'routing_description': self.text, 'routing_labels': ('feature', 'urgent')})
+        self.assertEqual(baseline['repository'], 'Org/Default')
+        self.assertEqual(self.calls, [*usual_calls, ('project', 'resource', 'list', self.project)])
+
+    def test_parent_project_is_routing_only_and_child_prose_is_used(self):
+        self.rows['TEST-1']['project_id'] = None
+        self.rows[self.parent] = self.row(self.parent, 'TEST-2', parent_issue_id=self.ancestor)
+        self.rows[self.ancestor] = self.row(self.ancestor, 'TEST-3', self.project, title='Ancestor',
+                                            description='Ancestor repo', labels=['ancestor'])
+        self.resources = {'resources': [self.resource('https://github.com/Org/Repo')]}
+        facts = self.facts()
+        self.assertIsNone(facts['project_id'])
+        self.assertEqual(facts['issue_id'], self.issue)
+        self.assertEqual(facts['routing_project_id'], self.project)
+        self.assertEqual(facts['project_repos'], ('Org/Repo',))
+        self.assertEqual((facts['routing_title'], facts['routing_description'], facts['routing_labels']),
+                         ('Evolis | Test', self.text, ('feature', 'urgent')))
+        self.assertNotIn('repository', facts)  # Project-scoped defaults still inspect the actual project.
+        self.assertEqual(self.calls[2:], [('issue', 'get', self.parent), ('issue', 'get', self.ancestor),
+                                          ('project', 'resource', 'list', self.project)])
+
+        self.calls.clear()
+        self.rows[self.issue] = self.rows['TEST-1']
+        bound = {k: facts[k] for k in BINDING_FIELDS if k in facts}
+        resolved = resolve_issue(self.root, {'issue_id': self.issue}, bound=bound, include_routing=True)
+        self.assertEqual(resolved, {**bound, 'issue_status': 'todo'})
+        self.assertEqual(self.calls, [('workspace', 'list'), ('issue', 'get', self.issue)])
+        self.calls.clear()
+        read = read_issue(self.root, self.target['issue_url'])
+        self.assertTrue(read['untrusted'])
+        self.assertFalse((facts.keys() - resolved.keys()) & read.keys())
+        self.assertEqual(self.calls, [('workspace', 'list'), ('issue', 'get', 'TEST-1')])
+
+    def test_missing_parent_is_not_a_route_but_other_cli_failures_propagate(self):
+        self.rows['TEST-1']['project_id'] = None
+        call = ('issue', 'get', self.parent)
+        self.failures[call] = 4
+        result = self.facts()
+        self.assertIsNone(result['routing_project_id'])
+        self.assertEqual(result['project_repos'], ())
+        self.failures[call] = 7
+        with self.assertRaises(MulticaReadFailure) as error:
+            self.facts()
+        self.assertEqual(error.exception.facts, {'kind': 'cli_exit', 'exit_code': 7})
+        self.assertNotIn(self.text, str(error.exception))
+
+    def test_parent_cycle_bad_selector_and_cross_workspace_response_are_rejected(self):
+        self.rows['TEST-1']['project_id'] = None
+        self.rows[self.parent] = self.row(self.parent, 'TEST-2', parent_issue_id=self.issue)
+        with self.assertRaises(MulticaReadFailure):
+            self.facts()
+        self.assertEqual(self.calls[-1], ('issue', 'get', self.parent))
+        self.rows['TEST-1']['parent_issue_id'] = '--help'
+        with self.assertRaises(MulticaReadFailure):
+            self.facts()
+        self.assertEqual(self.calls[-1], ('issue', 'get', 'TEST-1'))
+        self.rows['TEST-1']['parent_issue_id'] = self.parent
+        self.rows[self.parent]['workspace_id'] = self.foreign
+        with self.assertRaisesRegex(WorkspaceError, 'requested issue identity'):
+            self.facts()
+
+    def test_parent_lookup_is_bounded(self):
+        self.rows['TEST-1']['project_id'] = None
+        self.rows['TEST-1']['parent_issue_id'] = str(UUID(int=100))
+        for n in range(100, 117):
+            parent = str(UUID(int=n))
+            self.rows[parent] = self.row(parent, f'TEST-{n}', parent_issue_id=str(UUID(int=n + 1)))
+        with self.assertRaises(MulticaReadFailure) as error:
+            self.facts()
+        self.assertEqual(error.exception.facts, {'kind': 'invalid_response'})
+        self.assertEqual(self.calls[2:], [('issue', 'get', str(UUID(int=n))) for n in range(100, 116)])
+
+    def test_resource_response_cannot_change_workspace_or_project(self):
+        good = self.resource('https://github.com/Org/Repo')
+        for response in ({'wrong': []}, [dict(good, workspace_id=self.foreign)], [dict(good, project_id=self.foreign)]):
+            with self.subTest(response=response), self.assertRaises(MulticaReadFailure) as error:
+                self.resources = response
+                self.facts()
+            self.assertEqual(error.exception.facts, {'kind': 'invalid_response'})
+            self.assertNotIn(self.text, str(error.exception))
+
+    def test_resource_cli_failure_is_not_silently_treated_as_empty(self):
+        self.failures[('project', 'resource', 'list', self.project)] = 7
+        with self.assertRaises(MulticaReadFailure) as error:
+            self.facts()
+        self.assertEqual(error.exception.facts, {'kind': 'cli_exit', 'exit_code': 7})
+        self.assertNotIn(self.text, str(error.exception))
+
+    def test_oversized_prose_is_not_projected_as_partial_routing_evidence(self):
+        self.rows['TEST-1'].update(title='Evolis | ' + 'x' * 1000,
+                                   description='Org/One ' + 'x' * 24000 + ' Org/Two')
+        result = self.facts()
+        self.assertEqual(result['routing_title'], '')
+        self.assertEqual(result['routing_description'], '')
