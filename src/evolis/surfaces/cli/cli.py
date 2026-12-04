@@ -495,7 +495,29 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     _trajectory_options(commands, query_options)
+    storage = commands.add_parser('storage', help='Manage the Evolis SQLite store')
+    storage_actions = storage.add_subparsers(dest='storage_action', required=True)
+    legacy_runs = storage_actions.add_parser('import-runs', help='Copy legacy Run snapshots into SQLite')
+    _profile_options(legacy_runs, required=True)
     args = parser.parse_args(argv)
+
+    if args.command == 'storage':
+        import sqlite3
+
+        try:
+            from ...storage.database import Database
+            from ...storage.legacy import import_legacy_runs
+
+            profile = _profile_root(args, legacy_runs)
+            database = Database.for_profile(profile)
+            count = import_legacy_runs(profile, database)
+        except ModuleNotFoundError as exc:
+            return missing_dependency(parser, exc, source_dir, argv)
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            print(f'evolis storage import-runs: {exc}', file=sys.stderr)
+            return 1
+        print(f'Imported {count} Run snapshot(s) into {database.path}')
+        return 0
 
     if args.command == 'update':
         from ...adapters.hermes.updates import UpdateError, update

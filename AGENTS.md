@@ -20,6 +20,7 @@
 | `workflow.py`、`run_store.py`、`workspace.py` | Workflow／Task 定义加载、Run 快照与修订、Git worktree | `test_workflow.py`、`test_run_store.py`、`test_workspace.py` |
 | `session_binding.py`、`checkout.py`、`task_tools.py` | 主会话绑定、任务认领与裁决、受控工具分发 | `test_session_binding.py`、`test_checkout.py`、`test_guides.py` |
 | `_plugin/`、`continuation.py`、`clarify.py`、`await_tool.py`、`external_await.py`、`tui_control.py` | Hermes 插件与 Hook、续行、原生澄清、操作等待、TUI 控制 | `test_hooks.py`、`test_guides.py`、`test_await_tool.py`、`test_tui_control.py` |
+| `storage/` | SQLite/WAL、编号迁移、Run 快照、blob 与统一审计；扩展约定见 `docs/sqlite-storage.md` | `test_storage.py`、`test_storage_legacy.py` |
 | `query.py`、`run_events.py` | 只读查询与 Run 事件记录 | `test_query.py`、`test_read_views_regression.py` |
 | `dashboard.py`、`dashboard_runs.py`、`dashboard_preview.py` | 本机 HTTP 与 Hook 查看器、Run 页面、工作流与任务卡界面 | `test_dashboard.py`、`test_dashboard_runs.py`、`test_dashboard_preview.py` |
 | `dashboard_multica.py`、`multica_integration.py` | Dashboard 的 Profile 级 Multica 设置；连接、认证引用、工作区与角色 | `test_dashboard_multica.py`、`test_multica_integration.py` |
