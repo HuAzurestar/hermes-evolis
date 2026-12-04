@@ -116,6 +116,68 @@
         "title": "ApprovalAnswer",
         "type": "object"
       },
+      "ConfigIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_config",
+              "unsupported_config",
+              "port_unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "component": {
+            "enum": [
+              "daemon",
+              "dashboard",
+              "adapter"
+            ],
+            "title": "Component",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "code"
+        ],
+        "title": "ConfigIssue",
+        "type": "object"
+      },
+      "DaemonStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "stopped",
+              "starting",
+              "unavailable"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "state",
+          "version"
+        ],
+        "title": "DaemonStatus",
+        "type": "object"
+      },
       "Error": {
         "additionalProperties": false,
         "properties": {
@@ -147,7 +209,259 @@
         "title": "Error",
         "type": "object"
       },
+      "ErrorClassCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "error_class": {
+            "enum": [
+              "network_transient",
+              "host_approval",
+              "state_desync",
+              "idle_spin",
+              "validation_contract",
+              "model_provider",
+              "timeout",
+              "permission_policy"
+            ],
+            "title": "Error Class",
+            "type": "string"
+          }
+        },
+        "required": [
+          "error_class",
+          "count"
+        ],
+        "title": "ErrorClassCount",
+        "type": "object"
+      },
+      "FrictionCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "friction_code": {
+            "enum": [
+              "F1",
+              "F2",
+              "F3",
+              "F4",
+              "F5",
+              "F6",
+              "F7"
+            ],
+            "title": "Friction Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "friction_code",
+          "count"
+        ],
+        "title": "FrictionCount",
+        "type": "object"
+      },
+      "FrictionHotspot": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "drilldown": {
+            "items": {
+              "$ref": "#/components/schemas/RunRevisionRef"
+            },
+            "title": "Drilldown",
+            "type": "array"
+          },
+          "repository": {
+            "description": "Safe repository label, not a URL or local path.",
+            "minLength": 1,
+            "title": "Repository",
+            "type": "string"
+          },
+          "subtype": {
+            "minLength": 1,
+            "title": "Subtype",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "workflow": {
+            "minLength": 1,
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "workflow",
+          "task",
+          "subtype",
+          "count",
+          "drilldown"
+        ],
+        "title": "FrictionHotspot",
+        "type": "object"
+      },
+      "HealthBreakdown": {
+        "additionalProperties": false,
+        "properties": {
+          "dimension": {
+            "enum": [
+              "workflow",
+              "model",
+              "agent_runtime"
+            ],
+            "title": "Dimension",
+            "type": "string"
+          },
+          "key": {
+            "description": "Safe grouping label; no account, host, or session identifiers.",
+            "minLength": 1,
+            "title": "Key",
+            "type": "string"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/HealthMetrics"
+          }
+        },
+        "required": [
+          "dimension",
+          "key",
+          "metrics"
+        ],
+        "title": "HealthBreakdown",
+        "type": "object"
+      },
       "HealthInsights": {
+        "additionalProperties": false,
+        "properties": {
+          "breakdowns": {
+            "items": {
+              "$ref": "#/components/schemas/HealthBreakdown"
+            },
+            "title": "Breakdowns",
+            "type": "array"
+          },
+          "completion_rate": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Rate"
+          },
+          "error_classes": {
+            "items": {
+              "$ref": "#/components/schemas/ErrorClassCount"
+            },
+            "title": "Error Classes",
+            "type": "array"
+          },
+          "friction_codes": {
+            "items": {
+              "$ref": "#/components/schemas/FrictionCount"
+            },
+            "title": "Friction Codes",
+            "type": "array"
+          },
+          "friction_density": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Friction Density"
+          },
+          "friction_free_first_pass_rate": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Friction Free First Pass Rate"
+          },
+          "hotspots": {
+            "items": {
+              "$ref": "#/components/schemas/FrictionHotspot"
+            },
+            "title": "Hotspots",
+            "type": "array"
+          },
+          "runs_observed": {
+            "minimum": 0,
+            "title": "Runs Observed",
+            "type": "integer"
+          },
+          "silent_false_run_count": {
+            "minimum": 0,
+            "title": "Silent False Run Count",
+            "type": "integer"
+          },
+          "waste_rate": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waste Rate"
+          }
+        },
+        "required": [
+          "runs_observed",
+          "completion_rate",
+          "friction_free_first_pass_rate",
+          "friction_density",
+          "waste_rate",
+          "silent_false_run_count",
+          "breakdowns",
+          "error_classes",
+          "friction_codes",
+          "hotspots"
+        ],
+        "title": "HealthInsights",
+        "type": "object"
+      },
+      "HealthMetrics": {
         "additionalProperties": false,
         "properties": {
           "completion_rate": {
@@ -220,7 +534,7 @@
           "waste_rate",
           "silent_false_run_count"
         ],
-        "title": "HealthInsights",
+        "title": "HealthMetrics",
         "type": "object"
       },
       "InputAnswer": {
@@ -389,9 +703,124 @@
         "title": "Invalidation",
         "type": "object"
       },
+      "PortStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "dashboard",
+              "preview"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "port": {
+            "maximum": 65535,
+            "minimum": 1,
+            "title": "Port",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "component",
+          "port"
+        ],
+        "title": "PortStatus",
+        "type": "object"
+      },
+      "QueuedDelegation": {
+        "additionalProperties": false,
+        "properties": {
+          "issue_url": {
+            "anyOf": [
+              {
+                "pattern": "^https://[^\\s?#]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Visible canonical HTTPS Multica issue URL for a configured origin; otherwise null.",
+            "title": "Issue Url"
+          },
+          "retry_count": {
+            "minimum": 0,
+            "title": "Retry Count",
+            "type": "integer"
+          },
+          "target": {
+            "description": "Safe delegation target label, never an address or command.",
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          },
+          "wait_duration_ms": {
+            "minimum": 0,
+            "title": "Wait Duration Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "issue_url",
+          "wait_duration_ms",
+          "retry_count"
+        ],
+        "title": "QueuedDelegation",
+        "type": "object"
+      },
+      "RestartReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "daemon",
+            "title": "Component",
+            "type": "string"
+          },
+          "status": {
+            "const": "accepted",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component",
+          "status"
+        ],
+        "title": "RestartReceipt",
+        "type": "object"
+      },
+      "RestartRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "const": "daemon",
+            "title": "Component",
+            "type": "string"
+          }
+        },
+        "required": [
+          "component"
+        ],
+        "title": "RestartRequest",
+        "type": "object"
+      },
       "RunDetail": {
         "additionalProperties": false,
         "properties": {
+          "activity": {
+            "description": "Observed activity, distinct from persisted control state.",
+            "enum": [
+              "active",
+              "awaiting_human",
+              "stalled",
+              "pending_wake",
+              "inactive"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
           "control_state": {
             "enum": [
               "active",
@@ -455,6 +884,16 @@
             ],
             "title": "Pending Interaction"
           },
+          "queued_delegation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/QueuedDelegation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "minimum": 0,
             "title": "Revision",
@@ -508,6 +947,21 @@
             ],
             "title": "Updated At"
           },
+          "wait_cause": {
+            "anyOf": [
+              {
+                "enum": [
+                  "host_approval_timeout",
+                  "ci_not_triggered"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Wait Cause"
+          },
           "workflow_id": {
             "minLength": 1,
             "title": "Workflow Id",
@@ -520,11 +974,14 @@
           "revision",
           "state",
           "control_state",
+          "activity",
           "current_task",
           "created_at",
           "updated_at",
           "task_states",
-          "pending_interaction"
+          "pending_interaction",
+          "queued_delegation",
+          "wait_cause"
         ],
         "title": "RunDetail",
         "type": "object"
@@ -559,9 +1016,42 @@
         "title": "RunPage",
         "type": "object"
       },
+      "RunRevisionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "revision"
+        ],
+        "title": "RunRevisionRef",
+        "type": "object"
+      },
       "RunSummary": {
         "additionalProperties": false,
         "properties": {
+          "activity": {
+            "description": "Observed activity, distinct from persisted control state.",
+            "enum": [
+              "active",
+              "awaiting_human",
+              "stalled",
+              "pending_wake",
+              "inactive"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
           "control_state": {
             "enum": [
               "active",
@@ -648,11 +1138,56 @@
           "revision",
           "state",
           "control_state",
+          "activity",
           "current_task",
           "created_at",
           "updated_at"
         ],
         "title": "RunSummary",
+        "type": "object"
+      },
+      "SubprocessStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "component": {
+            "enum": [
+              "daemon",
+              "dashboard",
+              "adapter"
+            ],
+            "title": "Component",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "running",
+              "stopped",
+              "starting",
+              "failed",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Version"
+          }
+        },
+        "required": [
+          "component",
+          "state",
+          "version"
+        ],
+        "title": "SubprocessStatus",
         "type": "object"
       },
       "SystemPanel": {
@@ -666,6 +1201,23 @@
             "title": "Access Mode",
             "type": "string"
           },
+          "config_errors": {
+            "items": {
+              "$ref": "#/components/schemas/ConfigIssue"
+            },
+            "title": "Config Errors",
+            "type": "array"
+          },
+          "daemon": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DaemonStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "health": {
             "enum": [
               "ok",
@@ -675,10 +1227,35 @@
             "title": "Health",
             "type": "string"
           },
+          "ports": {
+            "items": {
+              "$ref": "#/components/schemas/PortStatus"
+            },
+            "title": "Ports",
+            "type": "array"
+          },
           "profile": {
             "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
             "title": "Profile",
             "type": "string"
+          },
+          "restart_required": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Restart Required"
+          },
+          "subprocesses": {
+            "items": {
+              "$ref": "#/components/schemas/SubprocessStatus"
+            },
+            "title": "Subprocesses",
+            "type": "array"
           },
           "version": {
             "minLength": 1,
@@ -690,7 +1267,12 @@
           "profile",
           "version",
           "access_mode",
-          "health"
+          "health",
+          "daemon",
+          "subprocesses",
+          "ports",
+          "config_errors",
+          "restart_required"
         ],
         "title": "SystemPanel",
         "type": "object"
@@ -1402,7 +1984,7 @@
     },
     "/api/v1/profiles/{profile}/runs/{run_id}": {
       "get": {
-        "description": "Read committed Run detail and the current safe interaction, if visible.",
+        "description": "Read exact committed Run detail or the latest revision. Historical revisions never expose actionable interactions.",
         "operationId": "getRun",
         "parameters": [
           {
@@ -1423,6 +2005,16 @@
             "schema": {
               "pattern": "^[0-9a-f]{32}$",
               "type": "string"
+            }
+          },
+          {
+            "description": "Exact committed Run revision; omit for latest.",
+            "in": "query",
+            "name": "revision",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -2203,6 +2795,203 @@
             "description": "Required local service unavailable."
           }
         }
+      }
+    },
+    "/api/v1/profiles/{profile}/system/restart": {
+      "post": {
+        "description": "Request a restart of the Profile daemon via the local supervisor. Requires loopback, operator scope, same Origin and CSRF token. Forbidden in preview mode. Refetch system status after acceptance; never retry automatically.",
+        "operationId": "restartDaemon",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestartRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestartReceipt"
+                }
+              }
+            },
+            "description": "Restart accepted, not completed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "A daemon restart is already in progress."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
       }
     }
   }

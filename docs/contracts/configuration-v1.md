@@ -4,17 +4,39 @@ These schemas are additive. They do not introduce a new config loader, change th
 
 ## Configuration
 
-`evolis.contracts.config.EvolisConfig` describes the optional Profile-root `evolis.yaml`. An empty mapping is valid; no daemon or project file is required by this contract.
+`evolis.contracts.config.EvolisConfig` describes the optional Profile-root `evolis.yaml` (POLA-182/POLA-201). An empty mapping is valid; no daemon or project file is required. The model does not select or create a Profile, launch Hermes, bind a listener, enable a wake fallback, or change secret storage. Existing CLI, `.env`, Profile, and preview loaders are unchanged.
 
 ```yaml
+profile: evolis
+hermes_python: null   # optional path override for HERMES_PYTHON
+hermes_tui_dir: null  # optional path override for HERMES_TUI_DIR
+dashboard:
+  listen_host: 127.0.0.1
+  listen_port: 8765
+  exposure_mode: local
+allow_local_cli_wake: false
+secret_allow_keyfile: false
 daemon:
   connect_timeout_ms: 500
   request_timeout_ms: 5000
 ```
 
-Resolve per field in descending priority: explicit CLI override, recognized environment override, YAML, then the built-in default. `resolve_config` accepts already-parsed mappings, not filenames or ambient environment. Its CLI mapping uses the YAML field names under `daemon` (passed directly as the `cli` argument); env keys are `EVOLIS_DAEMON_CONNECT_TIMEOUT_MS` and `EVOLIS_DAEMON_REQUEST_TIMEOUT_MS`. Environment values are ASCII decimal strings. YAML and CLI must supply real integer values in `1..120000`. Unknown YAML/CLI fields and malformed recognized overrides are errors, not fallback. Unrelated environment variables are ignored. A file-reading consumer must use a safe YAML parser and reject duplicate/merge keys; it must not log raw documents or raw validation errors.
+Resolve per field in descending priority: explicit CLI override, recognized environment override, YAML, then the built-in default. `resolve_config` takes already-parsed mappings, not filenames, argv, or ambient environment. Pass only explicitly supplied CLI values, with the same nesting and field names as YAML; the original flat daemon-only CLI mapping is also supported. Lists replace rather than append. The environment names below are recognized by this resolver; this does not add environment support to existing runtime commands.
 
-`ProjectsConfig` describes Profile-owned `evolis/projects.yaml`, with the same fields as the existing `evolis/projects.json` registry. Configure exactly one; the existing loader reports ambiguity if both are present. No default project, routing rules, or host policy is mandatory.
+| Field | Environment override |
+| --- | --- |
+| `profile` | `EVOLIS_PROFILE` |
+| `hermes_python`, `hermes_tui_dir` | `HERMES_PYTHON`, `HERMES_TUI_DIR` |
+| `dashboard.listen_host`, `dashboard.listen_port`, `dashboard.exposure_mode` | `EVOLIS_DASHBOARD_LISTEN_HOST`, `EVOLIS_DASHBOARD_LISTEN_PORT`, `EVOLIS_DASHBOARD_EXPOSURE_MODE` |
+| `dashboard.public_origin`, `dashboard.base_path`, `dashboard.allow_tailscale_users` | `EVOLIS_DASHBOARD_PUBLIC_ORIGIN`, `EVOLIS_DASHBOARD_BASE_PATH`, `EVOLIS_DASHBOARD_ALLOW_TAILSCALE_USERS` |
+| `allow_local_cli_wake`, `secret_allow_keyfile` | `EVOLIS_ALLOW_LOCAL_CLI_WAKE`, `EVOLIS_SECRET_ALLOW_KEYFILE` |
+| `daemon.connect_timeout_ms`, `daemon.request_timeout_ms` | `EVOLIS_DAEMON_CONNECT_TIMEOUT_MS`, `EVOLIS_DAEMON_REQUEST_TIMEOUT_MS` |
+
+Environment integers are ASCII decimal strings; booleans are `0` or `1`; the login list is comma-separated without spaces (empty string means an empty list). YAML and CLI use native integer, boolean and list values. Dashboard ports are `0..65535` (`0` chooses a free local port); daemon timeouts are `1..120000` ms. Unknown YAML/CLI fields and malformed recognized overrides are errors, even if a higher layer supplies that field. Unrelated environment variables and credential values (including `EVOLIS_SECRET_MASTER_KEY`) are not consumed. A file-reading consumer must use a safe YAML parser and reject duplicate/merge keys; it must not log raw documents or raw validation errors.
+
+The Dashboard defaults to loopback-only `local`. The `tailscale_serve` and `tailscale_direct` modes describe the existing [disposable, read-only tailnet preview](../dashboard-tailnet-preview.md), not public sharing or production exposure. They require `public_origin` (HTTPS on a dedicated tailnet port other than 443) and an explicit `allow_tailscale_users` list; `base_path` is optional. Local mode does not accept remote preview settings. Validation operates on the combined settings and does not prove port availability, fixture ownership, live identity, or reachability. Only changes to the Dashboard listen address, listen port, or remote exposure mode require a Dashboard restart under this contract. This does not implement a watcher or live reconfiguration.
+
+`ProjectsConfig` describes Profile-owned `evolis/projects.yaml`, with the same fields as the existing `evolis/projects.json` registry. Configure exactly one; the existing loader reports ambiguity if both are present. No default project, routing rules, or host policy is mandatory. Omit `default_project` if there is no default; explicit `null` is invalid. For the registry wire format use `model_dump(by_alias=True)` or `model_dump_json(by_alias=True)`, which preserve the `global` name and omit nested fields whose absence is meaningful. Pass `exclude_unset=True` as well to avoid emitting defaults.
 
 ```yaml
 projects:

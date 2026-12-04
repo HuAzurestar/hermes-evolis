@@ -62,7 +62,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read committed Run detail and the current safe interaction, if visible. */
+        /** @description Read exact committed Run detail or the latest revision. Historical revisions never expose actionable interactions. */
         get: operations["getRun"];
         put?: never;
         post?: never;
@@ -140,6 +140,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/system/restart": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Request a restart of the Profile daemon via the local supervisor. Requires loopback, operator scope, same Origin and CSRF token. Forbidden in preview mode. Refetch system status after acceptance; never retry automatically. */
+        post: operations["restartDaemon"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -188,6 +205,29 @@ export interface components {
              */
             kind: "approval";
         };
+        /** ConfigIssue */
+        ConfigIssue: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "invalid_config" | "unsupported_config" | "port_unavailable";
+            /**
+             * Component
+             * @enum {string}
+             */
+            component: "daemon" | "dashboard" | "adapter";
+        };
+        /** DaemonStatus */
+        DaemonStatus: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "stopped" | "starting" | "unavailable";
+            /** Version */
+            version: string | null;
+        };
         /** Error */
         Error: {
             /**
@@ -201,8 +241,83 @@ export interface components {
              */
             message: string;
         };
+        /** ErrorClassCount */
+        ErrorClassCount: {
+            /** Count */
+            count: number;
+            /**
+             * Error Class
+             * @enum {string}
+             */
+            error_class: "network_transient" | "host_approval" | "state_desync" | "idle_spin" | "validation_contract" | "model_provider" | "timeout" | "permission_policy";
+        };
+        /** FrictionCount */
+        FrictionCount: {
+            /** Count */
+            count: number;
+            /**
+             * Friction Code
+             * @enum {string}
+             */
+            friction_code: "F1" | "F2" | "F3" | "F4" | "F5" | "F6" | "F7";
+        };
+        /** FrictionHotspot */
+        FrictionHotspot: {
+            /** Count */
+            count: number;
+            /** Drilldown */
+            drilldown: components["schemas"]["RunRevisionRef"][];
+            /**
+             * Repository
+             * @description Safe repository label, not a URL or local path.
+             */
+            repository: string;
+            /** Subtype */
+            subtype: string;
+            /** Task */
+            task: string | null;
+            /** Workflow */
+            workflow: string;
+        };
+        /** HealthBreakdown */
+        HealthBreakdown: {
+            /**
+             * Dimension
+             * @enum {string}
+             */
+            dimension: "workflow" | "model" | "agent_runtime";
+            /**
+             * Key
+             * @description Safe grouping label; no account, host, or session identifiers.
+             */
+            key: string;
+            metrics: components["schemas"]["HealthMetrics"];
+        };
         /** HealthInsights */
         HealthInsights: {
+            /** Breakdowns */
+            breakdowns: components["schemas"]["HealthBreakdown"][];
+            /** Completion Rate */
+            completion_rate: number | null;
+            /** Error Classes */
+            error_classes: components["schemas"]["ErrorClassCount"][];
+            /** Friction Codes */
+            friction_codes: components["schemas"]["FrictionCount"][];
+            /** Friction Density */
+            friction_density: number | null;
+            /** Friction Free First Pass Rate */
+            friction_free_first_pass_rate: number | null;
+            /** Hotspots */
+            hotspots: components["schemas"]["FrictionHotspot"][];
+            /** Runs Observed */
+            runs_observed: number;
+            /** Silent False Run Count */
+            silent_false_run_count: number;
+            /** Waste Rate */
+            waste_rate: number | null;
+        };
+        /** HealthMetrics */
+        HealthMetrics: {
             /** Completion Rate */
             completion_rate: number | null;
             /** Friction Density */
@@ -279,8 +394,62 @@ export interface components {
             /** Run Id */
             run_id: string | null;
         };
+        /** PortStatus */
+        PortStatus: {
+            /**
+             * Component
+             * @enum {string}
+             */
+            component: "dashboard" | "preview";
+            /** Port */
+            port: number;
+        };
+        /** QueuedDelegation */
+        QueuedDelegation: {
+            /**
+             * Issue Url
+             * @description Visible canonical HTTPS Multica issue URL for a configured origin; otherwise null.
+             */
+            issue_url: string | null;
+            /** Retry Count */
+            retry_count: number;
+            /**
+             * Target
+             * @description Safe delegation target label, never an address or command.
+             */
+            target: string;
+            /** Wait Duration Ms */
+            wait_duration_ms: number;
+        };
+        /** RestartReceipt */
+        RestartReceipt: {
+            /**
+             * Component
+             * @constant
+             */
+            component: "daemon";
+            /**
+             * Status
+             * @constant
+             */
+            status: "accepted";
+        };
+        /** RestartRequest */
+        RestartRequest: {
+            /**
+             * Component
+             * @constant
+             */
+            component: "daemon";
+        };
         /** RunDetail */
         RunDetail: {
+            /**
+             * Activity
+             * @description Observed activity, distinct from persisted control state.
+             * @enum {string}
+             */
+            activity: "active" | "awaiting_human" | "stalled" | "pending_wake" | "inactive";
             /**
              * Control State
              * @enum {string}
@@ -292,6 +461,7 @@ export interface components {
             current_task: string | null;
             /** Pending Interaction */
             pending_interaction: (components["schemas"]["Approval"] | components["schemas"]["InputRequest"]) | null;
+            queued_delegation: components["schemas"]["QueuedDelegation"] | null;
             /** Revision */
             revision: number;
             /** Run Id */
@@ -307,6 +477,8 @@ export interface components {
             };
             /** Updated At */
             updated_at: string | null;
+            /** Wait Cause */
+            wait_cause: ("host_approval_timeout" | "ci_not_triggered") | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -317,8 +489,21 @@ export interface components {
             /** Next Cursor */
             next_cursor: string | null;
         };
+        /** RunRevisionRef */
+        RunRevisionRef: {
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+        };
         /** RunSummary */
         RunSummary: {
+            /**
+             * Activity
+             * @description Observed activity, distinct from persisted control state.
+             * @enum {string}
+             */
+            activity: "active" | "awaiting_human" | "stalled" | "pending_wake" | "inactive";
             /**
              * Control State
              * @enum {string}
@@ -342,6 +527,21 @@ export interface components {
             /** Workflow Id */
             workflow_id: string;
         };
+        /** SubprocessStatus */
+        SubprocessStatus: {
+            /**
+             * Component
+             * @enum {string}
+             */
+            component: "daemon" | "dashboard" | "adapter";
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "running" | "stopped" | "starting" | "failed" | "unknown";
+            /** Version */
+            version: string | null;
+        };
         /** SystemPanel */
         SystemPanel: {
             /**
@@ -349,13 +549,22 @@ export interface components {
              * @enum {string}
              */
             access_mode: "local_operator" | "read_only_preview";
+            /** Config Errors */
+            config_errors: components["schemas"]["ConfigIssue"][];
+            daemon: components["schemas"]["DaemonStatus"] | null;
             /**
              * Health
              * @enum {string}
              */
             health: "ok" | "degraded" | "unavailable";
+            /** Ports */
+            ports: components["schemas"]["PortStatus"][];
             /** Profile */
             profile: string;
+            /** Restart Required */
+            restart_required: boolean | null;
+            /** Subprocesses */
+            subprocesses: components["schemas"]["SubprocessStatus"][];
             /** Version */
             version: string;
         };
@@ -697,7 +906,10 @@ export interface operations {
     };
     getRun: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Exact committed Run revision; omit for latest. */
+                revision?: number;
+            };
             header?: never;
             path: {
                 /** @description Profile name (not a filesystem path). */
@@ -1141,6 +1353,129 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    restartDaemon: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RestartRequest"];
+            };
+        };
+        responses: {
+            /** @description Restart accepted, not completed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RestartReceipt"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description A daemon restart is already in progress. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
                     } & components["schemas"]["Error"];
                 };
             };

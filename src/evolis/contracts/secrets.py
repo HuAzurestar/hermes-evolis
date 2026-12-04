@@ -9,8 +9,18 @@ from ..env_secrets import validate_env_name
 from .config import ProjectKey
 from .rpc import Identifier, RunId, ToolName, WireModel
 
+__all__ = ['GrantBinding', 'GrantRequest', 'Scope', 'SecretError', 'SecretErrorCode',
+           'SecretGrant', 'SecretName', 'SecretUsed']
+
 SecretName = Annotated[str, AfterValidator(validate_env_name)]
 Scope = Literal['profile', 'project', 'run']
+
+
+def _utc(timestamp):
+    try:
+        return timestamp.astimezone(timezone.utc)
+    except (OverflowError, ValueError):
+        raise ValueError('Invalid secret authorization timestamp.') from None
 
 
 class GrantBinding(WireModel):
@@ -35,10 +45,7 @@ class GrantRequest(GrantBinding):
     @field_validator('expires_at')
     @classmethod
     def normalize_expiry(cls, timestamp):
-        try:
-            return timestamp.astimezone(timezone.utc)
-        except (OverflowError, ValueError):
-            raise ValueError('Invalid grant expiry.') from None
+        return _utc(timestamp)
 
 
 class SecretGrant(WireModel):
@@ -67,3 +74,8 @@ class SecretUsed(WireModel):
     secret: SecretName
     used_at: AwareDatetime
     use_number: Annotated[int, Field(ge=1, le=2**31 - 1)]
+
+    @field_validator('used_at')
+    @classmethod
+    def normalize_used_at(cls, timestamp):
+        return _utc(timestamp)

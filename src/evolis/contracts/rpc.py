@@ -7,6 +7,17 @@ from typing import Annotated, Literal, TypeAlias, Union
 from pydantic import (BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, StringConstraints,
                       TypeAdapter, ValidationError, model_validator)
 
+__all__ = [
+    'ERRORS', 'MAX_FRAME_BYTES', 'PROTOCOL_VERSION', 'CallContext', 'Context', 'Error',
+    'ErrorCode', 'ErrorResponse', 'HandshakeParams', 'HandshakeRequest', 'HandshakeResult',
+    'HookDecision', 'HookEvent', 'HookEventRequest', 'Identifier', 'InterceptDecision',
+    'PassDecision', 'PromptDecision', 'ProtocolError', 'RPCRequest', 'RPCResult', 'Request',
+    'RequestId', 'ResumeDecision', 'RunId', 'SuccessResponse', 'ToolHook', 'ToolListRequest',
+    'ToolListResult', 'ToolName', 'ToolProxyParams', 'ToolProxyRequest', 'ToolProxyResult',
+    'ToolSpec', 'TurnHook', 'Version', 'WireModel', 'decode_request', 'decode_response',
+    'encode_frame', 'negotiate_version',
+]
+
 PROTOCOL_VERSION = 1
 MAX_FRAME_BYTES = 1024 * 1024  # Includes the terminating LF.
 

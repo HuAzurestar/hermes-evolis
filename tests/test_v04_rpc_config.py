@@ -136,6 +136,101 @@ default_project: app
 
 
 class ConfigContractTest(unittest.TestCase):
+    def test_profile_settings_defaults_and_precedence(self):
+        cfg = config.resolve_config()
+        self.assertEqual((cfg.profile, cfg.hermes_python, cfg.hermes_tui_dir), ('evolis', None, None))
+        self.assertEqual((cfg.dashboard.listen_host, cfg.dashboard.listen_port, cfg.dashboard.exposure_mode),
+                         ('127.0.0.1', 8765, 'local'))
+        self.assertFalse(cfg.allow_local_cli_wake)
+        self.assertFalse(cfg.secret_allow_keyfile)
+        data = {'profile': 'yaml-profile', 'hermes_python': '/yaml/python', 'hermes_tui_dir': '/yaml/ui',
+                'allow_local_cli_wake': True, 'dashboard': {'listen_host': '::1', 'listen_port': 9000}}
+        env = {'EVOLIS_PROFILE': 'env-profile', 'HERMES_PYTHON': '/env/python', 'HERMES_TUI_DIR': '/env/ui',
+               'EVOLIS_DASHBOARD_LISTEN_PORT': '8000', 'EVOLIS_ALLOW_LOCAL_CLI_WAKE': '0',
+               'EVOLIS_SECRET_ALLOW_KEYFILE': '1', 'EVOLIS_SECRET_MASTER_KEY': SENTINEL}
+        cfg = config.resolve_config(yaml=data, env=env)
+        self.assertEqual((cfg.profile, cfg.hermes_python, cfg.hermes_tui_dir),
+                         ('env-profile', '/env/python', '/env/ui'))
+        self.assertEqual(cfg.dashboard.listen_port, 8000)
+        self.assertTrue(cfg.secret_allow_keyfile)
+        self.assertFalse(cfg.allow_local_cli_wake)
+        cfg = config.resolve_config(yaml=data, env=env, cli={'profile': 'cli-profile', 'hermes_python': None,
+                                    'secret_allow_keyfile': False, 'dashboard': {'listen_port': 0}})
+        self.assertEqual((cfg.profile, cfg.hermes_python, cfg.hermes_tui_dir), ('cli-profile', None, '/env/ui'))
+        self.assertEqual((cfg.dashboard.listen_host, cfg.dashboard.listen_port), ('::1', 0))
+        self.assertFalse(cfg.secret_allow_keyfile)
+        self.assertNotIn(SENTINEL, cfg.model_dump_json())
+        self.assertEqual(config.EvolisConfig.model_validate_json(cfg.model_dump_json()), cfg)
+        self.assertEqual(data['dashboard']['listen_port'], 9000)
+
+    def test_remote_preview_settings_resolve_across_layers(self):
+        origin = 'https://qa-node.demo-tailnet.ts.net:8443'
+        data = {'dashboard': {'exposure_mode': 'tailscale_serve', 'base_path': '/preview/qa'}}
+        env = {'EVOLIS_DASHBOARD_PUBLIC_ORIGIN': origin,
+               'EVOLIS_DASHBOARD_ALLOW_TAILSCALE_USERS': 'first@example.com,second@example.com'}
+        result = config.resolve_config(yaml=data, env=env,
+                                       cli={'dashboard': {'allow_tailscale_users': ['cli@example.com']}})
+        self.assertEqual(result.dashboard.public_origin, origin)
+        self.assertEqual(result.dashboard.base_path, '/preview/qa')
+        self.assertEqual(result.dashboard.allow_tailscale_users, ['cli@example.com'])
+        result = config.resolve_config(yaml=data, env={**env, 'EVOLIS_DASHBOARD_EXPOSURE_MODE': 'tailscale_direct',
+                                                      'EVOLIS_DASHBOARD_LISTEN_HOST': '100.64.0.1'})
+        self.assertEqual(result.dashboard.exposure_mode, 'tailscale_direct')
+        self.assertEqual(result.dashboard.listen_host, '100.64.0.1')
+        self.assertEqual(result.dashboard.allow_tailscale_users, ['first@example.com', 'second@example.com'])
+
+    def test_invalid_profile_and_preview_settings_are_rejected(self):
+        for args in (
+            {'yaml': {'profile': '../default'}}, {'yaml': {'hermes_python': '\x00'}},
+            {'cli': {'hermes_tui_dir': ' '}}, {'yaml': {'allow_local_cli_wake': 1}},
+            {'env': {'EVOLIS_ALLOW_LOCAL_CLI_WAKE': 'true'}, 'cli': {'allow_local_cli_wake': False}},
+            {'cli': {'secret_allow_keyfile': '0'}}, {'yaml': {'secret_master_key': SENTINEL}},
+            {'env': {'EVOLIS_DASHBOARD_LISTEN_PORT': '65536'}}, {'cli': {'dashboard': {'listen_port': True}}},
+            {'yaml': {'dashboard': {'listen_host': '0.0.0.0'}}}, {'yaml': {'dashboard': {'exposure_mode': 'public'}}},
+            {'yaml': {'dashboard': {'exposure_mode': 'tailscale_serve'}}},
+            {'yaml': {'dashboard': {'allow_tailscale_users': ['qa@example.com']}}},
+            {'env': {'EVOLIS_DASHBOARD_PUBLIC_ORIGIN': 'https://node.demo.ts.net:443'},
+             'cli': {'dashboard': {'public_origin': None}}},
+            {'env': {'EVOLIS_DASHBOARD_BASE_PATH': '/../qa'}},
+            {'env': {'EVOLIS_DASHBOARD_ALLOW_TAILSCALE_USERS': 'qa@example.com,qa@example.com'}},
+        ):
+            with self.subTest(args=args), self.assertRaises(ValueError) as caught:
+                config.resolve_config(**args)
+            self.assertNotIn(SENTINEL, str(caught.exception))
+
+    def test_registry_default_wire_dumps_round_trip_omitted_nested_fields(self):
+        data = {'global': {'trackers': 'tracker'}, 'projects': {
+            'app': {'repositories': {'app': 'Example/App'}, 'match': {'label': 'app'},
+                    'workflow_configs': {'build': {'repositories': 'app'}},
+                    'hosts': {'laptop': {'platform': 'macos'}, 'preview': {'platform': 'linux', 'preview': {
+                        'exposure_mode': 'local', 'public_origin': None}}}}}}
+        model = config.ProjectsConfig.model_validate(data)
+        self.assertIsNone(model.default_project)
+        wire = model.model_dump(by_alias=True)
+        self.assertNotIn('default_project', wire)
+        self.assertEqual(wire['global'], {'trackers': 'tracker'})
+        project = wire['projects']['app']
+        self.assertNotIn('multica_inventory', project)
+        self.assertNotIn('preview', project['hosts']['laptop'])
+        self.assertNotIn('path_prefix', project['hosts']['preview']['preview'])
+        self.assertIsNone(project['hosts']['preview']['preview']['public_origin'])
+        self.assertEqual(project['match'], {'label': 'app'})
+        self.assertEqual(config.ProjectsConfig.model_validate(wire), model)
+        self.assertEqual(config.ProjectsConfig.model_validate_json(model.model_dump_json(by_alias=True)), model)
+        self.assertEqual(model.model_dump(by_alias=True, exclude_unset=True), data)
+        for mode in ('validation', 'serialization'):
+            schema = config.ProjectsConfig.model_json_schema(by_alias=True, mode=mode)
+            self.assertEqual(schema['properties']['default_project']['type'], 'string')
+            self.assertNotIn('default_project', schema['required'])
+        for override in ({'match': None}, {'match': {'label': None}}, {'defaults': {'hosts': None}},
+                         {'hosts': {'laptop': {'platform': 'macos', 'preview': None}}},
+                         {'hosts': {'laptop': {'platform': 'macos', 'preview': {
+                             'exposure_mode': 'local', 'path_prefix': None}}}}):
+            invalid = copy.deepcopy(data)
+            invalid['projects']['app'].update(override)
+            with self.subTest(override=override), self.assertRaises(ValidationError):
+                config.ProjectsConfig.model_validate(invalid)
+
     def test_defaults_and_field_by_field_precedence(self):
         self.assertEqual(config.resolve_config().daemon.model_dump(),
                          {'connect_timeout_ms': 500, 'request_timeout_ms': 5000})
