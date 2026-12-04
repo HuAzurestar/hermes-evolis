@@ -87,6 +87,33 @@ def validate_block_transition(snapshot, tasks, wait):
         raise ValueError('Invalid interaction scope or specification.')
 
 
+def _heat_approval_spec(facts):
+    question = dict(builtin_pipeline._approval_form(facts), kind='single_select', allow_other=False)
+    return normalize_spec('Approve merging the reviewed Evolis heat-test candidate?', 'question', [question])
+
+
+def dashboard_heat_wait(snapshot, receipt):
+    """Build an interaction linked to a receipt that will be committed alongside it."""
+    task, claim, turn, call = (receipt[k] for k in ('task_name', 'claim_id', 'turn_id', 'call_id'))
+    return _wait(snapshot, task, claim, turn, call, _heat_approval_spec(receipt['result']),
+                 development_approval_call=call, dashboard_only=True)
+
+
+def validate_linked_block(snapshot, tasks, receipt, wait):
+    validate_block_transition(snapshot, tasks, wait)
+    identity_fields = ('task_name', 'claim_id', 'binding_id', 'turn_id', 'call_id')
+    if (snapshot['definition']['id'] != builtin_pipeline.EVOLIS or tasks != ['acceptance']
+            or receipt.get('kind') != 'task_tool_finished' or receipt.get('tool_name') != builtin_pipeline.ACCEPT
+            or receipt.get('status') != 'ok' or receipt.get('dashboard_approval') is not True
+            or receipt.get('result', {}).get('ready') is not True or wait.get('dashboard_only') is not True
+            or wait.get('development_approval_call') != receipt.get('call_id')
+            or any(receipt.get(k) != wait.get(k) for k in (*identity_fields, 'stop_revision'))
+            or not any(row.get('kind') == 'task_tool_started' and row.get('tool_name') == builtin_pipeline.ACCEPT
+                       and all(row.get(k) == receipt.get(k) for k in identity_fields) for row in snapshot['decisions'])
+            or wait['interaction_spec'] != _heat_approval_spec(receipt['result'])):
+        raise ValueError('A linked Dashboard wait requires its exact heat approval receipt.')
+
+
 def _snapshot(store, run_id, revision):
     snapshot = store.read(run_id)
     if type(revision) is not int or snapshot['revision'] != revision:
@@ -131,23 +158,27 @@ def _commit(store, run_id, revision, **kwargs):
         raise StaleInteraction('Interaction revision changed.') from exc
 
 
+def _wait(snapshot, task, claim, turn, call, spec, **facts):
+    binding = _owner(snapshot, task, claim, 'R')
+    if snapshot['control'].get('session_ended'):
+        raise StaleInteraction('The original session has ended.')
+    for identity in (turn, call):
+        if _text(identity) == 'unknown':
+            raise ValueError('Missing host identity.')
+    iid = uuid4().hex
+    return dict(kind='interaction_wait', interaction_id=iid, request_id=iid, interaction_spec=spec,
+                task_name=task, claim_id=claim, binding_id=binding, turn_id=turn, call_id=call,
+                stop_revision=snapshot['control'].get('stop_revision'), **{'from': 'R', 'to': 'B'}, **facts)
+
+
 def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, turn_id, call_id, reason, mode,
                       questions=None, env_vars=None):
     snapshot = _snapshot(store, run_id, expected_revision)
-    binding = _owner(snapshot, task_name, claim_id, 'R')
-    if snapshot['control'].get('session_ended'):
-        raise StaleInteraction('The original session has ended.')
     require_current_turn(store, snapshot, turn_id)
-    for identity in (turn_id, call_id):
-        if _text(identity) == 'unknown':
-            raise ValueError('Missing host identity.')
     spec = normalize_spec(reason, mode, questions, env_vars)
-    iid = uuid4().hex
-    wait = dict(kind='interaction_wait', interaction_id=iid, request_id=iid, interaction_spec=spec,
-                task_name=task_name, claim_id=claim_id, binding_id=binding, turn_id=turn_id, call_id=call_id,
-                stop_revision=snapshot['control'].get('stop_revision'), **{'from': 'R', 'to': 'B'})
+    wait = _wait(snapshot, task_name, claim_id, turn_id, call_id, spec)
     if approval := _approval(snapshot, task_name, claim_id, spec):
-        if release_promotion.offer_retired(snapshot, task_name, claim_id, binding, approval):
+        if release_promotion.offer_retired(snapshot, task_name, claim_id, wait['binding_id'], approval):
             raise StaleInteraction('Request a fresh approval from the protected Task tool.')
         wait['development_approval_call'] = approval
         spec['questions'][0].update(allow_other=False, required=True)
@@ -251,8 +282,11 @@ def resolve_interaction(store, run_id, *, expected_revision, claim_id, interacti
     if (active_block(snapshot, task, claim_id, binding) != wait
             or wait['stop_revision'] != snapshot['control'].get('stop_revision')):
         raise StaleInteraction('Interaction is no longer open.')
-    if source == 'hermes' and snapshot['control'].get('session_ended'):
-        raise StaleInteraction('The original session has ended.')
+    if source == 'hermes':
+        if wait.get('dashboard_only'):
+            raise StaleInteraction('This approval can only be submitted on Dashboard.')
+        if snapshot['control'].get('session_ended'):
+            raise StaleInteraction('The original session has ended.')
     spec = wait['interaction_spec']
     facts = {key: wait[key] for key in ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id', 'call_id', 'request_id', 'interaction_id')}
     result: dict = dict(facts, kind='interaction_result', source=source, reason='sufficient', **{'from': 'B', 'to': 'R'})

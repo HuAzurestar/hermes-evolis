@@ -11,8 +11,12 @@ from evolis.asset_install import AssetManager, CAPABILITIES
 from legacy_block_fixture import HistoricalClarify
 from evolis.clarify import question_contract
 from evolis.continuation import Continuation
+from evolis.dashboard_clarify import pending_clarify, StaleClarify
+from evolis.dashboard_interaction import submit_interaction
+from evolis.interaction import resolve_interaction, StaleInteraction
 from evolis.multica_intake import BIND, DETAILS
 from evolis.session_binding import ControlDenied
+from evolis.task_tools import dispatch_task_tool
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
 
@@ -203,6 +207,12 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         self.assertEqual(self.binding.list(self.caller, 'workflow_run')['runs'][0]['execution_scope']['release_branch'], target)
 
     def test_evolis_draft_revision_rebaseline_and_exact_landing_on_one_legacy_run(self):
+        self._evolis_draft_revision(pipeline.APPROVE)
+
+    def test_evolis_dashboard_decline_does_not_rearm_handoff_or_clear_acceptance(self):
+        self._evolis_draft_revision(pipeline.DECLINE)
+
+    def _evolis_draft_revision(self, choice):
         repo = entry.EVOLIS_REPO
         version_file = self.repo / 'pyproject.toml'
 
@@ -230,6 +240,8 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         original_git = pipeline._git
         prs, operations = {}, []
         ci_pass = False
+        draft_ci = 'success'
+        ci_exact = True
 
         def local_git(cwd, *args):
             if args[:3] == ('remote', 'add', 'origin'):
@@ -259,8 +271,8 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             if '/actions/' in path:
                 row = get(2)
                 return {'workflow_runs': [{'event': 'pull_request', 'head_sha': row['head']['sha'],
-                    'pull_requests': [row], 'id': 200 if ci_pass else 100,
-                    'status': 'completed', 'conclusion': 'success'}]}
+                    'pull_requests': [row if ci_exact else {**row, 'number': 1}], 'id': 200 if ci_pass else 100,
+                    'status': 'completed', 'conclusion': draft_ci}]}
             if path == 'user':
                 return {'login': repo.split('/')[0]}
             if query:
@@ -349,10 +361,91 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.assertEqual(get(1)['state'], 'closed')
             self.assertIn('existing PR', self.call('review', pipeline.REVIEW, pr_number=1)['error'])
             review = self.call('review', pipeline.REVIEW, pr_number=2, operation_id='fixture')
+
+            def request(**args):
+                return dispatch_task_tool(self.binding, self.caller, 'acceptance', pipeline.ACCEPT, args,
+                                          turn_id='fixture-handoff-turn')
+
+            with self.assertRaises(ControlDenied):
+                request(request_approval=True)
             self.submit('review', 'success', {'call_id': review['call_id']})
             self.submit('acceptance', 'claim')
-            handoff = self.call('acceptance', pipeline.ACCEPT)
-            self.ask(handoff, pipeline.APPROVE, 'approved')
+            store = self.binding.store
+            if choice == pipeline.APPROVE:
+                self.assertIn('clarify', request())
+                self.assertIsNone(pending_clarify(store.read(self.run_id)))
+                self.assertIn('error', request(request_approval=1))
+                with self.assertRaisesRegex(ControlDenied, 'host Turn'):
+                    self.call('acceptance', pipeline.ACCEPT, request_approval=True)
+                for draft_ci, ci_exact in [('failure', True), ('success', False)]:
+                    self.assertIn('passing Release CI', request(request_approval=True)['error'])
+                    self.assertIsNone(pending_clarify(store.read(self.run_id)))
+                draft_ci, ci_exact = 'success', True
+
+                # Fail the atomic publication after admission: neither the receipt nor wait can leak.
+                from evolis.run_store import _publish
+
+                def fail_publication(path, snapshot):
+                    if snapshot['decisions'][-1]['kind'] == 'interaction_wait':
+                        raise OSError('fixture publication failure')
+                    return _publish(path, snapshot)
+
+                before = store.read(self.run_id)
+                with patch('evolis.run_store._publish', side_effect=fail_publication):
+                    with self.assertRaisesRegex(WorkspaceError, 'outcome could not be recorded'):
+                        request(request_approval=True)
+                after = store.read(self.run_id)
+                self.assertEqual(after['task_states']['acceptance'], 'R')
+                self.assertEqual([r['kind'] for r in after['decisions'][before['revision']:]], ['task_tool_started'])
+
+                commit = store.commit
+
+                def race_publication(run_id, **kwargs):
+                    if kwargs['task_states'] == {'acceptance': 'B'}:
+                        commit(run_id, expected_revision=kwargs['expected_revision'], task_states={},
+                               decision={'kind': 'fixture_concurrent_change'})
+                    return commit(run_id, **kwargs)
+
+                with patch.object(store, 'commit', side_effect=race_publication):
+                    self.assertIn('changed during approval preflight', request(request_approval=True)['error'])
+                after_race = store.read(self.run_id)
+                self.assertEqual(after_race['task_states']['acceptance'], 'R')
+                self.assertIsNone(pending_clarify(after_race))
+                self.assertEqual(after_race['decisions'][-1]['status'], 'error')
+
+            before = store.read(self.run_id)
+            handoff = request(request_approval=True)
+            self.assertEqual(handoff.get('outcome'), 'deferred_to_dashboard', handoff)
+            self.assertNotIn('clarify', handoff)
+            waiting = store.read(self.run_id)
+            self.assertEqual(waiting['task_states']['acceptance'], 'B')
+            self.assertEqual([r['kind'] for r in waiting['decisions'][before['revision']:]],
+                             ['task_tool_started', 'task_tool_finished', 'interaction_wait'])
+            pending = pending_clarify(waiting)
+            assert pending is not None
+            wait, candidate = pending
+            assert candidate is not None
+            self.assertEqual(wait['interaction_id'], handoff['interaction_id'])
+            self.assertEqual(wait['development_approval_call'], handoff['call_id'])
+            self.assertEqual((candidate['head_sha'], candidate['base_sha'], candidate['policy']['base_branch']),
+                             (final_head, new_base, new['policy']['base_branch']))
+            self.assertFalse(wait['interaction_spec']['questions'][0]['allow_other'])
+            with self.assertRaises(ControlDenied):
+                request(request_approval=True)
+            with self.assertRaisesRegex(StaleInteraction, 'only be submitted on Dashboard'):
+                resolve_interaction(store, self.run_id, expected_revision=waiting['revision'], claim_id=wait['claim_id'],
+                                    interaction_id=wait['interaction_id'], source='hermes', answers=[choice])
+            form = {key: [wait[key]] for key in ('claim_id', 'interaction_id')}
+            form.update(run_id=[self.run_id], revision=[str(waiting['revision'])], answer_0=[choice])
+            answered = submit_interaction(store, self.run_id, form)
+            with self.assertRaises(StaleClarify):
+                submit_interaction(store, self.run_id, form)
+            answer = 'approved' if choice == pipeline.APPROVE else 'declined'
+            for args in ({}, {'request_approval': True}):
+                reply = request(**args)
+                self.assertEqual((reply['outcome'], reply['approval_decision'], reply['call_id']),
+                                 ('approval_already_answered', answer, handoff['call_id']))
+            self.assertEqual(store.read(self.run_id), answered)
             plan = self.report('validation_plan', {'head_sha': final_head, 'pr_url': new['pr_url'], 'features': 'fixture',
                               'test_method': 'inspect tree', 'test_environment': 'isolated fixture'})
             target_path = self.profile / 'evolis' / 'evidence' / self.run_id / 'target.json'
@@ -361,8 +454,20 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 'isolated_profile': True, 'independent_port': True, 'reachability_evidence': 'synthetic fixture'},
                 'cases': [{'kind': 'workflow', 'scenario': 'test acceptance gate', 'verdict': 'pass',
                            'evidence': 'synthetic fixture input'}]}), encoding='utf-8')
+            evidence = {**plan, 'targeted_test': {'kind': 'file', 'ref': target_path.name}}
+            self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, plan, accepted=False)
+            wrong_plan = self.report('validation_plan', {'head_sha': second_head, 'pr_url': new['pr_url'],
+                                     'features': 'fixture', 'test_method': 'inspect tree',
+                                     'test_environment': 'isolated fixture'}, ref='stale-plan.json')
             self.submit('acceptance', 'success', {'call_id': handoff['call_id']},
-                        {**plan, 'targeted_test': {'kind': 'file', 'ref': target_path.name}})
+                        {**evidence, **wrong_plan}, accepted=False)
+            self.submit('acceptance', 'success', {'call_id': handoff['call_id']}, evidence,
+                        accepted=choice == pipeline.APPROVE)
+            if choice == pipeline.DECLINE:
+                with self.assertRaises(ControlDenied):
+                    self.call('landing', pipeline.LAND, merge=True)
+                self.assertEqual(operations, [('draft', 1), ('draft', 2), ('close', 1)])
+                return
             self.submit('landing', 'claim')
             # A pending merge must not be bypassed by the shared Checkout revise action.
             before = self.binding.store.read(self.run_id)
