@@ -532,8 +532,10 @@ class IntegrationBrowserTests(IntegrationFixture):
                          {WORKSPACE: {'repository': 'qa/first', 'project_id': PROJECT}})
 
         def read_issue(command, env):
-            self.assertEqual(command[-5:], ['issue', 'get', 'QA-42', '--output', 'json'])
             self.assertEqual(command[command.index('--workspace-id') + 1], WORKSPACE)
+            if command[-6:] == ['project', 'resource', 'list', PROJECT, '--output', 'json']:
+                return {'resources': []}
+            self.assertEqual(command[-5:], ['issue', 'get', 'QA-42', '--output', 'json'])
             return {'id': ISSUE, 'identifier': 'QA-42', 'status': 'todo', 'project_id': PROJECT,
                     'workspace_id': WORKSPACE}
 

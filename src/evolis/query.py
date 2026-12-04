@@ -41,6 +41,8 @@ def _stalled_record(record, revision) -> dict:
             result['stalled_alert'] = dict(task_name=task, consecutive_idle_turns=turns,
                                            timestamp=result['observed_at'],
                                            **({'fingerprint': fingerprint} if isinstance(fingerprint, str) else {}))
+            if alert.get('reason') == 'heat_approval_not_requested':
+                result['stalled_alert']['reason'] = alert['reason']
     return result
 
 
@@ -92,14 +94,16 @@ def _summary(run):
             control_state = 'reconnect_required'
         else:
             control_state = 'active'
-    display_status = (_ACTIVE_LABELS.get(state, state) if control_state == 'active'
-                      else _CONTROL_LABELS[control_state])
+    stalled_alert = _current_stalled_alert(run, active)
+    if control_state == 'active':
+        display_status = 'Stalled' if stalled_alert else _ACTIVE_LABELS.get(state, state)
+    else:
+        display_status = _CONTROL_LABELS[control_state]
     clarify_status = None
     if state == 'B':
         from .dashboard_clarify import pending_clarify
         if pending := pending_clarify(run):
             clarify_status = '待审批' if pending[1] else '待确认'
-    stalled_alert = _current_stalled_alert(run, active)
     return dict(run_id=run['run_id'], workflow_id=run['definition']['id'],
                 revision=run['revision'], state=state,
                 created_at=run.get('created_at'), current_task=active, task_states=states,

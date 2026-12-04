@@ -496,8 +496,11 @@ class RunStore:
             entering_block = [task for task, state in task_states.items()
                               if state == 'B' and snapshot['task_states'].get(task) != 'B']
             if entering_block:
-                from .interaction import validate_block_transition
-                validate_block_transition(snapshot, entering_block, records[0])
+                from .interaction import validate_block_transition, validate_linked_block
+                if len(records) == 2 and records[1].get('kind') == 'interaction_wait':
+                    validate_linked_block(snapshot, entering_block, *records)
+                else:
+                    validate_block_transition(snapshot, entering_block, records[0])
             previous_states = dict(snapshot['task_states'])
             snapshot['task_states'].update(task_states)
             _validate_states(snapshot['definition']['tasks'], snapshot['task_states'])

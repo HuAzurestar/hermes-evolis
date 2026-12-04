@@ -123,6 +123,14 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     if 'cwd' in args and (type(args['cwd']) is not str or not args['cwd'].strip()):
         raise WorkspaceError('cwd must be an absolute worktree path.')
     workspace, requested = snapshot.get('workspace'), args.pop('cwd', None)
+    heat_handoff = tool_name == pipeline.ACCEPT and snapshot['definition']['id'] == pipeline.EVOLIS
+    dashboard_approval = heat_handoff and args.keys() == {'request_approval'} and args['request_approval'] is True
+    if dashboard_approval and (not isinstance(turn_id, str) or not turn_id.strip() or turn_id == 'unknown'):
+        raise ControlDenied('Dashboard approval requires a confirmed host Turn.')
+    if heat_handoff and (not args or dashboard_approval):
+        answered = pipeline.handoff_approval_answer(snapshot, task_name, claim, include_legacy=dashboard_approval)
+        if answered:
+            return {'run_id': snapshot['run_id'], 'task_name': task_name, 'call_id': answered['approval_call_id'], **answered}
     secret_check = tool_name == secret_executor.GITHUB_CHECK
     if secret_check and tool_args:
         raise ControlDenied('Credential verification accepts no arguments.')
@@ -272,7 +280,7 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
     # Attach the outcome to the original call, even if checkout moved on.
     # Retrying the record never repeats the side effect or changes task state.
     receipt = {**call, 'kind': 'task_tool_finished', 'status': status}
-    if paper_land or tool_name in landing.READY_TOOLS.values():
+    if paper_land or dashboard_approval or tool_name in landing.READY_TOOLS.values():
         receipt['stop_revision'] = control.get('stop_revision')
     if error_kind is not None:
         receipt['error_kind'] = error_kind
@@ -297,12 +305,24 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
             if (current_control.get('binding') or {}).get('binding_id') != call['binding_id']:
                 flags['late_after_takeover'] = True
             finished, reply = {**receipt, **flags}, result
+            approval_wait = None
             if (multica or delivery or read_gate) and status == 'ok':
                 try:
                     require_execution(latest, caller, task_id=task_name, claim_id=claim)
                     require_current_turn(store, latest, turn_id)
                     if flags:
                         raise ControlDenied('The original Task call was revoked.')
+                    if heat_handoff and (not args or dashboard_approval):
+                        answered = pipeline.handoff_approval_answer(latest, task_name, claim, include_legacy=dashboard_approval)
+                        if answered:
+                            raise ControlDenied('This claim already has an approval decision; read back the original handoff.')
+                    if dashboard_approval:
+                        # Do not arm a new wait from preflight results read before a concurrent Run change.
+                        if latest['revision'] != started['revision']:
+                            raise ControlDenied('Run changed during approval preflight; no Dashboard wait was created.')
+                        from .interaction import dashboard_heat_wait
+                        finished['dashboard_approval'] = True
+                        approval_wait = dashboard_heat_wait(latest, finished)
                     if paper_land and result.get('authorization') and math_landing.terminal_intent(latest):
                         raise ControlDenied('Read back the original paper landing instead of replacing its approval.')
                     if tool_name in math_workflow.ROLES:
@@ -346,7 +366,12 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                                                           dispatch_call_id=args.get('dispatch_call_id'))
                 except ControlDenied:
                     pass
-            if waiting:
+            if approval_wait:
+                store.commit(run_id, expected_revision=latest['revision'], task_states={task_name: 'B'},
+                             decision=finished, followup=approval_wait)
+                reply = {**reply, 'task_state': 'B', 'outcome': 'deferred_to_dashboard',
+                         'interaction_id': approval_wait['interaction_id']}
+            elif waiting:
                 op, wait_control = waiting
                 store.commit(run_id, expected_revision=latest['revision'], task_states={task_name: 'Q'},
                              decision=finished, followup=op, control=wait_control)

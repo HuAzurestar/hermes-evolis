@@ -28,7 +28,61 @@ _WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'child_result'))
 _BOOKKEEPING = frozenset(('continuation_offer', 'stalled_alert', 'stalled_alert_cleared',
                           'task_tool_started'))
 _BRIDGE_GUIDE = ('If Checkout unlocks a Pending successor, promptly claim it under its Task Guide. '
-                 'A continuation or claim does not authorize protected writes, approval, merge or release.')
+                 'A continuation or claim grants no approval or authority for protected writes, merge or release. '
+                 'Requesting a human decision is not granting it: when the human already authorized starting '
+                 'this approval stage, use the Task Guide’s native form route even in a continuation turn. '
+                 'A review-only request does not authorize starting merge approval.')
+
+_HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
+
+
+def _heat_approval_phase(snapshot, candidate):
+    """Classify the frozen heat-test Acceptance, never infer human intent here."""
+    if (snapshot['definition']['id'] != 'evolis-development'
+            or candidate['task_name'] != 'acceptance' or snapshot['task_states'].get('review') != 'S'):
+        return None
+    if candidate['action'] == 'claim':
+        return 'handoff_missing'
+    if candidate['action'] not in ('settle', 'execute') or not candidate.get('claim_id'):
+        return None
+    from .builtin_pipeline import ACCEPT
+    handoff = False
+    for row in reversed(snapshot['decisions']):
+        if (row.get('late_after_stop') or row.get('late_after_takeover')
+                or any(row.get(k) != candidate[k] for k in ('task_name', 'binding_id', 'claim_id'))):
+            continue
+        is_handoff = row['kind'] == 'task_tool_finished' and row.get('tool_name') == ACCEPT
+        # Legacy handoff receipts omit the execution fence. Match the same
+        # compatibility contract as pending_approval; do not apply it to waits.
+        if not (is_handoff and not row.get('dashboard_approval')) and not _same_scope(row, candidate):
+            continue
+        if row['kind'] in ('interaction_result', 'clarify_result'):
+            if row.get('development_approval') or row.get('development_declined'):
+                return 'decided'
+        if row['kind'] in ('interaction_wait', 'clarify_wait') and row.get('development_approval_call'):
+            return 'existing_wait'
+        if is_handoff and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True:
+            handoff = True
+    # A legacy ready handoff may still be missing the separate form call.
+    return 'form_missing' if handoff else 'handoff_missing'
+
+
+def _heat_approval_guidance(phase):
+    if phase in ('handoff_missing', 'form_missing'):
+        next_step = (
+            'Call evolis_development_handoff now with tool_args={"request_approval": true} to open the native Dashboard form.'
+            if phase == 'handoff_missing' else
+            'Reuse the current handoff receipt; if it returned native clarify arguments, invoke clarify now '
+            'with those exact arguments. Do not create a second handoff.')
+        return (' Heat-test merge approval has not been requested for this Acceptance claim. '
+                'If the requester already authorized starting Acceptance or heat-test landing and the reviewed '
+                'candidate, CI and required evidence are ready: ' + next_step +
+                ' If handoff already registered a Dashboard wait, use it without calling clarify. '
+                'Do not treat the form request, review, CI or this continuation as approval.')
+    if phase in ('existing_wait', 'decided'):
+        return (' Reconcile the existing native approval interaction or decision for this claim. '
+                'Do not automatically open another merge-approval form.')
+    return ''
 
 
 def _message(delivery_id):
@@ -340,6 +394,9 @@ class Continuation:
             alert = {'task_name': candidate['task_name'], 'consecutive_idle_turns': idle,
                      'fingerprint': _fingerprint([revision, worktree, sorted(seen_tools)]),
                      'timestamp': datetime.now(timezone.utc).isoformat()}
+            if (candidate.get('claim_id')
+                    and _heat_approval_phase(snapshot, candidate) in ('handoff_missing', 'form_missing')):
+                alert['reason'] = _HEAT_APPROVAL_MISSING
             store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                          decision={'kind': 'stalled_alert', **scope, 'origin_turn_id': turn_id,
                                    'stalled_alert': alert,
@@ -465,7 +522,9 @@ class Continuation:
             text = f'Follow the current Task Guide and its next-step hint for {task}. Do not repeat confirmed work.'
         else:
             text = f'Continue this same Task {task} using its current Guide. Do not repeat confirmed work.'
-        if action not in ('claim', 'checkout'):
+        phase = _heat_approval_phase(snapshot, candidate)
+        text += _heat_approval_guidance(phase)
+        if phase is None and action not in ('claim', 'checkout'):
             text += (' If you can proceed, do the next safe action now. If you cannot proceed, '
                      'call evolis_ask for ' + task + ' if human input is required. '
                      'Do not end with only a text summary. For a real async wait, use the declared Await.')
