@@ -2,6 +2,7 @@ import os
 import subprocess
 from pathlib import Path
 from shutil import copyfile
+from importlib.resources import files
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch, call
@@ -322,7 +323,7 @@ class ReleasePromotionTests(unittest.TestCase):
         from evolis.external_await import ExternalAwait
 
         root = self.work.parent / 'profile'
-        assets = Path(promotion.__file__).with_name('assets')
+        assets = files('evolis.assets')
         for directory, names in {'workflow': [promotion.WORKFLOW], 'task': [
                 'release-prepare-promote', 'release-verify-promote', 'release-review-promote', 'release-land-promote']}.items():
             (root / directory).mkdir(parents=True)

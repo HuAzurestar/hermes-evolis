@@ -1,56 +1,7 @@
-"""Native independent review of an exact release-promotion candidate."""
-from . import builtin_collaboration as collaboration, github_delivery as gh
-from . import release_promotion as promotion
-from .multica_intake import _uuid
+"""Compatibility import for :mod:`evolis.workflows.release_promote.promotion_review`."""
 
+import sys
 
-IDENTITY = ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')
+from .workflows.release_promote import promotion_review as _implementation
 
-
-def issue_for(snapshot):
-    scope = snapshot.get('execution_scope') or {}
-    issue = scope.get('issue')
-    gh._require(scope.get('tracker') == 'multica' and isinstance(issue, dict)
-                and all(_uuid(issue.get(k)) for k in ('issue_id', 'workspace_id')),
-                'Native promotion review requires a verified Multica source issue.')
-    return issue
-
-
-def reviewer_for(issue, backup=False):
-    roles = issue.get('roles') or {}
-    primary = (roles.get('reviewer') or {}).get('agent_id')
-    reviewer = (roles.get('maintainer') or {}).get('agent_id') if backup else primary
-    gh._require(_uuid(reviewer) and (not backup or reviewer != primary),
-                'No distinct reviewer is configured for this promotion review attempt.')
-    return reviewer
-
-
-def review(root, snapshot, cwd, facts, args, authorize):
-    retry = args == {'retry': True} and args.get('retry') is True
-    gh._require(not args or retry, 'Use empty arguments for review or retry=true after provider failure.')
-    pr = promotion.pr_facts(cwd, facts, facts['head_sha'], facts['pr_number'])
-    gh._require(pr.get('state') == 'open' and pr.get('merged') is False,
-                'Only the exact open promotion PR may be reviewed.')
-    issue = issue_for(snapshot)
-    backup_key = 'multica-review-backup:' + facts['head_sha']
-    backup = any(row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == promotion.REVIEW
-                 and row.get('write_key') == backup_key for row in snapshot['decisions'])
-    if retry:
-        gh._require(not backup, 'The backup attempt is already reserved; read it back without retry.')
-        control = snapshot['control']
-        claim = control['claims']['review']['claim_id']
-        owner = control['binding']['binding_id']
-        latest = next((row['result'] for row in reversed(snapshot['decisions'])
-                       if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == promotion.REVIEW
-                       and row.get('task_name') == 'review' and row.get('claim_id') == claim
-                       and row.get('binding_id') == owner and row.get('status') == 'ok'
-                       and not (row.get('late_after_stop') or row.get('late_after_takeover'))), {})
-        gh._require(latest.get('state') == 'review_run_not_successful'
-                    and latest.get('review_status') in gh.REVIEW_TERMINAL - {'completed'}
-                    and latest.get('reviewer_id') == reviewer_for(issue)
-                    and all(latest.get(k) == facts[k] for k in IDENTITY),
-                    'Read back an attributable failure of the primary review before retrying.')
-        backup = True
-    result = collaboration.review(root, snapshot, cwd, facts, authorize, promotion_issue=issue,
-                                  reviewer_id=reviewer_for(issue, backup), backup=backup)
-    return {**result, **{k: facts[k] for k in IDENTITY}, 'backup': backup}
+sys.modules[__name__] = _implementation
