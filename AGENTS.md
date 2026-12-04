@@ -27,6 +27,7 @@
 | `git_experiment.py`、`github_delivery.py`、`development_delivery.py`、`multica_intake.py` | Git 实验、GitHub 交付工具、Multica 入单 | `test_git_experiment.py`、`test_github_delivery.py`、`test_development_delivery.py`、`test_multica_intake.py`、`test_multica_pr_smoke_recovery.py` |
 | 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
 | `assets/` | 随包分发的 Workflow／Task 资源，保留原打包路径，与 `examples/` 分开 | `test_builtin_assets.py` |
+| `ports/`、`contracts/`；根目录 `docs/contracts/` | v0.4 跨模块接口、守护进程 RPC、Dashboard OpenAPI、配置与密钥契约、SQLite 迁移规划 | `test_v04_*.py` |
 | 根目录 `docs/`、`tests/` | 内部设计说明、`unittest` 测试入口 | `test_*.py` |
 
 ## 本地测试

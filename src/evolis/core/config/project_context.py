@@ -109,7 +109,8 @@ def _hosts(rows):
             raise ValueError('Invalid preview path prefix.')
 
 
-def _parse(payload):
+def validate_project_registry(payload):
+    """Validate parsed registry data and return defaults, projects and route index."""
     if (not isinstance(payload, dict) or payload.keys() - {'global', 'projects', 'default_project'}
             or 'projects' not in payload):
         raise ValueError('Invalid project registry.')
@@ -219,8 +220,8 @@ def load_projects(root):
         if config == PROJECTS_YAML:
             yaml = YAML(typ='safe', pure=True)
             yaml.Constructor = _ProjectYamlConstructor
-            return _parse(yaml.load(raw))
-        return _parse(json.loads(raw, object_pairs_hook=_unique_keys))
+            return validate_project_registry(yaml.load(raw))
+        return validate_project_registry(json.loads(raw, object_pairs_hook=_unique_keys))
     except (OSError, ValueError, TypeError, RecursionError, OverflowError, YAMLError):
         # Parser diagnostics can contain raw configuration, including credentials.
         raise WorkspaceError(f'Invalid {config.as_posix()}.') from None
