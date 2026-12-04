@@ -27,6 +27,7 @@ export default tseslint.config(
     settings: { react: { version: "detect" } },
     rules: {
       ...hooks.configs.recommended.rules,
+      "react-hooks/exhaustive-deps": "error",
       "react/prop-types": "off",
       "react/no-array-index-key": "error",
       "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],

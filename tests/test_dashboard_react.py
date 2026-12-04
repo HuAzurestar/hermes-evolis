@@ -1,4 +1,5 @@
 from http.client import HTTPConnection
+import json
 import os
 from pathlib import Path
 import socket
@@ -8,6 +9,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from evolis.contracts.dashboard import (HealthInsights, RunDetail, RunPage, SystemPanel,
+                                        TrajectoryEventPage, TrajectoryTreePage)
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard import dashboard_react
@@ -202,9 +205,9 @@ class DashboardReactTests(unittest.TestCase):
     def test_installed_bundle_in_chromium_with_contract_fixtures(self):
         from playwright.sync_api import expect, sync_playwright
 
-        run = dict(run_id=self.run_id, revision=1, workflow_id='demo', activity='awaiting_human',
-                   control_state='paused', state='B', current_task='A', task_states={'A': 'B'},
-                   created_at=None, updated_at=None, pending_interaction=None, queued_delegation=None,
+        summary = dict(run_id=self.run_id, revision=1, workflow_id='demo', activity='awaiting_human',
+                       control_state='paused', state='B', current_task='A', created_at=None, updated_at=None)
+        run = dict(summary, task_states={'A': 'B'}, pending_interaction=None, queued_delegation=None,
                    wait_cause='ci_not_triggered')
         stamp = '2026-12-04T00:00:00Z'
         nodes = [dict(node_id=f'node-{i}', parent_id='node-0' if i else None, label=f'Node {i}',
@@ -212,16 +215,18 @@ class DashboardReactTests(unittest.TestCase):
         events = [dict(event_id='event-0', kind='step', node_id='node-0', occurred_at=stamp,
                        outcome=None, summary='Redacted fixture event', task_name='A', track='task')]
         detail = f'/runs/{self.run_id}'
-        payloads = {
-            '/runs': dict(items=[run], next_cursor=None), detail: run,
-            detail + '/trajectory/tree': dict(items=nodes, next_cursor=None),
-            detail + '/trajectory/events': dict(items=events, next_cursor=None),
-            '/insights': dict(runs_observed=1, completion_rate=0, friction_free_first_pass_rate=None,
+        fixtures = {
+            '/runs': (RunPage, dict(items=[summary], next_cursor=None)), detail: (RunDetail, run),
+            detail + '/trajectory/tree': (TrajectoryTreePage, dict(items=nodes, next_cursor=None)),
+            detail + '/trajectory/events': (TrajectoryEventPage, dict(items=events, next_cursor=None)),
+            '/insights': (HealthInsights, dict(runs_observed=1, completion_rate=0, friction_free_first_pass_rate=None,
                               friction_density=None, waste_rate=None, silent_false_run_count=0,
-                              error_classes=[], friction_codes=[], breakdowns=[], hotspots=[]),
-            '/system': dict(profile='evolis', version='0.4.0', access_mode='local_operator', health='healthy',
-                            daemon=None, restart_required=False, ports=[], subprocesses=[], config_errors=[]),
+                              error_classes=[], friction_codes=[], breakdowns=[], hotspots=[])),
+            '/system': (SystemPanel, dict(profile='evolis', version='0.4.0', access_mode='local_operator', health='ok',
+                            daemon=None, restart_required=False, ports=[], subprocesses=[], config_errors=[])),
         }
+        payloads = {path: model.model_validate_json(json.dumps(body)).model_dump(mode='json')
+                    for path, (model, body) in fixtures.items()}
         writes = []
         def api(route):
             if route.request.method != 'GET':

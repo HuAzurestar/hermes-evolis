@@ -263,6 +263,27 @@ function Trajectory({
   );
 }
 
+function delegationIssueLink(value: string | null): string | null {
+  if (!value || !value.startsWith("https://") || /[\\\s]/u.test(value))
+    return null;
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== "https:" ||
+      !url.hostname ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash ||
+      !/\/issues\/[^/]+\/?$/.test(url.pathname)
+    )
+      return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
 function RunFacts({
   run,
   approvals,
@@ -271,6 +292,7 @@ function RunFacts({
   approvals?: string;
 }) {
   const wait = run.queued_delegation;
+  const issueUrl = delegationIssueLink(wait?.issue_url ?? null);
   const interaction = run.pending_interaction;
   return (
     <>
@@ -322,6 +344,19 @@ function RunFacts({
           Queued delegation: {wait.target} ·{" "}
           {Math.floor(wait.wait_duration_ms / 1000).toLocaleString()} s waiting
           · {wait.retry_count} retries
+          {issueUrl && (
+            <>
+              {" · "}
+              <a
+                className={linkClass}
+                href={issueUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Open delegation issue
+              </a>
+            </>
+          )}
         </p>
       )}
       {approvals !== undefined && interaction && (

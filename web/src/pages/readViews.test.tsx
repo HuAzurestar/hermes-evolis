@@ -115,3 +115,32 @@ it("shows measured zero, missing values, independent chart categories, and a rev
   expect(html).toContain("F7 · False-running");
   expect(html).toContain(`href="${root}/runs/${runId}?revision=3"`);
 });
+
+it.each([
+  ["https://tracker.example.test/multica/polaris/issues/POLA-193", true],
+  ["http://tracker.example.test/issues/POLA-193", false],
+  ["//tracker.example.test/issues/POLA-193", false],
+  ["https://user@tracker.example.test/issues/POLA-193", false],
+  ["https://tracker.example.test/issues/POLA-193?tab=history", false],
+  [null, false],
+] as const)(
+  "validates queued delegation issue links (%s)",
+  (issueUrl, visible) => {
+    const wait = run.queued_delegation;
+    if (!wait) throw new Error("Missing delegation fixture");
+    const html = render(
+      <Trace profile={profile} root={root} runId={runId} />,
+      [profile, "run", runId, "latest"],
+      { ...run, queued_delegation: { ...wait, issue_url: issueUrl } },
+    );
+    expect(html).toContain("Queued delegation: Reviewer");
+    if (visible) {
+      expect(html).toContain(
+        `href="${issueUrl}" target="_blank" rel="noopener noreferrer"`,
+      );
+      expect(html).toContain("Open delegation issue");
+    } else {
+      expect(html).not.toContain("Open delegation issue");
+    }
+  },
+);
