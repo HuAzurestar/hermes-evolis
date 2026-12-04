@@ -46,6 +46,25 @@ class PayloadDiscoveryTests(unittest.TestCase):
         self.fixture('_plugin/__init__.py', 'try:\n    from .. import first\nexcept ImportError:\n    from . import first\n')
         self.assertIn('first.py', payload.discover_payload(self.plugin))
 
+    def test_layered_dependencies_keep_flat_shim_and_skip_unreferenced_siblings(self):
+        self.fixture('first.py', 'from .core.layer import first as _implementation\n')
+        self.fixture('core/__init__.py', '')
+        self.fixture('core/layer/__init__.py', '')
+        self.fixture('core/layer/first.py', 'from ...second import load\n')
+        self.fixture('second.py', '')
+        self.fixture('core/layer/unreferenced.py', '')
+        self.assertEqual(payload.discover_payload(self.plugin), (
+            '__init__.py', 'core/__init__.py', 'core/layer/__init__.py', 'core/layer/first.py',
+            'first.py', 'pkg/__init__.py', 'pkg/service.py', 'plugin.yaml', 'second.py',
+        ))
+
+    def test_nested_host_only_dependency_fails_closed(self):
+        self.fixture('surfaces/__init__.py', '')
+        self.fixture('surfaces/cli/__init__.py', '')
+        self.fixture('first.py', 'from .surfaces import cli\n')
+        with self.assertRaisesRegex(payload.LifecycleError, 'host-only.*surfaces/cli'):
+            payload.discover_payload(self.plugin)
+
     def test_unresolved_and_host_imports_fail_closed(self):
         for name in ('missing_module', 'cli_next', 'dashboard_wake', 'lifecycle_future', 'updates',
                      'asset_install', 'query', 'tui_control', 'bootstrap', 'hermes_runtime'):
