@@ -10,12 +10,12 @@ import subprocess
 import sys
 
 from evolis.adapters.hermes.child_env import generic_child_env
-from evolis.adapters.hermes.updates import package_version
+from evolis.adapters.hermes import updates
 from evolis.core.config.legacy_env import warn_legacy_env
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from .bootstrap import retry_source
+from . import bootstrap
 from .dashboard_flags import dashboard_parser, warn_dashboard_flags
 from .management_args import management_parsers
 
@@ -111,7 +111,7 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
         raise exc
     if source_dir is not None:
         try:
-            code = retry_source(source_dir, argv)
+            code = bootstrap.retry_source(source_dir, argv)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             parser.error(f'could not prepare or run the local Evolis environment: {error}')
         except KeyboardInterrupt:
@@ -450,7 +450,7 @@ def _query_parsers(commands):
 def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
-    version = f'evolis {package_version(source_dir)}' if '--version' in argv else 'evolis'
+    version = f'evolis {updates.package_version(source_dir)}' if '--version' in argv else 'evolis'
     parser.add_argument('--version', action='version', version=version)
     commands = parser.add_subparsers(dest="command", required=True)
     start, management = management_parsers(commands)
@@ -544,7 +544,8 @@ def _dashboard_command(args, dashboard, parser, source_dir, argv):
                 or args.allow_tailscale_user or args.tailscale_serve or args.tailscale_direct):
             _remote_dashboard(args, dashboard)
             return 0
-        dashboard_serve = serve if source_dir is None else partial(serve, running_version=package_version(source_dir))
+        dashboard_serve = (serve if source_dir is None
+                           else partial(serve, running_version=updates.package_version(source_dir)))
         if args.pricing is not None:
             from ...core.trajectory.trajectory_stats import Pricing
             dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
@@ -614,7 +615,7 @@ def _manage_installation(args, launcher, source, argv, asset):
         else:
             from ...adapters.hermes.hermes_runtime import discover_runtime
             root, python = discover_runtime(Path(command[0]))
-        target = Installation(root, python, args.profile, running_version=package_version(source_dir))
+        target = Installation(root, python, args.profile, running_version=updates.package_version(source_dir))
         if asset_action is not None:
             from ...core.assets.asset_install import asset_command
             return asset_command(target, asset_action, asset_name, args.definition)
@@ -629,7 +630,6 @@ def _manage_installation(args, launcher, source, argv, asset):
 
 def _hermes_command(args, managed, parser: argparse.ArgumentParser, source_dir, argv):
     asset = _install_asset_options(args, managed)
-
     env_file = Path.cwd() / ".env"
     try:
         from dotenv import dotenv_values
@@ -654,7 +654,7 @@ def _hermes_command(args, managed, parser: argparse.ArgumentParser, source_dir, 
             from ...adapters.hermes.lifecycle import profile_drift
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
-        for line in profile_drift(home, profile, package_version(source_dir)):
+        for line in profile_drift(home, profile, updates.package_version(source_dir)):
             print(line, file=sys.stderr)
         code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:

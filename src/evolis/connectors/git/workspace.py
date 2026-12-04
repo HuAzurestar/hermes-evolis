@@ -10,9 +10,9 @@ import time
 from typing import NamedTuple
 
 from dotenv import dotenv_values
-from evolis.core.config.legacy_env import warn_legacy_env
 
-from ...adapters.hermes.child_env import generic_child_env
+from ...core import config as core_config
+
 
 class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
@@ -129,10 +129,7 @@ class GitCommandFailure(WorkspaceError):
 
 
 def _git(cwd, *args, local_only=False, config=()):
-    # Do not allow inherited Git configuration to retarget commands, or expose
-    # Profile-scoped GitHub API credentials to Git and its subprocesses.
-    env = {key: value for key, value in generic_child_env().items()
-           if not key.upper().startswith(('GIT_', 'EVOLIS_GITHUB_TOKEN_'))}
+    env = core_config.git_child_env()
     env['GIT_OPTIONAL_LOCKS'] = '0'
     env['GIT_TERMINAL_PROMPT'] = '0'
     if local_only:
@@ -203,7 +200,7 @@ def _settings(profile_root):
             repo_dir, workspace_root = (config.get(key) for key in keys)
             if not repo_dir or not workspace_root:
                 break
-            warn_legacy_env()
+            core_config.warn_legacy_env()
             return tuple((file.parent / Path(value).expanduser()).resolve() for value in (repo_dir, workspace_root))
     raise WorkspaceError('Git workflows require TEST_REPO_DIR and WORKSPACE_ROOT in the same .env.')
 

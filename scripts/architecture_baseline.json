@@ -1,7 +1,6 @@
 {
   "reverse_imports": [
     "evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap",
-    "evolis.connectors.git.workspace -> evolis.adapters.hermes.child_env",
     "evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery",
@@ -343,7 +342,7 @@
   "oversized_files": {
     "src/evolis/_plugin/__init__.py": 1006,
     "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
-    "src/evolis/connectors/git/workspace.py": 552,
+    "src/evolis/connectors/git/workspace.py": 549,
     "src/evolis/connectors/github/github_delivery.py": 797,
     "src/evolis/connectors/multica/multica_intake.py": 562,
     "src/evolis/core/continuation.py": 608,
