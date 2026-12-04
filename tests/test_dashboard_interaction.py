@@ -95,7 +95,7 @@ class InteractionHTTPTests(unittest.TestCase):
                 self.assertEqual(status, expected)
                 self.assertNotIn('secret-marker', msg)
             self.assertEqual(store.read(run)['revision'], snap['revision'] + 1)
-            with patch.dict('sys.modules', {'evolis.interaction': None}):
+            with patch.dict('sys.modules', {'evolis.core.interaction': None}):
                 status, msg = http('POST', path + '/interaction', headers, urlencode(fields))
             self.assertEqual(status, 503)
             self.assertNotIn('secret-marker', msg)

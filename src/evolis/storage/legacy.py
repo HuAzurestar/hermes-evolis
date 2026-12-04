@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ..run_store import RunStore
+from ..core.run_store import RunStore
 from .database import Database
 from .state import save_run
 
