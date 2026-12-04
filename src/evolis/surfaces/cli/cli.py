@@ -448,11 +448,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                            help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
     dashboard_modes = dashboard.add_mutually_exclusive_group()
     dashboard.add_argument('--pricing', type=Path, help='Offline trajectory pricing JSON for Dashboard Insights')
-    dashboard_modes.add_argument("--profile", help="Deprecated and ignored; choose a Profile in the Dashboard")
+    dashboard_modes.add_argument("--profile", help="Deprecated (removed in v0.5) and ignored; choose a Profile in the Dashboard")
     dashboard_modes.add_argument("--profile-root", type=Path, help="Offline mode for a specific Profile directory")
     dashboard_modes.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
     dashboard.add_argument("--platform-preview", action="store_true",
-                           help="Enable the workflow console in explicit --profile-root mode (already on by default)")
+                           help="Deprecated (removed in v0.5) and ignored; the workflow console is on by default")
     dashboard.add_argument("--preview-profile-root", action="append", type=Path, default=[],
                            help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
     dashboard.add_argument('--preview-config', type=Path, help='Read an explicit remote-preview JSON configuration')
@@ -552,8 +552,14 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     if args.command == "dashboard":
         if not 0 <= args.port <= 65535:
             dashboard.error("--port must be between 0 and 65535")
-        if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
-            dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
+        if args.profile is not None:
+            print('Warning: dashboard --profile is ignored and will be removed in v0.5; '
+                  'choose a Profile in the Dashboard.', file=sys.stderr)
+        if args.platform_preview:
+            print('Warning: dashboard --platform-preview is ignored and will be removed in v0.5; '
+                  'the workflow console is on by default in Profile mode.', file=sys.stderr)
+        if args.preview_profile_root and args.profile_root is None:
+            dashboard.error("--preview-profile-root requires --profile-root")
         try:
             if (args.preview_config or args.public_origin is not None or args.base_path is not None
                     or args.allow_tailscale_user or args.tailscale_serve or args.tailscale_direct):
@@ -579,18 +585,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                 from ...core.trajectory.trajectory_stats import Pricing
                 dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
             if args.hooks_only:
-                if args.platform_preview:
-                    dashboard.error("--platform-preview is not available with --hooks-only")
                 dashboard_serve(args.port, None)
             elif args.profile_root is not None:
-                root = args.profile_root.expanduser()
-                if args.platform_preview:
-                    dashboard_serve(args.port, root, platform_preview=True, preview_roots=args.preview_profile_root)
-                else:
-                    dashboard_serve(args.port, root)
+                dashboard_serve(args.port, args.profile_root.expanduser(),
+                                platform_preview=True, preview_roots=args.preview_profile_root)
             else:
-                if args.profile is not None:
-                    print('dashboard --profile is ignored; choose a Profile in the Dashboard.', file=sys.stderr)
                 root, initial = _dashboard_homes()
                 dashboard_serve(args.port, data_root=root, initial_profile=initial)
         except ModuleNotFoundError as exc:
@@ -605,6 +604,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     try:
         from dotenv import dotenv_values
         settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
+        if env_file.is_file():
+            from ...core.config.legacy_env import warn_legacy_env
+            warn_legacy_env()
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
     except (OSError, UnicodeError) as exc:

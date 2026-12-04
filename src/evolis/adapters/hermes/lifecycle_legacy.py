@@ -4,6 +4,7 @@ Do not append hashes for ordinary releases: modern upgrades use their receipt.
 """
 
 from types import MappingProxyType
+import warnings
 
 # Published 0.2.11 plugin files (exact LF and CRLF bytes).
 POLA104_PARENT_PAYLOAD = MappingProxyType({
@@ -590,7 +591,7 @@ PRE_RECEIPT_RELEASE_PAYLOAD = MappingProxyType({
 
 
 def is_legacy_payload(name, digest):
-    return digest == RELEASE_CRLF.get(name) or any(digest in table.get(name, ()) for table in (
+    matched = digest == RELEASE_CRLF.get(name) or any(digest in table.get(name, ()) for table in (
         PRE_RECEIPT_RELEASE_PAYLOAD,
         POLA104_PARENT_PAYLOAD,
         PROMOTE_0211_PAYLOAD,
@@ -609,3 +610,10 @@ def is_legacy_payload(name, digest):
         POLA99_PROMOTION_PARENT_PAYLOAD,
         POLA_100_BASE_PAYLOAD,
     ))
+    if matched:
+        warnings.warn(
+            'Legacy Evolis installs without version receipts are deprecated. This upgrade path '
+            'will be removed in v0.5; upgrade these installs to v0.4 before upgrading further.',
+            FutureWarning,
+        )
+    return matched

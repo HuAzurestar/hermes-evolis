@@ -228,7 +228,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         pass
 
     def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
-               location: str | None = None, filename: str | None = None):
+               location: str | None = None, filename: str | None = None, deprecated: bool = False):
         prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
         if prefix:
             body = _mount_operator(body, prefix.encode('ascii'))
@@ -244,6 +244,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+        if deprecated:
+            # RFC 9745 structured date: 2026-12-03 UTC, the v0.4 deprecation announcement.
+            self.send_header('Deprecation', '@1796256000')
         if refresh:
             self.send_header('Refresh', '1; url=' + refresh)
         self.end_headers()
@@ -480,7 +483,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.INTERNAL_SERVER_ERROR,
                         page('Could not read records', '<p>Check the selected Profile locally.</p>'), html=True)
         else:
-            self._reply(HTTPStatus.OK, body, html=True)
+            legacy_trajectory = (summary_path == '/trajectory'
+                                 and parse_qs(query, keep_blank_values=True).get('view', [''])[-1] == 'legacy')
+            self._reply(HTTPStatus.OK, body, html=True, deprecated=legacy_trajectory)
 
     def do_POST(self):
         lengths = self.headers.get_all("Content-Length", [])
