@@ -525,8 +525,18 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
     gh._require(all(accepted.get(k) == v for k, v in facts.items()) and accepted.get('landing_policy') == policy,
                 'Requester approval is for a different candidate or landing policy.')
     if tool == LAND:
-        gh._require(not args or args.keys() == {'merge'} and args['merge'] is True,
-                    'Use empty args to verify landing or merge=true to request it.')
+        ready_only = args == {'retry_ready': True} and args.get('retry_ready') is True
+        gh._require(not args or args.keys() == {'merge'} and args['merge'] is True or ready_only and workflow == EVOLIS,
+                    'Use empty args to verify landing, merge=true to request it, or retry_ready=true for an operator Ready request.')
+        if not args and pr.get('state') == 'open' and pr.get('draft') is False and landing.ready_blocker(snapshot):
+            _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
+            mode = (policy or {}).get('landing_mode', 'direct')
+            return {**facts, 'ready': False, 'state': ('manual_landing_required' if mode == 'manual'
+                                                      else 'github_checks_pending_or_blocked'), 'draft': False}
+        if ready_only:
+            gh._require(landing.ready_wait(snapshot)[1] and pr.get('merged') is not True
+                        and (policy is None or policy['landing_mode'] != 'multica'),
+                        'No current operator request for local Ready.')
         if (pr.get('state') == 'open' and pr.get('merged') is False and policy
                 and policy['landing_mode'] == 'multica'
                 and _reserved(snapshot, LAND, 'multica-maintainer:' + facts['head_sha'])):
@@ -553,6 +563,8 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
             pending = landing.execute_local(cwd, path, facts, local_policy, snapshot=snapshot, tool=LAND,
                                             read_open=read_open, authorize=authorize,
                                             merge_allowed=lambda: _merge_permission(root, workflow, spec['repository']),
+                                            retry_transition=workflow == EVOLIS,
+                                            ready_only=ready_only,
                                             **checks)
             if pending is not None:
                 return pending

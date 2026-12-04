@@ -338,7 +338,7 @@ def milestones(model):
     return section('Independent records', facts(**content) + '<p>Receipt, consumption and Checkout do not imply one another.</p>')
 
 
-def run_diagnostics(run, scope, params):
+def run_diagnostics(run, scope, params, *, ready_reason=None):
     from .dashboard_layout import STATE
 
     task = run['current_task']
@@ -353,7 +353,9 @@ def run_diagnostics(run, scope, params):
         outcome = ' · 未通过校验' if latest.get('missing') or latest.get('error') else ''
         checkout = (f"{latest['task_name']} · {latest['action']} · {latest['from']} → {latest['to']}"
                     f" · r{latest['revision']}{outcome}")
-    if state == 'B':
+    if state == 'R' and ready_reason:
+        reason = '等待人工处理 Ready：' + ready_reason
+    elif state == 'B':
         wait = next((row for row in decisions if row.get('task_name') == task and row.get('to') == 'B'
                      and row['kind'] in ('checkout', 'clarify_wait')), {})
         reason = (wait.get('external_question') or (wait.get('metadata') or {}).get('reason')
@@ -530,17 +532,20 @@ class RunViews:
         from .dashboard_cancel import cancel_form
         from .dashboard_clarify import clarify_form
         from .dashboard_narrative import ANCHOR, render_run_narrative
+        from .dashboard_ready import ready_form
         from .dashboard_wake import wake_panel
+        from .landing import ready_blocker
 
         def run_controls(snapshot):
             profile = self.profile or (self.queries.root.name if self.queries.root.parent.name == 'profiles' else 'default')
             wake = wake_panel(self.queries.store, snapshot, profile, action_token)
             actions = ''
             if action_token and self.profile is not None:
-                actions = clarify_form(snapshot, action_token) + cancel_form(snapshot, action_token)
-            return actions + wake
+                actions = (ready_form(snapshot, action_token) + clarify_form(snapshot, action_token)
+                           + cancel_form(snapshot, action_token))
+            return actions + wake, (ready_blocker(snapshot) or {}).get('ready_blocker')
 
-        run, events, controls = self.queries.run_detail_with(run_id, run_controls)
+        run, events, (controls, ready_reason) = self.queries.run_detail_with(run_id, run_controls)
         from .dashboard_preview import run_badge, status_badge
 
         tasks = []
@@ -555,7 +560,8 @@ class RunViews:
                       {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))
         body = (f'<p class="page-meta"><code>{text(run_id[:8])}</code><code>r{run["revision"]}</code>'
                 f'<code>base {text((run["base_sha"] or "—")[:7])}</code>{permission}</p>')
-        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope, params)
+        body = stalled_notice(run, self.scope) + controls + body + run_diagnostics(run, self.scope, params,
+                                                                                ready_reason=ready_reason)
         body += section('步骤进度', f'<ol class="step-list">{"".join(tasks)}</ol>')
         legacy_timeline = (not allow_trajectory or params.get('view') == 'legacy'
                            or bool({'source', 'type', 'task', 'page'} & params.keys()))
