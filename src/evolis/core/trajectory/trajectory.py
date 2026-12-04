@@ -1,6 +1,6 @@
 """Profile-level trajectory log. SQLite is a replaceable index, not a second source."""
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -332,6 +332,18 @@ class TrajectoryStore:
             with self.log.open('rb') as stream:
                 self._sync(db, stream)
             return db.execute(sql + ' ORDER BY observed_at, offset', params).fetchall()
+
+    def published_events(self) -> Iterator[dict[str, Any]]:
+        """Read complete log lines without creating or repairing the SQLite index."""
+        try:
+            stream = self.log.open('rb')
+        except FileNotFoundError:
+            return
+        with stream:
+            for line in stream:
+                if not line.endswith(b'\n'):
+                    break  # Concurrent writer or an abandoned partial tail.
+                yield json.loads(line)
 
     def metadata_events(self, *, start=None, end=None, **filters):
         """Read indexed envelopes (including usage/duration), without reading payloads.

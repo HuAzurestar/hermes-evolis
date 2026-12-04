@@ -1,8 +1,12 @@
 # Dashboard API v1
 
-This is a wire contract, not a running API. The legacy Dashboard and its form
-routes are unchanged. The [OpenAPI 3.1 document](dashboard-openapi.v1.json)
-is generated from `src/evolis/contracts/dashboard.py`.
+`evolis dashboard` serves this API alongside the legacy HTML and form routes
+on the same loopback listener (port 8765 by default). `/openapi.json` serves
+the frozen [OpenAPI 3.1 document](dashboard-openapi.v1.json) generated from
+`src/evolis/contracts/dashboard.py`. The separate Tailscale read-only preview
+does not serve v1. Profile-scoped operator mutations use the existing trusted
+operator proxy and its scoped CSRF token. Without a trusted daemon supervisor,
+restart reports `503`; it never invokes an arbitrary local process.
 
 All paths below are relative to `/api/v1/profiles/{profile}`. A Profile name
 is not a path; Run IDs are 32 lowercase hexadecimal characters.
@@ -134,6 +138,5 @@ python -m unittest discover -s tests -p 'test_v04_dashboard_contract.py' -v
 
 Check both the OpenAPI JSON and `web/src/generated/dashboard-api.v1.ts` into
 version control. Do not edit either directly. `check:dashboard` compares both
-artifacts to regenerated output without rewriting them. The Dashboard and Pi
-workspace packages are scaffolds only: no UI, HTTP router, or Pi adapter is
-started by these commands.
+artifacts to regenerated output without rewriting them. These commands do not
+start the Dashboard listener or a Pi adapter.
