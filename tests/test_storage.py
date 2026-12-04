@@ -22,7 +22,7 @@ class StorageTests(unittest.TestCase):
     def test_fresh_database_and_reopen(self):
         for _ in range(2):
             with self.database.connect() as conn:
-                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (1,))
+                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (2,))
                 self.assertEqual(conn.execute('PRAGMA foreign_keys').fetchone(), (1,))
                 self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone(), ('wal',))
                 self.assertEqual(conn.execute('PRAGMA busy_timeout').fetchone(), (BUSY_TIMEOUT_MS,))
@@ -32,17 +32,17 @@ class StorageTests(unittest.TestCase):
             append_audit(conn, 'settings.changed', actor='operator')
         migrations = self.root / 'migrations'
         shutil.copytree(MIGRATIONS, migrations)
-        (migrations / '0002_stats.sql').write_text('CREATE TABLE stats(id INTEGER);', encoding='utf-8')
+        (migrations / '0003_stats.sql').write_text('CREATE TABLE stats(id INTEGER);', encoding='utf-8')
         upgraded = Database(self.database.path, migrations=migrations)
         for _ in range(2):
             with upgraded.connect() as conn:
-                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (2,))
+                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (3,))
                 self.assertEqual(conn.execute('SELECT actor FROM audit_events').fetchone(), ('operator',))
                 self.assertEqual(conn.execute('SELECT * FROM stats').fetchall(), [])
         with self.assertRaisesRegex(ValueError, 'Unsupported database schema version'):
             with self.database.connect():
                 pass
-        (migrations / '0002_conflict.sql').touch()
+        (migrations / '0003_conflict.sql').touch()
         with self.assertRaisesRegex(ValueError, 'Duplicate migration number'):
             with upgraded.connect():
                 pass
@@ -52,14 +52,14 @@ class StorageTests(unittest.TestCase):
             pass
         migrations = self.root / 'migrations'
         shutil.copytree(MIGRATIONS, migrations)
-        path = migrations / '0002_invalid.sql'
+        path = migrations / '0003_invalid.sql'
         for statement in ('COMMIT;', 'NO SUCH SQL;'):
             path.write_text('CREATE TABLE abandoned(id INTEGER); ' + statement, encoding='utf-8')
             with self.assertRaises(sqlite3.DatabaseError):
                 with Database(self.database.path, migrations=migrations).connect():
                     pass
             with self.database.connect() as conn:
-                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (1,))
+                self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (2,))
                 self.assertIsNone(conn.execute('SELECT name FROM sqlite_master WHERE name = ?', ('abandoned',)).fetchone())
 
     def test_concurrent_first_open_readers_and_writers(self):
