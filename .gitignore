@@ -17,3 +17,6 @@ dist/
 /.agent-loop-tests/
 node_modules/
 *.tsbuildinfo
+
+/src/evolis/surfaces/dashboard/static/react/
+/.venv-ci/
