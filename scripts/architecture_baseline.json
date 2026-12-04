@@ -1,7 +1,6 @@
 {
   "reverse_imports": [
     "evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap",
-    "evolis.connectors.git.workspace -> evolis.adapters.hermes.child_env",
     "evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery",
@@ -342,15 +341,15 @@
   ],
   "oversized_files": {
     "src/evolis/_plugin/__init__.py": 1006,
-    "src/evolis/adapters/hermes/lifecycle_legacy.py": 611,
-    "src/evolis/connectors/git/workspace.py": 552,
+    "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
+    "src/evolis/connectors/git/workspace.py": 549,
     "src/evolis/connectors/github/github_delivery.py": 797,
     "src/evolis/connectors/multica/multica_intake.py": 562,
     "src/evolis/core/continuation.py": 608,
     "src/evolis/core/run_store.py": 528,
     "src/evolis/core/session_binding.py": 623,
-    "src/evolis/surfaces/cli/cli.py": 670,
-    "src/evolis/surfaces/dashboard/dashboard.py": 756,
+    "src/evolis/surfaces/cli/cli.py": 668,
+    "src/evolis/surfaces/dashboard/dashboard.py": 755,
     "src/evolis/surfaces/dashboard/dashboard_runs.py": 683,
     "src/evolis/workflows/development/builtin_pipeline.py": 687,
     "src/evolis/workflows/math_paper/math_role_dispatch.py": 644,

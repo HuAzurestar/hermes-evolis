@@ -16,7 +16,6 @@ unmatched_ignore_imports_alerting = error
 # Exact historical direct edges only. Remove an exception when its edge is removed.
 ignore_imports =
     evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap
-    evolis.connectors.git.workspace -> evolis.adapters.hermes.child_env
     evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env
     evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline
     evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery

@@ -15,10 +15,10 @@ import sqlite3
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from threading import Thread
-
 from typing import cast
 from urllib.parse import parse_qs, unquote
 
+from .dashboard_deprecation import response_headers
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -241,9 +241,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if location:
             self.send_header('Location', location)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+        for name, value in response_headers(status=status, html=html, request_target=self.path):
+            self.send_header(name, value)
         if refresh:
             self.send_header('Refresh', '1; url=' + refresh)
         self.end_headers()

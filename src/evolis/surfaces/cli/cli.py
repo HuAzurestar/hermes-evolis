@@ -9,9 +9,15 @@ import shutil
 import subprocess
 import sys
 
-from ...adapters.hermes.child_env import generic_child_env
-from ..dashboard.dashboard import DEFAULT_PORT, serve
-from ...core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
+from evolis.adapters.hermes.child_env import generic_child_env
+from evolis.adapters.hermes import updates
+from evolis.core.config.legacy_env import warn_legacy_env
+from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
+from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
+
+from . import bootstrap
+from .dashboard_flags import dashboard_parser, warn_dashboard_flags
+from .management_args import management_parsers
 
 RUN_CONTROL = ("stop", "resume", "takeover", "unblock", "abort-wait", "cancel")
 
@@ -104,9 +110,8 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
     if exc.name not in ('dotenv', 'ruamel', 'ruamel.yaml'):
         raise exc
     if source_dir is not None:
-        from .bootstrap import retry_source
         try:
-            code = retry_source(source_dir, argv)
+            code = bootstrap.retry_source(source_dir, argv)
         except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
             parser.error(f'could not prepare or run the local Evolis environment: {error}')
         except KeyboardInterrupt:
@@ -406,62 +411,7 @@ def _execution_command(args, parser, source_dir, argv):
     return 0
 
 
-def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
-    argv = sys.argv[1:] if argv is None else argv
-    parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
-    from ...adapters.hermes.updates import package_version
-    version = f'evolis {package_version(source_dir)}' if '--version' in argv else 'evolis'
-    parser.add_argument('--version', action='version', version=version)
-    commands = parser.add_subparsers(dest="command", required=True)
-    updater = commands.add_parser('update', help='Update the uv-managed CLI to a published release')
-    updater.add_argument('--channel', choices=('stable', 'preview', 'test'), default='stable',
-                         help='Release channel (default: stable)')
-    updater.add_argument('--check', action='store_true', help='Show the channel version without installing')
-    start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
-    start.add_argument("--profile", default=DEFAULT_PROFILE,
-                       help=f"Managed Evolis profile (default: {DEFAULT_PROFILE})")
-    management = {
-        'install': commands.add_parser("install", help="Install or repair an Evolis profile"),
-        'doctor': commands.add_parser("doctor", help="Inspect the Evolis installation without changing it"),
-        'uninstall': commands.add_parser("uninstall", help="Unregister Evolis and retain profile data"),
-    }
-    for command_parser in management.values():
-        command_parser.add_argument("--profile", default=DEFAULT_PROFILE,
-                                    help=f"Target Evolis profile (default: {DEFAULT_PROFILE})")
-    asset_actions = management['install'].add_mutually_exclusive_group()
-    asset_actions.add_argument('--list-assets', dest='asset_action', action='store_const', const='list',
-                               help='List available and installed Workflow/Task assets and their versions')
-    for action, description in (
-        ('preview', 'Preview a bundled Workflow, its dependencies and conflicts'),
-        ('add', 'Install a bundled Workflow and its Task dependencies'),
-        ('upgrade', 'Upgrade an installed, unedited bundled Workflow'),
-        ('configure', 'Apply an explicit Workflow YAML without replacing shared Tasks'),
-        ('remove', 'Remove a managed Workflow; retain referenced or edited Tasks'),
-    ):
-        asset_actions.add_argument(f'--{action}-asset', metavar='WORKFLOW', help=description)
-    management['install'].add_argument('--definition', type=Path, metavar='YAML',
-                                       help='Replacement definition for --configure-asset only')
-    management['install'].add_argument('--inherit-default-model', action='store_true',
-                                       help='Seed only provider and model from default if the target has no model')
-    dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
-    dashboard.add_argument("--port", type=int, default=DEFAULT_PORT,
-                           help=f"Local port (default: {DEFAULT_PORT}; 0 selects a free port)")
-    dashboard_modes = dashboard.add_mutually_exclusive_group()
-    dashboard.add_argument('--pricing', type=Path, help='Offline trajectory pricing JSON for Dashboard Insights')
-    dashboard_modes.add_argument("--profile", help="Deprecated and ignored; choose a Profile in the Dashboard")
-    dashboard_modes.add_argument("--profile-root", type=Path, help="Offline mode for a specific Profile directory")
-    dashboard_modes.add_argument("--hooks-only", action="store_true", help="Show Hook requests without opening a Profile")
-    dashboard.add_argument("--platform-preview", action="store_true",
-                           help="Enable the workflow console in explicit --profile-root mode (already on by default)")
-    dashboard.add_argument("--preview-profile-root", action="append", type=Path, default=[],
-                           help="Additional directory selectable in an explicit --profile-root preview (repeatable)")
-    dashboard.add_argument('--preview-config', type=Path, help='Read an explicit remote-preview JSON configuration')
-    dashboard.add_argument('--public-origin', help='HTTPS origin of the dedicated tailnet preview')
-    dashboard.add_argument('--base-path', help='Optional mount prefix, for example /preview/qa')
-    dashboard.add_argument('--allow-tailscale-user', action='append', default=[], metavar='LOGIN',
-                           help='Allow an exact Tailscale login in remote preview (repeatable)')
-    dashboard.add_argument('--tailscale-serve', action='store_true', help='Own a temporary foreground Tailscale Serve mapping')
-    dashboard.add_argument('--tailscale-direct', action='store_true', help='Serve HTTPS on the local tailnet IPv4 address without a proxy')
+def _query_parsers(commands):
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     for name, actions in (("workflow", ("list", "show")), ("run", ("list", "show", *RUN_CONTROL)), ("task", ("show",))):
@@ -495,6 +445,17 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     events.add_argument("run_id")
     events.add_argument("--task", dest="task_name", help="Filter by exact Task name")
     _trajectory_options(commands, query_options)
+
+
+def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(prog="evolis", description="Launch Hermes for Evolis.")
+    version = f'evolis {updates.package_version(source_dir)}' if '--version' in argv else 'evolis'
+    parser.add_argument('--version', action='version', version=version)
+    commands = parser.add_subparsers(dest="command", required=True)
+    start, management = management_parsers(commands)
+    dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
+    _query_parsers(commands)
     storage = commands.add_parser('storage', help='Manage the Evolis SQLite store')
     storage_actions = storage.add_subparsers(dest='storage_action', required=True)
     legacy_runs = storage_actions.add_parser('import-runs', help='Copy legacy Run snapshots into SQLite')
@@ -502,33 +463,128 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     args = parser.parse_args(argv)
 
     if args.command == 'storage':
-        import sqlite3
-
-        try:
-            from ...storage.database import Database
-            from ...storage.legacy import import_legacy_runs
-
-            profile = _profile_root(args, legacy_runs)
-            database = Database.for_profile(profile)
-            count = import_legacy_runs(profile, database)
-        except ModuleNotFoundError as exc:
-            return missing_dependency(parser, exc, source_dir, argv)
-        except (OSError, ValueError, sqlite3.Error) as exc:
-            print(f'evolis storage import-runs: {exc}', file=sys.stderr)
-            return 1
-        print(f'Imported {count} Run snapshot(s) into {database.path}')
-        return 0
-
+        return _import_storage(args, legacy_runs, parser, source_dir, argv)
     if args.command == 'update':
-        from ...adapters.hermes.updates import UpdateError, update
-        try:
-            return update(args.channel, check=args.check, source_dir=source_dir)
-        except ModuleNotFoundError as exc:
-            return missing_dependency(parser, exc, source_dir, argv)
-        except UpdateError as exc:
-            print(f'evolis update: {exc}', file=sys.stderr)
-            return 1
+        return _update_command(args, parser, source_dir, argv)
+    if args.command == 'trajectory':
+        return _trajectory_query(args, parser, source_dir, argv)
+    if args.command in {'workflow', 'run', 'task', 'events'}:
+        return _run_query_command(args, parser, source_dir, argv)
+    if args.command == 'dashboard':
+        return _dashboard_command(args, dashboard, parser, source_dir, argv)
+    managed = start if args.command == 'start' else management[args.command]
+    return _hermes_command(args, managed, parser, source_dir, argv)
 
+
+def _import_storage(args, legacy_runs, parser, source_dir, argv):
+    import sqlite3
+
+    try:
+        from ...storage.database import Database
+        from ...storage.legacy import import_legacy_runs
+
+        profile = _profile_root(args, legacy_runs)
+        database = Database.for_profile(profile)
+        count = import_legacy_runs(profile, database)
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(f'evolis storage import-runs: {exc}', file=sys.stderr)
+        return 1
+    print(f'Imported {count} Run snapshot(s) into {database.path}')
+    return 0
+
+
+def _update_command(args, parser, source_dir, argv):
+    from ...adapters.hermes.updates import UpdateError, update
+    try:
+        return update(args.channel, check=args.check, source_dir=source_dir)
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+    except UpdateError as exc:
+        print(f'evolis update: {exc}', file=sys.stderr)
+        return 1
+
+
+def _run_query_command(args, parser, source_dir, argv):
+    args.profile_root = _profile_root(args, args.profile_parser)
+    if args.command == "run" and args.query_action in RUN_CONTROL:
+        return _execution_command(args, parser, source_dir, argv)
+    return _offline_query(args, parser, source_dir, argv)
+
+
+def _remote_dashboard(args, dashboard):
+    from ..dashboard.preview_serve import ensure_fixture_root, load_preview_config, serve_remote_preview
+    if args.profile_root is None or args.preview_profile_root:
+        dashboard.error('remote preview requires one disposable --profile-root')
+    data_root, _ = _dashboard_homes()
+    active = os.environ.get('HERMES_HOME')
+    root = ensure_fixture_root(args.profile_root, data_root, *([active] if active else []),
+                               scratch=Path(active).resolve() / 'cache' / 'scratch' if active else None)
+    cfg = load_preview_config(args.preview_config) if args.preview_config else {}
+    origin = args.public_origin if args.public_origin is not None else cfg.get('public_origin')
+    base = args.base_path if args.base_path is not None else cfg.get('base_path', '')
+    users = args.allow_tailscale_user or cfg.get('allow_tailscale_users', [])
+    via_serve = args.tailscale_serve or cfg.get('tailscale_serve', False)
+    direct = args.tailscale_direct or cfg.get('tailscale_direct', False)
+    if not origin or not users or via_serve == direct:
+        dashboard.error('remote preview requires public_origin, allowed Tailscale logins and exactly one transport')
+    serve_remote_preview(root, args.port, origin, base, users, direct=direct)
+
+
+def _dashboard_command(args, dashboard, parser, source_dir, argv):
+
+    if not 0 <= args.port <= 65535:
+        dashboard.error("--port must be between 0 and 65535")
+    warn_dashboard_flags(profile=args.profile, platform_preview=args.platform_preview)
+    if args.preview_profile_root and args.profile_root is None:
+        dashboard.error("--preview-profile-root requires --profile-root")
+    try:
+        if (args.preview_config or args.public_origin is not None or args.base_path is not None
+                or args.allow_tailscale_user or args.tailscale_serve or args.tailscale_direct):
+            _remote_dashboard(args, dashboard)
+            return 0
+        dashboard_serve = (serve if source_dir is None
+                           else partial(serve, running_version=updates.package_version(source_dir)))
+        if args.pricing is not None:
+            from ...core.trajectory.trajectory_stats import Pricing
+            dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
+        if args.hooks_only:
+            dashboard_serve(args.port, None)
+        elif args.profile_root is not None:
+            dashboard_serve(args.port, args.profile_root.expanduser(),
+                            platform_preview=True, preview_roots=args.preview_profile_root)
+        else:
+            root, initial = _dashboard_homes()
+            dashboard_serve(args.port, data_root=root, initial_profile=initial)
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        dashboard.error(f"cannot run dashboard: {exc}")
+    except KeyboardInterrupt:
+        return 0
+    return 0
+
+
+
+def _hermes_launcher(configured, parser: argparse.ArgumentParser):
+    python = None
+    if configured:
+        python = Path(os.path.abspath(Path(configured).expanduser()))
+        if not python.is_file():
+            parser.error(f"HERMES_PYTHON is not a file: {python}")
+        if os.name == "nt" and python.suffix.lower() != ".exe":
+            parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
+        command = [str(python), '-I', '-m', 'hermes_cli.main']
+    else:
+        launcher = shutil.which('hermes')
+        if not launcher:
+            parser.error("Hermes command not found on PATH; install Hermes and verify `hermes --version`")
+        command = [os.path.abspath(launcher)]
+    return command, python
+
+
+def _install_asset_options(args, managed):
     asset_action = asset_name = None
     if args.command == 'install':
         asset_action = args.asset_action
@@ -536,127 +592,69 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
             if (name := getattr(args, f'{action}_asset')) is not None:
                 asset_action, asset_name = action, name
         if (asset_action == 'configure') != (args.definition is not None):
-            management['install'].error('--definition and --configure-asset must be supplied together')
+            managed.error('--definition and --configure-asset must be supplied together')
         if asset_action is not None and args.inherit_default_model:
-            management['install'].error('--inherit-default-model is for Profile install, not asset operations')
+            managed.error('--inherit-default-model is for Profile install, not asset operations')
 
-    if args.command == 'trajectory':
-        return _trajectory_query(args, parser, source_dir, argv)
+    return asset_action, asset_name
 
-    if args.command in {"workflow", "run", "task", "events"}:
-        args.profile_root = _profile_root(args, args.profile_parser)
-        if args.command == "run" and args.query_action in RUN_CONTROL:
-            return _execution_command(args, parser, source_dir, argv)
-        return _offline_query(args, parser, source_dir, argv)
 
-    if args.command == "dashboard":
-        if not 0 <= args.port <= 65535:
-            dashboard.error("--port must be between 0 and 65535")
-        if args.preview_profile_root and (not args.platform_preview or args.profile_root is None):
-            dashboard.error("--preview-profile-root requires --platform-preview and --profile-root")
-        try:
-            if (args.preview_config or args.public_origin is not None or args.base_path is not None
-                    or args.allow_tailscale_user or args.tailscale_serve or args.tailscale_direct):
-                from ..dashboard.preview_serve import ensure_fixture_root, load_preview_config, serve_remote_preview
-                if args.profile_root is None or args.preview_profile_root:
-                    dashboard.error('remote preview requires one disposable --profile-root')
-                data_root, _ = _dashboard_homes()
-                active = os.environ.get('HERMES_HOME')
-                root = ensure_fixture_root(args.profile_root, data_root, *([active] if active else []),
-                                           scratch=Path(active).resolve() / 'cache' / 'scratch' if active else None)
-                cfg = load_preview_config(args.preview_config) if args.preview_config else {}
-                origin = args.public_origin if args.public_origin is not None else cfg.get('public_origin')
-                base = args.base_path if args.base_path is not None else cfg.get('base_path', '')
-                users = args.allow_tailscale_user or cfg.get('allow_tailscale_users', [])
-                via_serve = args.tailscale_serve or cfg.get('tailscale_serve', False)
-                direct = args.tailscale_direct or cfg.get('tailscale_direct', False)
-                if not origin or not users or via_serve == direct:
-                    dashboard.error('remote preview requires public_origin, allowed Tailscale logins and exactly one transport')
-                serve_remote_preview(root, args.port, origin, base, users, direct=direct)
-                return 0
-            dashboard_serve = serve if source_dir is None else partial(serve, running_version=package_version(source_dir))
-            if args.pricing is not None:
-                from ...core.trajectory.trajectory_stats import Pricing
-                dashboard_serve = partial(dashboard_serve, pricing=_trajectory_pricing(args.pricing, Pricing))
-            if args.hooks_only:
-                if args.platform_preview:
-                    dashboard.error("--platform-preview is not available with --hooks-only")
-                dashboard_serve(args.port, None)
-            elif args.profile_root is not None:
-                root = args.profile_root.expanduser()
-                if args.platform_preview:
-                    dashboard_serve(args.port, root, platform_preview=True, preview_roots=args.preview_profile_root)
-                else:
-                    dashboard_serve(args.port, root)
-            else:
-                if args.profile is not None:
-                    print('dashboard --profile is ignored; choose a Profile in the Dashboard.', file=sys.stderr)
-                root, initial = _dashboard_homes()
-                dashboard_serve(args.port, data_root=root, initial_profile=initial)
-        except ModuleNotFoundError as exc:
-            return missing_dependency(parser, exc, source_dir, argv)
-        except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            dashboard.error(f"cannot run dashboard: {exc}")
-        except KeyboardInterrupt:
-            return 0
-        return 0
+def _manage_installation(args, launcher, source, argv, asset):
+    command, python = launcher
+    parser, source_dir = source
+    asset_action, asset_name = asset
 
+    try:
+        from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
+
+    try:
+        if python is not None:
+            root = resolve_root(python)
+        else:
+            from ...adapters.hermes.hermes_runtime import discover_runtime
+            root, python = discover_runtime(Path(command[0]))
+        target = Installation(root, python, args.profile, running_version=updates.package_version(source_dir))
+        if asset_action is not None:
+            from ...core.assets.asset_install import asset_command
+            return asset_command(target, asset_action, asset_name, args.definition)
+        if args.command == 'install' and args.inherit_default_model:
+            from ...adapters.hermes.lifecycle import inherit_model
+            return inherit_model(target)
+        return lifecycle(args.command, target)
+    except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"evolis {args.command}: {exc}", file=sys.stderr)
+        return 1
+
+
+def _hermes_command(args, managed, parser: argparse.ArgumentParser, source_dir, argv):
+    asset = _install_asset_options(args, managed)
     env_file = Path.cwd() / ".env"
     try:
         from dotenv import dotenv_values
         settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
+        if env_file.is_file():
+            warn_legacy_env()
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
     except (OSError, UnicodeError) as exc:
         parser.error(f"cannot read .env: {exc}")
 
     profile = args.profile
-    _managed_name(profile, start if args.command == "start" else management[args.command])
+    _managed_name(profile, managed)
 
     configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
     try:
-        python = None
-        if configured:
-            python = Path(os.path.abspath(Path(configured).expanduser()))
-            if not python.is_file():
-                parser.error(f"HERMES_PYTHON is not a file: {python}")
-            if os.name == "nt" and python.suffix.lower() != ".exe":
-                parser.error(f"HERMES_PYTHON must point directly to python.exe: {python}")
-            command = [str(python), '-I', '-m', 'hermes_cli.main']
-        else:
-            launcher = shutil.which('hermes')
-            if not launcher:
-                parser.error("Hermes command not found on PATH; install Hermes and verify `hermes --version`")
-            command = [os.path.abspath(launcher)]
-        if args.command != "start":
-            try:
-                from evolis.lifecycle import Installation, LifecycleError, lifecycle, resolve_root
-            except ModuleNotFoundError as exc:
-                return missing_dependency(parser, exc, source_dir, argv)
-
-            try:
-                if python is not None:
-                    root = resolve_root(python)
-                else:
-                    from ...adapters.hermes.hermes_runtime import discover_runtime
-                    root, python = discover_runtime(Path(command[0]))
-                target = Installation(root, python, profile, running_version=package_version(source_dir))
-                if asset_action is not None:
-                    from ...core.assets.asset_install import asset_command
-                    return asset_command(target, asset_action, asset_name, args.definition)
-                if args.command == 'install' and args.inherit_default_model:
-                    from ...adapters.hermes.lifecycle import inherit_model
-                    return inherit_model(target)
-                return lifecycle(args.command, target)
-            except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
-                print(f"evolis {args.command}: {exc}", file=sys.stderr)
-                return 1
-        home = _named_profile_root(profile, command, start, managed=True)
+        command, python = _hermes_launcher(configured, parser)
+        if args.command != 'start':
+            return _manage_installation(args, (command, python), (parser, source_dir), argv, asset)
+        home = _named_profile_root(profile, command, managed, managed=True)
         try:
             from ...adapters.hermes.lifecycle import profile_drift
         except ModuleNotFoundError as exc:
             return missing_dependency(parser, exc, source_dir, argv)
-        for line in profile_drift(home, profile, package_version(source_dir)):
+        for line in profile_drift(home, profile, updates.package_version(source_dir)):
             print(line, file=sys.stderr)
         code = launch_tui(command, profile, settings, env_file)
     except (OSError, ValueError, RuntimeError) as exc:
