@@ -8,7 +8,7 @@
 | L2 连接器 | `connectors/git/`、`connectors/github/`、`connectors/multica/` |
 | L3 工作流 | `workflows/development/`、`workflows/release_promote/`、`workflows/math_paper/`；预留 `merge_train/` |
 | L4 适配器 | `adapters/hermes/`，Hermes 原有安装入口 `_plugin/` 保持原位；预留 `claude_code/`、`pi/`、`mcp_generic/` |
-| L5 用户入口 | `surfaces/cli/`、`surfaces/dashboard/`；预留 `daemon/`、`dashboard_api/` |
+| L5 用户入口 | `surfaces/cli/`、`surfaces/dashboard/`、`surfaces/daemon/`；预留 `dashboard_api/` |
 
 `ports/`、`contracts/`、`storage/` 是 L1 支撑模块；`_plugin/` 属于 L4。各层只能依赖同层或下层。根目录兼容入口只保留转发，不作为新依赖的入口；随包 `assets/` 只放资源，不放业务实现。
 
@@ -28,6 +28,7 @@
 | 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
 | `assets/` | 随包分发的 Workflow／Task 资源，保留原打包路径，与 `examples/` 分开 | `test_builtin_assets.py` |
 | `ports/`、`contracts/`；根目录 `docs/contracts/` | v0.4 跨模块接口、守护进程 RPC、Dashboard OpenAPI、配置与密钥契约、SQLite 迁移规划 | `test_v04_*.py` |
+| `surfaces/daemon/` | 独立守护进程核心与本机 Unix RPC；不替换现有 CLI 或 Hermes 入口 | `test_daemon_*.py` |
 | 根目录 `docs/`、`tests/` | 内部设计说明、`unittest` 测试入口 | `test_*.py` |
 
 ## 本地测试
