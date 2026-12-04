@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-evolis"
-version = "0.3.9.post20261204114917+g0cb"
+version = "0.3.11"
 description = "Launch Hermes Agent with a dedicated Evolis profile"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,6 +13,16 @@ dependencies = ["python-dotenv>=1.0,<2", "ruamel.yaml>=0.18,<0.20", "packaging>=
 [project.scripts]
 evolis = "evolis.cli:main"
 
+[project.optional-dependencies]
+quality = [
+    "ruff==0.15.7",
+    "pyright==1.1.402",
+    "import-linter==2.3",
+    "pre-commit==4.2.0",
+    # Make keyring's Linux backend analyzable by Pyright on every host.
+    "SecretStorage==3.5.0",
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -20,3 +30,32 @@ where = ["src"]
 "evolis._plugin" = ["plugin.yaml"]
 "evolis.assets" = ["workflows/*.yaml", "tasks/*.yaml"]
 "evolis.storage" = ["migrations/*.sql"]
+
+[tool.ruff]
+target-version = "py310"
+src = ["src"]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "S", "PL", "C90", "TID", "ARG", "RET", "PT", "T20"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"os.environ" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"os.environb" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"os.getenv" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"os.getenvb" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"os.putenv" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"os.unsetenv" = { msg = "Read or mutate process environment only in evolis.core.config." }
+"yaml.load" = { msg = "Use yaml.safe_load instead of yaml.load." }
+
+[tool.pyright]
+include = ["src/evolis"]
+strict = ["src/evolis/core", "src/evolis/ports"]
+pythonVersion = "3.10"
+# Use the same typeshed platform branches on developer machines and in CI.
+pythonPlatform = "Linux"
+typeCheckingMode = "basic"
+enableTypeIgnoreComments = false

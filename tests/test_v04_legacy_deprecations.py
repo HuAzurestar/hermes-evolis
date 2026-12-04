@@ -3,6 +3,7 @@ import os
 from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 import unittest
 from unittest.mock import patch
 from urllib.request import urlopen
@@ -25,7 +26,7 @@ class LegacyDeprecationTests(unittest.TestCase):
             warn.assert_not_called()
 
     def test_env_paths_share_one_warning_and_keep_precedence(self):
-        with TemporaryDirectory() as directory, patch.object(legacy_env, '_warned', False):
+        with TemporaryDirectory() as directory, patch.object(legacy_env, '_warned', Event()):
             root = Path(directory).resolve()
             profile = root / 'profile'
             profile.mkdir()
@@ -55,7 +56,7 @@ class LegacyDeprecationTests(unittest.TestCase):
                 self.assertIn('v0.5', log.output[0])
 
     def test_cwd_env_read_can_trigger_warning_on_its_own(self):
-        with TemporaryDirectory() as directory, patch.object(legacy_env, '_warned', False):
+        with TemporaryDirectory() as directory, patch.object(legacy_env, '_warned', Event()):
             root = Path(directory).resolve()
             with patch('evolis.surfaces.cli.cli.Path.cwd', return_value=root), \
                     patch('evolis.surfaces.cli.cli.shutil.which', return_value='/fixture/hermes'), \

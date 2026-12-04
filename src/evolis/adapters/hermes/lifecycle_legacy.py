@@ -3,8 +3,8 @@
 Do not append hashes for ordinary releases: modern upgrades use their receipt.
 """
 
-from types import MappingProxyType
 import warnings
+from types import MappingProxyType
 
 # Published 0.2.11 plugin files (exact LF and CRLF bytes).
 POLA104_PARENT_PAYLOAD = MappingProxyType({
@@ -592,28 +592,17 @@ PRE_RECEIPT_RELEASE_PAYLOAD = MappingProxyType({
 
 def is_legacy_payload(name, digest):
     matched = digest == RELEASE_CRLF.get(name) or any(digest in table.get(name, ()) for table in (
-        PRE_RECEIPT_RELEASE_PAYLOAD,
-        POLA104_PARENT_PAYLOAD,
-        PROMOTE_0211_PAYLOAD,
-        POLA_102_BASE_PAYLOAD,
-        LEGACY_PAYLOAD,
-        DRAFT41_PAYLOAD,
-        PREVIEW_024_PAYLOAD,
-        POLA94_PREVIEW_PAYLOAD,
-        PROMOTION_PARENT_PAYLOAD,
-        PREVIEW_026_TRAJECTORY_PAYLOAD,
-        PREVIEW_027_INTAKE_PAYLOAD,
-        MATH_PAPER_PARENT_PAYLOAD,
-        POLA96_PROMOTION_PAYLOAD,
-        POLA99_UPGRADE_PAYLOAD,
-        POLA104_UPGRADE_PAYLOAD,
-        POLA99_PROMOTION_PARENT_PAYLOAD,
+        PRE_RECEIPT_RELEASE_PAYLOAD, POLA104_PARENT_PAYLOAD, PROMOTE_0211_PAYLOAD,
+        POLA_102_BASE_PAYLOAD, LEGACY_PAYLOAD, DRAFT41_PAYLOAD, PREVIEW_024_PAYLOAD,
+        POLA94_PREVIEW_PAYLOAD, PROMOTION_PARENT_PAYLOAD, PREVIEW_026_TRAJECTORY_PAYLOAD,
+        PREVIEW_027_INTAKE_PAYLOAD, MATH_PAPER_PARENT_PAYLOAD, POLA96_PROMOTION_PAYLOAD,
+        POLA99_UPGRADE_PAYLOAD, POLA104_UPGRADE_PAYLOAD, POLA99_PROMOTION_PARENT_PAYLOAD,
         POLA_100_BASE_PAYLOAD,
     ))
     if matched:
         warnings.warn(
             'Legacy Evolis installs without version receipts are deprecated. This upgrade path '
             'will be removed in v0.5; upgrade these installs to v0.4 before upgrading further.',
-            FutureWarning,
+            FutureWarning, stacklevel=1,
         )
     return matched

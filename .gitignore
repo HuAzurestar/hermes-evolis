@@ -10,6 +10,8 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 .pytest_cache/
+.import_linter_cache/
+.ruff_cache/
 build/
 dist/
 /.agent-loop-tests/
