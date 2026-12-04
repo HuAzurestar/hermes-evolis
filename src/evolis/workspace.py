@@ -86,7 +86,8 @@ _GIT_READ_DIAGNOSTICS = (
                                     r"connection (?:reset|refused|closed)|network is unreachable|"
                                     r"proxy connect aborted|connect tunnel failed|"
                                     r"remote end hung up unexpectedly|unexpected disconnect|"
-                                    r"returned error: (?:502|503|504)\b")),
+                                    r"tls handshake|ssl_error_syscall|unexpected eof|early eof|"
+                                    r"returned error: (?:500|502|503|504)\b")),
 )
 
 

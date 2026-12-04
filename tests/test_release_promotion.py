@@ -629,10 +629,16 @@ class ReleasePromotionTests(unittest.TestCase):
         pr = dict(state='open', node_id='PR_Node', draft=True, mergeable=True, mergeable_state='clean')
         snapshot = {'decisions': []}
         auth = Mock()
-        ready = lambda *_: pr.update(draft=False)
+        attempts = []
+
+        def ready(*_):
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise promotion.gh.TransientNetworkError('fixture connection reset')
+            pr.update(draft=False)
         verified_ci = {'id': 10, 'status': 'completed', 'conclusion': 'success'}
         with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
-              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 9}, {'id': 9}, verified_ci]),
+              patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 8}, {'id': 9}, {'id': 9}, verified_ci]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'approval', return_value=None),
               patch.object(promotion, 'pr_facts', return_value=pr),
@@ -642,12 +648,41 @@ class ReleasePromotionTests(unittest.TestCase):
             def land():
                 return promotion.land_direct(None, snapshot, self.work, facts, pr, auth)
             self.assertEqual(land()['state'], 'awaiting_ready_release_ci')
-            snapshot['decisions'].append(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **auth.call_args.kwargs))
+            self.assertEqual([x.kwargs['ready_after'] for x in auth.call_args_list], [8, 9])
+            self.assertTrue(auth.call_args.kwargs['ready_retry'])
+            snapshot['decisions'].extend(dict(kind='delivery_write_intent', tool_name=promotion.LAND, **x.kwargs)
+                                         for x in auth.call_args_list)
             self.assertEqual(land()['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
             self.assertEqual(land(), promotion._DirectLanding(verified_ci))
             merge.assert_called_once_with(self.work, f"repos/{facts['repository']}/pulls/7", facts['head_sha'])
             check.assert_called_once_with(self.work, facts, verified_ci)
+
+    def test_ready_only_rejects_expired_approval_and_never_merges(self):
+        facts = self.resolved_candidate()
+        pr = dict(state='open', draft=True, node_id='PR_Node')
+        snapshot = {'decisions': []}
+        auth = Mock()
+        operator = {'request_id': 'operator-ready'}
+        with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
+              patch('evolis.builtin_pipeline._release_ci', return_value={'id': 9}),
+              patch('evolis.landing.ready_wait', return_value=(None, operator)),
+              patch('evolis.landing.time.sleep'),
+              patch.object(promotion, 'approval', return_value={'state': 'merge_approval_required'}) as approval,
+              patch.object(promotion, 'pr_facts', return_value=pr),
+              patch.object(promotion.gh, '_ready_for_review', side_effect=lambda *_: pr.update(draft=False)) as write,
+              patch.object(promotion.gh, '_merge_exact') as merge):
+            with self.assertRaisesRegex(promotion.WorkspaceError, 'authorization expired or changed'):
+                promotion.land_direct(None, snapshot, self.work, facts, pr, auth, ready_only=True)
+            auth.assert_not_called()
+            write.assert_not_called()
+            approval.return_value = None
+            result = promotion.land_direct(None, snapshot, self.work, facts, pr, auth, ready_only=True)
+            self.assertEqual(result['state'], 'awaiting_ready_release_ci')
+            self.assertIs(result['draft'], False)
+            write.assert_called_once()
+            self.assertEqual(auth.call_args.kwargs['ready_operator_request'], 'operator-ready')
+            merge.assert_not_called()
 
     def test_landing_reconciles_ci_when_github_clears_pr_links(self):
         facts: dict = self.resolved_candidate()

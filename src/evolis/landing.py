@@ -1,6 +1,7 @@
 """Protected local PR landing, shared by workflows with exact acceptance gates."""
 import json
 import re
+import time
 from tempfile import TemporaryDirectory
 
 from . import github_delivery as gh
@@ -73,8 +74,140 @@ def validate_candidate(cwd, facts, method):
         gh._require(_linear_trees(cwd, base, head), 'Rebase landing requires a linear candidate rooted at the approved base.')
 
 
+class ReadyRetryBlocked(gh.ReadyTransitionError):
+    """Automatic Ready writes must stop; readback is still allowed."""
+
+
+def ready_intents(snapshot, tool, key):
+    return [row for row in snapshot['decisions'] if row.get('kind') == 'delivery_write_intent'
+            and row.get('tool_name') == tool and row.get('write_key') == key]
+
+
+READY_TOOLS = {'landing': 'evolis_development_confirm_landing', 'land-promote': 'evolis_land_promote'}
+
+
+def _ready_history(snapshot):
+    control = snapshot.get('control') or {}
+    binding = (control.get('binding') or {}).get('binding_id')
+    if not binding or control.get('execution_allowed') is not True:
+        return [], None, None
+    rows = snapshot['decisions']
+    for task, tool in READY_TOOLS.items():
+        claim = (control.get('claims', {}).get(task) or {}).get('claim_id')
+        if not claim or snapshot['task_states'].get(task) != 'R':
+            continue
+        owned = [r for r in rows if (r.get('task_name'), r.get('tool_name'), r.get('binding_id'), r.get('claim_id'),
+                                    r.get('stop_revision')) == (task, tool, binding, claim, control.get('stop_revision'))
+                 and not (r.get('late_after_stop') or r.get('late_after_takeover'))]
+        prior = next((r for r in reversed(owned) if r['kind'] == 'delivery_write_intent'
+                      and (r.get('write_key') or '').startswith('ready:')), None)
+        if not prior or not prior.get('ready_scope'):
+            continue
+        candidate = prior['ready_scope']['candidate']
+        for row in reversed(owned):
+            if row['kind'] != 'task_tool_finished':
+                continue
+            result = row.get('result') or {}
+            if (row.get('status') == 'ok' and (result.get('draft') is False or result.get('ready') is True)
+                    and all(result.get(k) == candidate[k] for k in ('pr_number', 'head_sha', 'base_sha'))):
+                break
+            if row.get('ready_blocker'):
+                return owned, row, prior
+    return [], None, None
+
+
+def ready_blocker(snapshot):
+    return _ready_history(snapshot)[1]
+
+
+def ready_wait(snapshot):
+    """Resolve a repeatable request without clearing it on a read or transient error."""
+    owned, blocker, prior = _ready_history(snapshot)
+    if not blocker or any(r.get('ready_operator_request') for r in owned):
+        return None, None
+    request = next((r for r in reversed(owned) if r['kind'] == 'ready_retry_requested'
+                    and r.get('blocked_call_id') == blocker['call_id']
+                    and r.get('ready_scope') == prior['ready_scope']), None)
+    return (blocker, prior), request
+
+
+def ready_retry_of(snapshot, tool, key, scope, call):
+    intents = ready_intents(snapshot, tool, key)
+    if not intents or len(intents) >= gh.READY_ATTEMPTS:
+        return None
+    prior = intents[-1]
+    if (any(prior.get(k) != call.get(k) for k in ('claim_id', 'binding_id'))
+            or prior.get('stop_revision') != snapshot['control'].get('stop_revision')
+            or prior.get('ready_scope', scope) != scope):
+        return None
+    previous = prior['call_id']
+    finished = next((row for row in reversed(snapshot['decisions']) if row.get('kind') == 'task_tool_finished'
+                     and row.get('call_id') == previous), None)
+    if finished is not None:
+        if (finished.get('status') != 'error' or finished.get('error_kind') != 'transient_network_error'
+                or finished.get('late_after_stop') or finished.get('late_after_takeover')):
+            return None
+    elif previous != call['call_id']:
+        # An unrecorded outcome in this same turn may still be in flight. A
+        # subsequent turn can recover after a fresh exact-Draft readback.
+        if not prior.get('turn_id') or not call.get('turn_id') or prior['turn_id'] == call['turn_id']:
+            return None
+    return previous
+
+
+def retry_ready(cwd, current, *, facts, read_open, authorize, allowed, checkpoint, prior, operator=None):
+    """Re-read the pinned open PR before every mutation, never retry a merge."""
+    node = current.get('node_id')
+    gh._require(isinstance(node, str) and _NODE.fullmatch(node), 'GitHub did not identify the exact Draft PR node.')
+    key = 'ready:' + facts['head_sha']
+    attempts = len(prior)
+    scope = {'candidate': facts, 'node': node}
+    latest_checkpoint = prior[-1].get('ready_after', 0) if prior else 0
+    limit = attempts + 1 if operator else gh.READY_ATTEMPTS
+    while True:
+        if attempts:
+            time.sleep(gh._BACKOFF[min(attempts - 1, len(gh._BACKOFF) - 1)])
+            current = read_open()
+            gh._require(current.get('node_id') == node, 'PR node changed during Ready.')
+            if current.get('draft') is False:
+                return
+        if checkpoint is not None and attempts < limit:
+            latest_checkpoint = max(latest_checkpoint, checkpoint())
+        current = read_open()
+        gh._require(current.get('node_id') == node and allowed(), 'Draft or authorization changed before Ready; no write.')
+        if current.get('draft') is False and attempts:
+            return
+        gh._require(current.get('draft') is True, 'Draft changed before Ready; no write.')
+        if attempts >= limit:
+            raise ReadyRetryBlocked('Automatic Ready retries exhausted; inspect GitHub before taking action.')
+        opts: dict = {'ready_scope': scope, 'ready_attempt': attempts + 1}
+        if checkpoint is not None:
+            opts['ready_after'] = latest_checkpoint
+        if attempts:
+            opts['ready_retry'] = True
+        if operator:
+            opts['ready_operator_request'] = operator['request_id']
+        authorize(reserve=True, write_key=key, **opts)
+        attempts += 1
+        try:
+            gh._ready_for_review(cwd, node)
+        except gh.TransientNetworkError:
+            continue  # Outcome may be unknown; the next iteration must read it back first.
+        except gh.ReadyTransitionError as exc:
+            current = read_open()
+            gh._require(current.get('node_id') == node, 'PR node changed during Ready.')
+            if current.get('draft') is False:
+                return
+            raise ReadyRetryBlocked(str(exc)) from None
+        current = read_open()
+        gh._require(current.get('node_id') == node and current.get('draft') is False,
+                    'Ready transition not verified; read back the same PR.')
+        return
+
+
 def execute_local(cwd, path, facts, policy, *, snapshot, tool, read_open, authorize,
-                  merge_allowed, release_checkpoint=None, release_checks=None):
+                  merge_allowed, release_checkpoint=None, release_checks=None, retry_transition=False,
+                  ready_only=False):
     """Attempt an accepted local action. None means a merge was sent; read it back.
 
     read_open must revalidate head, base, repository, source and target refs.
@@ -94,7 +227,18 @@ def execute_local(cwd, path, facts, policy, *, snapshot, tool, read_open, author
     gh._require(merge_key not in intents, 'Earlier merge write unconfirmed; read back the same PR. No repeat.')
     marker = intents.get(ready_key)
     checkpoint = marker.get('ready_after', 0) if marker else 0
+    operator = ready_wait(snapshot)[1] if ready_only else None
+    gh._require(not ready_only or operator, 'No current operator request to retry Ready.')
+    if ready_only and current.get('draft') is False:
+        return {**facts, 'ready': False, 'state': ('manual_landing_required' if mode == 'manual'
+                                                  else 'github_checks_pending_or_blocked'), 'draft': False}
     if current.get('draft') is True and policy['auto_ready_on_approve']:
+        if retry_transition:
+            retry_ready(cwd, current, facts=facts, read_open=read_open, authorize=authorize,
+                        allowed=lambda: mode != 'direct' or merge_allowed(), checkpoint=release_checkpoint,
+                        prior=ready_intents(snapshot, tool, ready_key), operator=operator)
+            return {**facts, 'ready': False, 'state': ('github_checks_pending_or_blocked' if mode == 'direct'
+                                                      else 'manual_landing_required'), 'draft': False}
         gh._require(marker is None, 'Earlier Ready write unconfirmed; read back the same PR. No repeat.')
         node = current.get('node_id')
         gh._require(isinstance(node, str) and _NODE.fullmatch(node), 'GitHub did not identify the exact Draft PR node.')
@@ -113,7 +257,7 @@ def execute_local(cwd, path, facts, policy, *, snapshot, tool, read_open, author
         if mode == 'direct':
             # Never reuse pre-transition checks from the same tool call.
             return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked'}
-    if mode == 'manual':
+    if mode == 'manual' or ready_only:
         return {**facts, 'ready': False, 'state': 'manual_landing_required', 'draft': current.get('draft')}
 
     def mergeable(pr):
