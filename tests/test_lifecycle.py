@@ -57,7 +57,9 @@ import sys
 plugin = Path(sys.argv[1])
 sys.path.insert(0, str(plugin.parent))
 from evolis import external_await
-assert Path(external_await.__file__).parent == plugin
+from evolis.adapters.hermes import external_await as canonical
+assert external_await is canonical
+assert Path(canonical.__file__).relative_to(plugin).as_posix() == 'adapters/hermes/external_await.py'
 os.environ.pop('EVOLIS_ALLOW_LOCAL_CLI_WAKE', None)
 assert external_await._resume_local(plugin.parent, '', '') == {
     'status': 'disabled', 'reason': 'disabled',
@@ -309,7 +311,7 @@ assert external_await._resume_local(plugin.parent, '', '') == {
         receipt, _ = self.install_prior_payload()
         self.assertEqual(self.invoke('uninstall')[0], 0)
         self.assertFalse(receipt.exists())
-        self.assertEqual(list(self.target.plugin.iterdir()), [])
+        self.assertEqual([path for path in self.target.plugin.rglob('*') if not path.is_dir()], [])
 
     def test_accepts_safe_historical_module_without_managing_it(self):
         receipt, _ = self.install_prior_payload()

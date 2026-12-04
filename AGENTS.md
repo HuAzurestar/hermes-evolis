@@ -1,6 +1,16 @@
 # Evolis 代码导航
 
-下表的 Python 模块路径相对 `src/evolis/`；测试路径相对 `tests/`，其他路径相对仓库根目录。
+源码位于 `src/evolis/` 的五层目录。下表用模块文件名索引对应测试；根目录同名 `.py` 文件只为兼容旧导入，不应在其中添加实现。
+
+| 层 | 实现目录 |
+| --- | --- |
+| L1 内核 | `core/`（含 `trajectory/`、`config/`、`secrets/`、`assets/`；预留 `ports/`、`cost/`） |
+| L2 连接器 | `connectors/git/`、`connectors/github/`、`connectors/multica/` |
+| L3 工作流 | `workflows/development/`、`workflows/release_promote/`、`workflows/math_paper/`；预留 `merge_train/` |
+| L4 适配器 | `adapters/hermes/`，Hermes 原有安装入口 `_plugin/` 保持原位；预留 `claude_code/`、`pi/`、`mcp_generic/` |
+| L5 用户入口 | `surfaces/cli/`、`surfaces/dashboard/`；预留 `daemon/`、`dashboard_api/` |
+
+这次迁移不改变已有依赖方向；分层守卫和依赖倒置在后续任务中处理。
 
 | 代码位置 | 职责 | 对应测试 |
 | --- | --- | --- |
@@ -15,7 +25,7 @@
 | `dashboard_multica.py`、`multica_integration.py` | Dashboard 的 Profile 级 Multica 设置；连接、认证引用、工作区与角色 | `test_dashboard_multica.py`、`test_multica_integration.py` |
 | `git_experiment.py`、`github_delivery.py`、`development_delivery.py`、`multica_intake.py` | Git 实验、GitHub 交付工具、Multica 入单 | `test_git_experiment.py`、`test_github_delivery.py`、`test_development_delivery.py`、`test_multica_intake.py`、`test_multica_pr_smoke_recovery.py` |
 | 根目录 `examples/` | Workflow／Task 示例与测试场景，不是正式随包资产 | 对应功能测试；示例入口在各子目录 |
-| 正式内置资产目录（规划中，尚未创建） | 随包分发的 Workflow／Task，与 `examples/` 分开 | — |
+| `assets/` | 随包分发的 Workflow／Task 资源，保留原打包路径，与 `examples/` 分开 | `test_builtin_assets.py` |
 | 根目录 `docs/`、`tests/` | 内部设计说明、`unittest` 测试入口 | `test_*.py` |
 
 ## 本地测试
