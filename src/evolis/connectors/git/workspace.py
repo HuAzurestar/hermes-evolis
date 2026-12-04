@@ -11,6 +11,8 @@ from typing import NamedTuple
 
 from dotenv import dotenv_values
 
+from ...core.config.legacy_env import warn_legacy_env
+
 from ...adapters.hermes.child_env import generic_child_env
 
 
@@ -203,6 +205,7 @@ def _settings(profile_root):
             repo_dir, workspace_root = (config.get(key) for key in keys)
             if not repo_dir or not workspace_root:
                 break
+            warn_legacy_env()
             return tuple((file.parent / Path(value).expanduser()).resolve()
                          for value in (repo_dir, workspace_root))
     raise WorkspaceError('Git workflows require TEST_REPO_DIR and WORKSPACE_ROOT in the same .env.')

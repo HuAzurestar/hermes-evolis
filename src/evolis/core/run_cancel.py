@@ -5,6 +5,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+from .config.legacy_env import warn_legacy_env
 from .run_store import RunStore
 from .session_binding import terminal_state
 from ..connectors.git.workspace import WorkspaceError, _git, _identity, repository_registry
@@ -40,6 +41,7 @@ def _configured_pairs(profile):
     repo, root = config.get('TEST_REPO_DIR'), config.get('WORKSPACE_ROOT')
     if not repo or not root:
         return set()
+    warn_legacy_env()
     return {((profile / Path(repo).expanduser()).resolve(), (profile / Path(root).expanduser()).resolve())}
 
 
