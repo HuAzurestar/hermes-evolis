@@ -13,7 +13,8 @@ from .dashboard import PROJECTS_PATH
 from .dashboard_multica import _ConfigChanged, _configuration_write, _parse as parse_form
 from .dashboard_runs import text
 from ...core.config.project_context import (
-    PROJECTS, PROJECTS_YAML, _RESOURCES, _key, validate_project_registry as validate_registry,
+    PROJECTS, PROJECTS_YAML, RESOURCE_KINDS, validate_context_key,
+    validate_project_registry as validate_registry,
 )
 from ...core.config.project_discovery import list_agents, list_runtimes, list_workspaces
 from ...connectors.multica.multica_integration import MulticaReadFailure
@@ -59,7 +60,7 @@ def _revision(path, raw):
 
 
 def _save(path, action, fields):
-    project = _key(fields['project'])
+    project = validate_context_key(fields['project'])
     entry = None
     if action == 'delete':
         if fields['confirm'] != '1':
@@ -106,7 +107,7 @@ def _discover(root, path, fields, *, save=False):
     raw, registry = _snapshot(path)
     if fields['revision'] != _revision(path, raw):
         raise _ConfigChanged
-    entry = registry['projects'][_key(fields['project'])]
+    entry = registry['projects'][validate_context_key(fields['project'])]
     # Bound request latency across multiple Profile-owned connections.
     routes = _workspace_routes(entry)
     if len(routes) != 1:
@@ -140,7 +141,7 @@ def _inheritance(global_defaults, entry, workflow=None):
     project_defaults = entry.get('defaults', {})
     overrides = entry.get('workflow_configs', {}).get(workflow, {})
     rows = []
-    for resource in _RESOURCES:
+    for resource in RESOURCE_KINDS:
         layers = [('Global', global_defaults.get(resource)), ('Project', project_defaults.get(resource)),
                   ('workflow_configs', overrides.get(resource))]
         source, value = next(((source, val) for source, val in reversed(layers) if val is not None),
@@ -239,7 +240,7 @@ def _render(views, token, path, *, message='', error=False, discovery=None, disc
              '<p>Global 是 Profile 的默认引用。Project 默认值覆盖 Global，所选 workflow_configs 再覆盖 Project。'
              'Run 预览仅显示当前配置，不代表已启动的运行；实际仓库以启动时授权的选择为准。'
              'Run 在创建时冻结最终引用与主机策略，不会随注册表更新。</p><h3>Global 默认值（只读）</h3><dl>'
-             + ''.join(f'<dt>{kind}</dt><dd>{_ref(global_defaults.get(kind))}</dd>' for kind in _RESOURCES)
+             + ''.join(f'<dt>{kind}</dt><dd>{_ref(global_defaults.get(kind))}</dd>' for kind in RESOURCE_KINDS)
              + '</dl></section><section><h2>已注册项目</h2>')
     if not registry['projects']:
         body += '<p>尚未注册项目。</p>'

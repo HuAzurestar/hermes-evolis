@@ -30,10 +30,10 @@ class SecretTests(unittest.TestCase):
         self.assertNotIn('canary', path.read_text() + json.dumps(receipt))
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(receipt['provided_keys'], ['GH_TOKEN'])
-        self.assertEqual(vault._selected(self.root, self.run_id, 'GH_TOKEN'), 'run-canary')
-        self.assertEqual(vault._selected(self.root, self.other, 'GH_TOKEN'), 'profile-canary')
+        self.assertEqual(vault.select_secret(self.root, self.run_id, 'GH_TOKEN'), 'run-canary')
+        self.assertEqual(vault.select_secret(self.root, self.other, 'GH_TOKEN'), 'profile-canary')
         vault.cleanup_run_secrets(self.root, self.run_id)
-        self.assertEqual(vault._selected(self.root, self.run_id, 'GH_TOKEN'), 'profile-canary')
+        self.assertEqual(vault.select_secret(self.root, self.run_id, 'GH_TOKEN'), 'profile-canary')
 
     def test_executor_never_accepts_args_or_returns_child_output(self):
         from evolis import secret_executor as exe
@@ -62,7 +62,7 @@ class SecretTests(unittest.TestCase):
         self.save('terminal-canary', run=run_id)
         RunStore(self.root).commit(run_id, expected_revision=0, task_states={'A': 'F'}, decision={'kind': 'test'})
         with self.assertRaises(vault.SecretError):
-            vault._selected(self.root, run_id, 'GH_TOKEN')
+            vault.select_secret(self.root, run_id, 'GH_TOKEN')
 
     def test_policy_and_no_downgrade(self):
         for name in ['LD_API_KEY','PYTHON_TOKEN','EVOLIS_MASTER_KEY','GIT_TOKEN','PATH','HOME','a_TOKEN','APP_KEY\n']:
@@ -84,7 +84,7 @@ class SecretTests(unittest.TestCase):
         copy = self.root / 'other-profile'
         shutil.copytree(self.root / 'evolis', copy / 'evolis')
         with self.assertRaises(vault.SecretError):
-            vault._selected(copy, self.run_id, 'GH_TOKEN')
+            vault.select_secret(copy, self.run_id, 'GH_TOKEN')
         path = self.root / 'evolis/secrets.enc.json'
         row = json.loads(path.read_text()); row['index'] = 'tampered'
         path.write_text(json.dumps(row))
@@ -95,7 +95,7 @@ class SecretTests(unittest.TestCase):
         self.save('old-canary')
         (self.root / 'evolis/secrets.enc.pending').touch()
         with self.assertRaises(vault.SecretError):
-            vault._selected(self.root, self.run_id, 'GH_TOKEN')
+            vault.select_secret(self.root, self.run_id, 'GH_TOKEN')
         with self.assertRaises(vault.SecretError):
             self.save('new-canary')
 
@@ -110,6 +110,6 @@ class SecretTests(unittest.TestCase):
             with self.assertRaises(vault.SecretError):
                 with vault.secret_transaction(self.root, self.run_id, [{'name':'GH_TOKEN'}], {'GH_TOKEN':'replacement'}):
                     raise RuntimeError('simulated publication failure')
-            self.assertEqual(vault._selected(self.root, self.run_id, 'GH_TOKEN'), 'original')
+            self.assertEqual(vault.select_secret(self.root, self.run_id, 'GH_TOKEN'), 'original')
         with self.assertRaises(vault.SecretError):
             self.save('should-not-fall-back-to-env')

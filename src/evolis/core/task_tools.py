@@ -1,6 +1,9 @@
 """Authorize task tools at admission; late results are facts, not transitions."""
 
+from collections.abc import Callable
 from contextlib import nullcontext
+from functools import partial
+from typing import Any, cast
 import re
 from subprocess import TimeoutExpired
 from uuid import uuid4
@@ -20,57 +23,80 @@ from ..connectors.github.github_delivery import (CLEANUP, PUSH, TOOLS as DELIVER
 from ..connectors.multica.multica_intake import (BIND, BINDING_FIELDS, BINDING_IDENTITY, TOOLS as MULTICA_TOOLS, MulticaReadFailure,
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
+from .task_tool_registry import TaskToolRegistry, TaskToolRoute, TaskToolScope
 from .session_binding import ControlDenied, require_current_turn, require_execution
 from ..connectors.git.workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
 
-TASK_TOOL_REGISTRY = {**WORKSPACE_TOOLS, PUBLISH: execute, READ: execute,
-                      secret_executor.GITHUB_CHECK: secret_executor.execute,
-                      **dict.fromkeys(MULTICA_TOOLS, execute_multica),
-                      **dict.fromkeys(development.TOOLS, development.execute),
-                      **dict.fromkeys(DELIVERY_TOOLS, execute_delivery),
-                      **dict.fromkeys(builtin.STAGES, builtin.execute), builtin.ROLE: builtin.resolve_role,
-                      **dict.fromkeys(pipeline.STAGES, pipeline.execute), math_paper.PLAN: math_paper.execute_plan,
-                      **dict.fromkeys(math_workflow.STAGES, math_workflow.execute),
-                      math_landing.LAND: math_landing.execute,
-                      **dict.fromkeys(promotion.STAGES, promotion.execute)}
+__all__ = ['TASK_TOOL_REGISTRY', 'WORKSPACE_TOOLS', 'dispatch_task_tool', 'preflight_task_tool']
 
 
-def _experiment_scope_error(workflow_id, task_name, tool_name):
-    if is_experiment_tool(tool_name):
-        required_task = 'A' if tool_name == PUBLISH else 'B'
-        if workflow_id != 'github-experiment' or task_name != required_task:
-            return f'仅可用于 github-experiment 的节点 {required_task}'
-    return None
+_Handler = Callable[..., Any]
+_HandlerProvider = Callable[[], _Handler]
 
 
-def preflight_task_tool(workflow_id, task_name, tool_name, workspace):
+def _stages(registry: TaskToolRegistry, stages: dict[str, str], handler: _HandlerProvider,
+            scope: Callable[[str], TaskToolScope]) -> None:
+    for name, task in stages.items():
+        registry.register(name, TaskToolRoute(handler, scope(task)))
+
+
+def _register_connectors(registry: TaskToolRegistry) -> None:
+    workspace_tools: dict[str, _Handler] = cast('dict[str, _Handler]', WORKSPACE_TOOLS)
+    for name in workspace_tools:
+        registry.register(name, TaskToolRoute(partial(workspace_tools.__getitem__, name)))
+    for name, task in ((PUBLISH, 'A'), (READ, 'B')):
+        scope = TaskToolScope(('github-experiment',), task, f'仅可用于 github-experiment 的节点 {task}',
+                              after_workspace=True)
+        registry.register(name, TaskToolRoute(lambda: cast('_Handler', execute), scope))
+    registry.register(secret_executor.GITHUB_CHECK, TaskToolRoute(lambda: cast('_Handler', secret_executor.execute),
+                                                                  needs_git=False))
+    for name in MULTICA_TOOLS:
+        registry.register(name, TaskToolRoute(lambda: cast('_Handler', execute_multica), needs_git=False))
+    for name in DELIVERY_TOOLS:
+        registry.register(name, TaskToolRoute(lambda: cast('_Handler', execute_delivery)))
+
+
+def _register_development(registry: TaskToolRegistry) -> None:
+    for name in development.TOOLS | DELIVERY_TOOLS:
+        scope = TaskToolScope((development.WORKFLOW,), development.TASKS.get(name),
+                              'Tool is scoped to its development delivery Task.')
+        route = TaskToolRoute(lambda: cast('_Handler', development.execute), scope)
+        if name in development.TOOLS:
+            registry.register(name, route)
+        else:
+            registry.override(development.WORKFLOW, name, route)
+    registry.register(builtin.ROLE, TaskToolRoute(lambda: cast('_Handler', builtin.resolve_role), needs_git=False))
+
+    def scope_for(task: str) -> TaskToolScope:
+        return TaskToolScope(pipeline.WORKFLOWS, task, 'Tool is scoped to its bundled development stage.')
+
+    _stages(registry, builtin.STAGES, lambda: cast('_Handler', builtin.execute), scope_for)
+    _stages(registry, pipeline.STAGES, lambda: cast('_Handler', pipeline.execute), scope_for)
+
+
+def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
+    paper = (math_paper.WORKFLOW,)
+    plan = TaskToolScope(paper, 'plan', 'Tool is scoped to the math-paper plan Task.')
+    registry.register(math_paper.PLAN, TaskToolRoute(lambda: cast('_Handler', math_paper.execute_plan), plan))
+    land = TaskToolScope(paper, math_landing.TASK, 'Tool is scoped to the protected math-paper landing Task.')
+    registry.register(math_landing.LAND, TaskToolRoute(lambda: cast('_Handler', math_landing.execute), land))
+    _stages(registry, math_workflow.STAGES, lambda: cast('_Handler', math_workflow.execute),
+            lambda task: TaskToolScope(paper, task, 'Tool is scoped to its math-paper stage.'))
+    _stages(registry, promotion.STAGES, lambda: cast('_Handler', promotion.execute),
+            lambda task: TaskToolScope((promotion.WORKFLOW,), task, 'Tool is scoped to its release promotion stage.'))
+
+
+_ROUTES = TaskToolRegistry()
+_register_connectors(_ROUTES)
+_register_development(_ROUTES)
+_register_paper_and_promotion(_ROUTES)
+TASK_TOOL_REGISTRY = _ROUTES.capabilities()
+
+
+def preflight_task_tool(workflow_id: str, task_name: str, tool_name: str, workspace: str | None) -> str | None:
     """Check the static requirements of the task-tool route, not caller authority."""
-    if tool_name in MULTICA_TOOLS or tool_name == secret_executor.GITHUB_CHECK:
-        return None  # Frozen Task capabilities and Run binding scope the adapter.
-    if tool_name in development.TOOLS or (workflow_id == development.WORKFLOW and tool_name in DELIVERY_TOOLS):
-        if workflow_id != development.WORKFLOW or development.TASKS.get(tool_name) != task_name:
-            return 'Tool is scoped to its development delivery Task.'
-    if tool_name == builtin.ROLE:
-        return None  # Reusable on any frozen Task, with a verified issue binding.
-    if tool_name == math_paper.PLAN and (workflow_id != math_paper.WORKFLOW or task_name != 'plan'):
-        return 'Tool is scoped to the math-paper plan Task.'
-    if tool_name == math_landing.LAND and (workflow_id, task_name) != (math_paper.WORKFLOW, math_landing.TASK):
-        return 'Tool is scoped to the protected math-paper landing Task.'
-    if tool_name in math_workflow.STAGES and (workflow_id != math_paper.WORKFLOW
-                                             or task_name != math_workflow.STAGES[tool_name]):
-        return 'Tool is scoped to its math-paper stage.'
-    if tool_name in promotion.STAGES and (workflow_id != promotion.WORKFLOW
-                                         or task_name != promotion.STAGES[tool_name]):
-        return 'Tool is scoped to its release promotion stage.'
-    stages = {**builtin.STAGES, **pipeline.STAGES}
-    if tool_name in stages and (workflow_id not in pipeline.WORKFLOWS or task_name != stages[tool_name]):
-        return 'Tool is scoped to its bundled development stage.'
-    if tool_name in TASK_TOOL_REGISTRY:
-        if workspace != 'git':
-            return 'Workflow 缺少 workspace: git'
-        return _experiment_scope_error(workflow_id, task_name, tool_name)
-    return None  # Separately routed capabilities, e.g. Await, do not use a worktree.
+    return _ROUTES.preflight(workflow_id, task_name, tool_name, workspace)
 
 
 def _failure_kind(exc):
@@ -96,7 +122,9 @@ def _failure_kind(exc):
     return 'tool_exec_error'
 
 
-def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn_id=None, external=None):
+def dispatch_task_tool(
+    service, caller, task_name, tool_name: str, tool_args, *, turn_id=None, external=None,
+) -> dict[str, Any]:
     snapshot = service.bound_run(caller)
     control = snapshot['control']
     claim = (control.get('claims', {}).get(task_name) or {}).get('claim_id')
@@ -234,37 +262,35 @@ def dispatch_task_tool(service, caller, task_name, tool_name, tool_args, *, turn
                          ready_attempt=ready_attempt, ready_operator_request=ready_operator_request)
 
     error_kind = None
-    result: dict
+    result: dict[str, Any]
     try:
+        handler = _ROUTES.handler(cast('str', snapshot['definition']['id']), tool_name)
         if secret_check:
             require_live()
-            result = secret_executor.execute(service.profile_root, run_id, tool_name, args)
+            result = handler(service.profile_root, run_id, tool_name, args)
         elif experiment:
-            result = execute(tool_name, snapshot, cwd, args)
+            result = handler(tool_name, snapshot, cwd, args)
         elif multica:
-            result = execute_multica(service.profile_root, snapshot, cwd, tool_name, args)
+            result = handler(service.profile_root, snapshot, cwd, tool_name, args)
         elif tool_name == math_paper.PLAN:
             with project_github_scope(snapshot):
-                result = math_paper.execute_plan(service.profile_root, snapshot, cwd, args)
+                result = handler(service.profile_root, snapshot, cwd, args)
         elif read_gate:
             with project_github_scope(snapshot):
-                result = (builtin.resolve_role(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
-                          else builtin.execute(service.profile_root, snapshot, cwd, tool_name, args))
+                result = (handler(service.profile_root, snapshot, cwd, args) if tool_name == builtin.ROLE
+                          else handler(service.profile_root, snapshot, cwd, tool_name, args))
         elif delivery:
             with project_github_scope(snapshot):
                 if promote:
-                    result = promotion.execute(service.profile_root, snapshot, cwd, tool_name, args,
-                                               require_live, store=store)
+                    result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live, store=store)
                 elif bundled:
                     from ..workflows.development.builtin_collaboration import request_maintainer
-                    result = pipeline.execute(service.profile_root, snapshot, cwd, tool_name, args,
-                                              require_live, request_maintainer=request_maintainer)
+                    result = handler(service.profile_root, snapshot, cwd, tool_name, args,
+                                     require_live, request_maintainer=request_maintainer)
                 else:
-                    handler = (math_landing.execute if paper_land else math_workflow.execute if math_stage
-                               else development.execute if full else execute_delivery)
                     result = handler(service.profile_root, snapshot, cwd, tool_name, args, require_live)
         else:
-            result = WORKSPACE_TOOLS[tool_name](cwd, args)
+            result = handler(cwd, args)
         status = 'ok'
     except Exception as exc:
         status = 'error'

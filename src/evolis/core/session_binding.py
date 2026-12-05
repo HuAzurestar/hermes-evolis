@@ -1,18 +1,27 @@
 """Profile-local Run control. Only the host adapter constructs a Caller."""
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from hashlib import sha256
 import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from functools import partial
+from hashlib import sha256
 from pathlib import Path
+from typing import Any, cast
 from uuid import uuid4
 
 from ..connectors.multica.multica_intake import binding as multica_binding
+from .config.workflow_config import load_effective
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
-from .workflow import list_workflow_ids
-from .config.workflow_config import MATH_PAPER, WORKFLOWS as CONFIGURABLE, load_effective
+from .session_entry import EntryPlan, EntryPlanner, EntryServices, plan_entry
+from .workflow import CapabilityRegistry, list_workflow_ids
+
+__all__ = ['Caller', 'ControlDenied', 'KEEP_BLOCKED', 'LEGACY_RESUME_BLOCKED', 'RESUME_BLOCKED',
+           'SessionBinding', 'active_block', 'blocked_form', 'is_local_route', 'local_route_profile',
+           'ordinary_block', 'require_controller', 'require_current_turn', 'require_execution', 'run_view',
+           'terminal_state']
 
 
 _LOCAL_DM_ROUTE = re.compile(r'agent:([^:\s]+):local:dm:[^:\s]+')
@@ -193,11 +202,11 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
     return result
 
 
-def _view(snapshot):
-    view = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+def _view(snapshot: Any) -> dict[str, Any]:
+    view: dict[str, Any] = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
     if issue := multica_binding(snapshot):
         view['multica_issue'] = issue
-    scope = snapshot.get('execution_scope') or {}
+    scope: dict[str, Any] = snapshot.get('execution_scope') or {}
     if source := scope.get('issue') or snapshot.get('control', {}).get('development_issue'):
         view['intake_target'] = {key: source[key] for key in (
             'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
@@ -219,12 +228,13 @@ def _view(snapshot):
         guide = '\n\n'.join(part for part in (task['guide'], node['prompt']) if part)
         version_data = [node['id'], task['title'], guide, task['tools']]
         version = sha256(json.dumps(version_data, ensure_ascii=True).encode('ascii')).hexdigest()
-        task_view = {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
+        task_view: dict[str, Any] = {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
                      'guide': guide, 'guide_version': version, 'task_tools': list(task['tools']),
                      'next': 'none'}
         control = snapshot['control']
-        claim = control['claims'].get(node['id']) or {}
-        if state == 'Q' and (operation_id := (control.get('await') or {}).get('operation_id')):
+        claim: dict[str, Any] = control['claims'].get(node['id']) or {}
+        waiting: dict[str, Any] = control.get('await') or {}
+        if state == 'Q' and (operation_id := waiting.get('operation_id')):
             task_view['waiting_operation_id'] = operation_id
         if control.get('session_ended'):
             task_view.pop('guide', None)
@@ -249,13 +259,19 @@ def _view(snapshot):
     return {**view, 'state': 'S', 'next': 'logout'}
 
 
+def run_view(snapshot: Any) -> dict[str, Any]:
+    """Expose the committed Run projection to other engine modules."""
+    return _view(snapshot)
+
+
 class SessionBinding:
-    def __init__(self, profile_root):
+    def __init__(self, profile_root: str | Path, *, entry_planner: EntryPlanner | None = None):
         self.profile_root = Path(profile_root)
         self.store = RunStore(profile_root)
+        self._entry_planner = entry_planner
         # Short-lived host authority, not a capability recoverable from a transcript.
         # Access only under the profile binding lock. A host restart fails closed.
-        self._logged_out = {}
+        self._logged_out: dict[str, _LoggedOutIssue] = {}
 
     def _owned(self, caller):
         matches = []
@@ -329,7 +345,8 @@ class SessionBinding:
             return {'runs': [_view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')
 
-    def run(self, caller, args, registry, *, expected_issue=None, human_issue=False):
+    def run(self, caller: Caller, args: dict[str, Any], registry: CapabilityRegistry, *,
+            expected_issue: dict[str, Any] | None = None, human_issue: bool = False) -> dict[str, Any]:
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION
         promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
@@ -380,88 +397,63 @@ class SessionBinding:
             return self._create(caller, args, registry, expected_issue=expected_issue,
                                 human_issue=human_issue)
 
-    def _create(self, caller, args, registry, *, expected_issue=None, human_issue=False):
+    def _create(self, caller: Caller, args: dict[str, Any], registry: CapabilityRegistry, *,
+                expected_issue: dict[str, Any] | None = None, human_issue: bool = False) -> dict[str, Any]:
         """Create under binding_lock, for either normal intake or a host-authorized reopen."""
         summary = normalize_summary(args['summary']) if 'summary' in args else None
         binding_id = uuid4().hex
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
-        from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
-        from ..workflows.development.builtin_pipeline import freeze_scope
-        from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
-        from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError
-        from .config.project_context import freeze_project_context, load_projects
-        workflow = args.get('workflow_name')
-        repository = args.get('repository')
-        if workflow == PROMOTION:
-            if repository not in (None, EVOLIS_REPO):
-                raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
-            repository = EVOLIS_REPO
-        selection = scope = None
-        routing = {}
-        resolution = None
-        if workflow in (*WORKFLOWS, LOCAL_WORKFLOW) or 'issue_url' in args or repository is not None:
-            projects = load_projects(self.profile_root) if 'issue_url' in args else None
-            workflow, repo, selection, issue = development_selection(
-                self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=repository, expected_issue=expected_issue, include_title=summary is None,
-                projects=projects, routing=routing)
-            if issue:
-                title = normalize_summary(issue.pop('title', None), truncate=True)
-                if summary is None and title:
-                    summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
-
-            scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
-            if routing:
-                resolution = {key: routing[key] for key in ('repository', 'source')}
-                scope['repository_resolution'] = resolution
-            if (project := routing.get('project')) is not None:
-                scope['project_context'] = freeze_project_context(projects, project, workflow, repo)
-            if issue and workflow == PROMOTION:
-                scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
-            elif issue:
-                # Retain the old route for existing intake/Checkout readers.
-                control['development_issue'] = issue
-                if human_issue:
-                    control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
-        elif 'release_branch' in args:
-            raise ValueError('A release_branch requires the Evolis development workflow.')
-        if isinstance(workflow, str) and workflow in CONFIGURABLE:
-            scope = {} if scope is None else scope
-            policy = load_effective(self.profile_root, workflow, scope.get('repository'),
-                                    scope.get('project_context'), issue=scope.get('issue'))
-            if workflow == MATH_PAPER and not scope and policy.get('repository'):
-                # A legacy policy or a Workflow override is not a repository
-                # choice. Compare it to the independently selected checkout.
-                _, repo, selection, _ = development_selection(self.profile_root, workflow_name=workflow)
-                if repo.casefold() != policy['repository'].casefold():
-                    raise WorkspaceError('Workflow repository does not match the authorized repository.')
-                scope['repository'] = policy['repository'] = repo
-                policy['resources']['repositories'] = repo
-            scope['workflow_config'] = policy
-            if bound := scope.get('issue'):
-                roles = dict(bound.get('roles', {}))
-                for name, assignment in policy['roles'].items():
-                    if any(roles.get(name, {}).get(key) != value for key, value in assignment.items()):
-                        roles[name] = assignment
-                bound['roles'] = roles
-        snapshot = self.store.create(workflow, registry, control=control,
-                                     execution_scope=scope, workspace_selection=selection, summary=summary)
+        planner = self._plan_entry if self._entry_planner is None else self._entry_planner
+        plan = planner(args, summary, expected_issue=expected_issue)
+        if plan.development_issue:
+            # Retain the old route for existing intake/Checkout readers.
+            control['development_issue'] = plan.development_issue
+            if human_issue:
+                control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
+        snapshot = self.store.create(plan.workflow, registry, control=control, execution_scope=plan.scope,
+                                     workspace_selection=plan.workspace_selection, summary=plan.summary)
         self._logged_out.pop(caller.session_id, None)
-        return {**_view(snapshot), **({'summary': summary} if summary is not None else {}),
-                **({'repository_resolution': resolution} if resolution else {})}
+        return {**_view(snapshot), **({'summary': plan.summary} if plan.summary is not None else {}),
+                **({'repository_resolution': plan.repository_resolution} if plan.repository_resolution else {})}
 
-    def reopen_candidate(self, caller, turn_id):
+    def _plan_entry(self, args: dict[str, Any], summary: str | None, *,
+                    expected_issue: dict[str, Any] | None = None) -> EntryPlan:
+        """Legacy composition until the Hermes entrypoint supplies a planner."""
+        from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError
+        from ..workflows.development.builtin_pipeline import freeze_scope
+        from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
+        from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
+        from .config.project_context import freeze_project_context, load_projects
+
+        # The existing providers have untyped payloads; the planner owns the typed boundary.
+        services = EntryServices(
+            development_workflows=(*WORKFLOWS, LOCAL_WORKFLOW), promotion_workflow=PROMOTION,
+            promotion_repository=EVOLIS_REPO,
+            select_development=cast(Callable[..., tuple[Any, str, object, dict[str, Any] | None]],
+                                    development_selection),
+            load_projects=cast(Callable[[Path], Any], load_projects),
+            freeze_scope=cast(Callable[..., dict[str, Any]], freeze_scope),
+            freeze_project=cast(Callable[..., Any], freeze_project_context),
+            promotion_source=partial(cast(Callable[[RunStore, dict[str, Any]], Any], source_run_for_issue), self.store),
+            normalize_summary=cast(Callable[..., str | None], normalize_summary),
+            load_effective=cast(Callable[..., dict[str, Any]], load_effective), workspace_error=WorkspaceError,
+        )
+        return plan_entry(self.profile_root, services, args, summary, expected_issue=expected_issue)
+
+    def reopen_candidate(self, caller: Caller, turn_id: str | None) -> _LoggedOutIssue | None:
         """Capture only the opportunity already available at human input admission."""
         with self.store.binding_lock():
             return self._reopen_candidate(caller, turn_id)
 
-    def _reopen_candidate(self, caller, turn_id):
+    def _reopen_candidate(self, caller: Caller, turn_id: str | None) -> _LoggedOutIssue | None:
         ticket = self._logged_out.get(caller.session_id)
         if ticket and turn_id and turn_id != ticket.logout_turn and caller.session_key == ticket.session_key:
             return ticket
+        return None
 
-    def reopen(self, caller, registry, *, turn_id, candidate):
+    def reopen(self, caller: Caller, registry: CapabilityRegistry, *, turn_id: str | None,
+               candidate: _LoggedOutIssue | None) -> dict[str, Any]:
         """Host-only: arguments cannot supply or override the issue, repo or release target."""
         with self.store.binding_lock():
             if (candidate is None or candidate != self._reopen_candidate(caller, turn_id)

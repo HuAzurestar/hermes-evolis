@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
-from ._types import JsonObject
+from .payloads import JsonObject
 
 __all__ = ['NodeContext', 'NodeDefinition', 'NodeExecutor', 'NodeKind', 'NodeResult',
            'WorkflowDefinition', 'WorkflowProvider']
