@@ -1,0 +1,118 @@
+"""Exercise the combined Dashboard on an actual loopback HTTP listener."""
+
+import json
+import os
+from http.client import HTTPConnection
+from threading import Thread
+from time import monotonic, sleep
+from unittest import TestCase, skipUnless
+
+import test_dashboard_react as fixtures
+
+from evolis.contracts.dashboard import RunPage, openapi_json
+from evolis.core.session_binding import Caller, SessionBinding
+from evolis.core.workflow import CapabilityRegistry
+from evolis.surfaces.dashboard.dashboard import DashboardServer
+from evolis.surfaces.dashboard_api.transport import run_dashboard
+
+
+class CombinedDashboardTests(TestCase):
+    enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
+
+    def setUp(self):
+        # Reuse the disposable Profile setup, but start the real FastAPI transport.
+        fixtures.DashboardReactTests.setUp(self)
+
+    def start(self, server):
+        self.addCleanup(server.server_close)
+        thread = Thread(target=run_dashboard, args=(server,), daemon=True)
+        thread.start()
+        self.addCleanup(self.stop, server, thread)
+        self.server = server
+        deadline = monotonic() + 8
+        while monotonic() < deadline and thread.is_alive():
+            try:
+                if self.get('/openapi.json')[0] == 200:
+                    return server
+            except OSError:
+                sleep(.025)
+        self.fail('FastAPI Dashboard did not start')
+
+    def stop(self, server, thread):
+        if thread.is_alive():
+            server.update_check.shutdown()
+            thread.join(8)
+        self.assertFalse(thread.is_alive())
+
+    def connection(self):
+        connection = HTTPConnection(server_host := self.server.server_address[0], self.server.server_port, timeout=5)
+        self.assertEqual(server_host, '127.0.0.1')
+        self.addCleanup(connection.close)
+        return connection
+
+    def get(self, path, headers=None):
+        connection = self.connection()
+        try:
+            connection.request('GET', path, headers=headers or {})
+            reply = connection.getresponse()
+            return reply.status, reply.headers, reply.read()
+        finally:
+            connection.close()
+
+    def test_contract_routes_and_legacy_share_listener(self):
+        code, headers, spec = self.get('/openapi.json')
+        self.assertEqual((code, spec), (200, openapi_json().encode()))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        base = '/api/v1/profiles/evolis'
+        code, _, data = self.get(base + '/runs')
+        self.assertEqual(code, 200)
+        self.assertEqual(RunPage.model_validate_json(data).items[0].run_id, self.run_id)
+        for path in ('/p/evolis/next/runs', '/p/evolis/legacy/runs', '/p/evolis/runs'):
+            self.assertEqual(self.get(path)[0], 200)
+        for path, expected in ((base + '/runs?limit=0', 400), (base + '/absent', 404)):
+            status, _, body = self.get(path)
+            self.assertEqual(status, expected)
+            self.assertEqual(set(json.loads(body)), {'code', 'message'})
+        headers = {'Origin': 'https://other.example.test'}
+        self.assertEqual(self.get(base + '/runs', headers)[0], 403)
+        fixtures.DashboardReactTests.build(self)
+        self.assertEqual(self.get(fixtures.SCRIPT)[2], fixtures.SCRIPT_BYTES)
+        self.assertIn("script-src 'self'", self.get('/p/evolis/next/runs')[1]['Content-Security-Policy'])
+
+    def test_sse_emits_a_committed_change_without_blocking_html(self):
+        connection = self.connection()
+        connection.request('GET', '/api/v1/profiles/evolis/events')
+        with connection.getresponse() as reply:
+            self.assertIn('text/event-stream', reply.headers['Content-Type'])
+            self.assertEqual(reply.readline(), b': connected\n')
+            self.assertEqual(reply.readline(), b'\n')
+            self.assertEqual(self.get('/p/evolis/legacy/runs')[0], 200)
+            binding = SessionBinding(self.root / 'profiles' / 'evolis')
+            changed = binding.run(Caller('fresh-fixture', 'fresh-route'), {'workflow_name': 'demo'},
+                                  CapabilityRegistry({}, {}))['run_id']
+            found = []
+            for _ in range(3):
+                self.assertEqual(reply.readline(), b'event: invalidate\n')
+                found.append(json.loads(reply.readline().removeprefix(b'data: ')))
+                self.assertEqual(reply.readline(), b'\n')
+            self.assertIn({'resource': 'run', 'run_id': changed}, found)
+        connection.close()
+
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_installed_frontend_reads_committed_run_without_mock_api(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        # Use the installed wheel's frontend instead of the fixture bundle.
+        from evolis.surfaces.dashboard import dashboard_react
+        from unittest.mock import patch
+
+        with patch.object(dashboard_react, 'BUNDLE_ROOT', fixtures.PACKAGED_BUNDLE), sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                page = browser.new_page()
+                with page.expect_response('**/api/v1/profiles/evolis/runs*') as response:
+                    page.goto(self.server.url + '/p/evolis/next/runs')
+                self.assertEqual(response.value.status, 200)
+                expect(page.get_by_text('demo', exact=True).first).to_be_visible()
+            finally:
+                browser.close()

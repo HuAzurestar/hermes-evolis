@@ -22,6 +22,8 @@ from evolis.core.query import QueryNotFound
 
 from . import dashboard_react
 from .dashboard_deprecation import ResponseOptions, send_response
+from .dashboard_interaction import secure_origin
+from .dashboard_transport import post_body_size
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -100,7 +102,6 @@ class DashboardServer(HTTPServer):
         proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
         if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
             raise ValueError('Dashboard actions require both an HTTPS origin and a private operator proxy token.')
-        from .dashboard_interaction import secure_origin
         if public_origin and not secure_origin(public_origin):
             raise ValueError('Dashboard action origin must be HTTPS or literal loopback HTTP without a path.')
         self.public_action_origin = public_origin
@@ -486,15 +487,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.OK, body, html=True)
 
     def do_POST(self):
-        lengths = self.headers.get_all("Content-Length", [])
-        if "Transfer-Encoding" in self.headers or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
-            self._reply(HTTPStatus.BAD_REQUEST, b"A single Content-Length is required.\n")
+        size = post_body_size(self.headers, MAX_BODY_BYTES)
+        if size is HTTPStatus.BAD_REQUEST:
+            self._reply(size, b"A single Content-Length is required.\n")
             return
-        digits = lengths[0].lstrip("0") or "0"
-        if len(digits) > len(str(MAX_BODY_BYTES)) or int(digits) > MAX_BODY_BYTES:
-            self._reply(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        if isinstance(size, HTTPStatus):
+            self._reply(size)
             return
-        size = int(digits)
         try:
             data = self.rfile.read(size)
             if len(data) != size:
@@ -744,8 +743,9 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
 
 def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
           data_root=None, initial_profile='default', running_version=None, pricing=None) -> None:
+    from evolis.surfaces.dashboard_api.transport import run_dashboard
     with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots,
                          data_root=data_root, initial_profile=initial_profile, running_version=running_version,
                          pricing=pricing) as server:
         print(f"{server.url}/", flush=True)
-        server.serve_forever()
+        run_dashboard(server)
