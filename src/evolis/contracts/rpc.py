@@ -201,8 +201,9 @@ RESULT = {
 
 
 class ProtocolError(ValueError):
-    def __init__(self, code: ErrorCode):
-        self.code = code
+    def __init__(self, code: ErrorCode, request_id: RequestId | None = None):
+        self.code: ErrorCode = code
+        self.request_id = request_id
         super().__init__(ERRORS[code])
 
 
@@ -253,19 +254,19 @@ def decode_request(frame: bytes) -> RPCRequest:
     if not isinstance(body, dict) or set(body) != {'jsonrpc', 'id', 'method', 'params'}:
         raise ProtocolError(-32600)
     try:
-        Request.model_validate({key: body[key] for key in ('jsonrpc', 'id')})
+        envelope = Request.model_validate({key: body[key] for key in ('jsonrpc', 'id')})
     except ValidationError:
         pass
     else:
         if not isinstance(body['method'], str):
             raise ProtocolError(-32600)
         if body['method'] not in RESULT:
-            raise ProtocolError(-32601)
+            raise ProtocolError(-32601, envelope.id)
         try:
             return REQUEST.validate_python(body)
         except ValidationError:
             pass
-        raise ProtocolError(-32602)
+        raise ProtocolError(-32602, envelope.id)
     raise ProtocolError(-32600)
 
 
