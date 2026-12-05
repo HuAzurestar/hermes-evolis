@@ -22,6 +22,9 @@ class SecretError(ValueError):
     pass
 
 
+__all__ = ['SecretError', 'cleanup_run_secrets', 'secret_transaction', 'select_secret',
+           'store_secrets', 'validate_env_name']
+
 _NAME = re.compile(r'[A-Z][A-Z0-9_]{1,63}\Z', re.ASCII)
 _DENIED = frozenset('PATH HOME USER TMP TEMP TMPDIR SHELL ENV BASH_ENV IFS COMSPEC PATHEXT SYSTEMROOT WINDIR'.split())
 _PREFIX = ('EVOLIS_', 'HERMES_', 'LD_', 'DYLD_', 'PYTHON', 'GIT_', 'SSH_', 'BASH', 'ZSH', 'NODE_', 'NPM_',
@@ -213,7 +216,8 @@ def store_secrets(profile, run_id, specs, values):
         return receipt
 
 
-def _selected(profile, run_id, name):
+def select_secret(profile: str | Path, run_id: str, name: str) -> str:
+    """Resolve one credential for a reviewed consumer, preferring the Run's value."""
     _run(run_id)
     validate_env_name(name)
     try:
