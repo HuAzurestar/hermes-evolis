@@ -289,7 +289,6 @@
     "src/evolis/core/run_cancel.py",
     "src/evolis/core/run_events.py",
     "src/evolis/core/run_store.py",
-    "src/evolis/core/secrets/env_secrets.py",
     "src/evolis/core/secrets/secret_executor.py",
     "src/evolis/core/session_binding.py",
     "src/evolis/core/task_tools.py",
