@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from contextlib import nullcontext
 from functools import partial
+from pathlib import Path
 from typing import Any, cast
 import re
 from subprocess import TimeoutExpired
@@ -24,6 +25,7 @@ from ..connectors.multica.multica_intake import (BIND, BINDING_FIELDS, BINDING_I
                              binding as multica_binding, execute as execute_multica)
 from .run_store import RunConflictError
 from .task_tool_registry import TaskToolRegistry, TaskToolRoute, TaskToolScope
+from .workflow_registry import WorkflowRegistry
 from .session_binding import ControlDenied, require_current_turn, require_execution
 from ..connectors.git.workspace import GitCommandFailure, WORKSPACE_TOOLS, WorkspaceError, bound_worktree
 
@@ -99,6 +101,28 @@ def preflight_task_tool(workflow_id: str, task_name: str, tool_name: str, worksp
     return _ROUTES.preflight(workflow_id, task_name, tool_name, workspace)
 
 
+def _custom_handler(handler: _Handler, cwd: Path | None, args: dict[str, Any]) -> dict[str, Any]:
+    """Call trusted extensions with the validated worktree (or None) and arguments only."""
+    result = handler(cwd, args)
+    if not isinstance(result, dict):
+        raise TypeError('A registered task tool must return a result object.')
+    # Only the dispatcher may stamp the receipt identifiers and late flags.
+    reserved = ('run_id', 'task_name', 'call_id', 'late_after_stop', 'late_after_takeover')
+    return {key: value for key, value in cast('dict[str, Any]', result).items() if key not in reserved}
+
+
+def _task_tool_route(workflow: str, name: str, service: Any) -> TaskToolRoute | None:
+    if (route := _ROUTES.route(workflow, name)) is not None:
+        return route
+    registry: WorkflowRegistry | None = getattr(service, 'registry', None)
+    if registry is None:
+        return None
+    handler = registry.tools().get(name)
+    if handler is None:
+        return None
+    return TaskToolRoute(lambda: partial(_custom_handler, handler), needs_git=False)
+
+
 def _failure_kind(exc):
     """Keep a fixed category from trusted exceptions, not their messages."""
     seen = set()
@@ -136,10 +160,11 @@ def dispatch_task_tool(
                     if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
     if current is None or current['id'] != task_name:
         raise ControlDenied('Only the current task can use task tools.')
-    if tool_name not in current['task']['tools'] or tool_name not in TASK_TOOL_REGISTRY:
+    if tool_name not in current['task']['tools'] or (route := _task_tool_route(
+            cast('str', snapshot['definition']['id']), tool_name, cast('Any', service))) is None:
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
-    if preflight_task_tool(snapshot['definition']['id'], task_name, tool_name,
-                           'git' if snapshot.get('workspace') else None):
+    if route.preflight(cast('str', snapshot['definition']['id']), cast('str', task_name),
+                       'git' if snapshot.get('workspace') else None):
         raise ControlDenied('Tool is not authorized for the current task/worktree.')
     experiment = is_experiment_tool(tool_name)
     multica = tool_name in MULTICA_TOOLS
@@ -170,7 +195,8 @@ def dispatch_task_tool(
                 if tool_name in (CLEANUP, development.CLEANUP, development.CLOSE) and workspace and requested is None else None)
     if tool_name == development.CLOSE and recovery is None:
         raise WorkspaceError('Close requires the original worktree to have been cleaned.')
-    cwd = recovery or (None if secret_check or (multica or tool_name == builtin.ROLE) and not workspace and requested is None else bound_worktree(workspace, requested))
+    cwd = recovery or (None if secret_check or not route.needs_git and not workspace and requested is None
+                       else bound_worktree(cast('Any', workspace), requested))
     store, run_id = service.store, snapshot['run_id']
     call = {'call_id': uuid4().hex, 'task_name': task_name, 'tool_name': tool_name, 'claim_id': claim,
             'binding_id': control['binding']['binding_id']}
@@ -264,7 +290,7 @@ def dispatch_task_tool(
     error_kind = None
     result: dict[str, Any]
     try:
-        handler = _ROUTES.handler(cast('str', snapshot['definition']['id']), tool_name)
+        handler = route.resolve_handler()
         if secret_check:
             require_live()
             result = handler(service.profile_root, run_id, tool_name, args)

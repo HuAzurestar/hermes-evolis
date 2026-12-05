@@ -3,6 +3,7 @@
 import json
 import re
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -15,8 +16,9 @@ from ..connectors.multica.multica_intake import binding as multica_binding
 from .config.workflow_config import load_effective
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
-from .session_entry import EntryPlan, EntryPlanner, EntryServices, plan_entry
+from .session_entry import EntryPlan, EntryPlanner, EntryServices, bind_entry, plan_entry
 from .workflow import CapabilityRegistry, list_workflow_ids
+from .workflow_registry import WorkflowRegistry
 
 __all__ = ['Caller', 'ControlDenied', 'KEEP_BLOCKED', 'LEGACY_RESUME_BLOCKED', 'RESUME_BLOCKED',
            'SessionBinding', 'active_block', 'blocked_form', 'is_local_route', 'local_route_profile',
@@ -88,12 +90,7 @@ def require_current_turn(store, snapshot, turn_id):
 
 
 def require_execution(snapshot, caller, *, task_id, claim_id=None):
-    """Check a checkout or subsequent task action on the revision to be committed.
-
-    Omit claim_id only for the initial claim of a P task. For existing tasks,
-    use the server-held claim identity tied to this generation of the binding.
-    Commit with expected_revision from this snapshot; recheck after a conflict.
-    """
+    """Check execution against the snapshot to be committed; omit claim_id only for an initial claim."""
     control = require_controller(snapshot, caller)
     if control.get('execution_allowed') is not True:
         raise ControlDenied('Run execution is not permitted.')
@@ -202,6 +199,10 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
     return result
 
 
+def _guide_version(task_name: str, title: str, guide: str, tools: list[str]) -> str:
+    return sha256(json.dumps([task_name, title, guide, tools], ensure_ascii=True).encode('ascii')).hexdigest()
+
+
 def _view(snapshot: Any) -> dict[str, Any]:
     view: dict[str, Any] = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
     if issue := multica_binding(snapshot):
@@ -226,8 +227,7 @@ def _view(snapshot: Any) -> dict[str, Any]:
             continue
         task = node['task']
         guide = '\n\n'.join(part for part in (task['guide'], node['prompt']) if part)
-        version_data = [node['id'], task['title'], guide, task['tools']]
-        version = sha256(json.dumps(version_data, ensure_ascii=True).encode('ascii')).hexdigest()
+        version = _guide_version(node['id'], task['title'], guide, task['tools'])
         task_view: dict[str, Any] = {**view, 'task_name': node['id'], 'title': task['title'], 'state': state,
                      'guide': guide, 'guide_version': version, 'task_tools': list(task['tools']),
                      'next': 'none'}
@@ -259,18 +259,26 @@ def _view(snapshot: Any) -> dict[str, Any]:
     return {**view, 'state': 'S', 'next': 'logout'}
 
 
-def run_view(snapshot: Any) -> dict[str, Any]:
-    """Expose the committed Run projection to other engine modules."""
-    return _view(snapshot)
+def run_view(snapshot: Any, *, registry: WorkflowRegistry | None = None) -> dict[str, Any]:
+    """Project a Run; an optional guide hook appends text to the frozen task guide."""
+    view = _view(snapshot)
+    if (registry is not None and 'guide' in view and snapshot['control']['execution_allowed'] is True
+            and (hook := registry.hooks(snapshot['definition']['id']).guide_fragment) is not None
+            and (fragment := hook(deepcopy(snapshot), deepcopy(view)))):
+        view['guide'] = '\n\n'.join(filter(None, (view['guide'], fragment)))
+        view['guide_version'] = _guide_version(view['task_name'], view['title'], view['guide'], view['task_tools'])
+    return view
 
 
 class SessionBinding:
-    def __init__(self, profile_root: str | Path, *, entry_planner: EntryPlanner | None = None):
+    def __init__(self, profile_root: str | Path, *, entry_planner: EntryPlanner | None = None,
+                 registry: WorkflowRegistry | None = None):
         self.profile_root = Path(profile_root)
         self.store = RunStore(profile_root)
         self._entry_planner = entry_planner
-        # Short-lived host authority, not a capability recoverable from a transcript.
-        # Access only under the profile binding lock. A host restart fails closed.
+        self.registry = registry
+        self._view = partial(run_view, registry=registry)
+        # Host-only logout tickets, protected by the Profile binding lock.
         self._logged_out: dict[str, _LoggedOutIssue] = {}
 
     def _owned(self, caller):
@@ -302,9 +310,8 @@ class SessionBinding:
             return None
         return self._guide_context(matches[0], operator_fallback=operator_fallback)
 
-    @staticmethod
-    def _guide_context(snapshot, *, operator_fallback=False):
-        view = _view(snapshot)
+    def _guide_context(self, snapshot, *, operator_fallback=False):
+        view = self._view(snapshot)
         if operator_fallback and view['next'] == 'wait_for_human_reply':
             view['next'] = 'operator_unblock'
         # Do not inject filesystem paths or internal authority data into the prompt.
@@ -342,7 +349,7 @@ class SessionBinding:
         if instance == 'workflow':
             return {'workflows': list_workflow_ids(self.profile_root)}
         if instance == 'workflow_run':
-            return {'runs': [_view(run) for run in self._owned(caller)]}
+            return {'runs': [self._view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')
 
     def run(self, caller: Caller, args: dict[str, Any], registry: CapabilityRegistry, *,
@@ -377,7 +384,6 @@ class SessionBinding:
                                                      task_states={}, decision={'kind': 'run_summary_updated'},
                                                      summary=summary)
                     return {key: snapshot[key] for key in ('run_id', 'revision', 'summary')}
-                # This is an explicit reconnect of the same controller, not a takeover.
                 if not current or args['run_id'] != current[0]['run_id']:
                     raise ControlDenied('Only the current controller may reconnect. Use the local operator CLI for takeover.')
                 snapshot = current[0]
@@ -387,7 +393,7 @@ class SessionBinding:
                     control.pop('session_ended', None)
                     snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                                  task_states={}, decision={'kind': 'route_refresh'}, control=control)
-                view = _view(snapshot)
+                view = self._view(snapshot)
                 if control['execution_allowed'] is not True:
                     view.pop('guide', None)
                     view.update(execution_allowed=False, next='none')
@@ -405,16 +411,15 @@ class SessionBinding:
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
         planner = self._plan_entry if self._entry_planner is None else self._entry_planner
-        plan = planner(args, summary, expected_issue=expected_issue)
+        plan = bind_entry(planner(args, summary, expected_issue=expected_issue), self.registry)
         if plan.development_issue:
-            # Retain the old route for existing intake/Checkout readers.
-            control['development_issue'] = plan.development_issue
+            control['development_issue'] = plan.development_issue  # Legacy intake/Checkout route.
             if human_issue:
                 control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
         snapshot = self.store.create(plan.workflow, registry, control=control, execution_scope=plan.scope,
                                      workspace_selection=plan.workspace_selection, summary=plan.summary)
         self._logged_out.pop(caller.session_id, None)
-        return {**_view(snapshot), **({'summary': plan.summary} if plan.summary is not None else {}),
+        return {**self._view(snapshot), **({'summary': plan.summary} if plan.summary is not None else {}),
                 **({'repository_resolution': plan.repository_resolution} if plan.repository_resolution else {})}
 
     def _plan_entry(self, args: dict[str, Any], summary: str | None, *,
@@ -426,7 +431,6 @@ class SessionBinding:
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
         from .config.project_context import freeze_project_context, load_projects
 
-        # The existing providers have untyped payloads; the planner owns the typed boundary.
         services = EntryServices(
             development_workflows=(*WORKFLOWS, LOCAL_WORKFLOW), promotion_workflow=PROMOTION,
             promotion_repository=EVOLIS_REPO,
@@ -503,8 +507,7 @@ class SessionBinding:
             binding_id = uuid4().hex
             new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding_id}
                           for task, state in snapshot['task_states'].items() if state == 'R'}
-            # A new controller can answer an ordinary blocker, but cannot take
-            # ownership of a native Clarify/approval tied to the old claim.
+            # Transfer ordinary blockers, not native forms tied to the old claim.
             for task, claim in control['claims'].items():
                 if snapshot['task_states'][task] == 'B' and claim.get('binding_id') == old['binding_id']:
                     wait = active_block(snapshot, task, claim['claim_id'], old['binding_id'])
@@ -546,7 +549,6 @@ class SessionBinding:
             return
         run_id = matches[0]['run_id']
         binding_id = matches[0]['control']['binding']['binding_id']
-        # Hermes normally passes a short reason code, not arbitrary prose.
         if not isinstance(reason, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', reason):
             reason = 'unknown'
         with self.store.binding_lock():
@@ -557,12 +559,10 @@ class SessionBinding:
                 if (binding.get('session_id') != session_id or binding.get('binding_id') != binding_id
                         or control.get('session_ended') or terminal_state(snapshot)):
                     return
-                # Detach the route without advancing the operator stop fence:
-                # durable waits still belong to this binding after reconnect.
+                # Do not advance the stop fence: durable waits still belong to this binding.
                 ended: dict[str, str | bool] = {'reason': reason, 'observed_at': datetime.now(timezone.utc).isoformat()}
                 profile = local_route_profile(binding['session_key'])
                 if profile is not None:
-                    # Preserve eligibility, not the retired native route.
                     ended['local_wake'] = True
                     ended['local_profile'] = profile
                 binding['session_key'] = ''

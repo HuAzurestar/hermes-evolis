@@ -10,8 +10,9 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .config import workflow_config
+from .workflow_registry import WorkflowRegistry
 
-__all__ = ['EntryPlan', 'EntryPlanner', 'EntryServices', 'plan_entry']
+__all__ = ['EntryPlan', 'EntryPlanner', 'EntryServices', 'bind_entry', 'plan_entry']
 
 
 @dataclass(frozen=True)
@@ -27,6 +28,20 @@ class EntryPlan:
 class EntryPlanner(Protocol):
     def __call__(self, args: dict[str, Any], summary: str | None, *,
                  expected_issue: dict[str, Any] | None) -> EntryPlan: ...
+
+
+def bind_entry(plan: EntryPlan, registry: WorkflowRegistry | None) -> EntryPlan:
+    """Apply the resolved workflow's entry hook before publishing the Run."""
+    if registry is None or not isinstance(plan.workflow, str):
+        return plan
+    hook = registry.hooks(plan.workflow).entry_binding
+    if hook is None:
+        return plan
+    workflow = plan.workflow
+    bound = hook(plan)
+    if not isinstance(bound, EntryPlan) or bound.workflow != workflow:
+        raise ValueError('An entry binding hook must return an EntryPlan for the same workflow.')
+    return bound
 
 
 @dataclass(frozen=True)

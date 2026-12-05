@@ -503,7 +503,6 @@
 ["src/evolis/core/task_tools.py", "E501", "Line too long (128 > 120)", "", 2]
 ["src/evolis/core/task_tools.py", "E501", "Line too long (132 > 120)", "", 1]
 ["src/evolis/core/task_tools.py", "E501", "Line too long (133 > 120)", "", 1]
-["src/evolis/core/task_tools.py", "E501", "Line too long (168 > 120)", "", 1]
 ["src/evolis/core/task_tools.py", "I001", "Import block is un-sorted or un-formatted", "", 1]
 ["src/evolis/core/task_tools.py", "PLC0415", "`import` should be at the top-level of a file", "", 2]
 ["src/evolis/core/task_tools.py", "PLR0912", "Too many branches (24 > 12)", "", 1]

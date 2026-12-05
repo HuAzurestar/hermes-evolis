@@ -165,7 +165,7 @@ class Checkout:
     def __init__(self, binding: SessionBinding, acceptance: Mapping[str, Verifier], *,
                  registry: WorkflowRegistry | None = None) -> None:
         self.binding = cast('_Binding', binding)
-        self.registry = registry if registry is not None else _BUILTIN_REGISTRY
+        self.registry = registry or binding.registry or _BUILTIN_REGISTRY
         self.acceptance = _with_self_test_registry(acceptance, self.registry)
 
     def record_evidence(self, caller: Caller, task_name: str, metadata: Row, evidence: Row, *,
@@ -344,10 +344,9 @@ class Checkout:
                     'task_name': task_name, 'call_id': ids.call_id, 'turn_id': ids.turn_id, 'recovery': RECOVERY}
         return self._result(committed, _receipt(committed, committed['decisions'][-1], committed['revision']))
 
-    @staticmethod
-    def _result(snapshot: Row, receipt: Row) -> Row:
+    def _result(self, snapshot: Row, receipt: Row) -> Row:
         return {'accepted': not (receipt['missing'] or receipt.get('error')),
-                'receipt': receipt, 'current': run_view(snapshot)}
+                'receipt': receipt, 'current': run_view(snapshot, registry=self.registry)}
 
 
 def _is_external_question(metadata: object) -> bool:
