@@ -1,0 +1,180 @@
+"""Exercise the train with real Git objects and an isolated pull-request transport."""
+
+import os
+import subprocess
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import Mock
+
+from evolis.connectors.git.merge_train import assemble, finalize_version, package_version
+from evolis.ports import NodeResult, PullRequest, Worktree
+from evolis.storage.database import Database
+from evolis.workflows.merge_train.delivery import Delivery, DeliveryPolicy, Landing, Proposal
+from evolis.workflows.merge_train.engine import Train
+from evolis.workflows.merge_train.journal import TrainJournal
+from evolis.workflows.merge_train.planning import Car, LineRange
+from evolis.workflows.release_promote.release_policy import release_plan
+
+__all__: list[str] = []
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(  # noqa: S603 -- only test-owned refs and paths
+        ['git', '-c', f'core.hooksPath={os.devnull}', '-c', 'user.name=Fixture',  # noqa: S607
+         '-c', 'user.email=test@example.test', '-c', 'commit.gpgSign=false', *args],
+        cwd=path, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+
+
+class TrainScenario(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.repo = self.root / 'repo'
+        self.repo.mkdir()
+        git(self.repo, 'init', '-b', 'develop')
+        self.base = self.commit_file(self.repo, 'pyproject.toml', '[project]\nname = "fixture"\nversion = "0.3.14"')
+        self.vcs = Mock()
+        self.vcs.resolve_ref.side_effect = lambda ref, **_: git(self.repo, 'rev-parse', '--verify', ref)
+        self.vcs.create_worktree.side_effect = self.worktree
+        self.vcs.remove_worktree.side_effect = self.remove
+        self.vcs.push_branch.side_effect = self.branch
+        self.vcs.open_pull_request.side_effect = self.open_pr
+        self.prs: list[PullRequest] = []
+        self.vcs.get_pull_request.side_effect = lambda number, **_: self.prs[int(number) - 1]
+        self.db = Database(self.root / 'storage.sqlite3')
+        self.journal = TrainJournal(self.db, 'scenario')
+        self.gate = Mock(kind='gate')
+        self.gate.execute.side_effect = self.check
+        self.train = Train(self.vcs, self.gate, self.journal, self.finalize)
+
+    @staticmethod
+    def commit_file(path: Path, name: str, content: str) -> str:
+        (path / name).write_text(content + '\n', encoding='utf-8')
+        git(path, 'add', '--', name)
+        git(path, 'commit', '-m', f'Update {name}')
+        return git(path, 'rev-parse', 'HEAD')
+
+    def cars(self, *, bad_index: int | None = None, with_dependency: bool = False) -> tuple[Car, ...]:
+        result = []
+        car_count = 3
+        for number in range(1, car_count + 1):
+            branch = f'release-2026120400000{number}-abc'
+            git(self.repo, 'switch', '-c', branch, self.base)
+            self.commit_file(self.repo, f'car-{number}', 'bad' if number == bad_index else 'ok')
+            # Adjacent cars are conservatively related by a declared file range;
+            # they change distinct files in Git, so the actual merge is clean.
+            tag = '0.3.14.' + branch.removeprefix('release-').replace('-', '.')
+            heat_version = tag.replace('0.3.14.', '0.3.14.post').removesuffix('.abc') + '+gabc'
+            head = self.commit_file(self.repo, 'pyproject.toml', f'[project]\nname = "fixture"\nversion = "{heat_version}"')
+            git(self.repo, 'tag', tag, head)
+            parents = (result[0].branch,) if with_dependency and number == 2 else ()
+            result.append(Car(branch, head, (LineRange('manifest', number, number + 1),), parents, tag))
+        git(self.repo, 'switch', '--detach', self.base)
+        return tuple(result)
+
+    def worktree(self, name: str, base: str, **_) -> Worktree:
+        path = self.root / name
+        git(self.repo, 'worktree', 'add', '--detach', str(path), base)
+        return Worktree(path, base)
+
+    def remove(self, tree: Worktree, **_) -> None:
+        git(self.repo, 'worktree', 'remove', str(tree.path))
+
+    def finalize(self, path: Path, target: str, base: str) -> str:
+        assert target == 'develop'
+        previous = package_version(path, base)
+        series, patch = previous.rsplit('.', 1)
+        return finalize_version(path, f'{series}.{int(patch) + 1}')
+
+    def branch(self, ref: str, sha: str, **_) -> None:
+        git(self.repo, 'update-ref', f'refs/heads/{ref}', sha, '0' * 40)
+
+    def open_pr(self, branch: str, target: str, _title: str, _body: str, **_) -> PullRequest:
+        head = git(self.repo, 'rev-parse', branch)
+        owner = {'full_name': 'isolated/evolis'}
+        release_plan({'head': {'ref': branch, 'repo': owner}, 'base': {'ref': target, 'repo': owner}},
+                     package_version(self.repo, git(self.repo, 'rev-parse', target)), package_version(self.repo, head))
+        index = str(len(self.prs) + 1)
+        pr = PullRequest(index, f'https://example.test/pr/{index}', head, target, 'draft')
+        self.prs.append(pr)
+        return pr
+
+    def check(self, node, context) -> NodeResult:
+        head = str(context.inputs['head_sha'])
+        files = git(self.repo, 'ls-tree', '--name-only', head).splitlines()
+        bad = any(git(self.repo, 'show', f'{head}:{name}') == 'bad' for name in files if name.startswith('car-'))
+        return NodeResult('failed' if bad or node.id.endswith('post_merge') else 'succeeded', context.inputs)
+
+    def test_three_cars_merge_in_one_pr_and_post_failure_opens_revert(self):
+        cars = self.cars()
+        prepared = self.train.prepare('develop', cars)
+        assert prepared.candidate is not None and prepared.accepted == cars
+        proposal = Proposal(prepared.candidate, 'release-promote-develop-test', '0.3.15')
+        delivery = Delivery(self.vcs, self.gate, self.journal, DeliveryPolicy(self.verify_landing, self.finalize))
+        pr = delivery.publish(proposal, authorize=lambda _p: None)
+        tree = self.worktree('landing', self.base)
+        merge = assemble(tree.path, self.base, (pr.head_sha,)).head_sha
+        self.remove(tree)
+        git(self.repo, 'update-ref', 'refs/heads/develop', merge, self.base)
+        for car in cars:
+            git(self.repo, 'merge-base', '--is-ancestor', car.head, merge)
+        revert_pr = delivery.after_landing(Landing(proposal, pr, merge), 'release-promote-develop-revert', '0.3.16',
+                                           authorize_recovery=lambda _p: None)
+        assert revert_pr is not None and revert_pr.id == '2'
+        assert git(self.repo, 'ls-tree', '--name-only', revert_pr.head_sha) == 'pyproject.toml'
+        assert git(self.repo, 'rev-parse', 'develop') == merge
+        with self.db.connect() as conn:
+            names = [row[0] for row in conn.execute('SELECT event_type FROM audit_events ORDER BY event_id')]
+        assert names[-2:] == ['merge_train.revert_intent', 'merge_train.revert_pr_open']
+
+    def verify_landing(self, landing: Landing) -> None:
+        candidate = landing.proposal.candidate
+        assert git(self.repo, 'show', '-s', '--format=%P', landing.merge_sha).split() == [
+            candidate.base, candidate.head,
+        ]
+        assert git(self.repo, 'rev-parse', f'{landing.merge_sha}^{{tree}}') == git(
+            self.repo, 'rev-parse', f'{candidate.head}^{{tree}}',
+        )
+
+    def test_one_bad_car_isolated_without_publishing(self):
+        cars = self.cars(bad_index=3)
+        prepared = self.train.prepare('develop', cars)
+        assert prepared.candidate is not None and prepared.accepted == cars[:2]
+        assert prepared.ejected == cars[2:]
+        assert not self.prs and git(self.repo, 'rev-parse', 'develop') == self.base
+
+    def test_bad_dependent_is_ejected_without_ejecting_its_good_prerequisite(self):
+        cars = self.cars(bad_index=2, with_dependency=True)
+        prepared = self.train.prepare('develop', cars)
+        assert not prepared.blocked
+        assert prepared.accepted == (cars[0], cars[2])
+        assert prepared.ejected == (cars[1],)
+
+    def test_bad_prerequisite_ejects_its_dependent_but_keeps_unrelated_car(self):
+        cars = self.cars(bad_index=1, with_dependency=True)
+        prepared = self.train.prepare('develop', cars)
+        assert not prepared.blocked
+        assert prepared.accepted == (cars[2],)
+        assert prepared.ejected == cars[:2]
+
+    def test_rejects_changed_base_and_does_not_replay_publish(self):
+        prepared = self.train.prepare('develop', self.cars())
+        assert prepared.candidate is not None
+        proposal = Proposal(prepared.candidate, 'release-promote-develop-test', '0.3.15')
+        delivery = Delivery(self.vcs, self.gate, self.journal, DeliveryPolicy(self.verify_landing, self.finalize))
+        authorize = Mock()
+        git(self.repo, 'switch', 'develop')
+        self.commit_file(self.repo, 'later', 'another landing')
+        self.assertRaisesRegex(ValueError, 'base moved', delivery.publish, proposal, authorize=authorize)
+        self.vcs.push_branch.assert_not_called()
+        self.vcs.open_pull_request.assert_not_called()
+        self.assertRaisesRegex(RuntimeError, 'reconcile', delivery.publish, proposal, authorize=authorize)
+
+    def test_rejects_a_source_if_its_fixed_tag_moved(self):
+        cars = self.cars()
+        git(self.repo, 'update-ref', f'refs/tags/{cars[0].fixed_tag}', self.base, cars[0].head)
+        self.assertRaisesRegex(ValueError, 'fixed train tag', self.train.prepare, 'develop', cars)
+        self.vcs.create_worktree.assert_not_called()
