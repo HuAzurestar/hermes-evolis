@@ -15,7 +15,7 @@ from evolis.core.config.legacy_env import warn_legacy_env
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import bootstrap
+from . import bootstrap, friction_export
 from .dashboard_flags import dashboard_parser, warn_dashboard_flags
 from .management_args import management_parsers
 
@@ -194,7 +194,7 @@ def _trajectory_options(commands, query_options):
     export = sub.add_parser('export-case', aliases=['export'], parents=[query_options],
                             help='Export a structure-only benchmark to stdout')
     compare = sub.add_parser('compare', parents=[query_options], help='Compare two local benchmark artifacts')
-    for leaf in (timeline, stats, annotate, export):
+    for leaf in (timeline, stats, annotate, export, friction_export.add_parser(sub, _profile_root, missing_dependency)):
         _profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
     for leaf in (timeline, stats, export):
@@ -467,7 +467,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     if args.command == 'update':
         return _update_command(args, parser, source_dir, argv)
     if args.command == 'trajectory':
-        return _trajectory_query(args, parser, source_dir, argv)
+        return getattr(args, 'trajectory_handler', _trajectory_query)(args, parser, source_dir, argv)
     if args.command in {'workflow', 'run', 'task', 'events'}:
         return _run_query_command(args, parser, source_dir, argv)
     if args.command == 'dashboard':
