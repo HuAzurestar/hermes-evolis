@@ -202,7 +202,8 @@ def _view(snapshot):
         view['intake_target'] = {key: source[key] for key in (
             'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
     if scope:
-        view['execution_scope'] = {key: scope[key] for key in ('tracker', 'repository', 'release_branch') if key in scope}
+        keys = ('tracker', 'repository', 'release_branch', 'review_only')
+        view['execution_scope'] = {key: scope[key] for key in keys if key in scope}
         if policy := scope.get('workflow_config'):
             view['execution_scope']['workflow_config'] = {key: policy[key] for key in (
                 'landing', 'require_remote_preview') if key in policy}
@@ -334,7 +335,7 @@ class SessionBinding:
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION
         promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
         if ((len(entry) != 1 and not promotion_issue)
-                or set(args) - entry - {'repository', 'release_branch', 'summary'}
+                or set(args) - entry - {'repository', 'release_branch', 'review_only', 'summary'}
                 or 'run_id' in entry and set(args) - {'run_id', 'summary'}):
             raise ValueError('Supply workflow_name, issue_url or run_id (or workflow_name with issue_url for promotion). '
                              'Summary is optional; repository/release_branch are only for a new Run.')
@@ -360,7 +361,6 @@ class SessionBinding:
                                                      task_states={}, decision={'kind': 'run_summary_updated'},
                                                      summary=summary)
                     return {key: snapshot[key] for key in ('run_id', 'revision', 'summary')}
-                # This is an explicit reconnect of the same controller, not a takeover.
                 if not current or args['run_id'] != current[0]['run_id']:
                     raise ControlDenied('Only the current controller may reconnect. Use the local operator CLI for takeover.')
                 snapshot = current[0]
@@ -411,7 +411,7 @@ class SessionBinding:
                 if summary is None and title:
                     summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
 
-            scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
+            scope = freeze_scope(self.profile_root, workflow, repo, issue, args)
             if routing:
                 resolution = {key: routing[key] for key in ('repository', 'source')}
                 scope['repository_resolution'] = resolution
@@ -420,19 +420,17 @@ class SessionBinding:
             if issue and workflow == PROMOTION:
                 scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
             elif issue:
-                # Retain the old route for existing intake/Checkout readers.
                 control['development_issue'] = issue
                 if human_issue:
                     control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
-        elif 'release_branch' in args:
-            raise ValueError('A release_branch requires the Evolis development workflow.')
+        elif 'release_branch' in args or 'review_only' in args:
+            raise ValueError('A release_branch or review_only requires the Evolis development workflow.')
         if isinstance(workflow, str) and workflow in CONFIGURABLE:
             scope = {} if scope is None else scope
             policy = load_effective(self.profile_root, workflow, scope.get('repository'),
                                     scope.get('project_context'), issue=scope.get('issue'))
             if workflow == MATH_PAPER and not scope and policy.get('repository'):
-                # A legacy policy or a Workflow override is not a repository
-                # choice. Compare it to the independently selected checkout.
+                # Policy is not a repository choice; verify the selected checkout.
                 _, repo, selection, _ = development_selection(self.profile_root, workflow_name=workflow)
                 if repo.casefold() != policy['repository'].casefold():
                     raise WorkspaceError('Workflow repository does not match the authorized repository.')
@@ -471,8 +469,9 @@ class SessionBinding:
             if source['revision'] != candidate.revision or source['decisions'][-1]['kind'] != 'logout':
                 raise ControlDenied('The logged-out Run changed; start from a fresh issue reference.')
             scope = source['execution_scope']
+            mode = {'review_only': True} if 'review_only' in scope and scope['review_only'] is True else {}
             return self._create(caller, {'issue_url': source['control']['human_issue_entry']['ref'],
-                                         'repository': scope['repository']}, registry,
+                                         'repository': scope['repository'], **mode}, registry,
                                 expected_issue=scope['issue'], human_issue=True)
 
     def takeover(self, run_id, session_id, *, expected_revision):
