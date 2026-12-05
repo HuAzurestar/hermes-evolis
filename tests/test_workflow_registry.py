@@ -75,3 +75,39 @@ class WorkflowRegistryTests(unittest.TestCase):
             self.assertTrue(checkout.submit(caller, 'gate', 'success', {'marker': 'ok'})['accepted'])
             self.assertEqual(binding.bound_run(caller)['task_states'], {'gate': 'S'})
             self.assertEqual(calls, [('local-extension', 'gate', claim)] * 2)
+
+    def test_builtin_report_verifier_uses_injected_self_test_hook(self):
+        method = 'evolis.verification_passed'
+        verifiers = {method: core_checkout.BUILTIN_ACCEPTANCE[method]}
+
+        def self_test(snapshot, report):
+            self.assertEqual(snapshot['definition']['id'], 'custom')
+            return [] if report.get('custom_ok') else ['custom self-test rejected report']
+
+        registry = WorkflowRegistry()
+        registry.register('custom', WorkflowHooks(self_test=self_test), verifiers=verifiers)
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'workflow').mkdir()
+            (root / 'task').mkdir()
+            (root / 'workflow' / 'custom.yaml').write_text(
+                'schema: evolis.workflow/v1\nid: custom\ntasks:\n'
+                '  - {id: gate, uses: gate, rely: []}\n', encoding='utf-8',
+            )
+            (root / 'task' / 'gate.yaml').write_text(
+                f'title: Gate\nguide: Verify report\ntools: []\nacceptance: [{{method: {method}}}]\n'
+                'checkout:\n  success:\n    evidence: {verification_report: file}\n', encoding='utf-8',
+            )
+            binding = SessionBinding(root)
+            caller = Caller('custom-session', 'custom-route')
+            view = binding.run(caller, {'workflow_name': 'custom'}, registry.capabilities())
+            evidence = {'verification_report': {'kind': 'file', 'ref': 'report.json'}}
+            report = root / 'evolis' / 'evidence' / view['run_id'] / 'report.json'
+            report.parent.mkdir(parents=True, exist_ok=True)
+            checkout = Checkout(binding, verifiers, registry=registry)
+            checkout.submit(caller, 'gate', 'claim')
+            report.write_text('{"command": "check", "exit_code": 0}', encoding='utf-8')
+            result = checkout.submit(caller, 'gate', 'success', evidence=evidence)
+            self.assertIn(f'{method}: custom self-test rejected report', result['receipt']['missing'])
+            report.write_text('{"command": "check", "exit_code": 0, "custom_ok": true}', encoding='utf-8')
+            self.assertTrue(checkout.submit(caller, 'gate', 'success', evidence=evidence)['accepted'])

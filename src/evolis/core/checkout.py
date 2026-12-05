@@ -26,10 +26,10 @@ from .checkout_evidence import (
     Value,
     file_digests,
     has_success_payload,
+    self_test_verifier,
     validate,
     validate_file,
     validate_url,
-    verification_passed,
 )
 from .checkout_evidence import (
     is_text as _text,
@@ -165,8 +165,8 @@ class Checkout:
     def __init__(self, binding: SessionBinding, acceptance: Mapping[str, Verifier], *,
                  registry: WorkflowRegistry | None = None) -> None:
         self.binding = cast('_Binding', binding)
-        self.acceptance = acceptance
         self.registry = registry if registry is not None else _BUILTIN_REGISTRY
+        self.acceptance = _with_self_test_registry(acceptance, self.registry)
 
     def record_evidence(self, caller: Caller, task_name: str, metadata: Row, evidence: Row, *,
                         turn_id: str | None = None) -> Row:
@@ -461,10 +461,13 @@ def _paper_success_gate(root: Path, snapshot: Row, task: str, claim: str, metada
     return []
 
 
-def _verification_passed(snapshot: Row, _task: str, _claim: str, _metadata: Row,
-                         values: dict[str, Value]) -> list[str]:
-    check = _BUILTIN_REGISTRY.hooks(snapshot['definition']['id']).self_test
-    return verification_passed(values, lambda report: check(snapshot, report) if check is not None else [])
+_SELF_TEST_METHOD = 'evolis.verification_passed'
+
+
+def _with_self_test_registry(acceptance: Mapping[str, Verifier], registry: WorkflowRegistry) -> Mapping[str, Verifier]:
+    if acceptance.get(_SELF_TEST_METHOD) is BUILTIN_ACCEPTANCE[_SELF_TEST_METHOD] and registry is not _BUILTIN_REGISTRY:
+        return {**acceptance, _SELF_TEST_METHOD: self_test_verifier(registry)}
+    return acceptance
 
 
 def _builtin_registry() -> WorkflowRegistry:
@@ -473,7 +476,6 @@ def _builtin_registry() -> WorkflowRegistry:
         **builtin.ACCEPTANCE, **pipeline.ACCEPTANCE, **EXPERIMENT_ACCEPTANCE,
         **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE,
         MULTICA_INTAKE_RECEIPT: verify_intake_receipt,
-        'evolis.verification_passed': _verification_passed,
         'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
         'evolis.math_paper_landing': pipeline.StageVerifier(MATH_PAPER_LAND),
     }
@@ -483,6 +485,7 @@ def _builtin_registry() -> WorkflowRegistry:
     registry.register('core-checkout', WorkflowHooks(), verifiers={
         **{name: ContextVerifier(method) for name, method in contextual.items()},
         'evolis.nonzero_exit': _nonzero_exit,
+        _SELF_TEST_METHOD: self_test_verifier(registry),
     })
     self_test = cast('Callable[[Row, Row], list[str]]', builtin.verify_self_test)
     for workflow in pipeline.WORKFLOWS:

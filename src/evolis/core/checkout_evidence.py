@@ -9,7 +9,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypeGuard, cast
 from urllib.parse import urlsplit
 
-__all__ = ['file_digests', 'has_success_payload', 'is_text', 'nonzero_exit', 'validate',
+from .workflow_registry import ContextVerifier, WorkflowRegistry
+
+__all__ = ['file_digests', 'has_success_payload', 'is_text', 'nonzero_exit', 'self_test_verifier', 'validate',
            'validate_file', 'validate_url', 'verification_passed']
 
 Row = dict[str, Any]
@@ -136,6 +138,16 @@ def nonzero_exit(_metadata: Row, values: dict[str, Value]) -> list[str]:
             if type(code) is int and code > 0:
                 return []
     return ['evidence.failure_report: expected a JSON file with a positive integer exit_code']
+
+
+def self_test_verifier(registry: WorkflowRegistry) -> ContextVerifier:
+    """Bind report validation to the registry of the current Checkout instance."""
+    def verify(snapshot: Row, _task: str, _claim: str, _metadata: Row,
+               values: dict[str, Value]) -> list[str]:
+        check = registry.hooks(snapshot['definition']['id']).self_test
+        return verification_passed(values, lambda report: check(snapshot, report) if check is not None else [])
+
+    return ContextVerifier(verify)
 
 
 def verification_passed(values: dict[str, Value], check: Callable[[Row], list[str]]) -> list[str]:
