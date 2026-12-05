@@ -14,7 +14,7 @@ from evolis.core.config.legacy_env import warn_legacy_env
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import bootstrap, run_commands
+from . import bootstrap, friction_export, run_commands
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
 from .management_args import management_parsers
@@ -169,7 +169,10 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     run_commands.run_parsers(commands, query_options, _profile_options)
-    trajectory_parser(commands, query_options, _profile_options)
+    trajectory_actions = trajectory_parser(commands, query_options, _profile_options)
+    friction = friction_export.add_parser(trajectory_actions, _profile_root, missing_dependency)
+    _profile_options(friction)
+    friction.set_defaults(profile_parser=friction)
     storage = commands.add_parser('storage', help='Manage the Evolis SQLite store')
     storage_actions = storage.add_subparsers(dest='storage_action', required=True)
     legacy_runs = storage_actions.add_parser('import-runs', help='Copy legacy Run snapshots into SQLite')
@@ -181,8 +184,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     if args.command == 'update':
         return _update_command(args, parser, source_dir, argv)
     if args.command == 'trajectory':
-        return trajectory_command(args, profile_root=_profile_root,
-                                  on_missing=_missing_handler(parser, source_dir, argv))
+        return _trajectory_dispatch(args, parser, source_dir, argv)
     if args.command in {'workflow', 'run', 'task', 'events'}:
         return _run_query_command(args, parser, source_dir, argv)
     if args.command == 'dashboard':
@@ -220,6 +222,13 @@ def _update_command(args, parser, source_dir, argv):
     except UpdateError as exc:
         print(f'evolis update: {exc}', file=sys.stderr)
         return 1
+
+def _trajectory_dispatch(args, parser, source_dir, argv):
+    if handler := getattr(args, 'trajectory_handler', None):
+        return handler(args, parser, source_dir, argv)
+    return trajectory_command(args, profile_root=_profile_root,
+                              on_missing=_missing_handler(parser, source_dir, argv))
+
 
 def _missing_handler(parser, source_dir, argv):
     def on_missing(exc):

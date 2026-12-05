@@ -1,0 +1,23 @@
+# USD per million tokens; standard direct Anthropic API token pricing.
+# https://platform.claude.com/docs/en/about-claude/pricing#model-pricing
+# Cache writes cover the default 5-minute TTL only. Do not use these rows for
+# 1-hour or mixed-TTL writes, batch, fast mode, regional or other custom rates.
+# This is a versioned list-price snapshot, not an invoice or a live rate feed.
+source: evolis.packaged_token_prices/v1
+rates:
+  anthropic:
+    claude-sonnet-4-6:
+      input_tokens: '3'
+      output_tokens: '15'
+      cache_read_tokens: '0.30'
+      cache_write_tokens: '3.75'
+    claude-opus-4-6:
+      input_tokens: '5'
+      output_tokens: '25'
+      cache_read_tokens: '0.50'
+      cache_write_tokens: '6.25'
+    claude-haiku-4-5-20251001:
+      input_tokens: '1'
+      output_tokens: '5'
+      cache_read_tokens: '0.10'
+      cache_write_tokens: '1.25'

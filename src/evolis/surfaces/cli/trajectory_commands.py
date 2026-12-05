@@ -56,6 +56,7 @@ def trajectory_parser(commands, query_options, profile_options):
                                  'session.finished'))
     compare.add_argument('before', type=Path, metavar='BEFORE.json')
     compare.add_argument('after', type=Path, metavar='AFTER.json')
+    return sub
 
 def load_pricing(path, pricing_class):
     spec = json.loads(path.expanduser().read_text(encoding='utf-8'), parse_float=Decimal)

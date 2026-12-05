@@ -238,10 +238,10 @@ def test_candidate(cwd, head, *, debug=False):
         started = time.monotonic()
         if debug:
             _LOG.info('promotion.verify stage=run_unittest')
+        env = {key: value for key, value in generic_child_env().items() if key.upper() != 'PYTHONPATH'}
         try:
             subprocess.run(DEBUG_TEST_COMMAND if debug else TEST_COMMAND,
-                           cwd=directory, check=True, capture_output=True, timeout=600,
-                           env=generic_child_env())
+                           cwd=directory, check=True, capture_output=True, timeout=600, env=env)
         except subprocess.CalledProcessError as exc:
             summary = _test_failure_summary(exc)
             _LOG.warning('promotion.verify stage=unittest_finished elapsed=%.2fs %s',
