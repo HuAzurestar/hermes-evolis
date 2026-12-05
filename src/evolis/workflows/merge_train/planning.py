@@ -5,7 +5,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from itertools import combinations
 
-__all__ = ['Car', 'LineRange', 'Risk', 'batches', 'isolate', 'risk']
+__all__ = ['Car', 'LineRange', 'Risk', 'batches', 'dependent_branches', 'isolate', 'risk']
 
 
 @dataclass(frozen=True)
@@ -91,24 +91,51 @@ def batches(cars: Sequence[Car]) -> tuple[tuple[Car, ...], ...]:
     return tuple(result)
 
 
+def dependent_branches(ordered: tuple[Car, ...], rejected: set[str]) -> set[str]:
+    for car in ordered:
+        if rejected.intersection(car.dependencies):
+            rejected.add(car.branch)
+    return rejected
+
+
+def _prerequisite_probe(ordered: tuple[Car, ...], bad: Car) -> tuple[Car, ...]:
+    required = {bad.branch}
+    for car in reversed(ordered):
+        if car.branch in required:
+            required.update(car.dependencies)
+    return tuple(car for car in ordered if car.branch in required)
+
+
+def _validate_order(ordered: tuple[Car, ...]) -> None:
+    seen: set[str] = set()
+    for car in ordered:
+        if car.branch in seen or set(car.dependencies) - seen:
+            raise ValueError('Isolation requires a dependency-ordered batch')
+        seen.add(car.branch)
+
+
 def isolate(failed: tuple[Car, ...], verify: Callable[[tuple[Car, ...]], bool]) -> Car | None:
     """Identify a single failing car; never eject for an interaction-only failure.
 
     The caller has already verified that the complete batch fails. Only an
-    isolated failure with a passing full remainder qualifies for ejection.
+    isolated failure with a passing dependency-closed remainder qualifies for ejection.
     Batch-dependent failures and multiple faults require operator review.
     """
     if not failed:
         raise ValueError('No failing merge train batch')
-    suspect = failed
-    while len(suspect) > 1:
-        midpoint = len(suspect) // 2
-        left, right = suspect[:midpoint], suspect[midpoint:]
-        suspect = right if verify(left) else left
-    if len(suspect) != 1:
-        raise RuntimeError('Bisection did not retain a suspect')
-    bad = suspect[0]
-    remainder = tuple(car for car in failed if car != bad)
-    if verify(suspect) or (remainder and not verify(remainder)):
+    _validate_order(failed)
+    # Every topological prefix is closed. Find the first failing prefix,
+    # then distinguish the suspect from an interaction-only failure.
+    passing, failing = 0, len(failed)
+    while failing - passing > 1:
+        midpoint = (passing + failing) // 2
+        if verify(failed[:midpoint]):
+            passing = midpoint
+        else:
+            failing = midpoint
+    bad = failed[passing]
+    rejected = dependent_branches(failed, {bad.branch})
+    remainder = tuple(car for car in failed if car.branch not in rejected)
+    if verify(_prerequisite_probe(failed, bad)) or (remainder and not verify(remainder)):
         return None
     return bad

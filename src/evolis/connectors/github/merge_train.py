@@ -92,7 +92,7 @@ class GitHubTrainVcs:
         if not github_repository(repository):
             raise WorkspaceError('Expected a canonical GitHub owner/repository.')
         self._repo = repo.resolve(strict=True)
-        self._identity = workspace._identity(self._repo)
+        self._identity = workspace.worktree_identity(self._repo)
         self._scratch = scratch.resolve()
         if self._scratch.is_relative_to(self._repo) or self._scratch.is_relative_to(self._identity[0]):
             raise WorkspaceError('Train scratch must be outside the source worktree and Git directory.')
@@ -106,7 +106,7 @@ class GitHubTrainVcs:
         self._check_origin()
 
     def _check_repo(self) -> None:
-        if workspace._identity(self._repo) != self._identity:
+        if workspace.worktree_identity(self._repo) != self._identity:
             raise WorkspaceError('Train source repository identity changed.')
 
     def _check_origin(self) -> None:
@@ -114,11 +114,11 @@ class GitHubTrainVcs:
         require_github_origin(self._repo, self._origin)
 
     def _local(self, *args: str, cwd: Path | None = None, config: tuple[str, ...] = ()) -> str:
-        return workspace._git(cwd or self._repo, *args, local_only=True, config=(*_GIT_CONFIG, *config))
+        return workspace.run_git(cwd or self._repo, *args, local_only=True, config=(*_GIT_CONFIG, *config))
 
     def _remote(self, *args: str) -> str:
         self._check_origin()
-        return workspace._git(self._repo, *args, config=_REMOTE_CONFIG)
+        return workspace.run_git(self._repo, *args, config=_REMOTE_CONFIG)
 
     def _remote_oid(self, ref: str) -> str | None:
         row = self._remote('ls-remote', '--refs', 'origin', ref)
@@ -172,12 +172,12 @@ class GitHubTrainVcs:
             if not any(path.iterdir()):
                 path.rmdir()
             raise
-        common, git_dir = workspace._identity(path)
+        common, git_dir = workspace.worktree_identity(path)
         if common != self._identity[0]:
             raise WorkspaceError('New train worktree has a different repository identity.')
         self._trees[path] = (tree, git_dir)
         try:
-            config = tuple(workspace._local_checkout_config(path))
+            config = tuple(workspace.local_checkout_config(path))
             self._local('read-tree', '--reset', '-u', base_sha, cwd=path, config=config)
             head = self._local('rev-parse', '--verify', 'HEAD', cwd=path)
             registered = self._local('worktree', 'list', '--porcelain', '-z')
@@ -195,7 +195,7 @@ class GitHubTrainVcs:
         entry = self._trees.get(path)
         if entry is None or entry[0] is not worktree:
             raise WorkspaceError('Train adapter does not own this worktree.')
-        if path.resolve(strict=True) != path or workspace._identity(path) != (self._identity[0], entry[1]):
+        if path.resolve(strict=True) != path or workspace.worktree_identity(path) != (self._identity[0], entry[1]):
             raise WorkspaceError('Owned train worktree identity changed.')
         if self._local('ls-files', '--others', '--ignored', '--exclude-standard', '-z', cwd=path):
             raise WorkspaceError('Owned train worktree contains ignored files; refusing to remove it.')

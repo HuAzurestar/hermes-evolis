@@ -7,7 +7,7 @@ import re
 import subprocess
 import tempfile
 import time
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from dotenv import dotenv_values
 
@@ -48,7 +48,6 @@ def local_repository(value):
 
 class LocalWorkspaceSelection(NamedTuple):
     """A path pair with explicit local-only provenance."""
-
     repo_dir: Path
     workspace_root: Path
 
@@ -128,13 +127,28 @@ class GitCommandFailure(WorkspaceError):
             self.facts['category'] = category
 
 
-def _git(cwd, *args, local_only=False, config=()):
+def _run_git(command, cwd, env, *, check, **options):
+    # Single launch point; callers build Git argv and validate their operands.
+    result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
+                            check=check, **options)
+    return result.stdout.rstrip('\r\n') if check else result
+
+
+def run_local_git_bytes(cwd: Path, git: str, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+    """Run trusted local Git argv once; preserve bytes and the exit status."""
+    if not Path(git).is_absolute():
+        raise WorkspaceError('Expected an absolute path to the trusted Git executable.')
+    local_env = {**env, 'GIT_ALLOW_PROTOCOL': '', 'GIT_NO_LAZY_FETCH': '1', 'GIT_TERMINAL_PROMPT': '0'}
+    result = _run_git([git, *args], cwd, local_env, stdin=subprocess.DEVNULL, check=False, timeout=60)
+    return cast('subprocess.CompletedProcess[bytes]', result)
+
+
+def _git(cwd, *args, local_only=False, config=()) -> str:
     env = core_config.git_child_env()
     env['GIT_OPTIONAL_LOCKS'] = '0'
     env['GIT_TERMINAL_PROMPT'] = '0'
     if local_only:
-        env['GIT_ALLOW_PROTOCOL'] = ''
-        env['GIT_NO_LAZY_FETCH'] = '1'
+        env.update(GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1')
     # Git for Windows ships /dev/null in its path namespace, too.
     command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', *config, *args]
     can_retry = args[0] in _REMOTE_READS and not local_only
@@ -143,23 +157,25 @@ def _git(cwd, *args, local_only=False, config=()):
     no_match_exit = args[0] == 'ls-remote' and '--exit-code' in args[1:]
     while True:
         try:
-            result = subprocess.run(command, cwd=cwd, env=env, capture_output=True,
-                                    encoding='utf-8', errors='replace', check=True, timeout=30)
-            return result.stdout.rstrip('\r\n')
+            return cast('str', _run_git(command, cwd, env, encoding='utf-8', errors='replace', check=True, timeout=30))
         except (OSError, subprocess.SubprocessError) as exc:
             failure = GitCommandFailure(args[0], exc, no_match_exit=no_match_exit)
-        # Raise outside the handler so the subprocess exception, which can
-        # contain argv and raw output, is not attached to our safe diagnostic.
+        # Raise outside the handler to keep raw argv and output out of the exception chain.
         if not can_retry or failure.facts['category'] not in _TRANSIENT_GIT_READ_FAILURES:
             raise failure
         can_retry = False
         time.sleep(_GIT_READ_BACKOFF)
 
 
-def _identity(path):
+def run_git(cwd: str | Path, *args: str, local_only: bool = False, config: tuple[str, ...] = ()) -> str:
+    """Run trusted workspace Git argv with sanitized failures and read-only retries."""
+    return _git(cwd, *args, local_only=local_only, config=config)
+
+
+def worktree_identity(path):
+    """Return the canonical common and per-worktree Git directories for a checkout root."""
     def git_path(flag):
         return Path(_git(path, 'rev-parse', '--path-format=absolute', flag)).resolve(strict=True)
-
     if git_path('--show-toplevel') != path:
         raise WorkspaceError('Expected the root of a Git working tree.')
     return git_path('--git-common-dir'), git_path('--git-dir')
@@ -172,9 +188,8 @@ def _local_identity(repo):
     return metadata
 
 
-def _local_checkout_config(path):
-    # Inspect the destination's config; conditional includes can differ from
-    # the source. Provisioning must not invoke external checkout filters.
+def local_checkout_config(path):
+    """Disable external checkout filters found in the destination's effective config."""
     keys = _git(path, 'config', '--null', '--name-only', '--list', local_only=True).split('\0')
     drivers = {key.rsplit('.', 1)[0] for key in keys if key.startswith('filter.')
                and key.rsplit('.', 1)[-1] in {'smudge', 'process', 'required'}}
@@ -189,8 +204,7 @@ def _local_checkout_config(path):
 
 def _settings(profile_root):
     keys = ('TEST_REPO_DIR', 'WORKSPACE_ROOT')
-    # Prefer the owning Profile; an Evolis-launched host can also read the
-    # launcher's .env by absolute filename, even if its cwd changes.
+    # Prefer the Profile; the launcher can also pin its .env by absolute filename.
     files = [profile_root / '.env']
     if source := os.environ.get('EVOLIS_LAUNCHER_ENV_FILE'):
         files.append(Path(source))
@@ -293,18 +307,12 @@ def repository_registry(root, *, include_local=False):
 
 
 def repository_merge_allowed(root, repository):
-    """Return live merge permission, or None only for an absent registry.
-
-    An existing registry with no matching row or no explicit grant denies.
-    Invalid configuration raises WorkspaceError and must never enable fallback.
-    """
+    """Return live merge permission; absent registry returns None, malformed registry raises."""
     if not github_repository(repository):
         raise WorkspaceError('Expected a GitHub repository as owner/name.')
     entries = _load_repository_registry(root)
-    if entries is None:
-        return None
-    entry = entries.get(repository.casefold())
-    return entry is not None and entry[0].get('allow_merge') is True
+    entry = (entries or {}).get(repository.casefold())
+    return None if entries is None else entry is not None and entry[0].get('allow_merge') is True
 
 
 def repository_settings(root):
@@ -395,32 +403,27 @@ def _base_commit(repo, *, local_only=False):
 
 
 def _workspace_git_author(entries, selection):
-    # Keep the selection contract a pair of paths. Only a row for that exact
-    # pair and actual origin may supply an identity, never another Profile row.
+    # Only a row for the exact path pair and actual origin may supply an identity.
     matches = {key: row for key, (row, paths) in (entries or {}).items()
                if paths == selection}
     if not any(_git_author(row) for row in matches.values()):
         return None
-    repo = selection[0]
-    url, slug = github_origin(repo)
-    require_github_origin(repo, url)
+    url, slug = github_origin(selection[0])
+    require_github_origin(selection[0], url)
     if slug.casefold() not in matches:
         raise WorkspaceError('The selected repository does not match the local Git origin.')
     return _git_author(matches[slug.casefold()])
 
 
 def _worktree_config_preflight(repo, common):
-    # Worktree config predates the rev-parse --path-format capability already
-    # required by _identity. Do not use --worktree for writes: without the
-    # extension it can alias --local on some Git versions.
+    # Without the extension, --worktree writes can alias --local on some Git versions.
     enabled = _git(repo, 'config', '--local', '--no-includes', '--type=bool',
                    '--default=false', '--get', 'extensions.worktreeConfig')
     raw = _git(repo, 'config', '--local', '--includes', '--null', '--list')
     settings = [entry.partition('\n')[::2] for entry in raw.split('\0') if entry]
     shared_core = any(k == 'core.worktree' or (k == 'core.bare' and v.lower() not in ('false', 'no', 'off', '0'))
                       for k, v in settings)
-    # An includeIf that did not match this checkout can still contain shared
-    # core settings for a sibling. Let the operator audit it before enabling.
+    # Even an unmatched includeIf may supply shared core settings to a sibling.
     unsafe_activation = enabled != 'true' and (
         (common / 'config').is_symlink() or any(k.startswith('includeif.') for k, _ in settings)
         or any(p.exists() or p.is_symlink()
@@ -437,7 +440,6 @@ def _configure_worktree_author(path, common, git_dir, author, enable_extension):
     if enable_extension:
         _git(path, 'config', '--local', '--replace-all', 'extensions.worktreeConfig', 'true')
     name, email = author
-    # Git also recognizes author.* and committer.* as overrides of user.*.
     for section in ('user', 'author', 'committer'):
         for key, value in (('name', name), ('email', email)):
             _git(path, 'config', '--file', str(config), '--replace-all', '--', f'{section}.{key}', value)
@@ -450,7 +452,6 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
     """Provision a Run from a pre-resolved pair or select from Profile settings."""
     entries = _load_repository_registry(profile_root)
     if selection is None:
-        # Old local-only workflows are allowed .env checkouts with no GitHub origin.
         selection = (_settings(profile_root) if entries is None
                      else select_repository(profile_root, _repository_selections(entries), None)[1])
     repo, root = selection
@@ -474,7 +475,6 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
     if name is not None:
         path.mkdir()
         container, path = path, path / name
-    # Reserve a new empty directory; never adopt, replace or force-remove one.
     added = False
     reserved = False
     try:
@@ -489,7 +489,7 @@ def create_workspace(profile_root, run_id, *, nested=False, selection=None):
         if actual_common != common or _git(path, 'rev-parse', 'HEAD') != base_sha:
             raise WorkspaceError('Git worktree does not match the pinned repository and base.')
         if local_only:
-            _git(path, 'read-tree', '--reset', '-u', base_sha, local_only=True, config=_local_checkout_config(path))
+            _git(path, 'read-tree', '--reset', '-u', base_sha, local_only=True, config=local_checkout_config(path))
         if author:
             _configure_worktree_author(path, common, git_dir, author, enable_extension)
     except BaseException:
@@ -544,6 +544,6 @@ def git_status(cwd, args):
     return {'status': _git(cwd, 'status', '--porcelain=v1', '--untracked-files=all', '--ignore-submodules=all')}
 
 
-# Only trusted, worktree-aware handlers belong here. Do not forward to the
-# general Hermes registry (whose tools may choose their own OS/backend/cwd).
+# Only trusted, worktree-aware handlers belong here, never the general Hermes registry.
 WORKSPACE_TOOLS = {'evolis_git_status': git_status}
+_identity, _local_checkout_config = worktree_identity, local_checkout_config  # Legacy imports.

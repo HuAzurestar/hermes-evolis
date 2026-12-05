@@ -10,7 +10,7 @@ from evolis.ports import PRIMARY_REPO_KEY, NodeExecutor, VcsPort
 
 from .gates import Candidate, GateUnavailable, verify
 from .journal import TrainJournal
-from .planning import Car, batches, isolate
+from .planning import Car, batches, dependent_branches, isolate
 from .topology import Topology
 
 __all__ = ['PreparedBatch', 'Train']
@@ -22,13 +22,6 @@ class PreparedBatch:
     accepted: tuple[Car, ...]
     ejected: tuple[Car, ...]
     blocked: bool = False
-
-
-def _dependents(cars: tuple[Car, ...], rejected: set[str]) -> set[str]:
-    for car in cars:  # topologically ordered
-        if rejected.intersection(car.dependencies):
-            rejected.add(car.branch)
-    return rejected
 
 
 class Train:
@@ -66,7 +59,7 @@ class Train:
             if not result.conflicts:
                 return accepted, candidate
             removed = set(result.conflicts)
-            rejected = _dependents(accepted, {car.branch for car in accepted if car.head in removed})
+            rejected = dependent_branches(accepted, {car.branch for car in accepted if car.head in removed})
             accepted = tuple(car for car in accepted if car.branch not in rejected)
         return (), None
 
@@ -124,7 +117,7 @@ class Train:
             bad = None
         if bad is None:
             return PreparedBatch(None, cars, (), blocked=True)
-        rejected = _dependents(cars, {bad.branch})
+        rejected = dependent_branches(cars, {bad.branch})
         remainder = tuple(car for car in cars if car.branch not in rejected)
         if not remainder:
             return PreparedBatch(None, (), ())

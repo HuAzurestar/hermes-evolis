@@ -9,6 +9,8 @@ from pathlib import Path
 
 from evolis.core.config import git_child_env
 
+from .workspace import run_local_git_bytes
+
 __all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'finalize_version', 'package_version', 'revert']
 
 
@@ -53,7 +55,6 @@ def _git_env() -> dict[str, str]:
     env = git_child_env()
     env.update(
         GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1',
-        GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0',
         GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE=os.devnull, GIT_OPTIONAL_LOCKS='0',
         GIT_AUTHOR_NAME=_AUTHOR_NAME, GIT_AUTHOR_EMAIL=_AUTHOR_EMAIL,
         GIT_COMMITTER_NAME=_AUTHOR_NAME, GIT_COMMITTER_EMAIL=_AUTHOR_EMAIL,
@@ -83,10 +84,7 @@ class _Worktree:
     def _run(self, *args: str) -> subprocess.CompletedProcess[bytes]:
         options = [arg for setting in _GIT_CONFIG for arg in ('-c', setting)]
         try:
-            return subprocess.run(  # noqa: S603 -- fixed Git executable and validated operands
-                [self.executable, '--no-pager', *options, *args], cwd=self.path, env=self.env,
-                stdin=subprocess.DEVNULL, capture_output=True, timeout=60, check=False,
-            )
+            return run_local_git_bytes(self.path, self.executable, '--no-pager', *options, *args, env=self.env)
         except (OSError, subprocess.SubprocessError):
             pass  # Do not expose raw argv or Git output through exception chaining.
         raise MergeTrainGitError(f'Could not complete Git {args[0]}.')

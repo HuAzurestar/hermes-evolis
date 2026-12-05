@@ -57,20 +57,21 @@ class TrainScenario(unittest.TestCase):
         git(path, 'commit', '-m', f'Update {name}')
         return git(path, 'rev-parse', 'HEAD')
 
-    def cars(self, *, bad: bool = False) -> tuple[Car, ...]:
+    def cars(self, *, bad_index: int | None = None, with_dependency: bool = False) -> tuple[Car, ...]:
         result = []
         car_count = 3
         for number in range(1, car_count + 1):
             branch = f'release-2026120400000{number}-abc'
             git(self.repo, 'switch', '-c', branch, self.base)
-            self.commit_file(self.repo, f'car-{number}', 'bad' if bad and number == car_count else 'ok')
+            self.commit_file(self.repo, f'car-{number}', 'bad' if number == bad_index else 'ok')
             # Adjacent cars are conservatively related by a declared file range;
             # they change distinct files in Git, so the actual merge is clean.
             tag = '0.3.14.' + branch.removeprefix('release-').replace('-', '.')
             heat_version = tag.replace('0.3.14.', '0.3.14.post').removesuffix('.abc') + '+gabc'
             head = self.commit_file(self.repo, 'pyproject.toml', f'[project]\nname = "fixture"\nversion = "{heat_version}"')
             git(self.repo, 'tag', tag, head)
-            result.append(Car(branch, head, (LineRange('manifest', number, number + 1),), fixed_tag=tag))
+            parents = (result[0].branch,) if with_dependency and number == 2 else ()
+            result.append(Car(branch, head, (LineRange('manifest', number, number + 1),), parents, tag))
         git(self.repo, 'switch', '--detach', self.base)
         return tuple(result)
 
@@ -104,7 +105,7 @@ class TrainScenario(unittest.TestCase):
     def check(self, node, context) -> NodeResult:
         head = str(context.inputs['head_sha'])
         files = git(self.repo, 'ls-tree', '--name-only', head).splitlines()
-        bad = 'car-3' in files and git(self.repo, 'show', f'{head}:car-3') == 'bad'
+        bad = any(git(self.repo, 'show', f'{head}:{name}') == 'bad' for name in files if name.startswith('car-'))
         return NodeResult('failed' if bad or node.id.endswith('post_merge') else 'succeeded', context.inputs)
 
     def test_three_cars_merge_in_one_pr_and_post_failure_opens_revert(self):
@@ -139,11 +140,25 @@ class TrainScenario(unittest.TestCase):
         )
 
     def test_one_bad_car_isolated_without_publishing(self):
-        cars = self.cars(bad=True)
+        cars = self.cars(bad_index=3)
         prepared = self.train.prepare('develop', cars)
         assert prepared.candidate is not None and prepared.accepted == cars[:2]
         assert prepared.ejected == cars[2:]
         assert not self.prs and git(self.repo, 'rev-parse', 'develop') == self.base
+
+    def test_bad_dependent_is_ejected_without_ejecting_its_good_prerequisite(self):
+        cars = self.cars(bad_index=2, with_dependency=True)
+        prepared = self.train.prepare('develop', cars)
+        assert not prepared.blocked
+        assert prepared.accepted == (cars[0], cars[2])
+        assert prepared.ejected == (cars[1],)
+
+    def test_bad_prerequisite_ejects_its_dependent_but_keeps_unrelated_car(self):
+        cars = self.cars(bad_index=1, with_dependency=True)
+        prepared = self.train.prepare('develop', cars)
+        assert not prepared.blocked
+        assert prepared.accepted == (cars[2],)
+        assert prepared.ejected == cars[:2]
 
     def test_rejects_changed_base_and_does_not_replay_publish(self):
         prepared = self.train.prepare('develop', self.cars())

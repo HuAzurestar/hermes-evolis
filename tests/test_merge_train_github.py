@@ -67,8 +67,8 @@ class GitHubTrainTests(unittest.TestCase):
         self.authorize = Mock(side_effect=self._approve)
         self.before_push = Mock()
         self.after_push = Mock()
-        self.real_git = workspace._git
-        self.git_transport = contexts.enter_context(patch.object(workspace, '_git', side_effect=self._git_transport))
+        self.real_git = workspace.run_git
+        self.git_transport = contexts.enter_context(patch.object(workspace, 'run_git', side_effect=self._git_transport))
         self.api = Mock(side_effect=AssertionError('unexpected GitHub request'))
         self.https = contexts.enter_context(patch.object(merge_train, 'HTTPSConnection', side_effect=self._connect))
         self.credential_env = contexts.enter_context(
