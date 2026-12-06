@@ -362,9 +362,9 @@ class SessionBinding:
         promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
         if ((len(entry) != 1 and not promotion_issue)
                 or set(args) - entry - {'repository', 'release_branch', 'review_only', 'summary'}
+                - ({'source_run_id'} if promotion_issue else set())
                 or 'run_id' in entry and set(args) - {'run_id', 'summary'}):
-            raise ValueError('Supply workflow_name, issue_url or run_id (or workflow_name with issue_url for promotion). '
-                             'Summary is optional; repository/release_branch are only for a new Run.')
+            raise ValueError('Supply workflow_name, issue_url or run_id (combine workflow and issue for promotion).')
         if promotion_issue and not human_issue:
             raise ControlDenied('Promotion by issue requires a host-confirmed issue reference.')
         if not caller.session_key or not caller.session_id:
@@ -441,7 +441,7 @@ class SessionBinding:
             load_projects=cast(Callable[[Path], Any], load_projects),
             freeze_scope=cast(Callable[..., dict[str, Any]], freeze_scope),
             freeze_project=cast(Callable[..., Any], freeze_project_context),
-            promotion_source=partial(cast(Callable[[RunStore, dict[str, Any]], Any], source_run_for_issue), self.store),
+            promotion_source=partial(source_run_for_issue, self.store),
             normalize_summary=cast(Callable[..., str | None], normalize_summary),
             load_effective=cast(Callable[..., dict[str, Any]], load_effective), workspace_error=WorkspaceError,
         )
