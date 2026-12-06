@@ -57,7 +57,7 @@ class ProfileDefaultsTests(unittest.TestCase):
                 patch('evolis.cli.subprocess.run', side_effect=resolve) as run, \
                 patch('evolis.cli.serve') as serve, contextlib.redirect_stderr(io.StringIO()) as warnings:
             self.assertEqual(main(['dashboard']), 0)
-            serve.assert_called_once_with(8765, data_root=self.root, initial_profile='active')
+            serve.assert_called_once_with(None, data_root=self.root, initial_profile='active')
             self.assertEqual(main(['dashboard', '--profile', 'alternate', '--port', '0']), 0)
             serve.assert_called_with(0, data_root=self.root, initial_profile='active')
             self.assertIn('--profile is ignored and will be removed in v0.5', warnings.getvalue())
@@ -68,7 +68,7 @@ class ProfileDefaultsTests(unittest.TestCase):
             self.assertEqual(main(['dashboard', '--hooks-only', '--port', '0']), 0)
             serve.assert_called_once_with(0, None)
             self.assertEqual(main(['dashboard', '--profile-root', str(self.root)]), 0)
-            serve.assert_called_with(8765, self.root, platform_preview=True, preview_roots=[])
+            serve.assert_called_with(None, self.root, platform_preview=True, preview_roots=[])
             code, result = self.invoke(['run', 'list', '--profile-root', str(self.root), '--json'])
             self.assertEqual(code, 0)
             self.assertEqual(json.loads(result)['runs'], [])
