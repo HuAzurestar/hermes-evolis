@@ -179,7 +179,9 @@ class DashboardWakeTests(unittest.TestCase):
             retry = WakeRetry(self.binding, pending=self.pending, deliver=self.deliver,
                               available=self.available, clock=lambda: self.now)
             result = retry.retry(self.run_id, expected_revision=self.read()['revision'])
-        self.assertEqual(result, {'status': 'refused', 'channel': 'native', 'reason': 'native_refused'})
+        self.assertEqual(result, {'status': 'refused', 'channel': 'cli_resume', 'reason': 'disabled'})
+        attempt = retry.diagnostics(self.run_id)['current_attempt']
+        self.assertEqual((attempt['native_reason'], attempt['reason']), ('native_refused', 'disabled'))
         self.deliver.assert_called_once_with(self.message, session_key=self.caller.session_key)
 
     def test_stale_revision_and_unavailable_host_do_not_write_or_deliver(self):

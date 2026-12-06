@@ -53,7 +53,7 @@ class EntryServices:
     load_projects: Callable[[Path], Any]
     freeze_scope: Callable[..., dict[str, Any]]
     freeze_project: Callable[..., Any]
-    promotion_source: Callable[[dict[str, Any]], Any]
+    promotion_source: Callable[[dict[str, Any], str | None], Any]
     normalize_summary: Callable[..., str | None]
     load_effective: Callable[..., dict[str, Any]]
     workspace_error: type[Exception]
@@ -67,6 +67,8 @@ def plan_entry(root: Path, services: EntryServices, args: dict[str, Any], summar
     if workflow == services.promotion_workflow:
         if repository not in (None, services.promotion_repository):
             raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
+        if not args.get('issue_url'):
+            raise ValueError('Release promotion requires a user-confirmed Multica source issue.')
         repository = services.promotion_repository
     if workflow in services.development_workflows or 'issue_url' in args or repository is not None:
         entry = _plan_development(root, services, {**args, 'repository': repository},
@@ -97,8 +99,10 @@ def _plan_development(root: Path, services: EntryServices, args: dict[str, Any],
         scope['repository_resolution'] = resolution
     if (project := routing.get('project')) is not None:
         scope['project_context'] = services.freeze_project(projects, project, workflow, repo)
-    if issue and workflow == services.promotion_workflow:
-        scope['promotion_source_run'] = services.promotion_source(scope['issue'])
+    if workflow == services.promotion_workflow:
+        if not issue:
+            raise services.workspace_error('Release promotion requires a verified Multica source issue.')
+        scope['promotion_source_run'] = services.promotion_source(scope['issue'], args.get('source_run_id'))
         issue = None
     return EntryPlan(workflow, summary, scope, selection, resolution, issue)
 

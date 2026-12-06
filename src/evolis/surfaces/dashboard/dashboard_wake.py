@@ -68,6 +68,8 @@ def wake_panel(store, snapshot, profile, token):
                    'rejected': '已拒收（令牌已失效）'}.get(
                       last['status'], '未完成'))
         reason = f' · <code>{escape(last["reason"])}</code>' if last['reason'] else ''
+        if last.get('native_reason'):
+            items.append(f'<p>原生注入：失败 · <code>{escape(last["native_reason"])}</code></p>')
         items.append(f'<p>{channel}：{status}{reason}</p>')
     elif view['current_pending']:
         items.append('<p>待唤醒</p>')

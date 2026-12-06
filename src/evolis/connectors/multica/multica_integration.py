@@ -7,13 +7,16 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ...core.config import environment
-from ..git.workspace import WorkspaceError
+from ..git import workspace
 
 generic_child_env = environment.generic_child_env
+WorkspaceError = workspace.WorkspaceError
 
 CONFIG = Path('evolis/integrations/multica.json')
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -29,8 +32,8 @@ _CLI_PATH_ENV = 'MULTICA_CLI_PATH'
 class MulticaReadFailure(WorkspaceError):
     """A fixed category and numeric codes, never command output or arguments."""
 
-    def __init__(self, kind, **codes):
-        self.facts = {'kind': kind, **{k: v for k, v in codes.items() if type(v) is int}}
+    def __init__(self, kind: str, **codes):
+        self.facts: dict[str, str | int] = {'kind': kind, **{k: v for k, v in codes.items() if type(v) is int}}
         detail = ', '.join(f'{k}={v}' for k, v in self.facts.items() if k != 'kind')
         suffix = f'{kind}, {detail}' if detail else kind
         super().__init__(f'Could not read via the configured Multica CLI ({suffix}).')
@@ -274,15 +277,28 @@ def _bound_fingerprint(cfg, name, *, cli=None):
     return hashlib.sha256(f'{generation}:{route}'.encode()).hexdigest() if generation else route
 
 
-def _read_json(command, env=None):
+def _read_json(command: list[str], env: dict[str, str] | None = None) -> Any:
+    for delay in (*workspace.network.READ_BACKOFF, None):
+        try:
+            return _read_json_once(command, env)
+        except MulticaReadFailure as failure:
+            if delay is None or failure.facts['kind'] not in ('timeout', 'transient_network_error'):
+                raise
+        time.sleep(delay)
+    raise AssertionError('Multica retry loop did not complete.')
+
+
+def _read_json_once(command, env):
     try:
         response = subprocess.run(command, capture_output=True, check=True, timeout=20, env=generic_child_env(env))
     except subprocess.CalledProcessError as exc:
-        raise MulticaReadFailure('cli_exit', exit_code=exc.returncode) from None
+        kind = 'transient_network_error' if workspace.network.transient_remote(exc) else 'cli_exit'
+        raise MulticaReadFailure(kind, exit_code=exc.returncode) from None
     except subprocess.TimeoutExpired:
         raise MulticaReadFailure('timeout') from None
     except OSError as exc:
-        raise MulticaReadFailure('spawn_error', errno=exc.errno, winerror=getattr(exc, 'winerror', None)) from None
+        kind = 'transient_network_error' if workspace.network.transient_remote(exc) else 'spawn_error'
+        raise MulticaReadFailure(kind, errno=exc.errno, winerror=getattr(exc, 'winerror', None)) from None
     except (ValueError, subprocess.SubprocessError):
         raise MulticaReadFailure('subprocess_error') from None
     try:

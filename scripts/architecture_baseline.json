@@ -79,8 +79,6 @@
     "evolis.adapters.hermes.lifecycle -> evolis.core.assets.asset_install:_decode",
     "evolis.adapters.hermes.lifecycle -> evolis.core.assets.asset_install:_references",
     "evolis.connectors.git.git_experiment -> evolis.connectors.git.workspace:_git",
-    "evolis.connectors.github.github_delivery -> evolis.connectors.git.workspace:_git",
-    "evolis.connectors.github.github_delivery -> evolis.connectors.git.workspace:_identity",
     "evolis.connectors.github.github_delivery -> evolis.connectors.multica.multica_intake:_git_scopes",
     "evolis.connectors.github.github_delivery -> evolis.connectors.multica.multica_intake:_repo",
     "evolis.connectors.github.github_delivery -> evolis.connectors.multica.multica_intake:_settings",
@@ -318,9 +316,9 @@
     "src/evolis/_plugin/__init__.py": 1004,
     "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
     "src/evolis/connectors/git/workspace.py": 549,
-    "src/evolis/connectors/github/github_delivery.py": 795,
+    "src/evolis/connectors/github/github_delivery.py": 781,
     "src/evolis/connectors/multica/multica_intake.py": 562,
-    "src/evolis/core/continuation.py": 608,
+    "src/evolis/core/continuation.py": 607,
     "src/evolis/core/run_store.py": 528,
     "src/evolis/core/session_binding.py": 615,
     "src/evolis/surfaces/dashboard/dashboard.py": 751,
@@ -333,10 +331,10 @@
     "tests/test_dashboard_multica.py": 601,
     "tests/test_external_await_roles.py": 522,
     "tests/test_github_delivery.py": 781,
-    "tests/test_guides.py": 1166,
+    "tests/test_guides.py": 1164,
     "tests/test_math_role_dispatch.py": 920,
     "tests/test_multica_intake.py": 621,
-    "tests/test_release_promotion.py": 787,
+    "tests/test_release_promotion.py": 786,
     "tests/test_repository_registry.py": 642
   }
 }

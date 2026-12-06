@@ -12,6 +12,7 @@ from typing import Any, NamedTuple, cast
 from dotenv import dotenv_values
 
 from ...core import config as core_config
+from . import network
 
 class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
@@ -69,8 +70,7 @@ def require_github_origin(cwd, url):
 
 
 _REMOTE_READS = {'ls-remote', 'fetch'}  # Fetch can update local refs, but never writes remote refs.
-_GIT_READ_BACKOFF = 0.25
-_TRANSIENT_GIT_READ_FAILURES = {'timeout', 'proxy_or_network'}
+_TRANSIENT_GIT_READ_FAILURES = {'timeout', 'transient_network_error'}
 _GIT_READ_DIAGNOSTICS = (
     # Recognize permanent failures first, even if cleanup also reports a disconnect.
     ('auth', re.compile(r"authentication failed|permission denied|access denied|"
@@ -79,7 +79,7 @@ _GIT_READ_DIAGNOSTICS = (
     ('ref_not_found', re.compile(r"couldn't find remote ref|no such ref was fetched|"
                                  r"not our ref|unadvertised object")),
     ('timeout', re.compile(r"\btimed out\b|\btimeout was reached\b")),
-    ('proxy_or_network', re.compile(r"could not resolve (?:proxy|host)|"
+    ('transient_network_error', re.compile(r"could not resolve (?:proxy|host)|"
                                     r"failed to connect|couldn't connect to server|"
                                     r"connection (?:reset|refused|closed)|network is unreachable|"
                                     r"proxy connect aborted|connect tunnel failed|"
@@ -102,7 +102,7 @@ def _git_read_failure_category(exc, no_match_exit):
         for category, pattern in _GIT_READ_DIAGNOSTICS:
             if pattern.search(stderr):
                 return category
-    return 'unknown'
+    return 'transient_network_error' if network.transient_remote(exc) else 'unknown'
 
 
 class GitCommandFailure(WorkspaceError):
@@ -115,7 +115,7 @@ class GitCommandFailure(WorkspaceError):
         detail = f' ({category})' if category is not None else ''
         super().__init__(f'{label} failed in the configured repository/worktree{detail}.')
         if isinstance(exc, subprocess.TimeoutExpired):
-            self.facts = {'kind': 'timeout'}
+            self.facts: dict[str, str | int] = {'kind': 'timeout'}
         elif isinstance(exc, subprocess.CalledProcessError):
             self.facts = {'kind': 'exit', 'exit_code': exc.returncode}
         else:
@@ -150,20 +150,20 @@ def _git(cwd, *args, local_only=False, config=()) -> str:
         env.update(GIT_ALLOW_PROTOCOL='', GIT_NO_LAZY_FETCH='1')
     # Git for Windows ships /dev/null in its path namespace, too.
     command = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', *config, *args]
-    can_retry = args[0] in _REMOTE_READS and not local_only
-    if can_retry:
+    delays = network.READ_BACKOFF if args[0] in _REMOTE_READS and not local_only else ()
+    if delays:
         env['LC_ALL'] = 'C'  # Keep Git's diagnostics matchable across locales.
     no_match_exit = args[0] == 'ls-remote' and '--exit-code' in args[1:]
-    while True:
+    for delay in (*delays, None):
         try:
             return cast('str', _run_git(command, cwd, env, encoding='utf-8', errors='replace', check=True, timeout=30))
         except (OSError, subprocess.SubprocessError) as exc:
             failure = GitCommandFailure(args[0], exc, no_match_exit=no_match_exit)
         # Raise outside the handler to keep raw argv and output out of the exception chain.
-        if not can_retry or failure.facts['category'] not in _TRANSIENT_GIT_READ_FAILURES:
+        if delay is None or failure.facts['category'] not in _TRANSIENT_GIT_READ_FAILURES:
             raise failure
-        can_retry = False
-        time.sleep(_GIT_READ_BACKOFF)
+        time.sleep(delay)
+    raise AssertionError('Git retry loop did not complete.')
 
 
 def run_git(cwd: str | Path, *args: str, local_only: bool = False, config: tuple[str, ...] = ()) -> str:

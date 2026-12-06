@@ -769,11 +769,9 @@ tasks:
         self.assertEqual(state['decisions'][-1]['kind'], 'stalled_alert')
         self.assertEqual(state['decisions'][-1]['stalled_alert']['consecutive_idle_turns'], 2)
         self.assertEqual(len(self.host.sent), 2)
-        self.finish('human', user_message='Continue')
-        self.assertEqual(len(self.host.sent), 3)
-        state = RunStore(self.root).read(run)
-        self.assertEqual(state['decisions'][-2]['kind'], 'stalled_alert_cleared')
-        self.assertEqual(state['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
+        self.finish('human', user_message='What is blocking this Run?')
+        self.assertEqual(len(self.host.sent), 2)
+        self.assertEqual(RunStore(self.root).read(run), state)
 
     def test_scoped_review_authorization_requires_native_recovery(self):
         scoped = patch('evolis.session_binding._review_target', return_value=(
