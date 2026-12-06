@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+from typing import Any, cast
 
 from ...connectors.multica import multica_integration as multica
 from .project_context import global_resources, load_projects
@@ -16,10 +17,12 @@ WORKFLOWS = (GENERIC, EVOLIS, MATH_PAPER)
 DIRECTORY = Path('evolis/workflow-configs')
 ROLES = ('reviewer', 'lean', 'writer', 'pdf-builder', 'maintainer')
 _LANDING = ('landing_mode', 'merge_method', 'auto_ready_on_approve')
+_REPOSITORY_LANDING = 'repository_landing'
 _ROUTE = ('multica_connection', 'multica_cli_path', 'multica_server_url', 'multica_workspace_id')
 _PAPER = ('lean_dir', 'tex_entry', 'reviewer_id', 'mode')
 PAPER_LANDING = 'enable_paper_landing'
-_FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', PAPER_LANDING, *_LANDING, *_ROUTE, *_PAPER}
+_FIELDS = {'schema', 'repository', 'roles', 'require_remote_preview', PAPER_LANDING, _REPOSITORY_LANDING,
+           *_LANDING, *_ROUTE, *_PAPER}
 _LIMIT = 65536
 
 
@@ -48,6 +51,42 @@ def _read(path):
     raise WorkspaceError('Missing or invalid workflow configuration data.') from None
 
 
+def _valid_landing_choice(fields: dict[str, Any]) -> bool:
+    return (fields.get('landing_mode', 'manual') in ('direct', 'manual', 'multica')
+            and fields.get('merge_method', 'merge') in ('merge', 'squash', 'rebase'))
+
+
+def _validate_repository_landing(override: dict[str, Any], workflow: str) -> None:
+    raw = override.get(_REPOSITORY_LANDING, {})
+    if not isinstance(raw, dict):
+        raise WorkspaceError('Expected repository_landing keyed by GitHub repository slug.')
+    seen: set[str] = set()
+    for slug, value in cast(dict[object, object], raw).items():
+        if (not isinstance(slug, str) or not github_repository(slug) or slug.casefold() in seen
+                or not isinstance(value, dict)):
+            raise WorkspaceError('Invalid or duplicate repository landing override.')
+        fields = cast(dict[str, Any], value)
+        if fields.keys() - set(_LANDING):
+            raise WorkspaceError('Unknown repository landing policy fields.')
+        seen.add(slug.casefold())
+        if not _valid_landing_choice(fields) or type(fields.get('auto_ready_on_approve', True)) is not bool:
+            raise WorkspaceError('Invalid repository landing mode, merge method, or Ready setting.')
+        if (workflow == MATH_PAPER and override.get(PAPER_LANDING, True)
+                and fields.get('merge_method', 'merge') != 'merge'):
+            raise WorkspaceError('Protected paper landing requires the merge-commit method.')
+
+
+def _landing_override(override: dict[str, Any], repository: str | None) -> dict[str, Any]:
+    fields = {key: override[key] for key in _LANDING if key in override}
+    if repository is not None:
+        configured: dict[str, dict[str, Any]] = override.get(_REPOSITORY_LANDING, {})
+        for slug, row in configured.items():
+            if slug.casefold() == repository.casefold():
+                fields.update(row)
+                break
+    return fields
+
+
 def validate_override(payload, workflow) -> dict:
     """Validate an override without provider I/O; return a normalized copy."""
     if workflow not in WORKFLOWS:
@@ -60,9 +99,9 @@ def validate_override(payload, workflow) -> dict:
     for key in ('auto_ready_on_approve', 'require_remote_preview', PAPER_LANDING):
         if key in result and type(result[key]) is not bool:
             raise WorkspaceError('Workflow policy flags must be JSON booleans.')
-    if ('landing_mode' in result and result['landing_mode'] not in ('direct', 'manual', 'multica')
-            or 'merge_method' in result and result['merge_method'] not in ('merge', 'squash', 'rebase')):
+    if not _valid_landing_choice(cast(dict[str, Any], result)):
         raise WorkspaceError('Invalid workflow landing mode or merge method.')
+    _validate_repository_landing(cast(dict[str, Any], result), cast(str, workflow))
     if ((workflow != MATH_PAPER and PAPER_LANDING in result) or
             (workflow == MATH_PAPER and result.get(PAPER_LANDING, True)
              and result.get('merge_method', 'merge') != 'merge')):
@@ -179,7 +218,7 @@ def _route(root, override, issue):
 
 
 def load_effective(root, workflow, repository=None, project_context=None, *, issue=None) -> dict:
-    """Resolve fallback → inherited Project references → Workflow override.
+    """Resolve fallback → Project references → Workflow → matching repository override.
 
     Repository and issue, when supplied, have already been authorized by Run
     intake. An override may constrain them but cannot select a different scope.
@@ -207,7 +246,8 @@ def load_effective(root, workflow, repository=None, project_context=None, *, iss
         # A singleton for a different repository cannot supply a human reviewer
         # or document paths here. A workflow override can supply its own policy.
         paper = {}
-    route, roles = _route(root, override, issue)
+    landing_overrides = _landing_override(cast(dict[str, Any], override), cast(str | None, repository))
+    route, roles = _route(root, {**override, **landing_overrides}, issue)
     roles.update(override.get('roles', {}))
     fields = {key: override[key] if key in override else paper[key]
               for key in _PAPER if key in override or key in paper}
@@ -224,7 +264,7 @@ def load_effective(root, workflow, repository=None, project_context=None, *, iss
                            and legacy.get('allow_merge') is True)
     landing = {'landing_mode': 'direct' if allow_merge else 'manual',
                'merge_method': 'squash' if workflow == EVOLIS else 'merge', 'auto_ready_on_approve': True}
-    landing.update({key: override[key] for key in _LANDING if key in override})
+    landing.update(landing_overrides)
     if repository is not None:
         resources['repositories'] = repository
     return {'schema': SCHEMA, 'repository': repository, 'resources': resources, **fields, **route,

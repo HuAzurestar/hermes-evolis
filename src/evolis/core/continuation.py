@@ -10,7 +10,7 @@ import subprocess
 from uuid import uuid4
 
 from .checkout import has_success_payload
-from ..adapters.hermes.child_env import generic_child_env
+from .config.environment import generic_child_env
 from ..workflows.development.development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
 from ..adapters.hermes.external_await import _owns, external_action, external_candidate, role_wake_guidance
 from ..connectors.github.github_delivery import smoke_merge_enabled

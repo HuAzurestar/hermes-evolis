@@ -122,7 +122,7 @@ class NamedProfileTests(unittest.TestCase):
         self.assertFalse(any(command[-1] == '--tui' for command in self.calls))
         self.assertEqual(self.snapshot(self.homes), original)
         self.assertEqual(self.invoke('dashboard', None, '--profile-root', str(self.home))[2].args,
-                         (8765, self.home))
+                         (None, self.home))
 
     def test_default_and_unsafe_names_are_rejected_before_host_lookup(self):
         for name in ('default', '../evolis', 'Evolis-Test', '..', ''):

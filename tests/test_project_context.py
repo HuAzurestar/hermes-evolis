@@ -77,13 +77,32 @@ class ProjectContextTests(unittest.TestCase):
         self.assertEqual(issue_entities('TEST-10 repo:example/paper')[1], {PAPER})
 
     def test_session_captures_resolved_references_before_run_creation(self):
+        (self.file.parent / 'repositories.json').write_text(json.dumps({'repositories': [
+            {'repository': slug, 'repo_dir': slug, 'workspace_root': 'worktrees'}
+            for slug in (EV, PAPER, EXTRA)
+        ]}), encoding='utf-8')
         self.read_issue.return_value.update(project_id=B)
+        issue = self.read_issue.return_value
+
+        def update_during_intake(*_args, **_kwargs):
+            self.data['projects']['paper']['workflow_configs']['generic-pr-development']['hosts'] = 'next-host'
+            self.save()
+            return issue
+
+        self.read_issue.side_effect = update_during_intake
         session = SessionBinding(self.root)
         with patch.object(session.store, 'create') as create, patch('evolis.session_binding._view'):
-            session.run(Caller('session', 'route'), {'issue_url': 'TEST-10', 'repository': PAPER}, None)
-        frozen = create.call_args.kwargs['execution_scope']['project_context']
-        self.data['projects']['paper']['workflow_configs']['generic-pr-development']['hosts'] = 'next-host'
-        self.save()
+            args = {'issue_url': 'TEST-10', 'repository': PAPER}
+            with patch('evolis.core.config.snapshot.load_snapshot', side_effect=AssertionError('Run read config')):
+                session.run(Caller('session', 'route'), args, None)
+                frozen = create.call_args.kwargs['execution_scope']['project_context']
+                session.run(Caller('second', 'route'), args, None)
+                self.assertEqual(create.call_args.kwargs['execution_scope']['project_context'], frozen)
+            session.config.reload()  # The same publication step used by the poller.
+            with patch('evolis.core.config.snapshot.load_snapshot', side_effect=AssertionError('Run read config')):
+                session.run(Caller('third', 'route'), args, None)
+            new = create.call_args.kwargs['execution_scope']['project_context']
+            self.assertEqual(new['resources']['hosts'], 'next-host')
         self.assertEqual(frozen, {'project': 'paper', 'workflow_config': 'generic-pr-development',
                                   'resources': {'hosts': 'review-host', 'trackers': 'default-tracker',
                                                 'collaboration': 'paper-team', 'repositories': PAPER}})

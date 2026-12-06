@@ -16,12 +16,10 @@ unmatched_ignore_imports_alerting = error
 # Exact historical direct edges only. Remove an exception when its edge is removed.
 ignore_imports =
     evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap
-    evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env
     evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline
     evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery
     evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.promotion_review
     evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.release_promotion
-    evolis.connectors.multica.multica_integration -> evolis.adapters.hermes.child_env
     evolis.core.assets.asset_install -> evolis.adapters.hermes.await_tool
     evolis.core.assets.asset_install -> evolis.adapters.hermes.external_await
     evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle
@@ -43,7 +41,6 @@ ignore_imports =
     evolis.core.config.workflow_config -> evolis.connectors.git.workspace
     evolis.core.config.workflow_config -> evolis.connectors.multica.multica_integration
     evolis.core.config.workflow_config -> evolis.workflows.math_paper.builtin_math_paper
-    evolis.core.continuation -> evolis.adapters.hermes.child_env
     evolis.core.continuation -> evolis.adapters.hermes.external_await
     evolis.core.continuation -> evolis.connectors.github.github_delivery
     evolis.core.continuation -> evolis.workflows.development.builtin_pipeline
@@ -80,4 +77,3 @@ ignore_imports =
     evolis.core.task_tools -> evolis.workflows.math_paper.math_workflow
     evolis.core.task_tools -> evolis.workflows.release_promote.release_promotion
     evolis.workflows.math_paper.math_workflow -> evolis.adapters.hermes.external_await
-    evolis.workflows.release_promote.release_promotion -> evolis.adapters.hermes.child_env

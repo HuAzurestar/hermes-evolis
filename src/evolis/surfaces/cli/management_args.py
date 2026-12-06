@@ -13,7 +13,7 @@ def management_parsers(commands):
                          help='Release channel (default: stable)')
     updater.add_argument('--check', action='store_true', help='Show the channel version without installing')
     start = commands.add_parser("start", help="Open the Hermes TUI with an existing profile")
-    start.add_argument("--profile", default=DEFAULT_PROFILE,
+    start.add_argument("--profile",
                        help=f"Managed Evolis profile (default: {DEFAULT_PROFILE})")
     management = {
         'install': commands.add_parser("install", help="Install or repair an Evolis profile"),
@@ -21,7 +21,7 @@ def management_parsers(commands):
         'uninstall': commands.add_parser("uninstall", help="Unregister Evolis and retain profile data"),
     }
     for command_parser in management.values():
-        command_parser.add_argument("--profile", default=DEFAULT_PROFILE,
+        command_parser.add_argument("--profile",
                                     help=f"Target Evolis profile (default: {DEFAULT_PROFILE})")
     asset_actions = management['install'].add_mutually_exclusive_group()
     asset_actions.add_argument('--list-assets', dest='asset_action', action='store_const', const='list',

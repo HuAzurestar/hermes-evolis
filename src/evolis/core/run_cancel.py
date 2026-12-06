@@ -32,7 +32,7 @@ def _outstanding_work(decisions):
     return bool(calls or waits)
 
 
-def _configured_pairs(profile):
+def _configured_pairs(profile: Path) -> set[tuple[Path, Path]]:
     registry = repository_registry(profile, include_local=True)
     if registry is not None:
         return {paths for _, paths, _ in registry.values()}

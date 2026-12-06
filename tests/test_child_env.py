@@ -88,6 +88,10 @@ class ChildEnvironmentTests(unittest.TestCase):
         self.assertNotIn(KEY, probe.kwargs['env'])
         self.assertEqual(tui.kwargs['env'][KEY], CANARY)
         self.assertEqual(probe.kwargs['env'][KEEP], 'retained')
+        handoff = str(Path('fixture.env').resolve())
+        self.assertEqual(tui.kwargs['env']['_EVOLIS_INTERNAL_LAUNCHER_ENV_FILE'], handoff)
+        self.assertEqual(tui.kwargs['env']['EVOLIS_LAUNCHER_ENV_FILE'], handoff)
+        self.assertNotIn('_EVOLIS_INTERNAL_LAUNCHER_ENV_FILE', os.environ)
 
     def test_candidate_test_subprocess_has_no_master_key(self):
         with patch.object(release_promotion, '_git'), patch('subprocess.run') as run:

@@ -1,8 +1,14 @@
 """Profile-owned project routes and immutable, non-secret Run context."""
-from copy import deepcopy
+from __future__ import annotations
+
 import json
-from pathlib import Path
 import re
+from collections.abc import Generator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -10,8 +16,12 @@ from ruamel.yaml import YAML
 from ruamel.yaml.constructor import SafeConstructor
 from ruamel.yaml.error import YAMLError
 
-from ...connectors.git.workspace import WorkspaceError, _unique_keys, github_repository, local_repository
+from ...connectors.git import workspace
+from ...connectors.git.workspace import _unique_keys
+from ...contracts import config as config_contract
+from .environment import GITHUB_CREDENTIAL_ENV_PREFIX, github_token_reference
 
+WorkspaceError = workspace.WorkspaceError
 PROJECTS = Path('evolis/projects.json')
 PROJECTS_YAML = PROJECTS.with_suffix('.yaml')
 _KEY = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
@@ -19,12 +29,19 @@ _RESOURCES = ('repositories', 'collaboration', 'trackers', 'hosts')
 _MATCH_FIELDS = {'multica_project_id', 'issue_prefix', 'title_prefix', 'label'}
 _ISSUE_PREFIX = re.compile(r'[A-Za-z0-9]{1,64}')
 _ROUTING_IDENTIFIER = re.compile(rf'({_ISSUE_PREFIX.pattern})-[0-9]{{1,20}}')
-GITHUB_TOKEN_PREFIX = 'EVOLIS_GITHUB_TOKEN_'
-_GITHUB_TOKEN_REF = re.compile(GITHUB_TOKEN_PREFIX + r'[A-Z][A-Z0-9_]{0,63}', re.ASCII)
+GITHUB_TOKEN_PREFIX = GITHUB_CREDENTIAL_ENV_PREFIX
+ProjectRegistry = tuple[dict[str, str], dict[str, Any], dict[tuple[str, str, str], str]]
+_pinned_registry: ContextVar[tuple[Path, ProjectRegistry] | None] = ContextVar('pinned_project_registry', default=None)
 
 
-def github_token_reference(value):
-    return isinstance(value, str) and bool(_GITHUB_TOKEN_REF.fullmatch(value))
+@contextmanager
+def pin_project_registry(root: Path, registry: ProjectRegistry) -> Generator[None, None, None]:
+    """Use the admitted registry for legacy reads within one policy resolution."""
+    token = _pinned_registry.set((root.absolute(), registry))
+    try:
+        yield
+    finally:
+        _pinned_registry.reset(token)
 
 
 def _key(value):
@@ -138,11 +155,11 @@ def validate_project_registry(payload):
             raise ValueError('A project needs at least one repository.')
         for alias, slug in repos.items():
             _key(alias)
-            if not (github_repository(slug) or local_repository(slug)):
+            if not (workspace.github_repository(slug) or workspace.local_repository(slug)):
                 raise ValueError('Invalid registered repository slug.')
         auth = row.get('repository_auth', {})
         registered = {slug.casefold(): slug for slug in repos.values()}
-        if not isinstance(auth, dict) or any(key not in registered or not github_repository(registered[key])
+        if not isinstance(auth, dict) or any(key not in registered or not workspace.github_repository(registered[key])
                                              or not github_token_reference(ref) for key, ref in auth.items()):
             raise ValueError('Invalid repository authentication reference.')
 
@@ -197,9 +214,18 @@ def _configured(path):
     return True
 
 
-def load_projects(root):
+def require_registered_projects(root: Path, projects: config_contract.ProjectsConfig) -> None:
+    """Check project references against the Profile repository registrations."""
+    if projects.projects:
+        projects.require_registered(workspace.repository_registry(root, include_local=True) or {})
+
+
+def load_projects(root: str | Path) -> ProjectRegistry:
     """Load one Profile registry. Two configured files are ambiguous, even if identical."""
     root = Path(root)
+    pinned = _pinned_registry.get()
+    if pinned is not None and pinned[0] == root.absolute():
+        return deepcopy(pinned[1])
     configured = []
     for config in (PROJECTS, PROJECTS_YAML):
         try:

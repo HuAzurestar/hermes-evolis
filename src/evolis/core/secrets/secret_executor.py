@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from .env_secrets import SecretError, _selected
+from .env_secrets import SecretError, _selected, environment
 
 
 # Fixed read-only endpoint. Never follow redirects or read a response body.
@@ -26,7 +26,7 @@ def execute(profile, run_id, tool_name, args):
     name, argv = _CONSUMERS[tool_name]
     env = {name: _selected(profile, run_id, name)}
     if os.name == 'nt':
-        env['SystemRoot'] = os.environ['SystemRoot']
+        env['SystemRoot'] = environment.require_environment_value('SystemRoot')
     try:
         status = subprocess.run(argv, env=env, cwd=Path(sys.executable).resolve().parent,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

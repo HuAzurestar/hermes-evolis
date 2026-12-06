@@ -3,6 +3,7 @@
 import json
 import os
 from http.client import HTTPConnection
+from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
@@ -18,6 +19,7 @@ from evolis.surfaces.dashboard_api.transport import run_dashboard
 
 class CombinedDashboardTests(TestCase):
     enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
+    root: Path
 
     def setUp(self):
         # Reuse the disposable Profile setup, but start the real FastAPI transport.
@@ -96,6 +98,58 @@ class CombinedDashboardTests(TestCase):
                 found.append(json.loads(reply.readline().removeprefix(b'data: ')))
                 self.assertEqual(reply.readline(), b'\n')
             self.assertIn({'resource': 'run', 'run_id': changed}, found)
+        connection.close()
+
+    def test_config_polling_invalidates_owner_system_without_rebinding(self):
+        base = '/api/v1/profiles/default'
+        other = '/api/v1/profiles/evolis'
+        config = self.root / 'evolis.yaml'
+        config.write_text('dashboard: {listen_port: 0}\n', encoding='utf-8')
+        self.start(DashboardServer(None, data_root=self.root))
+
+        def system(path):
+            code, _, body = self.get(path + '/system')
+            self.assertEqual(code, 200)
+            return json.loads(body)
+
+        def publish(reply, text):
+            staged = config.with_suffix('.tmp')
+            staged.write_text(text, encoding='utf-8')
+            staged.replace(config)
+            self.assertEqual(reply.readline(), b'event: invalidate\n')
+            self.assertEqual(json.loads(reply.readline().removeprefix(b'data: ')),
+                             {'resource': 'system', 'run_id': None})
+            self.assertEqual(reply.readline(), b'\n')
+            return system(base)
+
+        self.assertIs(system(base)['restart_required'], False)
+        connection = self.connection()
+        connection.request('GET', base + '/events')
+        with connection.getresponse() as reply:
+            self.assertEqual(reply.readline(), b': connected\n')
+            self.assertEqual(reply.readline(), b'\n')
+            live = publish(reply, 'dashboard: {listen_port: 0}\ndaemon: {connect_timeout_ms: 700}\n')
+            self.assertIs(live['restart_required'], False)
+            live = publish(reply, 'dashboard: {listen_port: 12345}\n')
+            self.assertIs(live['restart_required'], True)
+            self.assertEqual(live['ports'], [{'component': 'dashboard', 'port': self.server.server_port}])
+            invalid = publish(reply, 'dashboard: {listen_host: DO-NOT-LEAK-INVALID-VALUE}\n')
+            self.assertIs(invalid['restart_required'], True)
+            self.assertEqual(invalid['config_errors'], [{'component': 'dashboard', 'code': 'invalid_config'}])
+            self.assertIsNone(system(other)['restart_required'])
+            self.assertEqual(system(other)['config_errors'], [])
+            self.assertEqual(self.get(base + '/system', {'Host': 'localhost'})[0], 403)
+            self.assertEqual(self.get('/p/evolis/legacy/runs', {'Host': 'localhost'})[0], 403)
+            self.assertEqual(self.get('/p/evolis/legacy/runs')[0], 200)
+            unsupported = publish(reply, 'dashboard: {listen_port: 0, exposure_mode: tailscale_serve, '
+                                  'public_origin: https://demo.tailnet.ts.net:8443, '
+                                  'allow_tailscale_users: [operator@example.com]}\n')
+            self.assertIs(unsupported['restart_required'], True)
+            self.assertEqual(unsupported['config_errors'], [{'component': 'dashboard', 'code': 'unsupported_config'}])
+            self.assertEqual(unsupported['ports'], live['ports'])
+            recovered = publish(reply, 'dashboard: {listen_port: 0}\n')
+            self.assertIs(recovered['restart_required'], False)
+            self.assertEqual(recovered['config_errors'], [])
         connection.close()
 
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')

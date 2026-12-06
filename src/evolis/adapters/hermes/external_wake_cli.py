@@ -17,7 +17,7 @@ import struct
 import subprocess
 import time
 
-from ...core.config.profile import valid_name
+from ...core import config
 
 try:
     import fcntl
@@ -48,7 +48,7 @@ def _profile(home):
         return None
     if home.parent.name != 'profiles':
         return 'default'
-    if (home.name == 'default' or not valid_name(home.name)
+    if (home.name == 'default' or not config.profile.valid_name(home.name)
             or os.path.lexists(home.parent / '.deleted' / home.name)):
         return None
     return home.name
@@ -92,8 +92,7 @@ def _launcher(home):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
             or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
         return None, None
-    env = {key: os.environ[key] for key in ('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE')
-           if key in os.environ}
+    env = config.environment.selected_environment(('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'))
     env.update(PATH=path, HERMES_HOME=str(home))
     return str(executable), env
 
@@ -152,9 +151,21 @@ def _run_locked(home, profile, session_id, text, executable, env):
         os.close(fd)  # Keep the inode (and cooldown); release the flock.
 
 
-def resume_local_session(profile_dir, session_id, text):
+def _wake_enabled(enabled: bool | None, legacy_override: bool) -> bool:
+    if enabled is not None:
+        if legacy_override:
+            config.legacy_env.warn_legacy_wake_env()
+        return enabled
+    # Preserve the exact legacy opt-in for callers outside the plugin.
+    value = config.environment_value(OPT_IN)
+    if value is not None:
+        config.legacy_env.warn_legacy_wake_env()
+    return value == '1'
+
+
+def resume_local_session(profile_dir, session_id, text, *, enabled: bool | None = None, legacy_override: bool = False):
     """Attempt one bounded wake. Result fields are fixed, non-sensitive codes."""
-    if os.environ.get(OPT_IN) != '1':
+    if not _wake_enabled(enabled, legacy_override):
         return {'status': 'disabled', 'reason': 'disabled'}
     if fcntl is None or not hasattr(os, 'O_NOFOLLOW'):
         return _refuse('unsupported_platform')

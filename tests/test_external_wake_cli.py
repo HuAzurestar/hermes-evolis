@@ -10,6 +10,9 @@ import unittest
 from unittest.mock import patch
 
 import evolis.external_wake_cli as wake
+from evolis.core.config import legacy_env
+from evolis.external_await import ExternalAwait
+from evolis.session_binding import SessionBinding
 
 
 SID = '20261129_121314_a012bc'
@@ -68,11 +71,33 @@ class ExternalWakeCliTests(unittest.TestCase):
         self.assertFalse((self.home / 'seen-args').exists())
 
     def test_exact_named_profile_and_stdin_with_real_fake_cli(self):
+        self.env['LANG'] = 'en_US.UTF-8'
+        self.assertEqual(wake._launcher(self.home)[1]['LANG'], 'en_US.UTF-8')
         self.env['HERMES_HOME'] = str(self.root / 'another-profile')
         self.env['HERMES_TUI_GATEWAY_URL'] = 'ws://remote.invalid/'
         (self.root / 'active_profile').write_text('another-profile', encoding='utf-8')
         self.assertEqual(self.resume(), {'status': 'scheduled', 'reason': 'cli_zero_exit'})
         self.assertEqual((self.home / 'seen-args').read_text(), f'tester\n{SID}\n')
+        self.assertEqual((self.home / 'seen-stdin').read_bytes(), MESSAGE.encode('ascii'))
+
+    def test_pinned_profile_policy_honors_legacy_override_and_never_reads_dotenv(self):
+        self.env.pop(wake.OPT_IN)
+        (self.home / '.env').write_text(f'{wake.OPT_IN}=1\n', encoding='utf-8')
+        binding = SessionBinding(self.home)
+        worker = ExternalAwait(binding, None, lambda: True)
+        self.assertEqual(worker.resume(self.home, SID, MESSAGE)['status'], 'disabled')
+        (self.home / 'evolis.yaml').write_text('allow_local_cli_wake: true\n', encoding='utf-8')
+        self.env[wake.OPT_IN] = '0'
+        binding.config.reload()
+        with patch.object(legacy_env, '_wake_warned', Event()), self.assertLogs(legacy_env.__name__) as log:
+            for _ in range(2):
+                self.assertEqual(worker.resume(self.home, SID, MESSAGE)['status'], 'disabled')
+        self.assertEqual(len(log.records), 1)
+        self.assertNotIn(MESSAGE, log.output[0])
+        self.assertFalse((self.home / 'seen-stdin').exists())
+        self.env.pop(wake.OPT_IN)
+        binding.config.reload()
+        self.assertEqual(worker.resume(self.home, SID, MESSAGE)['status'], 'scheduled')
         self.assertEqual((self.home / 'seen-stdin').read_bytes(), MESSAGE.encode('ascii'))
 
     def test_default_profile_is_explicit(self):

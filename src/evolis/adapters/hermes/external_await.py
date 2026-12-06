@@ -1,17 +1,18 @@
 """Durable, read-only external Await and replayable same-session wakeups."""
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
+from functools import partial
 from hashlib import sha256
 import json
 import logging
 import math
-import os
 from threading import Event, Thread
 from typing import Callable
 from uuid import uuid4
 
 from ...connectors.github.github_delivery import REVIEW_AWAIT, observe_review, review_wait_target
-from ...core.run_events import read_observations, record_delivery
+from ...core.config.environment import environment_value
+from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
 
@@ -151,9 +152,13 @@ def external_candidate(snapshot, task):
     return None
 
 
-def _resume_local(root, session_id, message):
+def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
-    return resume_local_session(root, session_id, message)
+    if config_store is None:
+        return resume_local_session(root, session_id, message)
+    pinned = config_store.pin()
+    return resume_local_session(root, session_id, message, enabled=pinned.settings.allow_local_cli_wake,
+                                legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
 
 class ExternalAwait:
@@ -166,11 +171,12 @@ class ExternalAwait:
         self.observers = dict(OBSERVERS if observers is None else observers)
         if observe is not observe_review:
             self.observers['multica-review'] = replace(OBSERVERS['multica-review'], observe=observe)
-        self.resume = resume or _resume_local
+        self.resume = resume or partial(resume_profile_session, config_store=binding.config)
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         if role_heartbeat_seconds is None:
             try:
-                role_heartbeat_seconds = float(os.getenv('EVOLIS_ROLE_HEARTBEAT_SECONDS', ROLE_HEARTBEAT_SECONDS))
+                role_heartbeat_seconds = float(
+                    environment_value('EVOLIS_ROLE_HEARTBEAT_SECONDS', ROLE_HEARTBEAT_SECONDS))
                 if not math.isfinite(role_heartbeat_seconds) or role_heartbeat_seconds < 0:
                     raise ValueError
             except ValueError:
@@ -202,7 +208,8 @@ class ExternalAwait:
         if returned and not (rearm and _owns(run, returned[-1], 'R')
                              and returned[-1]['target'] == target
                              and all(d.get('role_event', {}).get('kind') in _INTERIM_EVENTS for d in returned)):
-            raise ControlDenied('The result was already returned. Read the original result without starting another wait.')
+            raise ControlDenied('The result was already returned. '
+                                'Read the original result without starting another wait.')
         if observer.action == 'external_role':
             op['started_at'] = self.clock()
         return op, {**control, 'await': {'operation_id': op['operation_id']}}
@@ -392,7 +399,7 @@ class ExternalAwait:
         did = finish['delivery_id']
         offer = {'candidate': candidate, 'delivery_id': did}
         if any(e.get('delivery_id') == did and e['kind'] == 'delivery_consumed'
-               for e in read_observations(self.store, snapshot)):
+               for e in run_events.read_observations(self.store, snapshot)):
             return
         now = self.clock()
         # A refusal by one transport must not suppress a different host that
@@ -438,7 +445,7 @@ class ExternalAwait:
             if offline or is_local_route(binding['session_key']):
                 current = self.store.read(snapshot['run_id'])
                 if (not self.stopped.is_set() and self.available() and current['revision'] == snapshot['revision']
-                        and _candidate(current, caller, read_observations(self.store, current),
+                        and _candidate(current, caller, run_events.read_observations(self.store, current),
                                        detached_external=offline)[0] == candidate):
                     fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                     if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
@@ -447,7 +454,7 @@ class ExternalAwait:
                         # continuation consumption receipt proves it ran.
                         current = self.store.read(snapshot['run_id'])
                         scheduled = any(e['kind'] == 'delivery_consumed' and e.get('delivery_id') == did
-                                        for e in read_observations(self.store, current))
+                                        for e in run_events.read_observations(self.store, current))
                         failure = None if scheduled else fallback.get('reason', 'cli_resume_refused')
         now = self.clock()
         delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
@@ -478,7 +485,7 @@ class ExternalAwait:
                 committed = self.store.commit(snapshot['run_id'], expected_revision=current['revision'],
                                               task_states={}, decision=facts)
                 if scheduled and channel == 'native':
-                    record_delivery(self.store, committed, offer, 'delivery_accepted', finish['origin_turn_id'])
+                    run_events.record_delivery(self.store, committed, offer, 'delivery_accepted', finish['origin_turn_id'])
                 break
             except RunConflictError:
                 continue

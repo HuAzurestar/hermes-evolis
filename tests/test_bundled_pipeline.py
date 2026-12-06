@@ -4,7 +4,7 @@ import json
 import os
 import re
 from threading import Event
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlencode
 
 from evolis import builtin_pipeline as pipeline, development_entry as entry
@@ -22,8 +22,10 @@ from evolis.task_tools import dispatch_task_tool
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
 import test_dashboard_cancel as operator
+from test_prepare_merge_method import mock_prepare_reads, repo_settings
 
 git = fixtures.git
+
 
 
 class PipelineTests(fixtures.BundledDevelopmentTests):
@@ -118,7 +120,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.submit('intake', 'success', {'work_content': 'Work without Multica'})
             self.submit('prepare', 'claim')
             git(cwd, 'switch', '-qc', f'work-{result["run_id"]}')
-            with patch.object(pipeline.gh, '_remote', return_value=self.base):
+            with mock_prepare_reads(entry.EVOLIS_REPO, self.base):
                 args = {'branch': f'work-{result["run_id"]}'}
                 wrong = release_b if release == release_a else release_a
                 self.assertIn('frozen release target', self.call('prepare', pipeline.PREPARE, **args,
@@ -140,7 +142,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
         self.submit('intake', 'claim')
         self.submit('intake', 'success', {'work_content': 'Change test text'})
         self.submit('prepare', 'claim')
-        with patch.object(pipeline.gh, '_remote', return_value=self.base):
+        with mock_prepare_reads(entry.EVOLIS_REPO, self.base):
             prepared = self.call('prepare', pipeline.PREPARE, branch=branch)
             self.assertTrue(prepared.get('ready'), prepared)
             self.assertIsNone(prepared['policy']['base_branch'])
@@ -280,7 +282,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 return {'login': repo.split('/')[0]}
             if query:
                 return [get(n) for n, row in prs.items() if row['base']['ref'] == parse_qs(query)['base'][0]]
-            return get(int(path.rsplit('/', 1)[1]))
+            return repo_settings(repo) if path == f'repos/{repo}' else get(int(path.rsplit('/', 1)[1]))
 
         def close(_cwd, path, **data):
             self.assertEqual(data, {'state': 'closed'})
@@ -543,8 +545,6 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             self.assertEqual(git(self.remote, 'show', new['policy']['base_branch'] + ':change.txt'), 'revised')
 
     def test_generic_revision_approval_and_verified_git_landing(self):
-        # The named Run freezes the trusted canonical origin at creation. Route later Git operations
-        # to a real local bare fixture only after verifying that scope.
         git(self.repo, 'remote', 'set-url', 'origin', 'https://github.com/Org/repo.git')
         result = self.binding.run(self.caller, {'workflow_name': entry.GENERIC}, CAPABILITIES)
         self.run_id = result['run_id']
@@ -563,8 +563,8 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             if args[:3] == ('remote', 'add', 'origin'):
                 args = (*args[:3], str(self.remote))
             return raw_git(cwd, *args)
-        with (patch.object(pipeline, 'configured_origin', return_value=(self.repo, 'Org/repo')),
-              patch.object(pipeline.gh, '_origin'), patch.object(pipeline, '_git', side_effect=local_git)):
+        with (patch.multiple(pipeline.gh, _origin=Mock(), _gh=Mock(return_value=repo_settings('org/REPO'))),
+              patch.object(pipeline, '_git', side_effect=local_git)):
             ready = self.call('prepare', pipeline.PREPARE, branch='work-demo')
             self.submit('prepare', 'success', {'call_id': ready['call_id']})
             for i in (1, 2):

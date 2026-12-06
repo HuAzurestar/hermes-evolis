@@ -9,6 +9,9 @@ from starlette.responses import StreamingResponse
 
 from evolis.contracts.dashboard import Invalidation
 from evolis.core.trajectory.trajectory import TrajectoryStore
+from evolis.surfaces.dashboard.dashboard_config import DashboardConfigStatus
+
+from .read_system import config_status
 
 __all__ = ['invalidation_stream']
 
@@ -20,9 +23,10 @@ class _Watermark:
     revisions: dict[str, int]
     trajectory_stamp: tuple[int, int] | None
     activity: Counter[str]
+    config: DashboardConfigStatus | None
 
 
-def _snapshot(views, previous: _Watermark | None = None) -> _Watermark:
+def _snapshot(views, dashboard: object, previous: _Watermark | None = None) -> _Watermark:
     revisions = {run['run_id']: run['revision'] for run in views.queries.store.list_runs()}
     store = TrajectoryStore(views.queries.root)
     try:
@@ -34,7 +38,7 @@ def _snapshot(views, previous: _Watermark | None = None) -> _Watermark:
         activity = previous.activity
     else:
         activity = Counter(row['run_id'] for row in store.published_events() if row.get('run_id') in revisions)
-    return _Watermark(revisions, stamp, activity)
+    return _Watermark(revisions, stamp, activity, config_status(views, dashboard))
 
 
 def _hint(resource, run_id=None) -> str:
@@ -43,6 +47,8 @@ def _hint(resource, run_id=None) -> str:
 
 
 def _changes(previous: _Watermark, current: _Watermark):
+    if previous.config != current.config:
+        yield _hint('system')
     if previous.revisions != current.revisions:
         yield _hint('runs')
     if previous.revisions != current.revisions or previous.activity != current.activity:
@@ -54,8 +60,8 @@ def _changes(previous: _Watermark, current: _Watermark):
             yield _hint('trajectory', run_id)
 
 
-async def invalidation_stream(views) -> StreamingResponse:
-    initial = await run_in_threadpool(_snapshot, views)
+async def invalidation_stream(views, dashboard: object) -> StreamingResponse:
+    initial = await run_in_threadpool(_snapshot, views, dashboard)
 
     async def events():
         previous = initial
@@ -63,7 +69,7 @@ async def invalidation_stream(views) -> StreamingResponse:
         polls = 0
         while True:
             await asyncio.sleep(_POLL_SECONDS)
-            current = await run_in_threadpool(_snapshot, views, previous)
+            current = await run_in_threadpool(_snapshot, views, dashboard, previous)
             for hint in _changes(previous, current):
                 yield hint
             previous = current

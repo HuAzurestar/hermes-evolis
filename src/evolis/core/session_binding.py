@@ -1,25 +1,29 @@
 """Profile-local Run control. Only the host adapter constructs a Caller."""
 
+import json
+import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
-import re
 from pathlib import Path
+from typing import Any, cast
 from uuid import uuid4
 
-from ..connectors.multica.multica_intake import binding as multica_binding
+from .config import project_context
+from .config.project_context import ProjectRegistry, freeze_project_context, pin_project_registry
+from .config.snapshot import ConfigStore
+from .config.workflow_config import WORKFLOWS as CONFIGURABLE
+from .config.workflow_config import MATH_PAPER, load_effective
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
 from .workflow import list_workflow_ids
-from .config.workflow_config import MATH_PAPER, WORKFLOWS as CONFIGURABLE, load_effective
+from ..connectors.multica.multica_intake import binding as multica_binding
 
 
 _LOCAL_DM_ROUTE = re.compile(r'agent:([^:\s]+):local:dm:[^:\s]+')
 
-
 def local_route_profile(session_key: str) -> str | None:
-    """Return the Profile of a well-formed local direct session route."""
     match = _LOCAL_DM_ROUTE.fullmatch(session_key)
     return match[1] if match else None
 
@@ -107,7 +111,6 @@ LEGACY_RESUME_BLOCKED = 'Confirm and resume this Task'
 
 
 def active_block(snapshot, task_name, claim_id, binding_id):
-    """Find the current lock, not an earlier attempt on this claim."""
     decisions = snapshot['decisions']
     for decision in reversed(decisions):
         if (decision.get('task_name') == task_name and decision.get('claim_id') == claim_id
@@ -250,11 +253,10 @@ def _view(snapshot):
 
 
 class SessionBinding:
-    def __init__(self, profile_root):
+    def __init__(self, profile_root, *, config_store: ConfigStore | None = None):
         self.profile_root = Path(profile_root)
         self.store = RunStore(profile_root)
-        # Short-lived host authority, not a capability recoverable from a transcript.
-        # Access only under the profile binding lock. A host restart fails closed.
+        self.config = config_store if config_store is not None else ConfigStore(self.profile_root)
         self._logged_out = {}
 
     def _owned(self, caller):
@@ -291,7 +293,6 @@ class SessionBinding:
         view = _view(snapshot)
         if operator_fallback and view['next'] == 'wait_for_human_reply':
             view['next'] = 'operator_unblock'
-        # Do not inject filesystem paths or internal authority data into the prompt.
         view.pop('workspace', None)
         return json.dumps({'revision': snapshot['revision'], **view}, ensure_ascii=False)
 
@@ -329,7 +330,8 @@ class SessionBinding:
             return {'runs': [_view(run) for run in self._owned(caller)]}
         raise ValueError('instance must be workflow or workflow_run.')
 
-    def run(self, caller, args, registry, *, expected_issue=None, human_issue=False):
+    def run(self, caller: Caller, args: Any, registry: Any, *, expected_issue: Any = None,
+            human_issue: bool = False) -> Any:
         entry = set(args) & {'workflow_name', 'run_id', 'issue_url'}
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION
         promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
@@ -360,7 +362,6 @@ class SessionBinding:
                                                      task_states={}, decision={'kind': 'run_summary_updated'},
                                                      summary=summary)
                     return {key: snapshot[key] for key in ('run_id', 'revision', 'summary')}
-                # This is an explicit reconnect of the same controller, not a takeover.
                 if not current or args['run_id'] != current[0]['run_id']:
                     raise ControlDenied('Only the current controller may reconnect. Use the local operator CLI for takeover.')
                 snapshot = current[0]
@@ -380,37 +381,51 @@ class SessionBinding:
             return self._create(caller, args, registry, expected_issue=expected_issue,
                                 human_issue=human_issue)
 
-    def _create(self, caller, args, registry, *, expected_issue=None, human_issue=False):
-        """Create under binding_lock, for either normal intake or a host-authorized reopen."""
+    def _create(self, caller: Any, args: Any, registry: Any, *, expected_issue: Any = None,
+                human_issue: bool = False) -> dict[str, Any]:
+        from ..workflows.development.development_entry import development_selection
+        select = cast(Callable[..., Any], development_selection)
         summary = normalize_summary(args['summary']) if 'summary' in args else None
         binding_id = uuid4().hex
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
                                'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
-        from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
+        projects = self.config.pin().project_registry()
+        workflow, selection, scope, resolution, issue, title, promotion = self._route_run(
+            args, projects, expected_issue, summary is None, select)
+        if summary is None and title:
+            summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
+        if issue and not promotion:
+            control['development_issue'] = issue  # Compatibility with existing Intake/Checkout readers.
+            if human_issue:
+                control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
+        if isinstance(workflow, str) and workflow in CONFIGURABLE:
+            scope, selection = self._freeze_policy(workflow, scope or {}, selection, projects, select)
+        snapshot = self.store.create(workflow, registry, control=control, execution_scope=scope,
+                                     workspace_selection=selection, summary=summary)
+        self._logged_out.pop(caller.session_id, None)
+        return {**_view(snapshot), **({'summary': summary} if summary is not None else {}),
+                **({'repository_resolution': resolution} if resolution else {})}
+
+    def _route_run(self, args: Any, projects: ProjectRegistry, expected_issue: Any, include_title: bool,
+                   development_selection: Callable[..., Any]) -> tuple[Any, Any, Any, Any, Any, str | None, bool]:
+        from ..connectors.git.workspace import EVOLIS_REPO
         from ..workflows.development.builtin_pipeline import freeze_scope
+        from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
-        from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError
-        from .config.project_context import freeze_project_context, load_projects
-        workflow = args.get('workflow_name')
-        repository = args.get('repository')
+        workflow, repository = args.get('workflow_name'), args.get('repository')
         if workflow == PROMOTION:
             if repository not in (None, EVOLIS_REPO):
                 raise ValueError('The bundled promotion policy is scoped to the Evolis repository.')
             repository = EVOLIS_REPO
-        selection = scope = None
-        routing = {}
-        resolution = None
+        selection = resolution = issue = issue_title = None
+        scope: dict[str, Any] | None = None
+        routing: dict[str, Any] = {}
         if workflow in (*WORKFLOWS, LOCAL_WORKFLOW) or 'issue_url' in args or repository is not None:
-            projects = load_projects(self.profile_root) if 'issue_url' in args else None
             workflow, repo, selection, issue = development_selection(
                 self.profile_root, workflow_name=workflow, issue_url=args.get('issue_url'),
-                repository=repository, expected_issue=expected_issue, include_title=summary is None,
+                repository=repository, expected_issue=expected_issue, include_title=include_title,
                 projects=projects, routing=routing)
-            if issue:
-                title = normalize_summary(issue.pop('title', None), truncate=True)
-                if summary is None and title:
-                    summary = normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
-
+            issue_title = normalize_summary(issue.pop('title', None), truncate=True) if issue else None
             scope = freeze_scope(self.profile_root, workflow, repo, issue, args.get('release_branch'))
             if routing:
                 resolution = {key: routing[key] for key in ('repository', 'source')}
@@ -419,37 +434,29 @@ class SessionBinding:
                 scope['project_context'] = freeze_project_context(projects, project, workflow, repo)
             if issue and workflow == PROMOTION:
                 scope['promotion_source_run'] = source_run_for_issue(self.store, scope['issue'])
-            elif issue:
-                # Retain the old route for existing intake/Checkout readers.
-                control['development_issue'] = issue
-                if human_issue:
-                    control['human_issue_entry'] = {'binding_id': binding_id, 'ref': args['issue_url']}
         elif 'release_branch' in args:
             raise ValueError('A release_branch requires the Evolis development workflow.')
-        if isinstance(workflow, str) and workflow in CONFIGURABLE:
-            scope = {} if scope is None else scope
+        return workflow, selection, scope, resolution, issue, issue_title, workflow == PROMOTION
+
+    def _freeze_policy(self, workflow: str, scope: Any, selection: Any, projects: ProjectRegistry,
+                       development_selection: Callable[..., Any]) -> tuple[Any, Any]:
+        with pin_project_registry(self.profile_root, projects):
             policy = load_effective(self.profile_root, workflow, scope.get('repository'),
                                     scope.get('project_context'), issue=scope.get('issue'))
-            if workflow == MATH_PAPER and not scope and policy.get('repository'):
-                # A legacy policy or a Workflow override is not a repository
-                # choice. Compare it to the independently selected checkout.
-                _, repo, selection, _ = development_selection(self.profile_root, workflow_name=workflow)
-                if repo.casefold() != policy['repository'].casefold():
-                    raise WorkspaceError('Workflow repository does not match the authorized repository.')
-                scope['repository'] = policy['repository'] = repo
-                policy['resources']['repositories'] = repo
-            scope['workflow_config'] = policy
-            if bound := scope.get('issue'):
-                roles = dict(bound.get('roles', {}))
-                for name, assignment in policy['roles'].items():
-                    if any(roles.get(name, {}).get(key) != value for key, value in assignment.items()):
-                        roles[name] = assignment
-                bound['roles'] = roles
-        snapshot = self.store.create(workflow, registry, control=control,
-                                     execution_scope=scope, workspace_selection=selection, summary=summary)
-        self._logged_out.pop(caller.session_id, None)
-        return {**_view(snapshot), **({'summary': summary} if summary is not None else {}),
-                **({'repository_resolution': resolution} if resolution else {})}
+        if workflow == MATH_PAPER and not scope and policy.get('repository'):
+            _, repo, selection, _ = development_selection(self.profile_root, workflow_name=workflow)
+            if repo.casefold() != policy['repository'].casefold():
+                raise project_context.WorkspaceError('Workflow repository does not match the authorized repository.')
+            scope['repository'] = policy['repository'] = repo
+            policy['resources']['repositories'] = repo
+        scope['workflow_config'] = policy
+        if bound := scope.get('issue'):
+            roles = dict(bound.get('roles', {}))
+            for name, assignment in policy['roles'].items():
+                if any(roles.get(name, {}).get(key) != value for key, value in assignment.items()):
+                    roles[name] = assignment
+            bound['roles'] = roles
+        return scope, selection
 
     def reopen_candidate(self, caller, turn_id):
         """Capture only the opportunity already available at human input admission."""
@@ -476,11 +483,7 @@ class SessionBinding:
                                 expected_issue=scope['issue'], human_issue=True)
 
     def takeover(self, run_id, session_id, *, expected_revision):
-        """Local operator action, never exposed as a model tool.
-
-        The target ID reserves the binding; only Hermes can supply its route
-        during reconnect. A stale operator decision must be explicitly renewed.
-        """
+        """Operator-only takeover; the target Hermes session supplies its route on reconnect."""
         if not isinstance(session_id, str) or not session_id.strip() or session_id == 'unknown':
             raise ValueError('A target Hermes Session ID is required.')
         with self.store.binding_lock():
@@ -511,8 +514,7 @@ class SessionBinding:
             binding_id = uuid4().hex
             new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding_id}
                           for task, state in snapshot['task_states'].items() if state == 'R'}
-            # A new controller can answer an ordinary blocker, but cannot take
-            # ownership of a native Clarify/approval tied to the old claim.
+            # Native Clarify/approval belongs to the original claim; ordinary blockers can transfer.
             for task, claim in control['claims'].items():
                 if snapshot['task_states'][task] == 'B' and claim.get('binding_id') == old['binding_id']:
                     wait = active_block(snapshot, task, claim['claim_id'], old['binding_id'])
@@ -554,7 +556,6 @@ class SessionBinding:
             return
         run_id = matches[0]['run_id']
         binding_id = matches[0]['control']['binding']['binding_id']
-        # Hermes normally passes a short reason code, not arbitrary prose.
         if not isinstance(reason, str) or not re.fullmatch(r'[a-z][a-z0-9_-]{0,47}', reason):
             reason = 'unknown'
         with self.store.binding_lock():
@@ -565,12 +566,10 @@ class SessionBinding:
                 if (binding.get('session_id') != session_id or binding.get('binding_id') != binding_id
                         or control.get('session_ended') or terminal_state(snapshot)):
                     return
-                # Detach the route without advancing the operator stop fence:
-                # durable waits still belong to this binding after reconnect.
+                # Detach the route without revoking durable waits on this binding.
                 ended: dict[str, str | bool] = {'reason': reason, 'observed_at': datetime.now(timezone.utc).isoformat()}
                 profile = local_route_profile(binding['session_key'])
                 if profile is not None:
-                    # Preserve eligibility, not the retired native route.
                     ended['local_wake'] = True
                     ended['local_profile'] = profile
                 binding['session_key'] = ''
