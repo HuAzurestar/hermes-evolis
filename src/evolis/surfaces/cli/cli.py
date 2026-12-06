@@ -15,7 +15,7 @@ from evolis.core.config.legacy_env import warn_legacy_env
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import bootstrap, friction_export
+from . import benchmark_export, bootstrap, friction_export
 from .dashboard_flags import dashboard_parser, warn_dashboard_flags
 from .management_args import management_parsers
 
@@ -194,7 +194,8 @@ def _trajectory_options(commands, query_options):
     export = sub.add_parser('export-case', aliases=['export'], parents=[query_options],
                             help='Export a structure-only benchmark to stdout')
     compare = sub.add_parser('compare', parents=[query_options], help='Compare two local benchmark artifacts')
-    for leaf in (timeline, stats, annotate, export, friction_export.add_parser(sub, _profile_root, missing_dependency)):
+    exporters = (mod.add_parser(sub, _profile_root, missing_dependency) for mod in (friction_export, benchmark_export))
+    for leaf in (timeline, stats, annotate, export, *exporters):
         _profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
     for leaf in (timeline, stats, export):
@@ -228,7 +229,6 @@ def _trajectory_options(commands, query_options):
                                  'session.finished'))
     compare.add_argument('before', type=Path, metavar='BEFORE.json')
     compare.add_argument('after', type=Path, metavar='AFTER.json')
-
 
 def _trajectory_pricing(path, pricing_class):
     from decimal import Decimal
