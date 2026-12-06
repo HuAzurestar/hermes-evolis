@@ -14,7 +14,7 @@ from evolis.core.config.legacy_env import warn_legacy_env
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import bootstrap, friction_export, run_commands
+from . import benchmark_export, bootstrap, friction_export, run_commands
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
 from .management_args import management_parsers
@@ -170,9 +170,10 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     run_commands.run_parsers(commands, query_options, _profile_options)
     trajectory_actions = trajectory_parser(commands, query_options, _profile_options)
-    friction = friction_export.add_parser(trajectory_actions, _profile_root, missing_dependency)
-    _profile_options(friction)
-    friction.set_defaults(profile_parser=friction)
+    for exporter in (friction_export, benchmark_export):
+        leaf = exporter.add_parser(trajectory_actions, _profile_root, missing_dependency)
+        _profile_options(leaf)
+        leaf.set_defaults(profile_parser=leaf)
     storage = commands.add_parser('storage', help='Manage the Evolis SQLite store')
     storage_actions = storage.add_subparsers(dest='storage_action', required=True)
     legacy_runs = storage_actions.add_parser('import-runs', help='Copy legacy Run snapshots into SQLite')
