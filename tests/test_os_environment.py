@@ -15,6 +15,15 @@ class ProcessEnvironmentTests(unittest.TestCase):
             os.environ[environment.INTERNAL_LAUNCHER_ENV_FILE] = '/internal/.env'
             self.assertEqual(environment.launcher_env_file(), '/internal/.env')
 
+    def test_wake_host_identity_prefers_internal_even_when_empty(self):
+        from evolis._plugin.host_signals import wake_host_id
+        with patch.dict(os.environ, {'EVOLIS_WAKE_HOST_ID': 'legacy'}, clear=True):
+            self.assertEqual(wake_host_id(), 'legacy')
+            os.environ[environment.INTERNAL_WAKE_HOST_ID] = 'new'
+            self.assertEqual(wake_host_id(), 'new')
+            os.environ[environment.INTERNAL_WAKE_HOST_ID] = ''
+            self.assertEqual(wake_host_id(), '')
+
     def test_live_lookup_distinguishes_missing_and_explicit_empty(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(environment.environment_value('HERMES_PYTHON'))

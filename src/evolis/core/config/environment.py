@@ -9,7 +9,7 @@ __all__ = [
     'GITHUB_CREDENTIAL_ENV_PREFIX',
     'github_token_reference', 'LAUNCHER_ENV_FILE', 'MASTER_KEY_ENV', 'environment_value',
     'generic_child_env', 'has_environment_override', 'process_environment', 'require_environment_value',
-    'selected_environment', 'launcher_env_file', 'INTERNAL_LAUNCHER_ENV_FILE',
+    'selected_environment', 'launcher_env_file', 'INTERNAL_LAUNCHER_ENV_FILE', 'INTERNAL_WAKE_HOST_ID', 'wake_host_id',
 ]
 
 MASTER_KEY_ENV = 'EVOLIS_SECRET_MASTER_KEY'
@@ -22,6 +22,7 @@ def github_token_reference(value: object) -> bool:
     return isinstance(value, str) and bool(_GITHUB_CREDENTIAL_REF.fullmatch(value))
 LAUNCHER_ENV_FILE = 'EVOLIS_LAUNCHER_ENV_FILE'
 INTERNAL_LAUNCHER_ENV_FILE = '_EVOLIS_INTERNAL_LAUNCHER_ENV_FILE'
+INTERNAL_WAKE_HOST_ID = '_EVOLIS_INTERNAL_WAKE_HOST_ID'
 
 _Default = TypeVar('_Default')
 
@@ -52,6 +53,11 @@ def process_environment() -> dict[str, str]:
 def launcher_env_file() -> str | None:
     """Read the explicit launcher handoff, with compatibility for old parents."""
     return environment_value(INTERNAL_LAUNCHER_ENV_FILE, environment_value(LAUNCHER_ENV_FILE))
+
+
+def wake_host_id() -> str:
+    """Prefer the internal host identity; an explicit empty value disables the legacy alias."""
+    return environment_value(INTERNAL_WAKE_HOST_ID, environment_value('EVOLIS_WAKE_HOST_ID', ''))
 
 
 def selected_environment(names: Iterable[str]) -> dict[str, str]:

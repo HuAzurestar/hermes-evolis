@@ -71,6 +71,8 @@ class ExternalWakeCliTests(unittest.TestCase):
         self.assertFalse((self.home / 'seen-args').exists())
 
     def test_exact_named_profile_and_stdin_with_real_fake_cli(self):
+        self.env['LANG'] = 'en_US.UTF-8'
+        self.assertEqual(wake._launcher(self.home)[1]['LANG'], 'en_US.UTF-8')
         self.env['HERMES_HOME'] = str(self.root / 'another-profile')
         self.env['HERMES_TUI_GATEWAY_URL'] = 'ws://remote.invalid/'
         (self.root / 'active_profile').write_text('another-profile', encoding='utf-8')

@@ -92,7 +92,7 @@ def _launcher(home):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
             or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
         return None, None
-    env = config.environment.selected_environment(('HOME', 'USER', 'LOGNAME', 'LC_ALL', 'LC_CTYPE'))
+    env = config.environment.selected_environment(('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'))
     env.update(PATH=path, HERMES_HOME=str(home))
     return str(executable), env
 

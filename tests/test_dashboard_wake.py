@@ -141,6 +141,19 @@ class DashboardWakeTests(unittest.TestCase):
         self.resume.assert_called_once_with(self.binding.profile_root, self.caller.session_id, self.message)
         self.deliver.assert_not_called()
 
+    def test_dashboard_detached_retry_reads_profile_yaml_without_legacy_env(self):
+        from evolis.dashboard_wake import detached_retry
+        self.fixture('agent:evolis:local:dm:private-route')
+        self.binding.finalize_session(self.caller.session_id, reason='ws_orphan_reap')
+        root = self.binding.profile_root
+        (root / 'evolis.yaml').write_text('allow_local_cli_wake: true\n', encoding='utf-8')
+        with (patch.dict('os.environ', {}, clear=True),
+              patch('evolis.core.continuation.pending_clarify_wake', side_effect=self.pending),
+              patch('evolis.external_wake_cli.resume_local_session',
+                    return_value={'status': 'failed', 'reason': 'cli_io_error'}) as resume):
+            detached_retry(root, self.run_id, self.read()['revision'])
+        resume.assert_called_once_with(root, self.caller.session_id, self.message, enabled=True, legacy_override=False)
+
     def test_invalid_routes_never_get_local_wake_or_cli_fallback(self):
         self.assertFalse(is_local_route(''))
         with self.assertRaisesRegex(ControlDenied, 'confirmed host session and delivery route'):

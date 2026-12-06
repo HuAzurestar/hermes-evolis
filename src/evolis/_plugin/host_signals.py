@@ -12,9 +12,9 @@ from typing import TYPE_CHECKING, Protocol
 
 # Both layouts load the same source; type-check it at its source package path.
 if TYPE_CHECKING or __package__ == 'evolis._plugin':
-    from evolis.core.config.environment import environment_value
+    from evolis.core.config.environment import wake_host_id as _configured_wake_host_id
 else:
-    from .core.config.environment import environment_value
+    from .core.config.environment import wake_host_id as _configured_wake_host_id
 
 if __package__ == 'evolis._plugin':
     from ..trajectory_business import structured_error
@@ -46,9 +46,9 @@ def start_background_services(on_unload: Callable[[Callable[[], None]], object],
     wake.supervise()
 
 
+
 def wake_host_id() -> str:
-    """Read the launcher-supplied host identity without granting authority."""
-    return environment_value('EVOLIS_WAKE_HOST_ID', '')
+    return _configured_wake_host_id()
 
 
 def native_async_active(root, caller):

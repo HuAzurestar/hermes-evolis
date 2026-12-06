@@ -61,7 +61,7 @@ from evolis.adapters.hermes import external_await as canonical
 assert external_await is canonical
 assert Path(canonical.__file__).relative_to(plugin).as_posix() == 'adapters/hermes/external_await.py'
 os.environ.pop('EVOLIS_ALLOW_LOCAL_CLI_WAKE', None)
-assert external_await._resume_local(plugin.parent, '', '') == {
+assert external_await.resume_profile_session(plugin.parent, '', '') == {
     'status': 'disabled', 'reason': 'disabled',
 }
 """
@@ -99,7 +99,7 @@ from installed_evolis.workflows.math_paper import math_git_identity
 os.environ['EVOLIS_WAKE_HOST_ID'] = 'standalone-host'
 os.environ['EVOLIS_ALLOW_LOCAL_CLI_WAKE'] = '0'
 assert host_signals.wake_host_id() == 'standalone-host'
-assert external_await._resume_local(plugin.parent, '', '') == {'status': 'disabled', 'reason': 'disabled'}
+assert external_await.resume_profile_session(plugin.parent, '', '') == {'status': 'disabled', 'reason': 'disabled'}
 service = SessionBinding(plugin.parent)
 assert isinstance(service.config.pin(), snapshot.ProfileSnapshot)
 assert service.config.pin().project_registry() == ({}, {}, {})

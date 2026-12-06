@@ -152,7 +152,7 @@ def external_candidate(snapshot, task):
     return None
 
 
-def _resume_local(root, session_id, message, *, config_store=None):
+def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
     if config_store is None:
         return resume_local_session(root, session_id, message)
@@ -171,7 +171,7 @@ class ExternalAwait:
         self.observers = dict(OBSERVERS if observers is None else observers)
         if observe is not observe_review:
             self.observers['multica-review'] = replace(OBSERVERS['multica-review'], observe=observe)
-        self.resume = resume or partial(_resume_local, config_store=binding.config)
+        self.resume = resume or partial(resume_profile_session, config_store=binding.config)
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         if role_heartbeat_seconds is None:
             try:
