@@ -14,11 +14,11 @@
 
 | 代码位置 | 职责 | 对应测试 |
 | --- | --- | --- |
-| 根目录 `evolis.py`、`pyproject.toml`；`bootstrap.py`、`cli.py` | 源码入口、包命令入口、依赖引导、CLI 参数与分发 | `test_cli.py`、`test_cli_profile_defaults.py`、`test_runtime_setup.py` |
+| 根目录 `evolis.py`、`pyproject.toml`；`surfaces/cli/` | 源码入口、包命令入口、依赖引导；`cli.py` 保留参数与分发，`run_commands.py`、`dashboard_commands.py`、`trajectory_commands.py` 处理各领域命令 | `test_cli.py`、`test_cli_domain_dispatch.py`、`test_cli_profile_defaults.py`、`test_runtime_setup.py` |
 | `lifecycle.py`、`profile.py`、`hermes_runtime.py` | 安装、诊断与卸载；Profile 归属和 Hermes 运行时定位 | `test_lifecycle.py`、`test_named_profiles.py`、`test_runtime_setup.py` |
 | `lifecycle_payload.py`、`lifecycle_legacy.py` | 插件载荷发现、安装回执；无回执旧版的只读哈希表（常规发布不更新）。插件运行时依赖用静态包内相对导入声明，无需修改清单。 | `test_lifecycle_payload.py`、`test_lifecycle.py` |
 | `workflow.py`、`run_store.py`、`workspace.py` | Workflow／Task 定义加载、Run 快照与修订、Git worktree | `test_workflow.py`、`test_run_store.py`、`test_workspace.py` |
-| `session_binding.py`、`checkout.py`、`task_tools.py` | 主会话绑定、任务认领与裁决、受控工具分发 | `test_session_binding.py`、`test_checkout.py`、`test_guides.py` |
+| `core/session_binding.py`、`core/session_entry.py`、`core/checkout.py`、`core/task_tools.py` | 主会话绑定与入单计划、任务认领与裁决、受控工具分发；注册接口见 `core/workflow_registry.py`、`core/task_tool_registry.py` | `test_session_binding.py`、`test_session_entry.py`、`test_checkout.py`、`test_workflow_registry.py`、`test_task_tool_registry.py` |
 | `_plugin/`、`continuation.py`、`clarify.py`、`await_tool.py`、`external_await.py`、`tui_control.py` | Hermes 插件与 Hook、续行、原生澄清、操作等待、TUI 控制 | `test_hooks.py`、`test_guides.py`、`test_await_tool.py`、`test_tui_control.py` |
 | `storage/` | SQLite/WAL、编号迁移、Run 快照、blob 与统一审计；扩展约定见 `docs/sqlite-storage.md` | `test_storage.py`、`test_storage_legacy.py` |
 | `query.py`、`run_events.py` | 只读查询与 Run 事件记录 | `test_query.py`、`test_read_views_regression.py` |
