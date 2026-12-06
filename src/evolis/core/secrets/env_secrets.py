@@ -31,6 +31,12 @@ class SecretError(ValueError):
     pass
 
 
+__all__ = [
+    'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
+    'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
+    'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
+]
+
 _NAME = re.compile(r'[A-Z][A-Z0-9_]{1,63}\Z', re.ASCII)
 _DENIED = frozenset('PATH HOME USER TMP TEMP TMPDIR SHELL ENV BASH_ENV IFS COMSPEC PATHEXT SYSTEMROOT WINDIR'.split())
 _PREFIX = ('EVOLIS_', 'HERMES_', 'LD_', 'DYLD_', 'PYTHON', 'GIT_', 'SSH_', 'BASH', 'ZSH', 'NODE_', 'NPM_',
@@ -224,7 +230,8 @@ def store_secrets(profile, run_id, specs, values):
         return receipt
 
 
-def _selected(profile, run_id, name):
+def select_secret(profile: str | Path, run_id: str, name: str) -> str:
+    """Resolve one credential for a reviewed consumer, preferring the Run's value."""
     _run(run_id)
     validate_env_name(name)
     try:
@@ -254,12 +261,6 @@ def cleanup_run_secrets(profile, run_id):
     except Exception:
         raise SecretError('Run credential cleanup failed.') from None
 
-
-__all__ = [
-    'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
-    'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
-    'secret_transaction', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
-]
 
 Scope = Literal['profile', 'project', 'run']
 KeySource = Literal['keychain', 'env', 'file']
