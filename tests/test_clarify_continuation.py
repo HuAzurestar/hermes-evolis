@@ -23,6 +23,9 @@ from evolis.task_tools import dispatch_task_tool
 
 class HeatApprovalContinuationTests(unittest.TestCase):
     def setUp(self):
+        self.start_run()
+
+    def start_run(self, **options):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name).resolve()
@@ -34,7 +37,7 @@ class HeatApprovalContinuationTests(unittest.TestCase):
               patch('evolis.development_entry.development_selection',
                     return_value=('evolis-development', 'HuAzurestar/hermes-evolis', None, None))):
             self.run_id = self.binding.run(self.caller, {
-                'workflow_name': 'evolis-development', 'release_branch': 'release-20261203000000-abc',
+                'workflow_name': 'evolis-development', 'release_branch': 'release-20261203000000-abc', **options,
             }, CAPABILITIES)['run_id']
         # Inject the already reviewed candidate boundary; no GitHub or Multica writes.
         self.commit({'kind': 'checkout', 'task_name': 'review', 'from': 'R', 'to': 'S'},
@@ -65,11 +68,36 @@ class HeatApprovalContinuationTests(unittest.TestCase):
             token = self.deliver.call_args.args[0]
             context = self.cont.consume(self.caller, turn, token)['context']
             self.assertIn('Call evolis_development_handoff now', context)
-            self.assertIn('If the requester already authorized', context)
-            self.assertIn('A review-only request does not authorize', context)
+            self.assertIs(self.read()['execution_scope']['review_only'], False)
+            self.assertIn('Once the reviewed candidate, required CI and evidence are ready', context)
+            self.assertNotIn('already authorized', context)
+            self.assertIn('execution_scope.review_only', context)
+            self.assertIn('无须另行口头授权'.encode('unicode_escape').decode(), context)
             self.assertNotIn('call evolis_ask for "acceptance"', context)
             self.cont.finish(self.caller, turn, user_message=token)
         self.assertEqual(self.read()['decisions'][-1]['stalled_alert']['reason'], 'heat_approval_not_requested')
+
+    def test_review_only_classifier_does_not_report_missing_approval(self):
+        from evolis.task_tools import dispatch_task_tool
+
+        self.start_run(review_only=True)
+        snapshot = self.read()
+        self.assertIs(snapshot['execution_scope']['review_only'], True)
+        candidate, _ = _candidate(snapshot, self.caller)
+        self.assertEqual(_heat_approval_phase(snapshot, candidate), 'review_only')
+        self.cont.finish(self.caller, 'review-wake')
+        token = self.deliver.call_args.args[0]
+        context = self.cont.consume(self.caller, 'claim-wake', token)['context']
+        self.assertIn('review-only disables approval', context)
+        self.assertNotIn('Call evolis_development_handoff now', context)
+        self.assertTrue(Checkout(self.binding, BUILTIN_ACCEPTANCE).submit(
+            self.caller, 'acceptance', 'claim')['accepted'])
+        with patch('evolis.task_tools.bound_worktree', return_value=Path(snapshot['workspace']['worktree'])):
+            for args in ({}, {'request_approval': True}):
+                result = dispatch_task_tool(self.binding, self.caller, 'acceptance',
+                                            'evolis_development_handoff', args, turn_id='claim-wake')
+                self.assertIn('Review only', result['error'])
+        self.assertEqual(self.read()['task_states']['acceptance'], 'R')
 
     def test_relay_only_when_missing_and_ignore_old_claim(self):
         self.advance_to_settle()
