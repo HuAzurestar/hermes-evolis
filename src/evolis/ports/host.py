@@ -4,7 +4,7 @@ from collections.abc import Callable, Iterable
 from enum import IntEnum
 from typing import Literal, Protocol
 
-from ._types import JsonObject, JsonValue
+from .payloads import JsonObject, JsonValue
 
 __all__ = ['HostAdapter', 'HostCapability', 'HostTier', 'Tier2HostAdapter',
            'Tier3HostAdapter', 'host_tier']

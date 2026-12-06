@@ -76,12 +76,12 @@ class InteractionTests(unittest.TestCase):
                     self.resolve(snap, 'evolis_dashboard', {'GH_TOKEN': 'first-canary'})
             self.assertEqual(self.read(), snap)
             with self.assertRaises(vault.SecretError):
-                vault._selected(self.root, self.run_id, 'GH_TOKEN')
+                vault.select_secret(self.root, self.run_id, 'GH_TOKEN')
             after = self.resolve(snap, 'evolis_dashboard', {'GH_TOKEN': 'first-canary'})
             self.assertEqual(after['decisions'][-2]['interaction_result'], {'provided_keys': ['GH_TOKEN'], 'injected': True})
             with self.assertRaises(StaleInteraction):
                 self.resolve(snap, 'hermes', {'GH_TOKEN': 'second-canary'})
-            self.assertEqual(vault._selected(self.root, self.run_id, 'GH_TOKEN'), 'first-canary')
+            self.assertEqual(vault.select_secret(self.root, self.run_id, 'GH_TOKEN'), 'first-canary')
             self.assertFalse(any(b'canary' in p.read_bytes() for p in (self.root/'evolis').rglob('*') if p.is_file()))
 
     def test_simultaneous_sources_have_only_one_receipt(self):

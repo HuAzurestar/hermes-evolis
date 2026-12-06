@@ -41,6 +41,14 @@ class ScopedSecretVaultTests(unittest.TestCase):
     def list(self, scope, subject=None):
         return vault.list_scoped_secrets(self.profile, scope=scope, subject=subject)
 
+    def test_public_exports_include_legacy_selector_and_scoped_vault(self):
+        self.assertEqual(set(vault.__all__), {
+            'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
+            'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
+            'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
+        })
+        self.assertTrue(all(hasattr(vault, name) for name in vault.__all__))
+
     def test_exact_scope_and_noncolliding_subjects(self):
         self.store('profile', value='profile-canary')
         self.store('project', 'profile', value='project-profile-canary')
@@ -54,7 +62,7 @@ class ScopedSecretVaultTests(unittest.TestCase):
         for scope, subject in [('project', 'missing'), ('run', 'b' * 32)]:
             with self.subTest(scope=scope), self.assertRaises(vault.SecretError):
                 self.read(scope, subject)
-        self.assertEqual(vault._selected(self.profile, 'b' * 32, _NAME), 'profile-canary')
+        self.assertEqual(vault.select_secret(self.profile, 'b' * 32, _NAME), 'profile-canary')
         vault.cleanup_run_secrets(self.profile, _RUN)
         self.assertEqual(self.read('project', _RUN), 'project-run-canary')
         with self.assertRaises(vault.SecretError):
@@ -122,8 +130,8 @@ class ScopedSecretVaultTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())['source'], 'keychain')
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(self.read('project', 'demo'), _CANARY)
-            self.assertEqual(vault._selected(self.profile, _RUN, _NAME), _CANARY)
-            self.assertEqual(vault._selected(self.profile, 'b' * 32, _NAME), 'legacy-canary')
+            self.assertEqual(vault.select_secret(self.profile, _RUN, _NAME), _CANARY)
+            self.assertEqual(vault.select_secret(self.profile, 'b' * 32, _NAME), 'legacy-canary')
         self.native.return_value = None
         with self.assertRaises(vault.SecretError):
             self.read('project', 'demo')
