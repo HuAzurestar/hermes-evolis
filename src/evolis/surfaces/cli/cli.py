@@ -11,7 +11,7 @@ from pathlib import Path
 
 from evolis.adapters.hermes import updates
 from evolis.adapters.hermes.child_env import generic_child_env
-from evolis.core.config.environment import LAUNCHER_ENV_FILE, environment_value, process_environment
+from evolis.core.config import environment, environment_value
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
@@ -125,9 +125,9 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
 def launch_tui(command, profile, settings, env_file):
     prefix = [*command, '--profile', profile]
     # The TUI can host the vault-owning Evolis plugin; its config probe cannot.
-    env = process_environment()
+    env = environment.process_environment()
     if env_file is not None:
-        env[LAUNCHER_ENV_FILE] = str(env_file.resolve())
+        env[environment.INTERNAL_LAUNCHER_ENV_FILE] = env[environment.LAUNCHER_ENV_FILE] = str(env_file.resolve())
     external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
     if external:
         directory = Path(external).expanduser().resolve()

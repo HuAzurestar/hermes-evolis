@@ -205,7 +205,7 @@ def _settings(profile_root):
     keys = ('TEST_REPO_DIR', 'WORKSPACE_ROOT')
     # Prefer the Profile; the launcher can also pin its .env by absolute filename.
     files = [profile_root / '.env']
-    if source := core_config.environment_value(core_config.LAUNCHER_ENV_FILE):
+    if source := core_config.environment.launcher_env_file():
         files.append(Path(source))
     for file in files:
         config = dotenv_values(file, interpolate=False, encoding='utf-8-sig')

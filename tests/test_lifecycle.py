@@ -103,6 +103,13 @@ assert external_await._resume_local(plugin.parent, '', '') == {'status': 'disabl
 service = SessionBinding(plugin.parent)
 assert isinstance(service.config.pin(), snapshot.ProfileSnapshot)
 assert service.config.pin().project_registry() == ({}, {}, {})
+worker = external_await.ExternalAwait(service, None, lambda: True)
+(service.profile_root / 'evolis.yaml').write_text('allow_local_cli_wake: true\\n', encoding='utf-8')
+service.config.reload()
+assert worker.resume(service.profile_root, '', '')['reason'] == 'disabled'
+del os.environ['EVOLIS_ALLOW_LOCAL_CLI_WAKE']
+service.config.reload()
+assert worker.resume(service.profile_root, '', '')['reason'] in ('invalid_session_id', 'unsupported_platform')
 assert math_git_identity.__package__.startswith('installed_evolis.')
 """
         probe = run([sys.executable, '-I', '-c', script, str(self.target.plugin)],

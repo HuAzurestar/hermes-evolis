@@ -510,13 +510,13 @@ class RoleAwaitTests(unittest.TestCase):
         worker.sweep()
         deliver.assert_called_once()
 
-    def test_local_refusal_attempts_cli_and_reports_channel(self):
-        service, caller, rid = self.fixture('pdf-builder')
-        deliver = Mock(return_value=False)
-        resume = Mock(return_value={'status': 'scheduled'})
-        worker = ExternalAwait(service, deliver, lambda: True, resume=resume)
+    def test_local_refusal_uses_reloaded_wake_setting(self):
+        service, caller, _ = self.fixture('pdf-builder')
+        worker = ExternalAwait(service, Mock(return_value=False), lambda: True)
         self.dispatch_fixture(service, caller, 'pdf-builder', worker)
-        with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
+        (service.profile_root / 'evolis.yaml').write_text('allow_local_cli_wake: true\n', encoding='utf-8')
+        with (patch.dict(os.environ, clear=True), patch('evolis.external_wake_cli.resume_local_session', return_value={}) as resume,
+              patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'})):
+            service.config.reload()
             worker.sweep()
-        resume.assert_called_once_with(service.profile_root, caller.session_id, deliver.call_args.args[0])
-        self.assertEqual(service.store.read(rid)['decisions'][-1]['channel'], 'cli_resume')
+        self.assertEqual(resume.call_args.kwargs, {'enabled': True, 'legacy_override': False})

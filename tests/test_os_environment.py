@@ -9,6 +9,12 @@ from evolis.core.config import environment, git_child_env
 
 
 class ProcessEnvironmentTests(unittest.TestCase):
+    def test_explicit_internal_launcher_handoff_precedes_legacy_alias(self):
+        with patch.dict(os.environ, {environment.LAUNCHER_ENV_FILE: '/legacy/.env'}, clear=True):
+            self.assertEqual(environment.launcher_env_file(), '/legacy/.env')
+            os.environ[environment.INTERNAL_LAUNCHER_ENV_FILE] = '/internal/.env'
+            self.assertEqual(environment.launcher_env_file(), '/internal/.env')
+
     def test_live_lookup_distinguishes_missing_and_explicit_empty(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertIsNone(environment.environment_value('HERMES_PYTHON'))

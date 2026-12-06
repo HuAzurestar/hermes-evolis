@@ -1,6 +1,7 @@
 """Durable, read-only external Await and replayable same-session wakeups."""
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
+from functools import partial
 from hashlib import sha256
 import json
 import logging
@@ -151,9 +152,13 @@ def external_candidate(snapshot, task):
     return None
 
 
-def _resume_local(root, session_id, message):
+def _resume_local(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
-    return resume_local_session(root, session_id, message)
+    if config_store is None:
+        return resume_local_session(root, session_id, message)
+    pinned = config_store.pin()
+    return resume_local_session(root, session_id, message, enabled=pinned.settings.allow_local_cli_wake,
+                                legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
 
 class ExternalAwait:
@@ -166,7 +171,7 @@ class ExternalAwait:
         self.observers = dict(OBSERVERS if observers is None else observers)
         if observe is not observe_review:
             self.observers['multica-review'] = replace(OBSERVERS['multica-review'], observe=observe)
-        self.resume = resume or _resume_local
+        self.resume = resume or partial(_resume_local, config_store=binding.config)
         self.clock = clock or (lambda: datetime.now(timezone.utc).timestamp())
         if role_heartbeat_seconds is None:
             try:

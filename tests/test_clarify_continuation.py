@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -459,10 +460,21 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.assertIn('resolved the original Clarify wait', guidance['context'])
         supervisor.sweep()
         self.deliver.assert_called_once()
-        self.publish(origin='later-form')
+        later_message = self.publish(origin='later-form')
+        self.deliver.return_value = False
+        config = self.root / 'evolis.yaml'
+        config.write_text('allow_local_cli_wake: true\n', encoding='utf-8')
+        with patch.dict(os.environ, {}, clear=True):
+            pinned = supervisor.binding.config.reload()
+            config.write_text('allow_local_cli_wake: invalid\n', encoding='utf-8')
+            self.assertIs(supervisor.binding.config.reload(), pinned)
+        with patch('evolis.external_wake_cli.resume_local_session', return_value={'status': 'failed'}) as resume:
+            supervisor.sweep()
+        resume.assert_called_once_with(self.root, self.caller.session_id, later_message,
+                                       enabled=True, legacy_override=False)
         unload, = host.on_unload.call_args.args
         with patch.object(supervisor.binding.config, 'close', wraps=supervisor.binding.config.close) as close_config:
             unload()
             close_config.assert_called_once_with()
         supervisor.sweep()
-        self.deliver.assert_called_once()
+        self.assertEqual(self.deliver.call_count, 2)

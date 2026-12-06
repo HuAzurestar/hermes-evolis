@@ -9,7 +9,7 @@ __all__ = [
     'GITHUB_CREDENTIAL_ENV_PREFIX',
     'github_token_reference', 'LAUNCHER_ENV_FILE', 'MASTER_KEY_ENV', 'environment_value',
     'generic_child_env', 'has_environment_override', 'process_environment', 'require_environment_value',
-    'selected_environment',
+    'selected_environment', 'launcher_env_file', 'INTERNAL_LAUNCHER_ENV_FILE',
 ]
 
 MASTER_KEY_ENV = 'EVOLIS_SECRET_MASTER_KEY'
@@ -21,6 +21,7 @@ def github_token_reference(value: object) -> bool:
     """Recognize a project GitHub credential environment name, never its value."""
     return isinstance(value, str) and bool(_GITHUB_CREDENTIAL_REF.fullmatch(value))
 LAUNCHER_ENV_FILE = 'EVOLIS_LAUNCHER_ENV_FILE'
+INTERNAL_LAUNCHER_ENV_FILE = '_EVOLIS_INTERNAL_LAUNCHER_ENV_FILE'
 
 _Default = TypeVar('_Default')
 
@@ -46,6 +47,11 @@ def require_environment_value(name: str) -> str:
 def process_environment() -> dict[str, str]:
     """Copy the live environment without filtering; prefer child helpers for subprocesses."""
     return dict(os.environ)
+
+
+def launcher_env_file() -> str | None:
+    """Read the explicit launcher handoff, with compatibility for old parents."""
+    return environment_value(INTERNAL_LAUNCHER_ENV_FILE, environment_value(LAUNCHER_ENV_FILE))
 
 
 def selected_environment(names: Iterable[str]) -> dict[str, str]:
