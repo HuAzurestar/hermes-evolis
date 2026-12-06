@@ -124,10 +124,9 @@ def _math_card(root, snapshot, issue, target, issue_id):
     return f'{base}/{match[1]}/issues/{issue_id}' if match else None
 
 
-def _review_card(root, issue, target, issue_id):
+def _review_card(root, issue, url, issue_id):
     # Require a canonical URL recorded by the verified provider, not an input
     # URL or a link from a log. Keep unrelated workflow config out of this read.
-    url = target.get('issue_url')
     if not isinstance(url, str):
         return None
     config = load_config(root)
@@ -149,7 +148,7 @@ def _issue_url(views, snapshot, start, target):
     try:
         if start.get('provider') == 'math-role':
             return _math_card(root, snapshot, issue, target, issue_id)
-        return _review_card(root, issue, target, issue_id)
+        return _review_card(root, issue, start.get('issue_url'), issue_id)
     except WorkspaceError:
         return None
 

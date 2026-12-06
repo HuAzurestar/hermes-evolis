@@ -201,10 +201,6 @@ class ExternalAwait:
         binding = control['binding']
         if not claim or caller.session_key != binding['session_key']:
             raise ControlDenied('External Await requires the original claim and confirmed session route.')
-        if provider == 'multica-review':
-            issue = multica_intake.binding(run) or (run.get('execution_scope') or {}).get('issue')
-            if issue_url := multica_integration.bound_issue_url(self.binding.profile_root, issue, target):
-                target = {**target, 'issue_url': issue_url}
         op: dict = dict(kind='external_operation_started', operation_id=uuid4().hex, task_name=task_name,
                   binding_id=binding['binding_id'], claim_id=claim, session_id=binding['session_id'],
                   stop_revision=control.get('stop_revision'), origin_turn_id=turn_id,
@@ -215,6 +211,10 @@ class ExternalAwait:
                              and all(d.get('role_event', {}).get('kind') in _INTERIM_EVENTS for d in returned)):
             raise ControlDenied('The result was already returned. '
                                 'Read the original result without starting another wait.')
+        if provider == 'multica-review':
+            issue = multica_intake.binding(run) or (run.get('execution_scope') or {}).get('issue')
+            if issue_url := multica_integration.bound_issue_url(self.binding.profile_root, issue, target):
+                op['issue_url'] = issue_url  # Display metadata is not part of the provider identity.
         return op, {**control, 'await': {'operation_id': op['operation_id']}}
 
     @staticmethod

@@ -57,4 +57,9 @@ def review(root, snapshot, cwd, facts, args, authorize):
     result = collaboration.review(root, snapshot, cwd, facts, authorize, promotion_issue=issue,
                                   reviewer_id=reviewer_for(issue, backup),
                                   backup=collaboration.ReviewAttempt(backup, primary_failure))
+    roles = (issue or {}).get('roles') or {}
+    alternate = (roles.get('maintainer') or {}).get('agent_id')
+    if (result.get('recovery') == 'human_required' and not backup and _uuid(alternate)
+            and alternate != result.get('reviewer_id')):
+        result = {**result, 'recovery': 'backup_available'}
     return {**result, **{k: facts[k] for k in IDENTITY}, 'backup': result.get('backup', backup)}

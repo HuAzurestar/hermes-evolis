@@ -127,10 +127,10 @@ class CombinedDashboardTests(TestCase):
             kind='task_tool_finished', status='ok', tool_name='evolis_multica_issue_bind', task_name='A', **owner,
             multica_binding=dict(connection='fixture', connection_fingerprint='committed-fixture',
                                  workspace_id=workspace, issue_id=issue)))
-        target = dict(workspace_id=workspace, issue_id=issue, issue_url=expected_url, secret='hidden-target')
+        target = dict(workspace_id=workspace, issue_id=issue, secret='hidden-target')
         current = dict(kind='external_operation_started', task_name='A', status='waiting',
                        provider='multica-review', operation_id='current', started_at=1,
-                       retry_count=2, target=target, **owner)
+                       retry_count=2, target=target, issue_url=expected_url, **owner)
         control['await'] = dict(operation_id='current', handle={'capability': 'hidden-capability'})
         snapshot = store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'A': 'Q'},
                                 decision=current, control=control)
