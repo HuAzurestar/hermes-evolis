@@ -1,0 +1,294 @@
+"""Local merge-train operations on exclusively caller-owned detached worktrees."""
+
+import os
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+from evolis.core.config import git_child_env
+
+from .workspace import run_local_git_bytes
+
+__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'finalize_version', 'package_version', 'revert']
+
+
+class MergeTrainGitError(ValueError):
+    """A precondition, Git operation, or postcondition failed."""
+
+
+@dataclass(frozen=True)
+class Assembly:
+    head_sha: str
+    conflicts: tuple[str, ...]
+
+
+_GIT_CONFIG = (
+    'core.hooksPath=' + os.devnull,
+    'core.attributesFile=' + os.devnull,
+    'core.fsmonitor=false',
+    'commit.gpgSign=false',
+    'merge.default=text',
+    'merge.verifySignatures=false',
+    'merge.autoStash=false',
+    'rerere.enabled=false',
+    'submodule.recurse=false',
+    'maintenance.auto=false',
+    'gc.auto=0',
+)
+_OPERATION_STATE = (
+    'MERGE_HEAD', 'MERGE_AUTOSTASH', 'CHERRY_PICK_HEAD', 'REVERT_HEAD',
+    'rebase-apply', 'rebase-merge', 'sequencer', 'BISECT_START',
+)
+_AUTHOR_NAME = 'Evolis Merge Train'
+_AUTHOR_EMAIL = 'merge-train@evolis.invalid'
+_MERGE_PARENT_COUNT = 2
+_CONFLICT_STAGES = 3
+_VERSION_LINE = re.compile(rb'(?m)^version[ \t]*=[ \t]*"[0-9][0-9a-z.+-]*"[ \t]*\r?$')
+_PROJECT_SECTION = re.compile(rb'(?ms)^\[project\][ \t]*\r?\n(?P<body>.*?)(?=^\[|\Z)')
+# The built-in union driver can silently resolve overlapping edits.
+_UNION_ATTRIBUTE = '^[ \t\r\v\f]*[^# \t\r\v\f].*[ \t\r\v\f]merge=union([ \t\r\v\f]|$)'
+
+
+def _git_env() -> dict[str, str]:
+    env = git_child_env()
+    env.update(
+        GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM='1',
+        GIT_NO_REPLACE_OBJECTS='1', GIT_GRAFT_FILE=os.devnull, GIT_OPTIONAL_LOCKS='0',
+        GIT_AUTHOR_NAME=_AUTHOR_NAME, GIT_AUTHOR_EMAIL=_AUTHOR_EMAIL,
+        GIT_COMMITTER_NAME=_AUTHOR_NAME, GIT_COMMITTER_EMAIL=_AUTHOR_EMAIL,
+    )
+    return env
+
+
+class _Worktree:
+    def __init__(self, path: Path):
+        self.env = _git_env()
+        search_path = os.pathsep.join(entry for entry in os.get_exec_path(self.env) if Path(entry).is_absolute())
+        executable = shutil.which('git', path=search_path)
+        if executable is None or not Path(executable).is_absolute():
+            raise MergeTrainGitError('Git is unavailable on the trusted executable search path.')
+        self.executable = executable
+        self.env['PATH'] = search_path
+        self.path = path.resolve()
+        if not (self.path / '.git').exists() or Path(self._read('rev-parse', '--show-toplevel')) != self.path:
+            raise MergeTrainGitError('Expected the root of a Git worktree.')
+        self.git_dir = Path(self._read('rev-parse', '--absolute-git-dir'))
+        self._check_config()
+        object_format = self._read('rev-parse', '--show-object-format')
+        if object_format not in ('sha1', 'sha256'):
+            raise MergeTrainGitError('Unsupported Git object format.')
+        self.oid_length = 40 if object_format == 'sha1' else 64
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[bytes]:
+        options = [arg for setting in _GIT_CONFIG for arg in ('-c', setting)]
+        try:
+            return run_local_git_bytes(self.path, self.executable, '--no-pager', *options, *args, env=self.env)
+        except (OSError, subprocess.SubprocessError):
+            pass  # Do not expose raw argv or Git output through exception chaining.
+        raise MergeTrainGitError(f'Could not complete Git {args[0]}.')
+
+    def _read(self, *args: str) -> str:
+        result = self._run(*args)
+        if result.returncode != 0:
+            raise MergeTrainGitError(f'Git {args[0]} failed (exit {result.returncode}).')
+        return os.fsdecode(result.stdout).rstrip('\n')
+
+    def _check_config(self) -> None:
+        keys = self._read('config', '--null', '--name-only', '--list').split('\0')
+        if any(key.startswith('filter.') and key.endswith(('.clean', '.smudge', '.process'))
+               or key.startswith('merge.') and key.endswith('.driver') for key in keys):
+            raise MergeTrainGitError('Worktree configuration must not define external Git filters or merge drivers.')
+        attributes = self.path / self._read('rev-parse', '--git-path', 'info/attributes')
+        try:
+            local_attributes = os.fsdecode(attributes.read_bytes())
+        except FileNotFoundError:
+            return
+        except OSError:
+            raise MergeTrainGitError('Could not inspect local Git attributes.') from None
+        if re.search(_UNION_ATTRIBUTE, local_attributes, re.MULTILINE):
+            raise MergeTrainGitError('The Git union merge attribute is not supported in a merge train.')
+
+    def check_merge_attributes(self, *commits: str) -> None:
+        # Check both sides and their ancestry tips before any changes. Git's
+        # per-directory attributes can take effect as the checkout advances.
+        for sha in dict.fromkeys(commits):
+            result = self._run('grep', '--quiet', '--no-recurse-submodules', '--text', '--extended-regexp',
+                               '-e', _UNION_ATTRIBUTE, sha, '--', ':(glob,icase)**/.gitattributes')
+            if result.returncode == 0:
+                raise MergeTrainGitError('The Git union merge attribute is not supported in a merge train.')
+            if result.returncode != 1:
+                raise MergeTrainGitError(f'Could not inspect tracked Git attributes (exit {result.returncode}).')
+
+    def _has_state(self, marker: str) -> bool:
+        path = self.git_dir / marker
+        return path.exists() or path.is_symlink()
+
+    def commit(self, sha: str) -> str:
+        if not isinstance(sha, str) or len(sha) != self.oid_length or not re.fullmatch(r'[0-9a-f]+', sha):
+            raise MergeTrainGitError('Expected a full lowercase Git commit OID.')
+        if self._read('rev-parse', '--verify', '--end-of-options', f'{sha}^{{commit}}') != sha:
+            raise MergeTrainGitError('The supplied OID must identify a commit directly.')
+        return sha
+
+    def clean_head(self) -> str:
+        detached = self._run('symbolic-ref', '--quiet', 'HEAD')
+        if detached.returncode != 1:
+            raise MergeTrainGitError('Expected a detached Git HEAD.')
+        if any(self._has_state(marker) for marker in _OPERATION_STATE):
+            raise MergeTrainGitError('The Git worktree already has an operation in progress.')
+        self._check_index()
+        if self._read('status', '--porcelain=v1', '-z', '--untracked-files=all', '--ignored=matching',
+                      '--ignore-submodules=dirty'):
+            raise MergeTrainGitError('Expected a clean Git worktree, without untracked or ignored files.')
+        return self.commit(self._read('rev-parse', '--verify', 'HEAD'))
+
+    def _check_index(self) -> None:
+        entries = self._read('ls-files', '-v', '--stage', '-z').split('\0')
+        for entry in filter(None, entries):
+            if entry[0].islower() or entry[0] == 'S':
+                raise MergeTrainGitError('The Git index must not hide changes with skip-worktree or assume-unchanged.')
+            # Status must not inspect nested repos that have their own config and filters.
+            mode_and_oid, _, name = entry.partition('\t')
+            if mode_and_oid[2:].startswith('160000 ') and (self.path / name / '.git').exists():
+                raise MergeTrainGitError('Expected a worktree without initialized submodules.')
+
+    def parents(self, sha: str) -> tuple[str, ...]:
+        # Read the commit headers, not the traversal view (which may be shallow).
+        headers = self._read('cat-file', 'commit', sha).partition('\n\n')[0]
+        return tuple(line.removeprefix('parent ') for line in headers.split('\n') if line.startswith('parent '))
+
+    def is_ancestor(self, sha: str, tip: str) -> bool:
+        result = self._run('merge-base', '--is-ancestor', sha, tip)
+        if result.returncode not in (0, 1):
+            raise MergeTrainGitError(f'Git merge-base failed (exit {result.returncode}).')
+        return result.returncode == 0
+
+    def _keep_packaging_version(self) -> bool:
+        records = self._read('ls-files', '--unmerged', '-z').split('\0')[:-1]
+        stages = [record.split('\t', 1) for record in records]
+        if [row[1] for row in stages] != ['pyproject.toml'] * _CONFLICT_STAGES:
+            return False
+        modes = {row[0].split()[0] for row in stages}
+        if modes not in ({'100644'}, {'100755'}):
+            return False
+        normalized: list[bytes] = []
+        for stage in range(1, _CONFLICT_STAGES + 1):
+            blob = self._run('show', f':{stage}:pyproject.toml')
+            if blob.returncode != 0:
+                return False
+            try:
+                start, end = _project_version_span(blob.stdout)
+            except MergeTrainGitError:
+                return False
+            normalized.append(blob.stdout[:start] + b'__TRAIN_VERSION__' + blob.stdout[end:])
+        if len(set(normalized)) != 1:
+            return False
+        self._read('restore', '--ours', '--worktree', '--', 'pyproject.toml')
+        self._read('add', '--', 'pyproject.toml')
+        self._read('commit', '--no-edit')
+        return True
+
+    def apply(self, previous: str, marker: str, *args: str, keep_packaging_version: bool = False) -> bool:
+        """Return false only after an unmerged index was successfully aborted."""
+        result = self._run(*args)
+        if result.returncode == 0:
+            return True
+        operation = args[0]
+        if self._has_state(marker):
+            unmerged = bool(self._read('ls-files', '--unmerged', '-z'))
+            if self._read('rev-parse', '--verify', 'HEAD') != previous:
+                raise MergeTrainGitError(f'HEAD changed during failed Git {operation}; refusing to abort.')
+            if result.returncode == 1 and unmerged and keep_packaging_version and self._keep_packaging_version():
+                return True
+            self._read(operation, '--abort')
+            if self.clean_head() != previous:
+                raise MergeTrainGitError(f'Git {operation} abort did not restore the prior HEAD.')
+            if result.returncode == 1 and unmerged:
+                return False
+        raise MergeTrainGitError(f'Git {operation} failed (exit {result.returncode}).')
+
+
+def assemble(path: Path, base_sha: str, heads: tuple[str, ...], *, keep_packaging_version: bool = False) -> Assembly:
+    """Append no-ff merges in order, skipping only conflicts Git can cleanly abort.
+
+    Earlier successful merges remain if a later operation fails. Already included
+    heads are no-ops. The caller must not share or concurrently use this worktree.
+    """
+    worktree = _Worktree(path)
+    base = worktree.commit(base_sha)
+    candidates = tuple(worktree.commit(head) for head in heads)
+    tip = worktree.clean_head()
+    if tip != base:
+        raise MergeTrainGitError('Detached HEAD does not match the pinned assembly base.')
+    worktree.check_merge_attributes(base, *candidates)
+    conflicts = []
+    for head in candidates:
+        if not worktree.apply(tip, 'MERGE_HEAD', 'merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
+                              '--strategy=ort', '--', head, keep_packaging_version=keep_packaging_version):
+            conflicts.append(head)
+            continue
+        merged = worktree.clean_head()
+        if merged == tip and worktree.is_ancestor(head, tip):
+            continue
+        if worktree.parents(merged) != (tip, head):
+            raise MergeTrainGitError('Git merge did not produce the expected two-parent commit.')
+        tip = merged
+    return Assembly(tip, tuple(conflicts))
+
+
+def revert(path: Path, merge_sha: str) -> str:
+    """Revert an ancestor merge against its first parent at the current detached tip."""
+    worktree = _Worktree(path)
+    target = worktree.commit(merge_sha)
+    tip = worktree.clean_head()
+    parents = worktree.parents(target)
+    if len(parents) != _MERGE_PARENT_COUNT or not worktree.is_ancestor(target, tip):
+        raise MergeTrainGitError('Expected a two-parent merge in the detached HEAD history.')
+    worktree.check_merge_attributes(tip, target, parents[0])
+    if not worktree.apply(tip, 'REVERT_HEAD', 'revert', '--no-edit', '--strategy=ort', '-m', '1', '--', target):
+        raise MergeTrainGitError('Git revert conflicted and was aborted.')
+    reverted = worktree.clean_head()
+    if worktree.parents(reverted) != (tip,):
+        raise MergeTrainGitError('Git revert did not produce a commit on the original tip.')
+    return reverted
+
+
+def _project_version_span(content: bytes) -> tuple[int, int]:
+    sections = list(_PROJECT_SECTION.finditer(content))
+    if len(sections) != 1:
+        raise MergeTrainGitError('Expected a single canonical [project] table.')
+    start, end = sections[0].span('body')
+    lines = list(_VERSION_LINE.finditer(content, start, end))
+    if len(lines) != 1:
+        raise MergeTrainGitError('Expected one canonical project version line.')
+    return lines[0].span()
+
+
+def package_version(path: Path, sha: str) -> str:
+    tree = _Worktree(path)
+    data = tree._read('show', f'{tree.commit(sha)}:pyproject.toml').encode('utf-8')
+    start, end = _project_version_span(data)
+    return data[start:end].split(b'"')[1].decode('ascii')
+
+
+def finalize_version(path: Path, version: str) -> str:
+    if not re.fullmatch(r'(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\.[1-9][0-9]*)?', version):
+        raise MergeTrainGitError('Expected a stable or preview package version.')
+    tree = _Worktree(path)
+    before = tree.clean_head()
+    manifest = tree.path / 'pyproject.toml'
+    if manifest.is_symlink() or not manifest.is_file():
+        raise MergeTrainGitError('Expected a regular pyproject.toml.')
+    data = manifest.read_bytes()
+    start, end = _project_version_span(data)
+    if data[start:end].split(b'"')[1] == version.encode('ascii'):
+        return before
+    line = f'version = "{version}"'.encode('ascii')
+    if data[start:end].endswith(b'\r'):
+        line += b'\r'
+    manifest.write_bytes(data[:start] + line + data[end:])
+    tree._read('add', '--', 'pyproject.toml')
+    tree._read('commit', '-m', f'Set promotion version {version}', '--', 'pyproject.toml')
+    return tree.clean_head()
