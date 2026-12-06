@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from evolis.surfaces.cli.cli import main
 from evolis.surfaces.dashboard import preview_serve
+from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT
 
 
 class CliDomainDispatchTests(unittest.TestCase):
@@ -39,7 +40,7 @@ class CliDomainDispatchTests(unittest.TestCase):
                     patch.object(preview_serve, 'ensure_fixture_root', return_value=fixture) as ensure, \
                     patch.object(preview_serve, 'serve_remote_preview') as serve, \
                     patch('evolis.cli.serve') as serve_local:
-                args = ['dashboard', '--port', '0', '--public-origin', 'https://example.test',
+                args = ['dashboard', '--public-origin', 'https://example.test',
                         '--allow-tailscale-user', 'user@example.test', '--tailscale-direct']
                 with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as exit_info:
                     main(args)
@@ -48,7 +49,13 @@ class CliDomainDispatchTests(unittest.TestCase):
                 ensure.assert_not_called()
                 serve.assert_not_called()
 
-                self.assertEqual(main([*args, '--profile-root', str(fixture)]), 0)
-                ensure.assert_called_once_with(fixture, data, str(active), scratch=active.resolve() / 'cache/scratch')
-                serve.assert_called_once_with(fixture, 0, 'https://example.test', '', ['user@example.test'], direct=True)
+                for options, port in (([], DEFAULT_PORT), (['--port', '0'], 0)):
+                    with self.subTest(options=options):
+                        ensure.reset_mock()
+                        serve.reset_mock()
+                        self.assertEqual(main([*args, '--profile-root', str(fixture), *options]), 0)
+                        ensure.assert_called_once_with(fixture, data, str(active),
+                                                       scratch=active.resolve() / 'cache/scratch')
+                        serve.assert_called_once_with(fixture, port, 'https://example.test', '',
+                                                     ['user@example.test'], direct=True)
                 serve_local.assert_not_called()

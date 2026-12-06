@@ -7,14 +7,13 @@ from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import logging
-import os
 from queue import Full, Queue
 import re
 from threading import Lock, Thread
 
 from .ask import Ask, PROPERTIES as ASK_PROPERTIES
 from .host_signals import TurnToolProgress, edit_fingerprint, execution_failure, native_async_active, notify_stalled
-
+from .host_signals import start_background_services, wake_host_id
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
@@ -29,7 +28,7 @@ def _wake_transport_scope(manager):
     # Hermes exposes transport capabilities, not a durable host identity.
     # A launcher can supply a stable ID unique to one logical host, never
     # shared by peers. Without it, a new process cannot inherit a refusal.
-    instance = os.environ.get('EVOLIS_WAKE_HOST_ID', '')
+    instance = wake_host_id()
     if not re.fullmatch(r'[A-Za-z0-9_.-]{1,128}', instance):
         return None  # In-memory backoff is already isolated by supervisor.
     return '+'.join(routes) + ':host:' + sha256(instance.encode('ascii')).hexdigest()
@@ -300,15 +299,14 @@ def _register_run_tools(ctx):
                 return  # One wake source per Run per tick; no duplicate guidance.
             super()._wake(snapshot)
 
-
     external = WakeSupervisor(service, inject, external_available,
                               transport_scope=lambda: _wake_transport_scope(getattr(ctx, '_manager', None)))
     clarify_wake = WakeRetry(service, pending=pending_clarify_wake, deliver=inject,
                              available=lambda: not external.stopped.is_set() and callable(inject) and external_available(),
                              resume=external.resume)
-    if callable(getattr(ctx, 'on_unload', None)):
-        ctx.on_unload(external.close)
-        external.supervise()
+    on_unload = getattr(ctx, 'on_unload', None)
+    if callable(on_unload):
+        start_background_services(on_unload, service.config, external)
     # Keep affected sessions armed: Hermes builds fresh kwargs on tool follow-ups
     # and retries. None means pending/failed, not permission to use a stale Guide.
     recovered = {}

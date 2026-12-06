@@ -43,8 +43,7 @@ class LauncherTests(unittest.TestCase):
                                subprocess.CompletedProcess([], status)]
             self.assertEqual(main(args), status)
             prefix = [str(executable), '-I', '-m', 'hermes_cli.main', '--profile', profile]
-            env = {**os.environ, **(extra_env or {}),
-                   'EVOLIS_LAUNCHER_ENV_FILE': str(Path('.env').resolve())}
+            env = {**os.environ, **(extra_env or {})}
             self.assertEqual(run.call_args_list, [
                 call([*prefix, 'config', 'path'], env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
                      capture_output=True, encoding='utf-8-sig', timeout=20, check=False),
@@ -67,8 +66,8 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(help_exit.exception.code, 0)
         self.assertIn('start', stdout.getvalue())
 
-    def test_dotenv_path_with_spaces_and_explicit_profile(self):
-        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\n')
+    def test_environment_path_with_spaces_and_explicit_profile(self):
+        os.environ['HERMES_PYTHON'] = str(self.executable)
         self.assert_launch(['start'], self.executable, 'evolis')
         self.assert_launch(['start', '--profile', 'cli-test'], self.executable, 'cli-test', status=7)
 
@@ -81,14 +80,14 @@ class LauncherTests(unittest.TestCase):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.assert_launch(['start'], Path(sys.executable), 'evolis')
 
-    def test_removed_profile_override_is_ignored_from_dotenv_and_environment(self):
+    def test_profile_environment_overrides_default_but_not_explicit_flag(self):
         os.environ['HERMES_PYTHON'] = sys.executable
         self.config('EVOLIS_PROFILE=dotenv-test\n')
         with self.subTest(source='dotenv'):
             self.assert_launch(['start'], Path(sys.executable), 'evolis')
         os.environ['EVOLIS_PROFILE'] = 'env-test'
         with self.subTest(source='environment'):
-            self.assert_launch(['start'], Path(sys.executable), 'evolis')
+            self.assert_launch(['start'], Path(sys.executable), 'env-test')
         with self.subTest(source='explicit flag'):
             args = ['start', '--profile', 'evolis-test001']
             self.assert_launch(args, Path(sys.executable), 'evolis-test001')
@@ -144,7 +143,7 @@ class LauncherTests(unittest.TestCase):
         discover.assert_called_once_with(launcher)
 
     def test_bad_interpreter_path(self):
-        self.config('HERMES_PYTHON=missing.exe\n')
+        os.environ['HERMES_PYTHON'] = 'missing.exe'
         self.assert_error(['start'], 'HERMES_PYTHON is not a file')
 
     def test_launch_error_identifies_setting(self):
@@ -161,7 +160,9 @@ class LauncherTests(unittest.TestCase):
         directory = Path.cwd().resolve() / 'checkout ui-tui'
         (directory / 'dist').mkdir(parents=True)
         (directory / 'dist' / 'entry.js').touch()
-        self.config(f'HERMES_PYTHON="{self.executable.as_posix()}"\nHERMES_TUI_DIR="{directory.as_posix()}"\n')
+        os.environ['HERMES_PYTHON'] = str(self.executable)
+        root = Path(self.profile_config('evolis')).parent
+        (root / 'evolis.yaml').write_text(f'hermes_tui_dir: "{directory.as_posix()}"\n', encoding='utf-8')
         for args in (['start'], ['start', '--profile', 'evolis']):
             self.assert_launch(args, self.executable, 'evolis', extra_env={'HERMES_TUI_DIR': str(directory)})
 

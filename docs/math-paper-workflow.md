@@ -32,11 +32,11 @@ Plan 可从 `evolis/repositories.json` 对应条目冻结 `git_author_name` 与 
 
 新版资产在有宿主唤醒权限时，把派发回执和 `Q` 等待一次落盘。成功路径要求原子卡 `done`、对应 direct Run `completed`，并可读到符合契约的报告，前两个信号顺序不限；direct Run 明确失败，或已经结束却没有有效报告时，也会唤醒原会话。唤醒不等于交付验收。用 `dispatch_call_id` 读取已认证的报告候选，再传原回执和准确的 `report_comment_id` 验收。仅在 `retryable_failure` 时，使用 `retry_dispatch_call_id` 记录原子卡、Run 和故障事实，再用空参数启动下一次。保留所有历史，不处理尚未确认的远端写入；每角色每修订轮最多五次（含第一次）。
 
-已有托管资产可用 `evolis install --profile <专用测试 Profile> --upgrade-asset math-paper` 更新；已创建 Run 保留其原有冻结定义。原生注入被拒后才考虑本地 CLI 兜底，默认关闭；操作方可给 Evolis 宿主进程设置 `EVOLIS_ALLOW_LOCAL_CLI_WAKE=1`。兜底只允许当前 Profile 中已验证的本地会话，成功与否以原续行令牌的消费记录为准。
+已有托管资产可用 `evolis install --profile <专用测试 Profile> --upgrade-asset math-paper` 更新；已创建 Run 保留其原有冻结定义。原生注入被拒后才考虑本地 CLI 兜底，默认关闭；操作方可在当前 Profile 的 `evolis.yaml` 中设置 `allow_local_cli_wake: true`。旧环境变量 `EVOLIS_ALLOW_LOCAL_CLI_WAKE` 仍可覆盖该设置，但已弃用。兜底只允许当前 Profile 中已验证的本地会话，成功与否以原续行令牌的消费记录为准。
 
 子卡进入 `blocked`、已认证的角色 Agent 发出结构化求助或授权请求、原执行异常终止，或可验证的进展超过阈值未更新时，宿主唤醒原会话并带上简短摘要。`EVOLIS_ROLE_HEARTBEAT_SECONDS` 默认 `900`，设为 `0` 禁用心跳提醒。请求和告警只唤醒，不会代批授权、不改变已验收阶段，也不会创建新子卡。
 
-原生唤醒的拒绝退避默认按宿主进程隔离，同类型的不同进程不会互相阻塞。需要跨进程重启保留退避的长期宿主，可在自己的启动环境设置 `EVOLIS_WAKE_HOST_ID`（1–128 个 ASCII 字母、数字、下划线、点或连字符）。它必须对每个逻辑宿主唯一，同一宿主重启保留原值，不要在多个并行宿主之间共享；没有稳定 ID 的新进程不会继承旧进程的拒绝期限。
+原生唤醒的拒绝退避默认按宿主进程隔离，同类型的不同进程不会互相阻塞。需要跨进程重启保留退避的长期宿主，可在自己的启动环境设置 `_EVOLIS_INTERNAL_WAKE_HOST_ID`（兼容旧名 `EVOLIS_WAKE_HOST_ID`）（1–128 个 ASCII 字母、数字、下划线、点或连字符）。它必须对每个逻辑宿主唯一，同一宿主重启保留原值，不要在多个并行宿主之间共享；没有稳定 ID 的新进程不会继承旧进程的拒绝期限。
 
 双 PDF 验证完成后父卡才进入 `in_review`。评审评论、原生表单与主会话交接均展示原稿 PDF、正文标红整稿 PDF、GitHub PR 三个直达 URL；原生表单还显示有效合并模式。人工决定绑定同一 PR、完整 `base`/`head` 与两件当前附件；同提交重编生成的新附件也须重新审阅。合并权限不交给角色 Agent。证明问题回 Lean，依次重新交接给 Writer 和 Builder；表述、排版及 TeX 编译错误回 Writer，再让 Builder 重编。旧 PDF、旧批准或任一 Agent 的状态都不能替代当前人工审阅。
 

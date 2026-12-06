@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from ...connectors.github import github_delivery as gh
-from ...adapters.hermes.child_env import generic_child_env
+from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 

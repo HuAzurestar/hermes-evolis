@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 
 from ...surfaces.cli.bootstrap import venv_python
-from .child_env import generic_child_env
+from evolis.core.config.environment import generic_child_env
 from .lifecycle import LifecycleError, resolve_root
 
 # The relocatable uv console entry point has no profile routing of its own.

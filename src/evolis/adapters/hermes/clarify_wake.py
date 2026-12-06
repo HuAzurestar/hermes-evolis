@@ -1,13 +1,13 @@
 """Diagnostics and host-side delivery of a committed clarify wake."""
 
+from functools import partial
 import math
 import re
 from time import time
 from uuid import uuid4
 
 from ...core.continuation import _message, detached_local, in_place_takeover
-from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate
-from .external_wake_cli import resume_local_session
+from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate, resume_profile_session
 from ...core.run_events import read_observations, record_delivery
 from ...core.session_binding import is_local_route
 from ...core.run_store import RunConflictError
@@ -147,13 +147,13 @@ class WakeRetry:
     ``available()`` is the host transport/consent gate, not a request flag.
     """
 
-    def __init__(self, binding, *, pending, deliver, available, resume=resume_local_session, clock=time):
+    def __init__(self, binding, *, pending, deliver, available, resume=None, clock=time):
         self.binding = binding
         self.store = binding.store
         self.pending = pending
         self.deliver = deliver
         self.available = available
-        self.resume = resume
+        self.resume = resume or partial(resume_profile_session, config_store=binding.config)
         self.clock = clock
 
     def diagnostics(self, run_id):

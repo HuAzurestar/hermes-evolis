@@ -495,6 +495,7 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
         gh._require('branch' in args and args.keys() <= allowed and _matches(BRANCH, branch),
                     'Expected the Run work- branch and optionally its Evolis release target.')
         spec = _spec(root, snapshot, cwd, preparing=True, release_branch=args.get('release_branch'))
+        landing.verify_prepare_method(cwd, snapshot, spec['repository'], heat_test=workflow == EVOLIS)
         base = gh._remote(cwd, gh._ref(cwd, spec['start_branch']))
         facts = {'ready': True, 'branch': branch, 'base_sha': base, 'policy': spec}
         gh._require(base and _branch(cwd, facts) == base, 'Prepare from the live start ref.')
@@ -538,14 +539,13 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
         return _child_review(snapshot, facts, args['operation_id'])
     reviewed = _ready(snapshot, REVIEW)
     path, pr, facts = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=tool == ACCEPT)
-    method = 'squash' if workflow == EVOLIS else 'merge'
-    policy = landing.frozen_policy(snapshot, default_method=method, required_method=method if workflow == EVOLIS else None)
+    policy = landing.development_policy(snapshot, heat_test=workflow == EVOLIS)
     if policy is not None:
         facts['landing_policy'] = policy
     if tool == ACCEPT:
         dashboard = workflow == EVOLIS and args.keys() == {'request_approval'} and args['request_approval'] is True
         gh._require(not args or dashboard, 'Handoff uses the already reviewed PR; Evolis accepts request_approval=true for Dashboard.')
-        landing.validate_candidate(cwd, facts, policy['merge_method'] if policy else method)
+        landing.validate_candidate(cwd, facts, policy['merge_method'] if policy else None)
         if dashboard:
             gh._require(reviewed.get('ready') is True
                         and all(reviewed.get(k) == facts[k] for k in ('pr_number', 'head_sha', 'base_sha', 'policy')),
@@ -589,8 +589,8 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
                 pending = request_maintainer(root, snapshot, cwd, facts, policy, authorize)
                 # A provider response can never become a ready Landing receipt.
                 return {**pending, **facts, 'ready': False}
-            local_policy = policy or {'landing_mode': 'direct', 'merge_method': method,
-                                      'auto_ready_on_approve': workflow == EVOLIS}
+            local_policy = policy or {'landing_mode': 'direct', 'auto_ready_on_approve': workflow == EVOLIS,
+                                      'merge_method': 'squash' if workflow == EVOLIS else 'merge'}
             checks = ({'release_checkpoint': lambda: _release_ci(cwd, facts).get('id', 0),
                        'release_checks': lambda after: _evolis_checks(cwd, facts, ready_after=after)}
                       if workflow == EVOLIS else {})

@@ -13,6 +13,7 @@ from typing import Any, cast
 from uuid import uuid4
 
 from ..connectors.multica.multica_intake import binding as multica_binding
+from .config.snapshot import ConfigStore
 from .config.workflow_config import load_effective
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
@@ -273,9 +274,10 @@ def run_view(snapshot: Any, *, registry: WorkflowRegistry | None = None) -> dict
 
 class SessionBinding:
     def __init__(self, profile_root: str | Path, *, entry_planner: EntryPlanner | None = None,
-                 registry: WorkflowRegistry | None = None):
+                 registry: WorkflowRegistry | None = None, config_store: ConfigStore | None = None):
         self.profile_root = Path(profile_root)
         self.store = RunStore(profile_root)
+        self.config = config_store if config_store is not None else ConfigStore(self.profile_root)
         self._entry_planner = entry_planner
         self.registry = registry
         self._view = partial(run_view, registry=registry)
@@ -429,7 +431,7 @@ class SessionBinding:
         from ..workflows.development.builtin_pipeline import freeze_scope
         from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
-        from .config.project_context import freeze_project_context, load_projects
+        from .config.project_context import freeze_project_context, load_projects, pin_project_registry
 
         services = EntryServices(
             development_workflows=(*WORKFLOWS, LOCAL_WORKFLOW), promotion_workflow=PROMOTION,
@@ -443,7 +445,9 @@ class SessionBinding:
             normalize_summary=cast(Callable[..., str | None], normalize_summary),
             load_effective=cast(Callable[..., dict[str, Any]], load_effective), workspace_error=WorkspaceError,
         )
-        return plan_entry(self.profile_root, services, args, summary, expected_issue=expected_issue)
+        # Routing and policy fallback must see the same admitted registry generation.
+        with pin_project_registry(self.profile_root, self.config.pin().project_registry()):
+            return plan_entry(self.profile_root, services, args, summary, expected_issue=expected_issue)
 
     def reopen_candidate(self, caller: Caller, turn_id: str | None) -> _LoggedOutIssue | None:
         """Capture only the opportunity already available at human input admission."""
@@ -473,11 +477,7 @@ class SessionBinding:
                                 expected_issue=scope['issue'], human_issue=True)
 
     def takeover(self, run_id, session_id, *, expected_revision):
-        """Local operator action, never exposed as a model tool.
-
-        The target ID reserves the binding; only Hermes can supply its route
-        during reconnect. A stale operator decision must be explicitly renewed.
-        """
+        """Operator-only takeover; the target Hermes session supplies its route on reconnect."""
         if not isinstance(session_id, str) or not session_id.strip() or session_id == 'unknown':
             raise ValueError('A target Hermes Session ID is required.')
         with self.store.binding_lock():

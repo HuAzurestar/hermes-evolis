@@ -3,22 +3,21 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
-from evolis.adapters.hermes.child_env import generic_child_env
 from evolis.adapters.hermes import updates
-from evolis.core.config.legacy_env import warn_legacy_env
+from evolis.adapters.hermes.child_env import generic_child_env
+from evolis.core.config import environment, environment_value
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import benchmark_export, bootstrap, friction_export, run_commands
+from . import benchmark_export, bootstrap, config_command, friction_export, run_commands
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
 from .management_args import management_parsers
-
 from .trajectory_commands import trajectory_command, trajectory_parser
 
 __all__ = ["launch_tui", "main", "missing_dependency"]
@@ -93,7 +92,7 @@ def _managed_name(profile, parser):
 def _profile_root(args, parser: argparse.ArgumentParser, *, managed=False) -> Path:
     if args.profile_root is not None:
         return args.profile_root.expanduser()
-    profile = DEFAULT_PROFILE if args.profile is None else args.profile
+    profile = config_command.select_profile(args.profile)
     if managed:
         _managed_name(profile, parser)
     elif not valid_name(profile):
@@ -127,8 +126,9 @@ def missing_dependency(parser: argparse.ArgumentParser, exc: ModuleNotFoundError
 def launch_tui(command, profile, settings, env_file):
     prefix = [*command, '--profile', profile]
     # The TUI can host the vault-owning Evolis plugin; its config probe cannot.
-    env = dict(os.environ)
-    env['EVOLIS_LAUNCHER_ENV_FILE'] = str(env_file.resolve())
+    env = environment.process_environment()
+    if env_file is not None:
+        env[environment.INTERNAL_LAUNCHER_ENV_FILE] = env[environment.LAUNCHER_ENV_FILE] = str(env_file.resolve())
     external = env.get('HERMES_TUI_DIR', settings.get('HERMES_TUI_DIR') or '')
     if external:
         directory = Path(external).expanduser().resolve()
@@ -166,6 +166,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     commands = parser.add_subparsers(dest="command", required=True)
     start, management = management_parsers(commands)
     dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
+    config_command.add_parser(commands, _profile_options)
+    legacy_runs = config_command.storage_parser(commands, _profile_options)
     query_options = argparse.ArgumentParser(add_help=False)
     query_options.add_argument("--json", action="store_true", help="Print the versioned JSON read model")
     run_commands.run_parsers(commands, query_options, _profile_options)
@@ -174,14 +176,11 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
         leaf = exporter.add_parser(trajectory_actions, _profile_root, missing_dependency)
         _profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
-    storage = commands.add_parser('storage', help='Manage the Evolis SQLite store')
-    storage_actions = storage.add_subparsers(dest='storage_action', required=True)
-    legacy_runs = storage_actions.add_parser('import-runs', help='Copy legacy Run snapshots into SQLite')
-    _profile_options(legacy_runs, required=True)
+
     args = parser.parse_args(argv)
 
-    if args.command == 'storage':
-        return _import_storage(args, legacy_runs, parser, source_dir, argv)
+    if args.command in ('storage', 'config'):
+        return _configuration_command(args, legacy_runs, parser, source_dir, argv)
     if args.command == 'update':
         return _update_command(args, parser, source_dir, argv)
     if args.command == 'trajectory':
@@ -247,9 +246,10 @@ def _run_query_command(args, parser, source_dir, argv):
         return _execution_command(args, parser, source_dir, argv)
     return run_commands.offline_query(args, _missing_handler(parser, source_dir, argv))
 
+
 def _hermes_home():
-    active = os.environ.get('HERMES_HOME')
-    return active or None
+    return environment_value('HERMES_HOME') or None
+
 
 def _hermes_launcher(configured, parser: argparse.ArgumentParser):
     python = None
@@ -312,35 +312,37 @@ def _manage_installation(args, launcher, source, argv, asset):
         return 1
 
 
-def _hermes_command(args, managed, parser: argparse.ArgumentParser, source_dir, argv):
-    asset = _install_asset_options(args, managed)
-    env_file = Path.cwd() / ".env"
+def _configuration_command(args, legacy, parser, source_dir, argv):
+    if args.command == 'storage':
+        return _import_storage(args, legacy, parser, source_dir, argv)
     try:
-        from dotenv import dotenv_values
-        settings = dotenv_values(env_file, encoding="utf-8-sig", interpolate=False)
-        if env_file.is_file():
-            warn_legacy_env()
+        return config_command.run(args, _profile_root(args, args.profile_parser))
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
-    except (OSError, UnicodeError) as exc:
-        parser.error(f"cannot read .env: {exc}")
 
-    profile = args.profile
-    _managed_name(profile, managed)
 
-    configured = os.environ.get("HERMES_PYTHON", settings.get("HERMES_PYTHON") or "")
+def _hermes_command(args, managed, parser: argparse.ArgumentParser, source_dir, argv):
+    asset = _install_asset_options(args, managed)
+    args.profile = profile = _managed_name(config_command.select_profile(args.profile), managed)
+    configured = environment_value('HERMES_PYTHON', '')
     try:
+        if source_dir is not None:
+            config_command.require_source_dependencies()
         command, python = _hermes_launcher(configured, parser)
         if args.command != 'start':
             return _manage_installation(args, (command, python), (parser, source_dir), argv, asset)
         home = _named_profile_root(profile, command, managed, managed=True)
-        try:
-            from ...adapters.hermes.lifecycle import profile_drift
-        except ModuleNotFoundError as exc:
-            return missing_dependency(parser, exc, source_dir, argv)
+        settings = config_command.launcher_settings(home, profile)
+        if settings.hermes_python and settings.hermes_python != configured:
+            command, _ = _hermes_launcher(settings.hermes_python, parser)
+            if _named_profile_root(profile, command, managed, managed=True) != home:
+                parser.error('evolis.yaml Hermes runtime resolved a different Profile directory')
+        from ...adapters.hermes.lifecycle import profile_drift
         for line in profile_drift(home, profile, updates.package_version(source_dir)):
             print(line, file=sys.stderr)
-        code = launch_tui(command, profile, settings, env_file)
+        code = launch_tui(command, profile, {'HERMES_TUI_DIR': settings.hermes_tui_dir}, None)
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
     except (OSError, ValueError, RuntimeError) as exc:
         parser.error(f"cannot launch {'HERMES_PYTHON' if configured else 'Hermes'}: {exc}")
     except KeyboardInterrupt:

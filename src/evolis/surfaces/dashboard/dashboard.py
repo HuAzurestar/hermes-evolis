@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hmac import compare_digest
 from html import escape
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 import os
 from pathlib import Path
 import re
@@ -18,15 +18,15 @@ from threading import Thread
 from typing import cast
 from urllib.parse import parse_qs, unquote
 
+from evolis.core.config.environment import environment_value
 from evolis.core.query import QueryNotFound
 
-from . import dashboard_react
+from . import dashboard_config, dashboard_react
 from .dashboard_deprecation import ResponseOptions, send_response
 from .dashboard_interaction import secure_origin
 from .dashboard_transport import post_body_size
 
-HOST = "127.0.0.1"
-DEFAULT_PORT = 8765
+HOST, DEFAULT_PORT = dashboard_config.HOST, dashboard_config.DEFAULT_PORT
 MAX_BODY_BYTES = 64 * 1024
 MAX_EVENTS = 100
 INTEGRATIONS = '/integrations'
@@ -82,9 +82,10 @@ def _render(events: deque[Event], *, show_runs: bool = False) -> bytes:
     ).encode('utf-8')
 
 
-class DashboardServer(HTTPServer):
-    def __init__(self, port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
-                 data_root=None, initial_profile='default', running_version=None, pricing=None):
+class DashboardServer(dashboard_config.ConfiguredDashboardServer):
+    def __init__(self, port: int | None, profile_root: str | Path | None = None, *, platform_preview: bool = False,
+                 preview_roots=(), data_root: str | Path | None = None, initial_profile: str = 'default',
+                 running_version=None, pricing=None):
         self.run_views = None
         if data_root is not None:
             from .dashboard_runs import ProfileViews
@@ -98,15 +99,15 @@ class DashboardServer(HTTPServer):
         self.run_action_token = token_urlsafe(32)
         self.feedback_token = token_urlsafe(32)
         self.pricing = pricing
-        public_origin = os.environ.get('EVOLIS_DASHBOARD_ACTION_ORIGIN', '')
-        proxy_token = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
+        public_origin = environment_value('EVOLIS_DASHBOARD_ACTION_ORIGIN', '')
+        proxy_token = environment_value('EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN', '')
         if bool(public_origin) != bool(proxy_token) or (proxy_token and not re.fullmatch(r'[\w-]{32,}', proxy_token, re.ASCII)):
             raise ValueError('Dashboard actions require both an HTTPS origin and a private operator proxy token.')
         if public_origin and not secure_origin(public_origin):
             raise ValueError('Dashboard action origin must be HTTPS or literal loopback HTTP without a path.')
         self.public_action_origin = public_origin
         self.operator_proxy_token = proxy_token
-        self.operator_base_path = os.environ.get('EVOLIS_DASHBOARD_OPERATOR_BASE_PATH', '')
+        self.operator_base_path = environment_value('EVOLIS_DASHBOARD_OPERATOR_BASE_PATH', '')
         if (not re.fullmatch(r'(?:/[A-Za-z0-9_-]+)*', self.operator_base_path)
                 or self.operator_base_path and not proxy_token):
             raise ValueError('An operator base path requires an authenticated proxy and a canonical mount path.')
@@ -114,8 +115,8 @@ class DashboardServer(HTTPServer):
         from .dashboard_updates import ReleaseCheck
         self.running_version = package_version() if running_version is None else running_version
         self.update_check = ReleaseCheck(self.running_version, self.shutdown)
-        # Serial handling keeps accepted events in receive order without shared locks.
-        super().__init__((HOST, port), DashboardHandler)
+        super().__init__(port, DashboardHandler, config_root=dashboard_config.listener_profile(
+            profile_root, data_root, initial_profile, platform_preview=platform_preview))
         self.authority = f"{HOST}:{self.server_port}"
         self.url = f"http://{self.authority}"
 
@@ -228,8 +229,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         return cast(DashboardServer, self.server)
 
     def log_message(self, format, *args):
-        # Request URLs can contain private data; never print them to the console.
-        pass
+        pass  # Request URLs can contain private data; never print them to the console.
 
     def _reply(self, status: HTTPStatus, body: bytes = b"", *, html: bool = False, refresh: str | None = None,
                location: str | None = None, filename: str | None = None):
@@ -741,7 +741,7 @@ class RemotePreviewHandler(BaseHTTPRequestHandler):
     do_HEAD = do_GET
 
 
-def serve(port: int, profile_root=None, *, platform_preview=False, preview_roots=(),
+def serve(port: int | None, profile_root=None, *, platform_preview=False, preview_roots=(),
           data_root=None, initial_profile='default', running_version=None, pricing=None) -> None:
     from evolis.surfaces.dashboard_api.transport import run_dashboard
     with DashboardServer(port, profile_root, platform_preview=platform_preview, preview_roots=preview_roots,

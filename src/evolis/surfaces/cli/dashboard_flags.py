@@ -8,7 +8,7 @@ __all__ = ['dashboard_parser', 'warn_dashboard_flags']
 
 def dashboard_parser(commands, *, default_port: int):
     dashboard = commands.add_parser("dashboard", help="Browse local Run records and Hook requests")
-    dashboard.add_argument("--port", type=int, default=default_port,
+    dashboard.add_argument("--port", type=int,
                            help=f"Local port (default: {default_port}; 0 selects a free port)")
     dashboard_modes = dashboard.add_mutually_exclusive_group()
     dashboard.add_argument('--pricing', type=Path, help='Offline trajectory pricing JSON for Dashboard Insights')

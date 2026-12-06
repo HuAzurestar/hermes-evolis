@@ -16,7 +16,7 @@ import sys
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING
 
-from .child_env import generic_child_env
+from evolis.core.config.environment import environment_value, generic_child_env
 
 if TYPE_CHECKING:
     from packaging.version import Version
@@ -157,7 +157,7 @@ def installed_commit() -> str | None:
 
 def windows_install(uv: str, target: str, tool_home: Path, commit: str) -> Path:
     """Replace the tool only after its Windows launcher and interpreter have exited."""
-    powershell = Path(os.environ.get('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    powershell = Path(environment_value('SystemRoot', 'C:/Windows')) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
     def literal(value):
         return "'" + str(value).replace("'", "''") + "'"
 

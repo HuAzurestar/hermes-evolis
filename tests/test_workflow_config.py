@@ -6,7 +6,8 @@ import unittest
 from unittest.mock import patch
 
 import evolis.multica_integration as multica
-import evolis.workflow_config as config
+from evolis.core.config import workflow_config as config
+from evolis.core.config.snapshot import ConfigStore
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.project_context import freeze_project_context, load_projects
 from evolis.session_binding import Caller, SessionBinding
@@ -115,6 +116,30 @@ class WorkflowConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(WorkspaceError, 'human PDF reviewer'):
             config.load_effective(self.root, config.MATH_PAPER, REPO)
 
+    def test_repository_landing_is_partial_case_insensitive_and_does_not_select_a_repository(self):
+        self.save(landing_mode='manual', auto_ready_on_approve=False, repository_landing={
+            REPO.upper(): {'merge_method': 'squash', 'landing_mode': 'direct'}})
+        for repo, expected in ((REPO, ('direct', 'squash')), ('example/other', ('manual', 'merge')),
+                               (None, ('manual', 'merge'))):
+            with self.subTest(repo=repo):
+                actual = config.load_effective(self.root, GENERIC, repo)
+                self.assertEqual(actual['repository'], repo)
+                self.assertEqual(actual['landing'], dict(zip(
+                    ('landing_mode', 'merge_method', 'auto_ready_on_approve'), (*expected, False), strict=True)))
+                self.assertNotIn('repository_landing', actual)
+
+    def test_repository_landing_cannot_override_merge_grants_or_bypass_route_validation(self):
+        for bad in (None, {'local:paper': {}}, {REPO: {}, REPO.upper(): {}}, {REPO: []},
+                    {REPO: {'allow_merge': True}}, {REPO: {'merge_method': 'unknown'}},
+                    {REPO: {'auto_ready_on_approve': 1}}, {REPO: {'landing_mode': 'unknown'}}):
+            with self.subTest(bad=bad), self.assertRaises(WorkspaceError):
+                self.save(repository_landing=bad)
+        with self.assertRaisesRegex(WorkspaceError, 'merge-commit method'):
+            self.save(config.MATH_PAPER, repository_landing={REPO: {'merge_method': 'squash'}})
+        self.save(repository_landing={REPO: {'landing_mode': 'multica'}})
+        with self.assertRaisesRegex(WorkspaceError, 'verified named Multica issue route'):
+            config.load_effective(self.root, GENERIC, REPO, issue={'identifier': 'TEST-1'})
+
     def test_verified_multica_route_and_roles_without_credential_material(self):
         issue = self.multica()
         self.save(roles={'maintainer': OTHER}, landing_mode='multica', multica_connection='paper',
@@ -137,8 +162,8 @@ class WorkflowConfigTests(unittest.TestCase):
                     config.load_effective(self.root, GENERIC, REPO, issue=issue)
 
     def test_three_bundled_runs_freeze_without_a_project_and_new_runs_read_new_settings(self):
-        service = SessionBinding(self.root)
         self.write('projects.json', {'global': {'trackers': 'profile-default'}, 'projects': {}})
+        service = SessionBinding(self.root)
         before = {'require_remote_preview': True, 'auto_ready_on_approve': False, 'landing_mode': 'manual'}
         after = {'require_remote_preview': False, 'auto_ready_on_approve': True, 'landing_mode': 'direct'}
         for workflow, repo in ((GENERIC, REPO), (EVOLIS, EVOLIS_REPO), (config.MATH_PAPER, None)):
@@ -163,6 +188,8 @@ class WorkflowConfigTests(unittest.TestCase):
                 self.assertIs(second['require_remote_preview'], False)
                 self.assertEqual(second['landing']['landing_mode'], 'direct')
                 self.assertIs(second['landing']['auto_ready_on_approve'], True)
+                if workflow == EVOLIS:
+                    self.assertIs(service.store.read(first_id)['execution_scope']['review_only'], False)
                 self.assertEqual(config.frozen({'execution_scope': {'repository': REPO}}), {})
 
     def test_default_project_is_not_a_workflow_resource_without_project_context(self):
@@ -170,6 +197,34 @@ class WorkflowConfigTests(unittest.TestCase):
                                      'projects': {'app': {'repositories': {'app': EVOLIS_REPO}}}})
         policy = config.load_effective(self.root, EVOLIS, EVOLIS_REPO)
         self.assertEqual(policy['resources'], {'hosts': 'default-host', 'repositories': EVOLIS_REPO})
+
+    def test_entry_routing_and_frozen_policy_share_one_project_generation(self):
+        AssetManager(self.root).mutate('add', EVOLIS)
+        issue = {**self.multica(), 'repository': EVOLIS_REPO}
+        self.write('projects.json', {'global': {'trackers': 'admitted'}, 'projects': {}})
+        store = ConfigStore(self.root, env={})
+        self.addCleanup(store.close)
+        session = SessionBinding(self.root, config_store=store)
+        release_branch = 'release-20260101120000-abc'
+
+        def select(*args, projects, **kwargs):
+            self.assertEqual(projects[0]['trackers'], 'admitted')
+            self.write('projects.json', {'global': {'trackers': 'reloaded'}, 'projects': {}})
+            self.assertEqual(store.reload().project_registry()[0]['trackers'], 'reloaded')
+            return EVOLIS, EVOLIS_REPO, None, issue
+
+        with (patch('evolis.development_entry.development_selection', side_effect=select),
+              patch('evolis.run_store.create_workspace', return_value={})):
+            created = session.run(Caller('session', 'route'), {
+                'issue_url': 'TEST-1', 'release_branch': release_branch, 'review_only': True,
+            }, CAPABILITIES)
+        self.assertIs(session.config, store)
+        frozen = session.store.read(created['run_id'])['execution_scope']
+        self.assertEqual(frozen['workflow_config']['resources']['trackers'], 'admitted')
+        self.assertEqual(frozen['release_branch'], release_branch)
+        self.assertIs(frozen['review_only'], True)
+        self.assertIs(created['execution_scope']['review_only'], True)
+        self.assertEqual(load_projects(self.root)[0]['trackers'], 'reloaded')
 
     def test_existing_preview_requirement_cannot_be_weakened_by_override(self):
         self.save(EVOLIS, require_remote_preview=False)
@@ -188,6 +243,8 @@ class WorkflowConfigTests(unittest.TestCase):
     def test_issue_run_freezes_project_route_and_only_overlays_role_bindings(self):
         AssetManager(self.root).mutate('add', GENERIC)
         issue = {**self.multica(), 'repository': REPO}
+        self.write('repositories.json', {'repositories': [{'repository': REPO, 'repo_dir': 'repo',
+                                                           'workspace_root': 'trees'}]})
         self.write('projects.json', {'projects': {'paper': {'repositories': {'app': REPO}, 'multica': [
             {key: issue[key] for key in ('connection', 'workspace_id', 'project_id')}]}}})
         self.save(roles={'reviewer': OTHER, 'maintainer': AGENT})

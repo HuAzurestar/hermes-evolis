@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, GetPydanticSchema, StringConstraints,
                       ValidationInfo, field_validator, model_validator)
 
+from ..core.config import project_context
 from ..profile import DEFAULT_PROFILE
-from ..core.config.project_context import validate_project_registry
 
 __all__ = [
     'DAEMON_CONFIG', 'PROJECTS_CONFIG', 'ConfigModel', 'DaemonConfig', 'DashboardConfig',
@@ -261,12 +261,12 @@ class ProjectsConfig(ConfigModel):
         # Reuse POLA-213 cross-field validation without loading a Profile or
         # consulting providers. Preserve omitted fields for legacy semantics.
         try:
-            validate_project_registry(self.model_dump(exclude_unset=True, by_alias=True))
+            project_context.validate_project_registry(self.model_dump(exclude_unset=True, by_alias=True))
         except (ValueError, TypeError):
             raise ValueError('Invalid project registry configuration.') from None
         return self
 
-    def require_registered(self, repositories) -> None:
+    def require_registered(self, repositories: Mapping[str, object]) -> None:
         """Check membership against the trusted registry's case-folded IDs."""
         if any(slug.casefold() not in repositories for project in self.projects.values()
                for slug in project.repositories.values()):
