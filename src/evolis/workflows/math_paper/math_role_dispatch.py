@@ -6,7 +6,6 @@ intent after *any* provider failure. This adapter never retries a creation or
 starts another run on a recovered child.
 """
 
-from datetime import datetime
 from hashlib import sha256
 import json
 import re
@@ -15,19 +14,23 @@ from urllib.parse import quote, urlsplit
 from ..development.builtin_collaboration import _context, _report_text
 from .builtin_math_paper import REVISION_REASON_MAX, ROLE_ORDER, _unique_json_object, preflight
 from ..development.development_delivery import _issue_row
-from ...connectors.github.github_delivery import REVIEW_ACTIVE, REVIEW_TERMINAL, _MulticaCommand, _comments, _multica_cli, _require
+from ...connectors.github.github_delivery import (
+    REVIEW_ACTIVE, REVIEW_TERMINAL, _MulticaCommand, _comments, _multica_cli, _require,
+)
+from ...connectors.github.github_delivery import remote_read  # noqa: TID252 - relocatable Hermes payload
 from .math_git_identity import IDENTITY, encode, envelope
 from .math_pdf_candidate import requires_dual_pdf
+from ...connectors.multica import multica_delegation as md  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.multica.trajectory_multica import record_child_span
 from ...connectors.multica.multica_intake import _SLUG, _issue_ref, _settings, _uuid, binding
 from ...connectors.git.workspace import WorkspaceError, bound_worktree
+from ...ports.delegation import MulticaTarget  # noqa: TID252 - relocatable Hermes payload
 
 _RUN = re.compile(r'[0-9a-f]{32}')
 _POLICY = ('repository', 'lean_dir', 'tex_entry')
 _MAX_ROUND = 1000000
 MAX_ATTEMPTS = 5  # Including the original attempt, per role and revision round.
-# A handoff is a JSON envelope, not one report field: allow six characters
-# per escaped reason code point plus the prior role report and PDF identity.
+# Allow six characters per escaped reason code point plus report and PDF identity.
 _HANDOFF_MAX = 6 * REVISION_REASON_MAX + 8192
 _BRIEF = {
     'lean': 'Work only on the Lean proof. Post one plain JSON report on this child: '
@@ -147,12 +150,10 @@ def _request(root, snapshot, cwd, plan, role, round_number, handoff, attempt_num
                  and s.get('repository', '').casefold() == live['repository'].casefold()}
     _require(len(slugs) <= 1, 'The paper scope has conflicting Multica workspace slugs.')
     marker = f'Evolis Math {run}/{round_number}/{role}'
-    key = f'math-role:{round_number}:{role}'
     role_plan = live['roles'][role]
     stage = (round_number - 1) * len(ROLE_ORDER) + role_plan['stage']
     if attempt_number > 1:
         marker += f'/attempt-{attempt_number}'
-        key += f':attempt-{attempt_number}'
     scope = sha256(json.dumps([prefix, parent['issue_id'], parent['project_id'], live],
                               ensure_ascii=True, sort_keys=True).encode('ascii')).hexdigest()
     assignment = dict(repository=live['repository'], run_id=run, workspace_id=parent['workspace_id'],
@@ -173,6 +174,7 @@ def _request(root, snapshot, cwd, plan, role, round_number, handoff, attempt_num
             f'{_path_line("TeX entry", live["tex_entry"], legacy)}'
             'After posting the report, mark only this child done. Do not report successful checks you did not run.\n\n'
             f'{git_handoff}Handoff:\n{text}')
+    key = _write_key(role, round_number, attempt_number)
     return parent, prefix, live['roles'], key, marker, stage, body, urlsplit(server).path, slugs
 
 
@@ -188,7 +190,8 @@ def _signal_brief(body):
 
 
 def _children(command, cwd, parent):
-    page = _multica_cli(command, [*command, 'children', parent['issue_id'], '--output', 'json'], 'Multica child discovery', cwd)
+    page = remote_read(lambda: _multica_cli(command, [*command, 'children', parent['issue_id'], '--output', 'json'],
+                                             'Multica child discovery', cwd))
     error = 'Incomplete or invalid Multica children response; no creation.'
     _require(isinstance(page, dict) and type(page.get('total')) is int
              and isinstance(page.get('stages'), list) and isinstance(page.get('unstaged'), list), error)
@@ -252,7 +255,8 @@ def _description_matches(command, row, body):
 
 
 def _read_child(command, cwd, parent, child_id, marker, agent, bodies):
-    row = _issue_row(_MulticaCommand([*command, 'children'], command.env), cwd, {**parent, 'issue_id': child_id})
+    row = remote_read(lambda: _issue_row(_MulticaCommand([*command, 'children'], command.env), cwd,
+                                         {**parent, 'issue_id': child_id}))
     _require(row.get('assignee_type') == 'agent'
              and row.get('assignee_id') == agent and row.get('title') == marker
              and any(_description_matches(command, row, body) for body in bodies)
@@ -426,15 +430,17 @@ def _resolve(root, snapshot, cwd, plan, role, round_number, handoff, authorize, 
     return result, command, row
 
 
-def dispatch(root, snapshot, cwd, plan, role, round_number, handoff, authorize, *, attempt_number=1):
-    """Create or recover one assigned staged child; does not prove execution.
+def _write_key(role, round_number, attempt):
+    return f'math-role:{round_number}:{role}' + (f':attempt-{attempt}' if attempt > 1 else '')
 
-    The caller supplies accepted handoff text and controls which role/round may
-    advance. For readback, pass the same attempt and the latest committed Run.
-    """
+
+def dispatch(root, snapshot, cwd, plan, role, round_number, handoff, authorize, *, attempt_number=1):
+    """Create or recover one assigned staged child; does not prove execution."""
     _require(callable(authorize), 'Math dispatch requires live write authorization.')
-    result, _, _ = _resolve(root, snapshot, cwd, plan, role, round_number, handoff, authorize, attempt_number)
-    return result
+    port, key, target = _delegation((root, snapshot, cwd, plan, role, round_number, handoff), attempt_number,
+                                    authorize=authorize)
+    port.delegate(key, target, handoff)
+    return port.anchor[0]
 
 
 def _read_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt_number):
@@ -446,21 +452,24 @@ def _read_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receip
     return result, command, row
 
 
-def _attempt_runs(result, command, cwd, *, allow_missing=False):
-    runs = _multica_cli(command, [*command, 'runs', result['child_issue_id'], '--output', 'json'], 'Multica role run read', cwd)
-    _require(isinstance(runs, list) and all(isinstance(r, dict) for r in runs), 'Invalid Multica role runs.')
-    direct = [r for r in runs if r.get('kind') == 'direct']
-    if not direct and allow_missing:
-        return None, []
-    _require(len(direct) == 1, 'Expected one unambiguous direct run for the dispatched child.')
-    run = direct[0]
-    _require(_uuid(run.get('id')) and run.get('trigger_comment_id') is None
-             and run.get('issue_id') == result['child_issue_id'] and all(run.get(k) == result[k] for k in
-                 ('workspace_id', 'agent_id')), 'The dispatched Agent has not completed its original direct run.')
-    followups = [r for r in runs if r.get('kind') == 'comment' and _uuid(r.get('id'))
-                 and _uuid(r.get('trigger_comment_id')) and r.get('issue_id') == result['child_issue_id']
-                 and all(r.get(k) == result[k] for k in ('workspace_id', 'agent_id'))]
-    return run, followups
+def _delegation(args: tuple[object, dict, object, dict, str, int, str], attempt, *, authorize=None, receipt=None):
+    _, _, cwd, plan, role, round_number, handoff = args
+    key = _write_key(role, round_number, attempt)
+    # The reconstructed watcher revalidates the receipt's target in _read_attempt.
+    bound = receipt if isinstance(receipt, dict) else plan.get('roles', {}).get(role, {})
+    target = MulticaTarget('multica:agent', bound.get('agent_id', ''))
+
+    def resolve(submit):
+        return (_resolve(*args, authorize, attempt) if submit else _read_attempt(*args, receipt, attempt))
+
+    def observe(anchor):
+        result, command, _ = anchor
+        child = result['child_issue_id']
+        argv = [*command, 'runs', child, '--output', 'json']
+        rows = remote_read(lambda: _multica_cli(command, argv, 'Multica role run read', cwd))
+        return md.direct_execution(rows, child, result['workspace_id'], result['agent_id'])
+
+    return md.MulticaDelegation(key, target, handoff, resolve=resolve, observe=observe), key, target
 
 
 def _run_identity(run):
@@ -470,20 +479,6 @@ def _run_identity(run):
     return identity
 
 
-def _timestamp(value):
-    if not isinstance(value, str):
-        return None
-    try:
-        value = value[:-1] + '+00:00' if value.endswith('Z') else value
-        # Multica emits RFC3339Nano; Python 3.10 expects 3 or 6 fractional digits.
-        value = re.sub(r'(?<=\d{2}:\d{2}:\d{2})\.(\d+)(?=[+-])',
-                       lambda match: '.' + match[1][:6].ljust(6, '0'), value)
-        result = datetime.fromisoformat(value)
-        return result if result.utcoffset() is not None else None
-    except (ValueError, OverflowError):
-        return None
-
-
 def read_role_activity(command, cwd, facts, direct, followups):
     rows = _comments(command, cwd, {'issue_id': facts['child_issue_id']}, '--full')
     comments = {r['id']: r for r in rows}
@@ -491,14 +486,14 @@ def read_role_activity(command, cwd, facts, direct, followups):
     runs = {direct['id']: direct}
     # A follow-up can be queued while the original is still running.
     # Anchor it to the original dispatch, not to a possibly absent end time.
-    dispatched = (_timestamp(direct.get('created_at')) or _timestamp(direct.get('dispatched_at'))
-                  or _timestamp(direct.get('completed_at')) or _timestamp(direct.get('finished_at')))
+    dispatched = next((stamp for key in ('created_at', 'dispatched_at', 'completed_at', 'finished_at')
+                       if (stamp := md.execution_timestamp(direct.get(key)))), None)
     for run in followups:
         # The provider binds the comment execution to this role and exact child.
         # The trigger author need not be a member; it is not the report author.
         trigger = comments.get(run['trigger_comment_id'], {})
-        requested = _timestamp(trigger.get('created_at'))
-        started = _timestamp(run.get('created_at'))
+        requested = md.execution_timestamp(trigger.get('created_at'))
+        started = md.execution_timestamp(run.get('created_at'))
         if dispatched and requested and started and dispatched <= requested <= started:
             _require(run['id'] not in runs, 'Ambiguous Multica role execution ID.')
             runs[run['id']] = run
@@ -523,12 +518,12 @@ def latest_role_request(authored, runs):
     """Only explicit, provider-attributed signals in the latest execution count."""
     # read_role_activity has already verified that follow-ups are newer than
     # the direct dispatch. Break a timestamp tie in favor of a follow-up.
-    latest = max(runs, key=lambda run: (_timestamp(run.get('created_at')) is not None,
-                                       _timestamp(run.get('created_at')), run.get('kind') == 'comment',
+    latest = max(runs, key=lambda run: ((stamp := md.execution_timestamp(run.get('created_at'))) is not None,
+                                       stamp, run.get('kind') == 'comment',
                                        run['id']), default=None)
     signals = []
     for row, run in authored:
-        stamp = _timestamp(row.get('created_at'))
+        stamp = md.execution_timestamp(row.get('created_at'))
         content = row.get('content')
         if (run is not latest or not stamp or row.get('parent_id') != run.get('trigger_comment_id')
                 or row.get('deleted_at') is not None or not isinstance(content, str) or len(content) > 200):
@@ -587,12 +582,13 @@ def blocked_event_id(command, cwd, child_id):
 def verify_completed(root, snapshot, cwd, plan, role, round_number, handoff, receipt, *, attempt_number=1,
                      report_comment_id=None):
     """Verify completion and, if selected, the execution that delivered the report."""
-    result, command, row = _read_attempt(root, snapshot, cwd, plan, role, round_number, handoff,
-                                        receipt, attempt_number)
-    _require(row.get('status') == 'done', 'The original role child is not done.')
-    direct, followups = _attempt_runs(result, command, cwd)
-    assert direct is not None  # _attempt_runs requires it in verification mode.
-    record_child_span(root, snapshot, role, direct)
+    facts, direct, followups, command, status = inspect_attempt(
+        root, snapshot, cwd, plan, role, round_number, handoff, receipt, attempt_number=attempt_number)
+    _require(status == 'done', 'The original role child is not done.')
+    if direct is None:
+        raise WorkspaceError('Expected one unambiguous direct run for the dispatched child.')
+    result = {k: v for k, v in facts.items() if k not in ('provider_status', 'provider_failure_reason', 'child_done',
+                                                        'role_run_id', 'runtime_id')}
     if report_comment_id is None:
         _require(direct.get('status') == 'completed', 'The dispatched Agent has not completed its original direct run.')
         return {**result, **_run_identity(direct)}
@@ -612,15 +608,19 @@ def verify_completed(root, snapshot, cwd, plan, role, round_number, handoff, rec
 
 def inspect_attempt(root, snapshot, cwd, plan, role, round_number, handoff, receipt, *, attempt_number=1):
     """Return status facts and provider rows; the latter are not receipt data."""
-    result, command, row = _read_attempt(root, snapshot, cwd, plan, role, round_number, handoff,
-                                        receipt, attempt_number)
-    run, followups = _attempt_runs(result, command, cwd, allow_missing=True)
+    port, key, _ = _delegation((root, snapshot, cwd, plan, role, round_number, handoff), attempt_number,
+                               receipt=receipt)
+    outcome = port.await_operation(key)
+    result, command, row = port.anchor
+    run, followups = port.observation.run, port.observation.followups
     if run is not None:
         record_child_span(root, snapshot, role, run)
     status = run and run.get('status')
     facts = {**result, **(_run_identity(run) if run else {}),
              'provider_status': status if isinstance(status, str) and status in REVIEW_TERMINAL else None,
              'child_done': row.get('status') == 'done'}
+    if outcome.state == 'failed':
+        facts['provider_failure_reason'] = outcome.summary
     return facts, run, followups, command, row.get('status')
 
 

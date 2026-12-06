@@ -90,6 +90,20 @@ def commands() -> dict[str, list[str]]:
     }
 
 
+def payload_relative_import(root: Path, path: str, text: str, payload: set[str]) -> bool:
+    # The installer relocates these modules under the Hermes plugin namespace.
+    # A waiver for an unrelated rule or a host-only module has no effect.
+    if not text.endswith('# noqa: TID252 - relocatable Hermes payload'):
+        return False
+    plugin = root / SOURCE / '_plugin'
+    if not payload:
+        from evolis.adapters.hermes.lifecycle_payload import discover_payload
+        payload.update(discover_payload(plugin))
+    relative = PurePosixPath(path).relative_to(SOURCE)
+    installed = relative.relative_to('_plugin') if relative.is_relative_to('_plugin') else relative
+    return installed.as_posix() in payload
+
+
 def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
     result = subprocess.run([sys.executable, '-m', tool, *args], cwd=root, capture_output=True,
                             text=True, encoding='utf-8')
@@ -116,6 +130,7 @@ def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
             raise ValueError('exit status and diagnostics disagree')
         diagnostics = []
         sources: dict[Path, list[str]] = {}
+        payload_files: set[str] = set()
         for row in rows:
             if tool == 'ruff':
                 filename = row['filename']
@@ -134,6 +149,11 @@ def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
             env_access = rule == 'TID251' and message.split(' ', 1)[0] in ENV_APIS
             if env_access and PurePosixPath(path).is_relative_to(CONFIG):
                 continue
+            if rule == 'TID252':
+                if file not in sources:
+                    sources[file] = file.read_text(encoding='utf-8').splitlines()
+                if payload_relative_import(root, path, sources[file][line - 1], payload_files):
+                    continue
             anchor = ''
             # Freeze the specific source for safety findings, not a per-file allowance.
             if tool == 'ruff' and (rule.startswith(('S', 'T20')) or rule == 'TID251'):

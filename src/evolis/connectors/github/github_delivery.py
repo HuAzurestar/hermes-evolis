@@ -194,13 +194,12 @@ def transient_remote(exc):
 
 
 def remote_read(operation):
-    for delay in (*_BACKOFF, None):
+    for delay in _BACKOFF:
         try:
             return operation()
         except TransientNetworkError:
-            if delay is None:
-                raise
-        time.sleep(delay)
+            time.sleep(delay)
+    return operation()
 
 
 def _cli(cmd, label, cwd, data=None, *, child_env=None):
@@ -233,7 +232,7 @@ def _ready_for_review(cwd, node_id):
     except TransientNetworkError:
         raise
     except WorkspaceError:
-        raise ReadyTransitionError('GitHub rejected or did not confirm Ready. Check permissions and PR state.') from None
+        raise ReadyTransitionError('GitHub did not confirm Ready. Check permissions and PR state.') from None
     errors = result.get('errors') if isinstance(result, dict) else None
     data = (result.get('data') or {}) if isinstance(result, dict) else {}
     pull = ((data.get('markPullRequestReadyForReview') or {}).get('pullRequest')
@@ -337,15 +336,15 @@ def _multica_cli(command, argv, label, cwd, **kwargs):
 
 
 def _comments(command, cwd, issue, *filters):
-    rows = _multica_cli(command, [*command, 'list', issue['issue_id'], *filters, '--output', 'json'],
-                        'Multica comment read', cwd)
+    rows = remote_read(lambda: _multica_cli(command, [*command, 'list', issue['issue_id'], *filters, '--output', 'json'],
+                                           'Multica comment read', cwd))
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica comments response.')
     return [r for r in rows if r.get('issue_id') == issue['issue_id'] and _uuid(r.get('id'))]
 
 
 def _review_runs(command, cwd, issue, trigger, reviewer):
-    rows = _multica_cli(command, [*command[:-1], 'runs', issue['issue_id'], '--output', 'json'],
-                        'Multica reviewer Run read', cwd)
+    rows = remote_read(lambda: _multica_cli(command, [*command[:-1], 'runs', issue['issue_id'], '--output', 'json'],
+                                           'Multica reviewer Run read', cwd))
     _require(isinstance(rows, list) and all(isinstance(r, dict) for r in rows), 'Unexpected Multica runs response.')
     return [r for r in rows if r.get('trigger_comment_id') == trigger and r.get('agent_id') == reviewer
             and r.get('issue_id') == issue['issue_id'] and r.get('workspace_id') == issue['workspace_id']]

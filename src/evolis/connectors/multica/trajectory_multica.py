@@ -60,6 +60,7 @@ def record_child_span(profile, snapshot, task_name, run):
         if not isinstance(usage, dict):
             usage = run.get('usage')
         usage = {key: _count(usage.get(key)) for key in TOKEN_FIELDS} if isinstance(usage, dict) else None
+        payload.update(host_runtime=f'multica:{ids["agent_id"]}', cost_source='unavailable')
         binding = (snapshot.get('control') or {}).get('binding') or {}
         store = TrajectoryStore(profile)
         store.root.mkdir(mode=0o700, parents=True, exist_ok=True)

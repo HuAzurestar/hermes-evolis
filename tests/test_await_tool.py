@@ -8,11 +8,13 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic, sleep
 import unittest
+from unittest.mock import patch
 
 from evolis.await_tool import AwaitTool, TOOL
 from evolis.checkout import Checkout
 from evolis.cli import main
 from evolis.continuation import Continuation
+from evolis.ports.delegation import DelegationResult, MulticaTarget
 from evolis.query import Queries
 from evolis.run_store import RunConflictError
 from evolis.session_binding import Caller, ControlDenied, SessionBinding
@@ -303,6 +305,82 @@ class AwaitTests(unittest.TestCase):
         self.assertEqual(self.launch()['status'], 'unknown')
         self.assertEqual(self.launch()['status'], 'unknown')
         self.assertEqual(self.host.launches, 1)
+        self.assertEqual(self.read()['task_states']['A'], 'Q')
+
+    def test_host_port_and_legacy_tool_share_the_reservation_and_result(self):
+        port = self.await_tool.delegation_port(self.main, 'A')
+        started_at = 1_800_000_000.25
+
+        def inspect_reservation():
+            snapshot = self.read()
+            self.assertEqual(snapshot['task_states']['A'], 'Q')
+            self.assertEqual(snapshot['decisions'][-1]['status'], 'launching')
+            self.assertEqual(snapshot['decisions'][-1]['started_at'], started_at)
+            self.assertEqual(snapshot['control']['await'], {'operation_id': 'op-1'})
+
+        self.host.before_return = inspect_reservation
+        with patch('evolis.await_tool.time', return_value=started_at):
+            port.delegate('op-1', 'host_subagent', 'Review supplied materials')
+        self.assertEqual(port.await_operation('op-1'), DelegationResult('pending'))
+        self.host.mode = 'ready'
+        pending = self.read()
+        port.delegate('op-1', 'host_subagent', 'Review supplied materials')
+        self.assertEqual(self.read(), pending)  # Submission is not a result read.
+        self.assertEqual(self.poll()['status'], 'finished')
+        self.assertEqual(port.await_operation('op-1'), DelegationResult('succeeded', 'child output'))
+        decisions = [row for row in self.read()['decisions'] if row['kind'] == 'await_operation']
+        self.assertEqual({row['started_at'] for row in decisions}, {started_at})
+        self.assertNotIn('capability', repr(decisions))
+        self.assertEqual(self.host.launches, 1)
+
+    def test_host_port_rejects_rebinding_and_readback_never_launches(self):
+        port = self.await_tool.delegation_port(self.main, 'A')
+        with self.assertRaises(ValueError):
+            port.await_operation('op-1')
+        with self.assertRaises(ValueError):
+            port.delegate('op-1', MulticaTarget('multica:agent', 'other'), 'test')
+        self.assertEqual(self.host.launches, 0)
+        self.launch()
+        with self.assertRaisesRegex(ControlDenied, 'different delegation'):
+            port.delegate('op-1', 'host_subagent', 'Different materials')
+        with self.assertRaises(ValueError):
+            port.delegate('op-1', MulticaTarget('multica:squad', 'other'), 'Review supplied materials')
+        self.host.mode = 'mismatch'
+        self.assertEqual(port.await_operation('op-1'), DelegationResult('pending'))
+        self.assertEqual(self.read()['task_states']['A'], 'Q')
+        self.host.mode = 'failed'
+        self.assertEqual(port.await_operation('op-1'), DelegationResult('failed', 'child output'))
+        self.assertEqual(self.host.launches, 1)
+
+    def test_host_port_deduplicates_an_indeterminate_launch_after_restart(self):
+        port = self.await_tool.delegation_port(self.main, 'A')
+        self.host.mode = 'launch_error'
+        port.delegate('op-1', 'host_subagent', 'test')
+        previous = self.read()
+        self.assertEqual(previous['decisions'][-1]['status'], 'unknown')
+        restarted = Lifecycle()
+        port = AwaitTool(SessionBinding(self.root), restarted).delegation_port(self.main, 'A')
+        port.delegate('op-1', 'host_subagent', 'test')
+        self.assertEqual(port.await_operation('op-1'), DelegationResult('pending'))
+        self.assertEqual(self.read(), previous)
+        self.assertEqual((self.host.launches, restarted.launches), (1, 0))
+
+    def test_host_port_reservation_race_only_launches_the_cas_winner(self):
+        port = self.await_tool.delegation_port(self.main, 'A')
+        store = self.binding.store
+        commit = store.commit
+        racing_host = Lifecycle()
+        rival = AwaitTool(self.binding, racing_host).delegation_port(self.main, 'A')
+
+        def interleave(*args, **kwargs):
+            # The competing submit wins after the original admission read but before its CAS.
+            with patch.object(store, 'commit', commit):
+                rival.delegate('op-1', 'host_subagent', 'test')
+                return commit(*args, **kwargs)
+
+        with patch.object(store, 'commit', interleave):
+            port.delegate('op-1', 'host_subagent', 'test')
+        self.assertEqual((self.host.launches, racing_host.launches), (0, 1))
         self.assertEqual(self.read()['task_states']['A'], 'Q')
 
     def test_stop_revokes_inflight_result_but_new_poll_can_reconcile(self):

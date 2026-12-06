@@ -7,21 +7,23 @@ import subprocess
 
 from .multica_integration import (
     MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path, _command, _legacy_command, _load, _named,
-    _policy_allows, _read_json, _repo, _rows, _text, _url, _uuid, _workspaces, command_for_bound,
+    _policy_allows, _read_json, _repo, _rows, _url, _uuid, _workspaces, command_for_bound,
 )
-from ..git.workspace import WorkspaceError, _git, github_repository
+from .multica_tracker import ISSUE_IDENTIFIER as _ISSUE_IDENTIFIER
+from .multica_tracker import MulticaTracker, read_issue_row as _issue
+from ..git.workspace import WorkspaceError, _git
 
 BIND = 'evolis_multica_issue_bind'
 READ = 'evolis_multica_issue_read'
 DETAILS = 'evolis_multica_issue_details'
 TOOLS = frozenset((BIND, READ, DETAILS))
 METHOD = 'evolis.multica_intake_receipt'
-_ISSUE_IDENTIFIER = re.compile(r'[A-Z0-9]{1,64}-[0-9]{1,20}')
 _PROFILE = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
 BINDING_FIELDS = ('workspace_id', 'project_id', 'issue_id', 'identifier', 'repository',
                   'connection', 'connection_fingerprint', 'roles')
 BINDING_IDENTITY = ('workspace_id', 'project_id', 'issue_id', 'repository', 'connection', 'connection_fingerprint')
-_MAX_ROUTING_PARENTS = 16
+_ROUTING_TITLE_LIMIT = 1000
+_ROUTING_DESCRIPTION_LIMIT = 24000
 
 
 def _issue_ref(value):
@@ -157,27 +159,6 @@ def _fetch(root, cwd, identity, bound=None, *, details=False, include_title=Fals
     return _result(row, details=details, include_title=include_title, **routing)
 
 
-def _issue(command, env, workspace_id, issue_ref, *, search=False):
-    try:
-        row = _read_json([*command, '--workspace-id', workspace_id, 'issue', 'get', issue_ref,
-                          '--output', 'json'], env)
-    except MulticaReadFailure as exc:
-        # Multica CLI v0.8.1: exit 4 is Not Found. Other failures make
-        # uniqueness unknowable; never silently treat them as a miss.
-        if search and exc.facts == {'kind': 'cli_exit', 'exit_code': 4}:
-            return None
-        raise
-    if isinstance(row, dict) and 'issue' in row:
-        row = row['issue']
-    if (not isinstance(row, dict) or not _uuid(row.get('id'))
-            or row.get('workspace_id') != workspace_id or 'project_id' not in row
-            or (row['project_id'] is not None and not _uuid(row['project_id']))
-            or not all(isinstance(row.get(k), str) and row[k].strip() for k in ('identifier', 'status'))
-            or row['id' if _uuid(issue_ref) else 'identifier'] != issue_ref):
-        raise WorkspaceError('Multica did not return the requested issue identity and status.')
-    return row
-
-
 def search_issues(root, query):
     """Read candidate identities from authorized workspaces, never issue prose for routing."""
     if not isinstance(query, str) or not query.strip() or len(query) > 200 or any(ord(c) < 32 for c in query):
@@ -301,58 +282,17 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
     return result
 
 
-def _routing_project(row, command, env):
-    workspace_id = row['workspace_id']
-    visited = {row['id']}
-    while row['project_id'] is None:
-        parent = row.get('parent_issue_id')
-        if parent is None:
-            return None
-        if not _uuid(parent) or parent in visited or len(visited) > _MAX_ROUTING_PARENTS:
-            raise MulticaReadFailure('invalid_response')
-        visited.add(parent)
-        # A deleted parent cannot supply a route. Treat only the CLI's exact
-        # Not Found exit code as absent; auth and transport failures propagate.
-        row = _issue(command, env, workspace_id, parent, search=True)
-        if row is None:
-            return None
-    return row['project_id']
-
-
-def _project_repositories(command, env, workspace_id, project_id):
-    rows = _rows(_read_json([*command, '--workspace-id', workspace_id, 'project', 'resource',
-                            'list', project_id, '--output', 'json'], env), 'resources')
-    repos = {}
-    for row in rows:
-        if (row.get('workspace_id'), row.get('project_id')) != (workspace_id, project_id):
-            raise MulticaReadFailure('invalid_response')
-        if row.get('resource_type') != 'github_repo':
-            continue
-        ref = row.get('resource_ref')
-        url = ref.get('url') if isinstance(ref, dict) else None
-        # Accept only an attached canonical repository URL, not clone
-        # options, pages under a repository, or a resource's display label.
-        if isinstance(url, str) and url.startswith('https://github.com/'):
-            slug = url.removeprefix('https://github.com/').removesuffix('.git')
-            if github_repository(slug):
-                repos.setdefault(slug.casefold(), slug)
-    return tuple(repos.values())
-
-
 def _routing_facts(row, command, env, *, include_project_resources=True):
-    project_id = _routing_project(row, command, env)
-    repos = (_project_repositories(command, env, row['workspace_id'], project_id)
-             if project_id is not None and include_project_resources else ())
-    labels = row.get('labels')
-    names = (label.get('name') if isinstance(label, dict) else label
-             for label in labels) if isinstance(labels, list) else ()
-    text = {}
-    for key, limit in (('title', 1000), ('description', 24000)):
-        value = row.get(key)
-        # A clipped description could hide a second repository mention.
-        text[f'routing_{key}'] = value if isinstance(value, str) and len(value) <= limit else ''
-    return {'routing_project_id': project_id, 'project_repos': repos,
-            'routing_labels': tuple(dict.fromkeys(name for name in names if _text(name))), **text}
+    item = MulticaTracker(command, env, row['workspace_id']).project_verified_issue(
+        row, include_project_resources=include_project_resources)
+    description = row.get('description')
+    # Clipped issue prose could hide a second repository mention.
+    return {'routing_project_id': item.project_id,
+            'project_repos': tuple(repo.repository for repo in item.project_repos),
+            'routing_labels': item.labels,
+            'routing_title': item.title if len(item.title) <= _ROUTING_TITLE_LIMIT else '',
+            'routing_description': (description if isinstance(description, str)
+                                    and len(description) <= _ROUTING_DESCRIPTION_LIMIT else '')}
 
 
 def _configured_issue(cfg, identity, *, link_connection=None):
