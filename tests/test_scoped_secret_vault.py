@@ -41,6 +41,14 @@ class ScopedSecretVaultTests(unittest.TestCase):
     def list(self, scope, subject=None):
         return vault.list_scoped_secrets(self.profile, scope=scope, subject=subject)
 
+    def test_public_exports_include_legacy_selector_and_scoped_vault(self):
+        self.assertEqual(set(vault.__all__), {
+            'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
+            'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
+            'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
+        })
+        self.assertTrue(all(hasattr(vault, name) for name in vault.__all__))
+
     def test_exact_scope_and_noncolliding_subjects(self):
         self.store('profile', value='profile-canary')
         self.store('project', 'profile', value='project-profile-canary')
