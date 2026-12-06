@@ -157,9 +157,42 @@ class BuiltinCollaborationTests(unittest.TestCase):
         self.assertEqual(span['payload']['role_run_id'], self.external_run)
         self.assertEqual(span['payload']['child_issue_id'], self.issue['issue_id'])
         self.assertEqual(span['payload']['agent_id'], self.agent)
+        self.assertEqual(span['payload']['host_runtime'], f'multica:{self.agent}')
+        self.assertEqual(span['payload']['cost_source'], 'unavailable')
         self.assertEqual(span['payload']['trigger_comment_id'], request['trigger_comment_id'])
         self.assertTrue(span['task'].startswith('review@sha256:'))
         self.assertNotIn('private transcript', store.log.read_text())
+        self.assertEqual(len(self.posts), 1)
+
+    def test_terminal_provider_eof_is_not_an_unverified_read_or_a_review_verdict(self):
+        request = self.review()
+        self.register_verdict(request, status='failed')
+        self.runs[0]['error'] = {'message': 'unexpected EOF: private provider detail'}
+        receipt = self.review()
+        self.assertEqual(receipt['state'], 'review_run_not_successful')
+        self.assertEqual(receipt['failure_reason'], 'provider_eof')
+        self.assertEqual(receipt['recovery'], 'human_required')
+        self.assertNotIn('verdict', receipt)
+        self.assertNotIn('private provider detail', repr(receipt))
+        with (patch.object(collaboration.gh, '_review_runs', side_effect=collaboration.gh.TransientNetworkError('EOF')),
+              self.assertRaises(collaboration.gh.TransientNetworkError)):
+            self.review()
+        self.assertEqual(len(self.posts), 1)
+
+    def test_promotion_backup_reconciles_rerun_under_original_trigger_first(self):
+        self.snapshot['definition']['id'] = 'evolis-release-promote'
+        scope = dict(promotion_issue=self.issue, reviewer_id=self.agent)
+        request = collaboration.review(self.root, self.snapshot, None, self.facts, self.authorize, **scope)
+        self.register_verdict(request, status='failed')
+        failure = collaboration.review(self.root, self.snapshot, None, self.facts, None, **scope)
+        rerun = {**self.runs[0], 'id': uid(90), 'status': 'running'}
+        self.runs.insert(0, rerun)
+        result = collaboration.review(self.root, self.snapshot, None, self.facts, self.authorize,
+                                       promotion_issue=self.issue, reviewer_id=uid(91),
+                                       backup=collaboration.ReviewAttempt(True, failure))
+        self.assertIs(result['backup'], False)
+        self.assertEqual(result['review_run_id'], rerun['id'])
+        self.assertEqual(result['state'], 'review_in_progress')
         self.assertEqual(len(self.posts), 1)
 
     def test_span_write_failure_does_not_confer_or_block_approval(self):
