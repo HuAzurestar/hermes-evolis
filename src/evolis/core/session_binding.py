@@ -212,7 +212,8 @@ def _view(snapshot: Any) -> dict[str, Any]:
         view['intake_target'] = {key: source[key] for key in (
             'workspace_id', 'issue_id', 'project_id', 'identifier', 'repository', 'connection') if key in source}
     if scope:
-        view['execution_scope'] = {key: scope[key] for key in ('tracker', 'repository', 'release_branch') if key in scope}
+        keys = ('tracker', 'repository', 'release_branch', 'review_only')
+        view['execution_scope'] = {key: scope[key] for key in keys if key in scope}
         if policy := scope.get('workflow_config'):
             view['execution_scope']['workflow_config'] = {key: policy[key] for key in (
                 'landing', 'require_remote_preview') if key in policy}
@@ -358,7 +359,7 @@ class SessionBinding:
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION
         promotion_issue = entry == {'workflow_name', 'issue_url'} and args['workflow_name'] == PROMOTION
         if ((len(entry) != 1 and not promotion_issue)
-                or set(args) - entry - {'repository', 'release_branch', 'summary'}
+                or set(args) - entry - {'repository', 'release_branch', 'review_only', 'summary'}
                 or 'run_id' in entry and set(args) - {'run_id', 'summary'}):
             raise ValueError('Supply workflow_name, issue_url or run_id (or workflow_name with issue_url for promotion). '
                              'Summary is optional; repository/release_branch are only for a new Run.')
@@ -424,7 +425,6 @@ class SessionBinding:
 
     def _plan_entry(self, args: dict[str, Any], summary: str | None, *,
                     expected_issue: dict[str, Any] | None = None) -> EntryPlan:
-        """Legacy composition until the Hermes entrypoint supplies a planner."""
         from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError
         from ..workflows.development.builtin_pipeline import freeze_scope
         from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
@@ -467,8 +467,9 @@ class SessionBinding:
             if source['revision'] != candidate.revision or source['decisions'][-1]['kind'] != 'logout':
                 raise ControlDenied('The logged-out Run changed; start from a fresh issue reference.')
             scope = source['execution_scope']
+            mode = {'review_only': True} if 'review_only' in scope and scope['review_only'] is True else {}
             return self._create(caller, {'issue_url': source['control']['human_issue_entry']['ref'],
-                                         'repository': scope['repository']}, registry,
+                                         'repository': scope['repository'], **mode}, registry,
                                 expected_issue=scope['issue'], human_issue=True)
 
     def takeover(self, run_id, session_id, *, expected_revision):
@@ -523,7 +524,6 @@ class SessionBinding:
             if released is not None:
                 control['execution_allowed'] = True
             control.pop('session_ended', None)
-            # A host handle belongs to its original parent and must not transfer.
             if waiting := control.get('await'):
                 control['await'] = {'operation_id': waiting['operation_id']}
             updated = self.store.commit(run_id, expected_revision=expected_revision, task_states={},

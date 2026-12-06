@@ -71,8 +71,8 @@ def plan_entry(root: Path, services: EntryServices, args: dict[str, Any], summar
     if workflow in services.development_workflows or 'issue_url' in args or repository is not None:
         entry = _plan_development(root, services, {**args, 'repository': repository},
                                   EntryPlan(workflow, summary), expected_issue)
-    elif 'release_branch' in args:
-        raise ValueError('A release_branch requires the Evolis development workflow.')
+    elif 'release_branch' in args or 'review_only' in args:
+        raise ValueError('A release_branch or review_only requires the Evolis development workflow.')
     else:
         entry = EntryPlan(workflow, summary)
     return _freeze_entry_config(root, services, entry)
@@ -90,7 +90,7 @@ def _plan_development(root: Path, services: EntryServices, args: dict[str, Any],
         title = services.normalize_summary(issue.pop('title', None), truncate=True)
         if summary is None and title:
             summary = services.normalize_summary(f"{issue['identifier']}: {title}", truncate=True)
-    scope = services.freeze_scope(root, workflow, repo, issue, args.get('release_branch'))
+    scope = services.freeze_scope(root, workflow, repo, issue, args)
     resolution = None
     if routing:
         resolution = {key: routing[key] for key in ('repository', 'source')}
