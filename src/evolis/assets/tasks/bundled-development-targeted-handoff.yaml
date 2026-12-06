@@ -2,7 +2,7 @@ title: 提测并等待需求者确认
 guide: |
   提供确切 PR 链接、完整 head SHA、功能清单和逐项测试方法。按需准备隔离 uv 环境并用固定 SHA 验证可安装；若没有预建环境，写明可复现的设置步骤和限制，不谎称已就绪。
   在 Run Evidence 的 validation_plan JSON 中记录 pr_url、head_sha、features、test_method、test_environment（字符串）。
-  已有需求者授权启动本阶段或热测合并、独立评审和必需 CI 通过且证据齐备时，先交接确切候选，然后调用 evolis_development_handoff，传入 tool_args={"request_approval": true}。自动续接轮次也必须发起审批，不能只回复「等待审批」；仅授权评审时不得发起合并审批。
+  仅当 execution_scope.review_only 为 true 时停在已评审 Draft，不请求合并审批。否则，独立评审和必需 CI 通过且证据齐备后，先交接确切候选，再立即调用 evolis_development_handoff，传入 tool_args={"request_approval": true}。同轮和自动续接均适用，无须另行口头授权；表单本身不是合并批准。
   若工具已登记 Dashboard 等待，提供待审批入口且不要再调用 clarify；仅当工具返回旧版 native clarify 参数时才原样转交。已有等待或决定时先核对原回执，不得自动补开表单。发起审批不等于获得批准，续接不授予写入或合并权限。
   仅需求者在同一候选表单明确确认才接受。需求者要求改动时用 Checkout revise 和 reason 回到 develop，不能把拒绝、沉默、工具完成、旧 SHA 或审核通过当同意。Checkout 用 handoff 回执的 call_id。
   Evolis 额外记录目标平台隔离 Profile、独立端口及可达性，按实际改动实测 Workflow、UI、CLI 等；在 targeted_test JSON Evidence 录入同 head 的实际测试与环境回执。不能以 CI、安装或单测代替 UI/Workflow 验收。

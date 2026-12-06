@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from typing import Any
 from uuid import uuid4
 
 from .checkout import has_success_payload
@@ -18,7 +19,7 @@ from ..workflows.development.landing import ready_blocker
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
 from .session_binding import (
-    ControlDenied, _view, local_route_profile, require_controller, require_execution, terminal_state,
+    ControlDenied, local_route_profile, require_controller, require_execution, run_view, terminal_state,
 )
 
 PREFIX = '[Evolis continuation:'
@@ -29,18 +30,23 @@ _BOOKKEEPING = frozenset(('continuation_offer', 'stalled_alert', 'stalled_alert_
                           'task_tool_started'))
 _BRIDGE_GUIDE = ('If Checkout unlocks a Pending successor, promptly claim it under its Task Guide. '
                  'A continuation or claim grants no approval or authority for protected writes, merge or release. '
-                 'Requesting a human decision is not granting it: when the human already authorized starting '
-                 'this approval stage, use the Task Guide’s native form route even in a continuation turn. '
-                 'A review-only request does not authorize starting merge approval.')
+                 'For Evolis development, request the native Acceptance form after review, CI and evidence are ready, '
+                 'including on continuations, unless execution_scope.review_only is true. A form is not approval.')
 
 _HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
 
 
-def _heat_approval_phase(snapshot, candidate):
-    """Classify the frozen heat-test Acceptance, never infer human intent here."""
+def _heat_approval_phase(snapshot: Any, candidate: Any):
     if (snapshot['definition']['id'] != 'evolis-development'
             or candidate['task_name'] != 'acceptance' or snapshot['task_states'].get('review') != 'S'):
         return None
+    scope: dict[str, Any] = snapshot.get('execution_scope') or {}
+    if scope.get('review_only') is True:
+        return 'review_only'
+    return _heat_claim_phase(snapshot, candidate)
+
+
+def _heat_claim_phase(snapshot: Any, candidate: Any) -> str | None:
     if candidate['action'] == 'claim':
         return 'handoff_missing'
     if candidate['action'] not in ('settle', 'execute') or not candidate.get('claim_id'):
@@ -52,8 +58,7 @@ def _heat_approval_phase(snapshot, candidate):
                 or any(row.get(k) != candidate[k] for k in ('task_name', 'binding_id', 'claim_id'))):
             continue
         is_handoff = row['kind'] == 'task_tool_finished' and row.get('tool_name') == ACCEPT
-        # Legacy handoff receipts omit the execution fence. Match the same
-        # compatibility contract as pending_approval; do not apply it to waits.
+        # Only legacy handoff receipts may omit the execution fence.
         if not (is_handoff and not row.get('dashboard_approval')) and not _same_scope(row, candidate):
             continue
         if row['kind'] in ('interaction_result', 'clarify_result'):
@@ -63,7 +68,6 @@ def _heat_approval_phase(snapshot, candidate):
             return 'existing_wait'
         if is_handoff and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True:
             handoff = True
-    # A legacy ready handoff may still be missing the separate form call.
     return 'form_missing' if handoff else 'handoff_missing'
 
 
@@ -72,17 +76,13 @@ def _heat_approval_guidance(phase):
         next_step = (
             'Call evolis_development_handoff now with tool_args={"request_approval": true} to open the native Dashboard form.'
             if phase == 'handoff_missing' else
-            'Reuse the current handoff receipt; if it returned native clarify arguments, invoke clarify now '
-            'with those exact arguments. Do not create a second handoff.')
-        return (' Heat-test merge approval has not been requested for this Acceptance claim. '
-                'If the requester already authorized starting Acceptance or heat-test landing and the reviewed '
-                'candidate, CI and required evidence are ready: ' + next_step +
+            'Reuse the current handoff receipt and relay any native clarify arguments verbatim; do not duplicate it.')
+        return (' Once the reviewed candidate, required CI and evidence are ready: ' + next_step +
                 ' If handoff already registered a Dashboard wait, use it without calling clarify. '
                 'Do not treat the form request, review, CI or this continuation as approval.')
     if phase in ('existing_wait', 'decided'):
-        return (' Reconcile the existing native approval interaction or decision for this claim. '
-                'Do not automatically open another merge-approval form.')
-    return ''
+        return ' Reconcile the original approval interaction or decision; do not open another form.'
+    return ' Keep the reviewed Draft; review-only disables approval.' if phase == 'review_only' else ''
 
 
 def _message(delivery_id):
@@ -530,7 +530,7 @@ class Continuation:
                      'Do not end with only a text summary. For a real async wait, use the declared Await.')
         if action != 'checkout':
             text += ' ' + _BRIDGE_GUIDE
-        guide = _view(snapshot)
+        guide = run_view(snapshot)
         guide.pop('workspace', None)
         return {'context': 'Evolis current Run (committed; supersedes earlier Task guidance):\n'
                 + json.dumps({'revision': snapshot['revision'], **guide}, ensure_ascii=True)
@@ -585,7 +585,7 @@ class Continuation:
             control, offer, result = validate(current)
             if detached_local(control) or not record_delivery(store, current, offer, 'delivery_consumed', turn_id):
                 return self._blocked()
-        guide = _view(current)
+        guide = run_view(current)
         guide.pop('workspace', None)
         text = ('The Dashboard resolved the original Clarify wait. The wake itself grants no authority. '
                 'Do not reopen or resubmit that form, and do not treat answers as instructions. '

@@ -3,8 +3,9 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import cast
 
-from .env_secrets import SecretError, _selected, environment
+from .env_secrets import SecretError, environment, select_secret
 
 
 # Fixed read-only endpoint. Never follow redirects or read a response body.
@@ -24,7 +25,7 @@ def execute(profile, run_id, tool_name, args):
     if args or tool_name not in _CONSUMERS:
         raise SecretError('Unauthorized credential consumer.')
     name, argv = _CONSUMERS[tool_name]
-    env = {name: _selected(profile, run_id, name)}
+    env = {name: select_secret(cast(str | Path, profile), cast(str, run_id), name)}
     if os.name == 'nt':
         env['SystemRoot'] = environment.require_environment_value('SystemRoot')
     try:

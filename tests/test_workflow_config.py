@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import evolis.multica_integration as multica
 from evolis.core.config import workflow_config as config
+from evolis.core.config.snapshot import ConfigStore
 from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.project_context import freeze_project_context, load_projects
 from evolis.session_binding import Caller, SessionBinding
@@ -187,6 +188,8 @@ class WorkflowConfigTests(unittest.TestCase):
                 self.assertIs(second['require_remote_preview'], False)
                 self.assertEqual(second['landing']['landing_mode'], 'direct')
                 self.assertIs(second['landing']['auto_ready_on_approve'], True)
+                if workflow == EVOLIS:
+                    self.assertIs(service.store.read(first_id)['execution_scope']['review_only'], False)
                 self.assertEqual(config.frozen({'execution_scope': {'repository': REPO}}), {})
 
     def test_default_project_is_not_a_workflow_resource_without_project_context(self):
@@ -194,6 +197,34 @@ class WorkflowConfigTests(unittest.TestCase):
                                      'projects': {'app': {'repositories': {'app': EVOLIS_REPO}}}})
         policy = config.load_effective(self.root, EVOLIS, EVOLIS_REPO)
         self.assertEqual(policy['resources'], {'hosts': 'default-host', 'repositories': EVOLIS_REPO})
+
+    def test_entry_routing_and_frozen_policy_share_one_project_generation(self):
+        AssetManager(self.root).mutate('add', EVOLIS)
+        issue = {**self.multica(), 'repository': EVOLIS_REPO}
+        self.write('projects.json', {'global': {'trackers': 'admitted'}, 'projects': {}})
+        store = ConfigStore(self.root, env={})
+        self.addCleanup(store.close)
+        session = SessionBinding(self.root, config_store=store)
+        release_branch = 'release-20260101120000-abc'
+
+        def select(*args, projects, **kwargs):
+            self.assertEqual(projects[0]['trackers'], 'admitted')
+            self.write('projects.json', {'global': {'trackers': 'reloaded'}, 'projects': {}})
+            self.assertEqual(store.reload().project_registry()[0]['trackers'], 'reloaded')
+            return EVOLIS, EVOLIS_REPO, None, issue
+
+        with (patch('evolis.development_entry.development_selection', side_effect=select),
+              patch('evolis.run_store.create_workspace', return_value={})):
+            created = session.run(Caller('session', 'route'), {
+                'issue_url': 'TEST-1', 'release_branch': release_branch, 'review_only': True,
+            }, CAPABILITIES)
+        self.assertIs(session.config, store)
+        frozen = session.store.read(created['run_id'])['execution_scope']
+        self.assertEqual(frozen['workflow_config']['resources']['trackers'], 'admitted')
+        self.assertEqual(frozen['release_branch'], release_branch)
+        self.assertIs(frozen['review_only'], True)
+        self.assertIs(created['execution_scope']['review_only'], True)
+        self.assertEqual(load_projects(self.root)[0]['trackers'], 'reloaded')
 
     def test_existing_preview_requirement_cannot_be_weakened_by_override(self):
         self.save(EVOLIS, require_remote_preview=False)

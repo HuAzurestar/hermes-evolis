@@ -21,11 +21,18 @@ from ...connectors.git.workspace import _unique_keys
 from ...contracts import config as config_contract
 from .environment import GITHUB_CREDENTIAL_ENV_PREFIX, github_token_reference
 
+__all__ = [
+    'GITHUB_TOKEN_PREFIX', 'PROJECTS', 'PROJECTS_YAML', 'RESOURCE_KINDS', 'ProjectRegistry', 'WorkspaceError',
+    'freeze_project_context', 'github_token_reference', 'global_resources', 'load_projects',
+    'matched_projects', 'pin_project_registry', 'project_repository', 'project_route',
+    'require_registered_projects', 'validate_context_key', 'validate_project_registry',
+]
+
 WorkspaceError = workspace.WorkspaceError
 PROJECTS = Path('evolis/projects.json')
 PROJECTS_YAML = PROJECTS.with_suffix('.yaml')
 _KEY = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}', re.ASCII)
-_RESOURCES = ('repositories', 'collaboration', 'trackers', 'hosts')
+RESOURCE_KINDS = ('repositories', 'collaboration', 'trackers', 'hosts')
 _MATCH_FIELDS = {'multica_project_id', 'issue_prefix', 'title_prefix', 'label'}
 _ISSUE_PREFIX = re.compile(r'[A-Za-z0-9]{1,64}')
 _ROUTING_IDENTIFIER = re.compile(rf'({_ISSUE_PREFIX.pattern})-[0-9]{{1,20}}')
@@ -50,8 +57,13 @@ def _key(value):
     return value
 
 
+def validate_context_key(value: object) -> str:
+    """Validate a project registry identifier or resource reference."""
+    return _key(value)
+
+
 def _context(value):
-    if not isinstance(value, dict) or value.keys() - set(_RESOURCES):
+    if not isinstance(value, dict) or value.keys() - set(RESOURCE_KINDS):
         raise ValueError('Invalid project context.')
     return {kind: _key(ref) for kind, ref in value.items()}
 
@@ -309,7 +321,7 @@ def project_repository(registry, project, selection=None):
 
 def global_resources(registry):
     defaults = registry[0]
-    return {kind: defaults[kind] for kind in _RESOURCES if kind in defaults}
+    return {kind: defaults[kind] for kind in RESOURCE_KINDS if kind in defaults}
 
 
 def freeze_project_context(registry, project, workflow_config, repository):

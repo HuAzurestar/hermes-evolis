@@ -133,12 +133,12 @@ def _run_git(command, cwd, env, *, check, **options):
     return result.stdout.rstrip('\r\n') if check else result
 
 
-def run_local_git_bytes(cwd: Path, git: str, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
-    """Run trusted local Git argv once; preserve bytes and the exit status."""
+def run_local_git_bytes(cwd: Path, git: str, *args: str, env: dict[str, str], https_only: bool = False):
+    """Run trusted Git argv once. Transport is off unless the caller explicitly opts into HTTPS."""
     if not Path(git).is_absolute():
         raise WorkspaceError('Expected an absolute path to the trusted Git executable.')
-    local_env = {**env, 'GIT_ALLOW_PROTOCOL': '', 'GIT_NO_LAZY_FETCH': '1', 'GIT_TERMINAL_PROMPT': '0'}
-    result = _run_git([git, *args], cwd, local_env, stdin=subprocess.DEVNULL, check=False, timeout=60)
+    env = dict(env, GIT_ALLOW_PROTOCOL='https' if https_only else '', GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0')
+    result = _run_git([git, *args], cwd, env, stdin=subprocess.DEVNULL, check=False, timeout=60)
     return cast('subprocess.CompletedProcess[bytes]', result)
 
 

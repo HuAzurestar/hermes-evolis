@@ -2,6 +2,7 @@
 from datetime import datetime
 import json
 import re
+from typing import Any
 from urllib.parse import urlencode
 
 try:
@@ -30,24 +31,22 @@ HEAT_VERSION = re.compile(r'((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))\.po
 BASE_VERSION = re.compile(r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*))?')
 
 
-def freeze_scope(root, workflow, repository, issue, release_branch):
-    """Capture candidate identity once; never read target selection in a later stage."""
+def freeze_scope(root: Any, workflow: Any, repository: Any, issue: Any, args: Any) -> dict[str, Any]:
+    release_branch, review_only = args.get('release_branch'), args.get('review_only', False)
     scope = {'tracker': 'multica' if issue else 'none', 'repository': repository}
     if issue:
         if 'roles' not in issue and (root / 'evolis' / 'multica-roles.json').is_file():
             try:
                 issue = {**issue, 'roles': legacy_roles(root, issue['workspace_id'])}
             except WorkspaceError:
-                # A legacy mapping for workspace A must not block reading a card in workspace B.
                 issue = {**issue, 'roles': {}}
         scope['issue'] = issue
     if workflow != EVOLIS:
-        gh._require(release_branch is None, 'A release_branch is only valid for Evolis development.')
+        gh._require(release_branch is None and 'review_only' not in args, 'Release options require Evolis development.')
         return scope
-    if release_branch is not None:
-        gh._require(_matches(RELEASE, release_branch), 'Expected a dedicated Evolis release-* branch.')
-        scope['release_branch'] = release_branch
-    return scope
+    gh._require(release_branch is None or _matches(RELEASE, release_branch), 'Expected a dedicated release-* branch.')
+    gh._require(isinstance(review_only, bool), 'review_only must be a boolean.')
+    return {**scope, 'review_only': review_only, **({'release_branch': release_branch} if release_branch else {})}
 
 
 def enabled(snapshot):
@@ -57,7 +56,6 @@ def enabled(snapshot):
 
 
 def _ready(snapshot, tool):
-    # Select the exact Checkout of the stage, not any historical selection.
     choice = _checkout_metadata(snapshot, STAGES[tool]).get('call_id')
     return next(d['result'] for d in snapshot['decisions'] if d.get('kind') == 'task_tool_finished'
                 and d.get('tool_name') == tool and d.get('call_id') == choice)
@@ -146,7 +144,8 @@ def _approval_form(facts):
 
 
 def pending_approval(snapshot, task, claim):
-    if task != 'acceptance' or not enabled(snapshot):
+    if (task != 'acceptance' or not enabled(snapshot)
+            or (snapshot.get('execution_scope') or {}).get('review_only') is True):
         return None
     bid = snapshot['control']['binding']['binding_id']
     for row in reversed(snapshot['decisions']):
@@ -265,7 +264,7 @@ def _publish_draft(snapshot, cwd, prepared, args, authorize):
     version = _version(cwd, head)
     heat = HEAT_VERSION.fullmatch(version)
     if not heat:
-        raise WorkspaceError('Set and commit the hot-test package version before self-testing (see release governance).')
+        raise WorkspaceError('Set and commit the hot-test package version before self-testing.')
     batch, stamp, anchor = heat.groups()
     try:
         datetime.strptime(stamp, '%Y%m%d%H%M%S')
@@ -482,6 +481,7 @@ def _evolis_checks(cwd, facts, *, ready_after):
 
 
 def execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=None):
+    gh._require(tool != ACCEPT or (snapshot.get('execution_scope') or {}).get('review_only') is not True, 'Review only.')
     with gh.project_github_scope(snapshot):
         return _execute(root, snapshot, cwd, tool, args, authorize, request_maintainer=request_maintainer)
 
