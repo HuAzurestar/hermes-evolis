@@ -1,17 +1,54 @@
 """Advisory Hermes host facts for continuation; never grant Run authority."""
 
-from contextlib import closing
-from hashlib import sha256
 import json
-from pathlib import Path
 import sqlite3
 import sys
+from collections.abc import Callable
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
 from threading import Lock
+from typing import TYPE_CHECKING, Protocol
+
+# Both layouts load the same source; type-check it at its source package path.
+if TYPE_CHECKING or __package__ == 'evolis._plugin':
+    from evolis.core.config.environment import environment_value
+else:
+    from .core.config.environment import environment_value
 
 if __package__ == 'evolis._plugin':
     from ..trajectory_business import structured_error
 else:
     from .trajectory_business import structured_error  # type: ignore[import-not-found]  # installed beside this module
+
+
+class _ConfigPoller(Protocol):
+    def start(self) -> None: ...
+    def close(self) -> None: ...
+
+
+class _WakeSupervisor(Protocol):
+    def supervise(self) -> None: ...
+    def close(self) -> None: ...
+
+
+def start_background_services(on_unload: Callable[[Callable[[], None]], object],
+                              store: _ConfigPoller, wake: _WakeSupervisor) -> None:
+    """Tie the Profile poller and wake supervisor to the plugin instance."""
+    def close() -> None:
+        try:
+            wake.close()
+        finally:
+            store.close()
+
+    on_unload(close)
+    store.start()
+    wake.supervise()
+
+
+def wake_host_id() -> str:
+    """Read the launcher-supplied host identity without granting authority."""
+    return environment_value('EVOLIS_WAKE_HOST_ID', '')
 
 
 def native_async_active(root, caller):

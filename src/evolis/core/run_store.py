@@ -12,11 +12,11 @@ import re
 import tempfile
 import time
 import unicodedata
+from typing import Any
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
 from ..connectors.git.workspace import create_workspace, discard_workspace
-
 
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
@@ -42,9 +42,8 @@ class RunConflictError(ValueError):
 
 
 @contextmanager
-def _writer_lock(path):
-    # Lock a stable inode, never the snapshot that gets replaced. The OS releases
-    # the lock when the handle closes, including on process death. Keep the file.
+def _writer_lock(path: Path):
+    # Lock a stable inode (never the snapshot); the OS releases it when the handle closes.
     with path.open('a+b') as lock:
         if os.name == 'nt':
             import msvcrt
@@ -82,7 +81,7 @@ def _replace(source, destination):
             time.sleep(0.02)
 
 
-def _publish(path, snapshot):
+def _publish(path: Path, snapshot: Any) -> None:
     data = (json.dumps(snapshot, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf-8')
     staging = None
     try:
@@ -99,6 +98,7 @@ def _publish(path, snapshot):
                 staging.unlink()
         raise
 
+publish_json, writer_lock = _publish, _writer_lock
 
 def _validate_states(nodes, states):
     if not isinstance(states, dict) or states.keys() != {node['id'] for node in nodes}:

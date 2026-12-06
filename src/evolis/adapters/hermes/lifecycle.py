@@ -16,7 +16,7 @@ from typing import Callable
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
-from .child_env import generic_child_env
+from evolis.core.config.environment import environment_value, generic_child_env
 from ...core.config.profile import DEFAULT_PROFILE, OWNER, OWNER_FILE, PLUGIN_ID, is_managed, validate_managed_name
 
 from .lifecycle_legacy import (
@@ -466,7 +466,8 @@ def lifecycle(command: str, target: Installation) -> int:
         if command == 'install':
             _write_plugin_receipt(target.plugin, version)
         else:
-            if os.environ.get('EVOLIS_SECRET_ALLOW_KEYFILE') == '1' or (target.home / 'evolis/secrets.key').exists():
+            if (environment_value('EVOLIS_SECRET_ALLOW_KEYFILE') == '1'
+                    or (target.home / 'evolis/secrets.key').exists()):
                 print('WARNING: local secret keyfile mode stores the encryption key on disk; protect profile backups.', file=sys.stderr)
             for line in profile_drift(target.home, target.name, version):
                 print(line, file=sys.stderr)

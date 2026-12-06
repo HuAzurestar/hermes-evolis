@@ -1,12 +1,10 @@
 {
   "reverse_imports": [
     "evolis.adapters.hermes.hermes_runtime -> evolis.surfaces.cli.bootstrap",
-    "evolis.connectors.github.github_delivery -> evolis.adapters.hermes.child_env",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.builtin_pipeline",
     "evolis.connectors.github.github_delivery -> evolis.workflows.development.development_delivery",
     "evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.promotion_review",
     "evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.release_promotion",
-    "evolis.connectors.multica.multica_integration -> evolis.adapters.hermes.child_env",
     "evolis.core.assets.asset_install -> evolis.adapters.hermes.await_tool",
     "evolis.core.assets.asset_install -> evolis.adapters.hermes.external_await",
     "evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle",
@@ -28,7 +26,6 @@
     "evolis.core.config.workflow_config -> evolis.connectors.git.workspace",
     "evolis.core.config.workflow_config -> evolis.connectors.multica.multica_integration",
     "evolis.core.config.workflow_config -> evolis.workflows.math_paper.builtin_math_paper",
-    "evolis.core.continuation -> evolis.adapters.hermes.child_env",
     "evolis.core.continuation -> evolis.adapters.hermes.external_await",
     "evolis.core.continuation -> evolis.connectors.github.github_delivery",
     "evolis.core.continuation -> evolis.workflows.development.builtin_pipeline",
@@ -64,8 +61,7 @@
     "evolis.core.task_tools -> evolis.workflows.math_paper.math_landing",
     "evolis.core.task_tools -> evolis.workflows.math_paper.math_workflow",
     "evolis.core.task_tools -> evolis.workflows.release_promote.release_promotion",
-    "evolis.workflows.math_paper.math_workflow -> evolis.adapters.hermes.external_await",
-    "evolis.workflows.release_promote.release_promotion -> evolis.adapters.hermes.child_env"
+    "evolis.workflows.math_paper.math_workflow -> evolis.adapters.hermes.external_await"
   ],
   "private_imports": [
     "evolis.adapters.hermes.clarify_wake -> evolis.adapters.hermes.external_await:_owns",
@@ -134,8 +130,6 @@
     "evolis.core.run_cancel -> evolis.connectors.git.workspace:_identity",
     "evolis.core.run_events -> evolis.core.run_store:_publish",
     "evolis.core.run_events -> evolis.core.run_store:_writer_lock",
-    "evolis.core.secrets.env_secrets -> evolis.core.run_store:_publish",
-    "evolis.core.secrets.env_secrets -> evolis.core.run_store:_writer_lock",
     "evolis.core.secrets.secret_executor -> evolis.core.secrets.env_secrets:_selected",
     "evolis.core.trajectory.trajectory -> evolis.core.run_store:_writer_lock",
     "evolis.ports -> evolis.ports._types:JsonObject",
@@ -259,7 +253,6 @@
     "src/evolis/_plugin/host_signals.py",
     "src/evolis/_plugin/live_wait.py",
     "src/evolis/adapters/hermes/await_tool.py",
-    "src/evolis/adapters/hermes/child_env.py",
     "src/evolis/adapters/hermes/clarify.py",
     "src/evolis/adapters/hermes/clarify_wake.py",
     "src/evolis/adapters/hermes/external_await.py",
@@ -339,14 +332,14 @@
     "src/evolis/workflows/release_promote/release_promotion.py"
   ],
   "oversized_files": {
-    "src/evolis/_plugin/__init__.py": 1006,
+    "src/evolis/_plugin/__init__.py": 1004,
     "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
     "src/evolis/connectors/git/workspace.py": 549,
-    "src/evolis/connectors/github/github_delivery.py": 797,
+    "src/evolis/connectors/github/github_delivery.py": 795,
     "src/evolis/connectors/multica/multica_intake.py": 562,
     "src/evolis/core/continuation.py": 608,
     "src/evolis/core/run_store.py": 528,
-    "src/evolis/core/session_binding.py": 623,
+    "src/evolis/core/session_binding.py": 622,
     "src/evolis/surfaces/cli/cli.py": 668,
     "src/evolis/surfaces/dashboard/dashboard.py": 751,
     "src/evolis/surfaces/dashboard/dashboard_runs.py": 683,

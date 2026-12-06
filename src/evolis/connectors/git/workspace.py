@@ -7,12 +7,11 @@ import re
 import subprocess
 import tempfile
 import time
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 from dotenv import dotenv_values
 
 from ...core import config as core_config
-
 
 class WorkspaceError(ValueError):
     """The configured repository or the frozen workspace cannot be used."""
@@ -35,13 +34,13 @@ def workflow_for(repo):
     return EVOLIS if repo.casefold() == EVOLIS_REPO.casefold() else GENERIC
 
 
-def github_repository(value):
+def github_repository(value: Any) -> bool:
     """Validate a GitHub slug that can also name a portable worktree directory."""
     match = _GITHUB_REPO.fullmatch(value) if isinstance(value, str) else None
     return bool(match and not match[1].endswith('.') and not _WINDOWS_RESERVED.fullmatch(match[1].split('.')[0]))
 
 
-def local_repository(value):
+def local_repository(value: object) -> bool:
     """Recognize a Profile-owned local repository ID, never a path."""
     return isinstance(value, str) and bool(_LOCAL_REPO.fullmatch(value))
 
@@ -206,7 +205,7 @@ def _settings(profile_root):
     keys = ('TEST_REPO_DIR', 'WORKSPACE_ROOT')
     # Prefer the Profile; the launcher can also pin its .env by absolute filename.
     files = [profile_root / '.env']
-    if source := os.environ.get('EVOLIS_LAUNCHER_ENV_FILE'):
+    if source := core_config.environment_value(core_config.LAUNCHER_ENV_FILE):
         files.append(Path(source))
     for file in files:
         config = dotenv_values(file, interpolate=False, encoding='utf-8-sig')
@@ -235,7 +234,8 @@ def _git_author(row):
             or any(c in ".,:;\"\\'" for c in (name[0], name[-1]))  # Git trims these from identity names.
             or any(c in '<>' or not c.isprintable() for c in name)
             or not match or len(match[1]) > 39):
-        raise WorkspaceError('Configure both git_author_name and git_author_email; use a GitHub ID+LOGIN noreply address.')
+        raise WorkspaceError('Configure both git_author_name and git_author_email; '
+                             'use a GitHub ID+LOGIN noreply address.')
     return name, email
 
 
@@ -300,8 +300,8 @@ def _repository_selections(entries, *, include_local=False):
             if include_local or github_repository(row['repository'])}
 
 
-def repository_registry(root, *, include_local=False):
-    """Read Git selections; GitHub callers do not see local IDs by default."""
+def repository_registry(root: Path, *, include_local=False
+                        ) -> dict[str, tuple[str, tuple[Path, Path], str | None]] | None:
     entries = _load_repository_registry(root)
     return None if entries is None else _repository_selections(entries, include_local=include_local)
 

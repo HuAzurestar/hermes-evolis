@@ -17,7 +17,7 @@ import struct
 import subprocess
 import time
 
-from ...core.config.profile import valid_name
+from ...core import config
 
 try:
     import fcntl
@@ -48,7 +48,7 @@ def _profile(home):
         return None
     if home.parent.name != 'profiles':
         return 'default'
-    if (home.name == 'default' or not valid_name(home.name)
+    if (home.name == 'default' or not config.profile.valid_name(home.name)
             or os.path.lexists(home.parent / '.deleted' / home.name)):
         return None
     return home.name
@@ -92,8 +92,7 @@ def _launcher(home):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
             or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
         return None, None
-    env = {key: os.environ[key] for key in ('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE')
-           if key in os.environ}
+    env = config.environment.selected_environment(('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'))
     env.update(PATH=path, HERMES_HOME=str(home))
     return str(executable), env
 
@@ -154,7 +153,7 @@ def _run_locked(home, profile, session_id, text, executable, env):
 
 def resume_local_session(profile_dir, session_id, text):
     """Attempt one bounded wake. Result fields are fixed, non-sensitive codes."""
-    if os.environ.get(OPT_IN) != '1':
+    if config.environment.environment_value(OPT_IN) != '1':
         return {'status': 'disabled', 'reason': 'disabled'}
     if fcntl is None or not hasattr(os, 'O_NOFOLLOW'):
         return _refuse('unsupported_platform')

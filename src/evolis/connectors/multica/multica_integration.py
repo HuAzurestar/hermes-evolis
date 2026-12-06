@@ -10,8 +10,10 @@ import tempfile
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from ...adapters.hermes.child_env import MASTER_KEY_ENV, generic_child_env
+from ...core.config import environment
 from ..git.workspace import WorkspaceError
+
+generic_child_env = environment.generic_child_env
 
 CONFIG = Path('evolis/integrations/multica.json')
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -90,14 +92,14 @@ def _cli_path(path):
 def _effective_cli(configured):
     if configured is not None:
         return configured
-    override = os.environ.get(_CLI_PATH_ENV)
+    override = environment.environment_value(_CLI_PATH_ENV)
     return _cli_path(override) if override is not None else 'multica'
 
 
 def _credential(env_var):
-    if env_var.upper() == MASTER_KEY_ENV:
+    if env_var.upper() == environment.MASTER_KEY_ENV:
         return None
-    token = os.environ.get(env_var)
+    token = environment.environment_value(env_var)
     return token if token and token.strip() and not any(c in token for c in '\x00\r\n') else None
 
 

@@ -21,7 +21,10 @@ import stat
 import sys
 from typing import TYPE_CHECKING, Literal, NamedTuple, ParamSpec, TypeVar, cast, get_args
 
-from ..run_store import _publish, _writer_lock
+from ..config import environment
+from .. import run_store
+
+_writer_lock = run_store.writer_lock
 
 if TYPE_CHECKING:
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -97,9 +100,10 @@ def _key(root, source=None, *, provision: bool = False):
                     return 'keychain', _decode(key)
         except Exception:
             pass
-    if (create or source == 'env') and 'EVOLIS_SECRET_MASTER_KEY' in os.environ:
-        return 'env', _decode(os.environ['EVOLIS_SECRET_MASTER_KEY'])
-    if (create or source == 'file') and os.environ.get('EVOLIS_SECRET_ALLOW_KEYFILE') == '1' and os.name != 'nt':
+    if (create or source == 'env') and (key := environment.environment_value(environment.MASTER_KEY_ENV)) is not None:
+        return 'env', _decode(key)
+    if ((create or source == 'file')
+            and environment.environment_value('EVOLIS_SECRET_ALLOW_KEYFILE') == '1' and os.name != 'nt'):
         path = root / 'evolis/secrets.key'
         try:
             key = _private_read(path)
@@ -151,7 +155,8 @@ def _load(root, path, *, must_exist: bool = False):
 
 
 def _save(path, root, source, cipher, rows):
-    _publish(path, {'source': source, 'index': _seal(cipher, json.dumps(rows).encode(), _aad(root, 'index', source))})
+    index = _seal(cipher, json.dumps(rows).encode(), _aad(root, 'index', source))
+    run_store.publish_json(path, {'source': source, 'index': index})
 
 
 def _paths(profile):
@@ -200,7 +205,7 @@ def secret_transaction(profile, run_id, specs, values):
             # A killed submitter cannot accidentally make a partially committed
             # credential usable. Only drop this fence after both publications.
             pending = path.with_suffix('.pending')
-            _publish(pending, {'run_id': run_id})
+            run_store.publish_json(pending, {'run_id': run_id})
             try:
                 _save(path, root, source, cipher, rows)
                 yield {'provided_keys': list(fields), 'scope': fields, 'stored_at': datetime.now(timezone.utc).isoformat(),
@@ -209,7 +214,7 @@ def secret_transaction(profile, run_id, specs, values):
                 if old is None:
                     path.unlink(missing_ok=True)
                 else:
-                    _publish(path, old)
+                    run_store.publish_json(path, old)
                 pending.unlink()
                 raise
             pending.unlink()

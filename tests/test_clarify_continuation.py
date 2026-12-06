@@ -461,6 +461,8 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.deliver.assert_called_once()
         self.publish(origin='later-form')
         unload, = host.on_unload.call_args.args
-        unload()
+        with patch.object(supervisor.binding.config, 'close', wraps=supervisor.binding.config.close) as close_config:
+            unload()
+            close_config.assert_called_once_with()
         supervisor.sweep()
         self.deliver.assert_called_once()

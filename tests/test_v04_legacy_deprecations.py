@@ -48,14 +48,14 @@ class LegacyDeprecationTests(unittest.TestCase):
                     self.assertEqual(_settings(profile), pair)
                     self.assertEqual(_configured_pairs(profile), {pair})
                     self.assertEqual(main(['start']), 0)
-                    self.assertEqual(launch.call_args.args[-1], launch_env)
+                    self.assertIsNone(launch.call_args.args[-1])
                     profile_env.unlink()
                     self.assertEqual(_settings(profile), (root / 'launcher-repo', root / 'launcher-work'))
                 self.assertEqual(len(log.records), 1)
                 self.assertIn('evolis config migrate', log.output[0])
                 self.assertIn('v0.5', log.output[0])
 
-    def test_cwd_env_read_can_trigger_warning_on_its_own(self):
+    def test_start_ignores_cwd_dotenv(self):
         with TemporaryDirectory() as directory, patch.object(legacy_env, '_warned', Event()):
             root = Path(directory).resolve()
             with patch('evolis.surfaces.cli.cli.Path.cwd', return_value=root), \
@@ -66,11 +66,9 @@ class LegacyDeprecationTests(unittest.TestCase):
                     patch.dict(os.environ, {'HERMES_PYTHON': ''}):
                 with self.assertNoLogs(legacy_env.__name__, 'WARNING'):
                     self.assertEqual(main(['start']), 0)
-                (root / '.env').touch()
-                with self.assertLogs(legacy_env.__name__, 'WARNING') as log:
+                (root / '.env').write_text('HERMES_PYTHON=invalid-local-interpreter\n', encoding='utf-8')
+                with self.assertNoLogs(legacy_env.__name__, 'WARNING'):
                     self.assertEqual(main(['start']), 0)
-                    self.assertEqual(main(['start']), 0)
-                self.assertEqual(len(log.records), 1)
 
     def test_platform_preview_flag_warns_without_affecting_dashboard_mode(self):
         for args in (['--profile-root', '/fixture', '--preview-profile-root', '/other'], ['--hooks-only']):

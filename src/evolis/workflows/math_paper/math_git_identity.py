@@ -2,13 +2,14 @@
 
 import argparse
 import json
-import os
 from pathlib import Path
 import re
 import sys
 
 from ...connectors.multica.multica_intake import _uuid
-from ...connectors.git.workspace import (GitCommandFailure, WorkspaceError, _configure_worktree_author, _git, _git_author,
+from ...core.config.environment import has_environment_override
+from ...connectors.git import workspace
+from ...connectors.git.workspace import (_configure_worktree_author, _git, _git_author,
                         _identity, _worktree_config_preflight, github_origin,
                         github_repository, repository_settings, require_github_origin)
 
@@ -20,11 +21,11 @@ _MAX_JSON = 4096
 
 def _public_pair(pair):
     if not isinstance(pair, dict) or pair.keys() != {'name', 'email'}:
-        raise WorkspaceError('Expected a configured public Git identity.')
+        raise workspace.WorkspaceError('Expected a configured public Git identity.')
     name, email = pair['name'], pair['email']
     _git_author({'git_author_name': name, 'git_author_email': email})
     if len(name) > 160 or '@' in name or len(email) > 100:
-        raise WorkspaceError('Use a public Git display name and GitHub noreply address for math handoff.')
+        raise workspace.WorkspaceError('Use a public Git display name and GitHub noreply address for math handoff.')
     return pair
 
 
@@ -42,7 +43,7 @@ def _scope(scope):
             or not all(_uuid(scope[k]) for k in ('workspace_id', 'parent_issue_id', 'agent_id'))
             or scope['role'] not in ROLES
             or any(type(scope[k]) is not int or scope[k] < 1 for k in ('round_number', 'attempt_number'))):
-        raise WorkspaceError('Invalid Git Identity Handoff scope.')
+        raise workspace.WorkspaceError('Invalid Git Identity Handoff scope.')
     return {**scope, 'repository': scope['repository'].casefold()}
 
 
@@ -75,51 +76,52 @@ def validate_recipient(cwd, text, *, expected_scope, apply_worktree_override=Fal
     write isolated worktree identity; this never commits, rewrites or pushes.
     """
     if not isinstance(text, str) or not 0 < len(text) <= _MAX_JSON:
-        raise WorkspaceError('Expected a bounded Git Identity Handoff JSON object.')
+        raise workspace.WorkspaceError('Expected a bounded Git Identity Handoff JSON object.')
     try:
         handoff = json.loads(text, object_pairs_hook=_unique)
     except (ValueError, RecursionError):
-        raise WorkspaceError('Expected a Git Identity Handoff JSON object without duplicate keys.') from None
+        raise workspace.WorkspaceError('Expected a Git Identity Handoff JSON object without duplicate keys.') from None
     scope = _scope(expected_scope)
     if (not isinstance(handoff, dict) or type(handoff.get('version')) is not int
             or handoff['version'] != 1 or _scope(handoff.get('scope')) != scope):
-        raise WorkspaceError('Git Identity Handoff does not match the current role assignment.')
+        raise workspace.WorkspaceError('Git Identity Handoff does not match the current role assignment.')
     expected = envelope(scope, handoff.get(IDENTITY))
     if handoff.keys() != expected.keys() or handoff.get('mode') != expected['mode']:
-        raise WorkspaceError('Invalid Git Identity Handoff mode or fields.')
+        raise workspace.WorkspaceError('Invalid Git Identity Handoff mode or fields.')
     # The internal Git runner sanitizes Git env. Do not bless a check that the
     # role's subsequent plain Git invocation could retarget or override.
-    if any(key.upper().startswith(('GIT_CONFIG', 'GIT_AUTHOR_', 'GIT_COMMITTER_'))
-           or key.upper() in {'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'}
-           for key in os.environ):
-        raise WorkspaceError('Clear Git environment overrides before validating the recipient checkout.')
+    if has_environment_override(prefixes=('GIT_CONFIG', 'GIT_AUTHOR_', 'GIT_COMMITTER_'),
+                                names={'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE'}):
+        raise workspace.WorkspaceError('Clear Git environment overrides before validating the recipient checkout.')
     try:
         path = Path(cwd).resolve(strict=True)
         common, git_dir = _identity(path)
         url, repository = github_origin(path)
         if repository.casefold() != scope['repository']:
-            raise WorkspaceError('Recipient Git origin does not match the assigned repository.')
+            raise workspace.WorkspaceError('Recipient Git origin does not match the assigned repository.')
         require_github_origin(path, url)
         if expected['mode'] == 'read-only':
             if apply_worktree_override:
-                raise WorkspaceError('This role is read-only.')
+                raise workspace.WorkspaceError('This role is read-only.')
             return {'mode': 'read-only', 'identity_checked': False}
         identity = expected[IDENTITY]
         if identity is None:
-            raise WorkspaceError('No public Git identity was configured; stop before committing or publishing.')
+            raise workspace.WorkspaceError('No public Git identity was configured; stop before committing or publishing.')
         prefix = f'{identity["name"]} <{identity["email"]}> '
         if apply_worktree_override:
             if git_dir == common or _worktree_config_preflight(path, common):
-                raise WorkspaceError('An isolated linked worktree with worktreeConfig already enabled is required.')
+                raise workspace.WorkspaceError(
+                    'An isolated linked worktree with worktreeConfig already enabled is required.')
             _configure_worktree_author(path, common, git_dir, (identity['name'], identity['email']), False)
         try:
             matches = all(_git(path, 'var', key).startswith(prefix) for key in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'))
-        except GitCommandFailure:
+        except workspace.GitCommandFailure:
             matches = False
         if not matches:
-            raise WorkspaceError('Recipient author or committer differs from the handoff; obtain a scoped worktree-only override.')
+            raise workspace.WorkspaceError(
+                'Recipient author or committer differs from the handoff; obtain a scoped worktree-only override.')
     except (OSError, RuntimeError):
-        raise WorkspaceError('Recipient checkout is unavailable.') from None
+        raise workspace.WorkspaceError('Recipient checkout is unavailable.') from None
     return {'mode': 'validate-only', 'identity_checked': True}
 
 
@@ -137,7 +139,7 @@ def main(argv=None):
     try:
         result = validate_recipient(cwd, sys.stdin.read(_MAX_JSON + 1).strip(), expected_scope=args,
                                     apply_worktree_override=override)
-    except WorkspaceError as exc:
+    except workspace.WorkspaceError as exc:
         parser.exit(1, f'{exc}\n')
     print(json.dumps(result, sort_keys=True))
     return 0

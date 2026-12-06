@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -14,9 +13,8 @@ import time
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
-from ...adapters.hermes.child_env import generic_child_env
+from ...core.config import environment
 from ..multica.multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
-from ...core.config.project_context import GITHUB_TOKEN_PREFIX, github_token_reference
 from ..git.workspace import WorkspaceError, _git, _identity
 
 PREPARE = 'evolis_github_prepare'
@@ -44,7 +42,7 @@ _PROJECT_GITHUB_REF = ContextVar('evolis_project_github_ref', default=None)
 def project_github_scope(snapshot):
     context = (snapshot.get('execution_scope') or {}).get('project_context') or {}
     ref = context.get('github_token_ref')
-    if ref is not None and not github_token_reference(ref):
+    if ref is not None and not environment.github_token_reference(ref):
         raise WorkspaceError('Invalid frozen GitHub credential reference.')
     marker = _PROJECT_GITHUB_REF.set(ref)
     try:
@@ -152,11 +150,11 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
 
 
 def cli_environment(executable, child_env=None):
-    env = {key: value for key, value in generic_child_env(child_env).items()
-           if not key.upper().startswith(GITHUB_TOKEN_PREFIX)}
+    env = {key: value for key, value in environment.generic_child_env(child_env).items()
+           if not key.upper().startswith(environment.GITHUB_CREDENTIAL_ENV_PREFIX)}
     env.update(GH_PROMPT_DISABLED='1', GH_NO_UPDATE_NOTIFIER='1')
     if executable == 'gh' and (ref := _PROJECT_GITHUB_REF.get()) is not None:
-        token = os.environ.get(ref)
+        token = environment.environment_value(ref)
         if not token or not token.isascii() or any(c.isspace() or not c.isprintable() for c in token):
             raise WorkspaceError('The frozen GitHub credential reference is unavailable.')
         for key in list(env):

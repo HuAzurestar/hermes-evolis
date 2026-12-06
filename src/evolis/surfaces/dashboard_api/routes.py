@@ -33,7 +33,7 @@ def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | N
             params = read_parameters(request, path, 'get')
             views = await run_in_threadpool(profile_views, dashboard, params.pop('profile'), write=False)
             if model is None:
-                return await invalidation_stream(views)
+                return await invalidation_stream(views, dashboard)
             result = await run_in_threadpool(handler, views, dashboard, params)
         except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error) as error:
             return _failure(error)

@@ -10,6 +10,7 @@ from ...connectors.git.workspace import _git
 
 METHODS = ('squash', 'merge', 'rebase')
 MODES = ('direct', 'manual', 'multica')
+_GITHUB_METHOD_FLAGS = {'merge': 'allow_merge_commit', 'squash': 'allow_squash_merge', 'rebase': 'allow_rebase_merge'}
 _NODE = re.compile(r'[A-Za-z0-9_+/=-]{1,255}')
 
 
@@ -51,6 +52,31 @@ def frozen_policy(snapshot, *, default_method, required_method=None):
 def approval_summary(policy):
     ready = 'automatic Ready allowed' if policy['auto_ready_on_approve'] else 'no automatic Ready'
     return f"Landing: {policy['landing_mode']}; method: {policy['merge_method']}; {ready}."
+
+
+def development_policy(snapshot, *, heat_test):
+    return frozen_policy(snapshot, default_method='squash' if heat_test else 'merge',
+                         required_method='squash' if heat_test else None)
+
+
+def verify_prepare_method(cwd, snapshot, repository, *, heat_test):
+    """Check repository settings only; branch restrictions and write grants are separate."""
+    policy = development_policy(snapshot, heat_test=heat_test)
+    method = policy['merge_method'] if policy else 'squash' if heat_test else None
+    if method is None:
+        return  # Legacy generic Runs never pinned a single merge method.
+    settings = gh._gh(cwd, f'repos/{repository}')
+    settings = settings if isinstance(settings, dict) else {}
+    name = settings.get('full_name')
+    gh._require(isinstance(name, str) and name.casefold() == repository.casefold(),
+                'Could not verify GitHub repository identity for the merge-method preflight.')
+    gh._require(all(type(settings.get(flag)) is bool for flag in _GITHUB_METHOD_FLAGS.values()),
+                f'Could not verify allowed merge methods for {repository}; check GitHub access and settings.')
+    allowed = [key for key, flag in _GITHUB_METHOD_FLAGS.items() if settings[flag]]
+    gh._require(method in allowed,
+                f"GitHub does not allow the required merge method '{method}' for {repository} "
+                f"(allowed: {', '.join(allowed) or 'none'}). "
+                'Enable it on GitHub or start a new Run with a compatible policy.')
 
 
 def _linear_trees(cwd, base, tip, *, git=_git):

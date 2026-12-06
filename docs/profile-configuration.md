@@ -1,0 +1,7 @@
+# Inspect and migrate Profile configuration
+
+`evolis config show --profile <name>` (or `--profile-root <directory>`) reports the effective non-secret values and their sources. Explicit CLI values override recognized process variables; those override `evolis.yaml`, then built-in defaults. `--profile-root` always wins as the directory selection. A value in the selected Profile's YAML cannot redirect the caller to a different directory. Credential fields in the report indicate presence only.
+
+`evolis config migrate --profile-root <directory>` converts recognized non-secret settings from that Profile's `.env` and moves the legacy project registry from `evolis/projects.json` to `evolis/projects.yaml`. It saves the old registry as `evolis/projects.json.bak`; it never overwrites a destination. To import an old checkout-local `.env`, explicitly pass `--env-file <path>`. Normal launcher startup does not load the current directory's `.env`.
+
+Migration leaves the original `.env`, tokens, vault, and integrations unchanged. Keep the current credential source until each integration supports and has verified the replacement. Do not configure both registry formats. The project registry can register multiple candidates; a v0.4 Run admits only one repository. See the [configuration contract](contracts/configuration-v1.md) for field names and the [Workflow configuration](workflow-config.md) for repository-level landing overrides.

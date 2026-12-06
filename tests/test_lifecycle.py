@@ -69,6 +69,46 @@ assert external_await._resume_local(plugin.parent, '', '') == {
                     cwd=self.root, capture_output=True, text=True, timeout=15)
         self.assertEqual(probe.returncode, 0, probe.stderr)
 
+    def test_config_admission_under_standalone_namespace(self):
+        self.managed()
+        self.assertEqual(self.invoke('install')[0], 0)
+        script = """
+import importlib.abc
+import importlib.util
+import os
+from pathlib import Path
+import sys
+
+class NoHostPackage(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'evolis' or fullname.startswith('evolis.'):
+            raise AssertionError(f'plugin tried to import the host package: {fullname}')
+
+sys.meta_path.insert(0, NoHostPackage())
+plugin = Path(sys.argv[1])
+spec = importlib.util.spec_from_file_location('installed_evolis', plugin / '__init__.py',
+                                               submodule_search_locations=[str(plugin)])
+module = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = module
+spec.loader.exec_module(module)
+from installed_evolis import host_signals
+from installed_evolis.adapters.hermes import external_await
+from installed_evolis.core.config import snapshot
+from installed_evolis.core.session_binding import SessionBinding
+from installed_evolis.workflows.math_paper import math_git_identity
+os.environ['EVOLIS_WAKE_HOST_ID'] = 'standalone-host'
+os.environ['EVOLIS_ALLOW_LOCAL_CLI_WAKE'] = '0'
+assert host_signals.wake_host_id() == 'standalone-host'
+assert external_await._resume_local(plugin.parent, '', '') == {'status': 'disabled', 'reason': 'disabled'}
+service = SessionBinding(plugin.parent)
+assert isinstance(service.config.pin(), snapshot.ProfileSnapshot)
+assert service.config.pin().project_registry() == ({}, {}, {})
+assert math_git_identity.__package__.startswith('installed_evolis.')
+"""
+        probe = run([sys.executable, '-I', '-c', script, str(self.target.plugin)],
+                    cwd=self.root, capture_output=True, text=True, timeout=15)
+        self.assertEqual(probe.returncode, 0, probe.stderr)
+
     def test_install_repair_uninstall_and_preservation(self):
         self.managed()
         ordinary = self.root / 'profiles' / 'ordinary'
