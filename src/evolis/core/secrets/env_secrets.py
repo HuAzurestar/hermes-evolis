@@ -37,7 +37,7 @@ class SecretError(ValueError):
 __all__ = [
     'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
     'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
-    'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
+    'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name', 'vault_health',
 ]
 
 _NAME = re.compile(r'[A-Z][A-Z0-9_]{1,63}\Z', re.ASCII)
@@ -165,12 +165,13 @@ def _save(path, root, source, cipher, rows):
     run_store.publish_json(path, {'source': source, 'index': index})
 
 
-def _paths(profile):
+def _paths(profile, *, create: bool = True):
     root = Path(profile).resolve()
     parent = root / 'evolis'
     if parent.is_symlink():
         raise SecretError('Unsafe vault location.')
-    parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if os.name != 'nt' and (parent.stat().st_uid != os.getuid() or parent.stat().st_mode & 0o022):
         raise SecretError('Unsafe vault directory permissions.')
     return root, parent / 'secrets.enc.json'
@@ -351,6 +352,22 @@ def _load_scoped(root: Path, path: Path, *, create: bool = False) -> tuple[KeySo
         'tuple[object, KeySource, AESGCM, str, _Rows]', _load(root, path, must_exist=not create),
     )
     return source, cipher, rows
+
+
+def vault_health(profile: Path) -> Literal['absent', 'healthy', 'unavailable']:
+    """Authenticate the existing vault index without locking, provisioning or resolving entries."""
+    try:
+        root, path = _paths(profile, create=False)
+        if _exists(path.with_suffix('.pending')):
+            return 'unavailable'
+        if not _exists(path):
+            return 'absent'
+        return 'healthy' if isinstance(_load(root, path, must_exist=True)[4], dict) else 'unavailable'
+    except FileNotFoundError:
+        return 'absent'
+    except Exception:
+        # Crypto, file and keyring errors must not expose inputs or key material.
+        return 'unavailable'
 
 
 def _encode_value(value: object) -> bytes:

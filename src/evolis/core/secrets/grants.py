@@ -6,10 +6,10 @@ or import them into another Profile. No new schema or startup hook is needed.
 """
 
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from sqlite3 import Connection
+from sqlite3 import Connection, connect
 from typing import Annotated, Literal
 from uuid import uuid4
 
@@ -28,7 +28,7 @@ from evolis.contracts.secrets import (
 )
 from evolis.storage.database import Database
 
-__all__ = ['ClaimRef', 'GrantApproval', 'GrantContext', 'GrantDenied', 'GrantStore', 'UseResult']
+__all__ = ['ClaimRef', 'GrantApproval', 'GrantContext', 'GrantDenied', 'GrantStore', 'UseResult', 'outstanding_claims']
 
 
 class ClaimRef(WireModel):
@@ -167,9 +167,32 @@ class _Journal:
     def claim_closed(self, claim: ClaimRef) -> bool:
         return self.closed or (claim.task, claim.claim_id) in self.closed_claims
 
+    def outstanding(self, now: datetime) -> Generator[ClaimRef, None, None]:
+        for grant_id, issued in self.grants.items():
+            request = issued.grant.request
+            if (not self.claim_closed(issued.claim) and grant_id not in self.revoked and request.expires_at > now
+                    and len(self.uses.get(grant_id, ())) < request.max_uses):
+                yield issued.claim
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+def outstanding_claims(profile: Path) -> tuple[ClaimRef, ...]:
+    """Read claims for unexpired, unspent and unfenced grants; do not open a writer or migrate."""
+    path = profile / 'evolis' / 'storage.sqlite3'
+    if path.resolve() != path or any(path.with_name(path.name + suffix).is_symlink() for suffix in ('-wal', '-shm')):
+        raise ValueError('Unsafe Grant database location.')
+    if not path.exists():
+        return ()
+    if not path.is_file():
+        raise ValueError('Invalid Grant database location.')
+    with closing(connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.2)) as conn:
+        conn.execute('BEGIN')  # Keep the list of Runs and their journal rows on one SQLite snapshot.
+        runs = conn.execute("SELECT DISTINCT run_id FROM audit_events WHERE event_type = 'grant.issued'")
+        now = _now()
+        return tuple(claim for (run_id,) in runs for claim in _Journal(conn, run_id).outstanding(now))
 
 
 def _binding_fields(binding: GrantBinding) -> tuple[str, str | None, str, str, str, str]:

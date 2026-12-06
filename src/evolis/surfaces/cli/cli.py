@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 
 from evolis.adapters.hermes import updates
@@ -306,7 +307,10 @@ def _manage_installation(args, launcher, source, argv, asset):
         if args.command == 'install' and args.inherit_default_model:
             from ...adapters.hermes.lifecycle import inherit_model
             return inherit_model(target)
-        return lifecycle(args.command, target)
+        status = lifecycle(args.command, target)
+        if args.command == 'doctor':
+            import_module('.doctor_checks', __package__).report(target.home, target.name)
+        return status
     except (LifecycleError, OSError, ValueError, subprocess.SubprocessError) as exc:
         print(f"evolis {args.command}: {exc}", file=sys.stderr)
         return 1
