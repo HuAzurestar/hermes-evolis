@@ -54,7 +54,7 @@ class ScopedSecretVaultTests(unittest.TestCase):
         for scope, subject in [('project', 'missing'), ('run', 'b' * 32)]:
             with self.subTest(scope=scope), self.assertRaises(vault.SecretError):
                 self.read(scope, subject)
-        self.assertEqual(vault._selected(self.profile, 'b' * 32, _NAME), 'profile-canary')
+        self.assertEqual(vault.select_secret(self.profile, 'b' * 32, _NAME), 'profile-canary')
         vault.cleanup_run_secrets(self.profile, _RUN)
         self.assertEqual(self.read('project', _RUN), 'project-run-canary')
         with self.assertRaises(vault.SecretError):
@@ -122,8 +122,8 @@ class ScopedSecretVaultTests(unittest.TestCase):
         self.assertEqual(json.loads(self.path.read_text())['source'], 'keychain')
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(self.read('project', 'demo'), _CANARY)
-            self.assertEqual(vault._selected(self.profile, _RUN, _NAME), _CANARY)
-            self.assertEqual(vault._selected(self.profile, 'b' * 32, _NAME), 'legacy-canary')
+            self.assertEqual(vault.select_secret(self.profile, _RUN, _NAME), _CANARY)
+            self.assertEqual(vault.select_secret(self.profile, 'b' * 32, _NAME), 'legacy-canary')
         self.native.return_value = None
         with self.assertRaises(vault.SecretError):
             self.read('project', 'demo')
