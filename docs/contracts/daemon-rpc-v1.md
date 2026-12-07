@@ -8,6 +8,12 @@ The caller supplies an absolute or relative socket path with a trusted parent pa
 
 This phase does not wire Dashboard or wake supervision, server-initiated events, Windows named pipes, MCP, or daemon lifecycle commands. There is no earlier wire version than v1, and no second tool-schema revision is advertised. The future push protocol must be specified separately; v1 rejects notifications.
 
+## Opt-in Hermes client
+
+`evolis.adapters.hermes.shim.HermesShim` is a standard-library Unix client, not the installed plugin entry point. An embedding host supplies the socket path and a private directory dedicated to that Profile and endpoint. It can use `tools()` to build a new tool snapshot, `proxy()` to forward an invocation with its original IDs, and `hook()` to receive a validated v1 decision. For tool hooks, pass `tool=(original_call_id, tool_name)`. The host remains responsible for registration and verification before applying authoritative decisions. The daemon remains responsible for tool authorization.
+
+Only a failed connection before sending a request enables the last-good catalog or best-effort observation spooling. The spool keeps at most 32 metadata-only events; the host may call `flush_observations()` off the hot path after reconnecting. Replay cannot apply a decision and an unacknowledged observation may be replayed again. Tool invocations are never retried automatically. Existing Hermes registration, native approval, and wake delivery remain on the legacy path. Daemon dispatch and approval round-trip integration, live cutover, and `reload-plugins` verification are deferred.
+
 ## Transport and negotiation
 
 - Local IPC only. On Unix use a Profile-owned Unix domain socket in a private directory, with socket mode `0600` and a peer UID check against the daemon owner. On Windows use a local named pipe with an owner-only ACL and remote clients rejected. A path, request ID, session ID, or Run ID is not authentication. No TCP fallback.
