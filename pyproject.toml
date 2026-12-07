@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-evolis"
-version = "0.3.24"
+version = "0.3.24.post20261207061002+g9ad"
 description = "Launch Hermes Agent with a dedicated Evolis profile"
 readme = "README.md"
 requires-python = ">=3.10"
