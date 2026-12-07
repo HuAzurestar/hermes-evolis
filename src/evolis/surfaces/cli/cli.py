@@ -16,6 +16,7 @@ from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, 
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
 from . import benchmark_export, bootstrap, config_command, friction_export, run_commands
+from .daemon_commands import add_daemon_parsers, daemon_command
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
 from .hook_command import add_hook_parser, hook_command
@@ -168,6 +169,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     commands = parser.add_subparsers(dest="command", required=True)
     start, management = management_parsers(commands)
     add_hook_parser(commands)
+    add_daemon_parsers(commands, _profile_options)
     dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
     config_command.add_parser(commands, _profile_options)
     legacy_runs = config_command.storage_parser(commands, _profile_options)
@@ -184,7 +186,8 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
     if args.command in ('storage', 'config'):
         return _configuration_command(args, legacy_runs, parser, source_dir, argv)
-    standalone = {'update': _update_command, 'hook': hook_command}
+    standalone = {'update': _update_command, 'hook': hook_command,
+                  'daemon': _daemon_stdio_command, 'mcp': _daemon_stdio_command}
     if args.command in standalone:
         return standalone[args.command](args, parser, source_dir, argv)
     if args.command == 'trajectory':
@@ -197,6 +200,10 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                                  on_missing=_missing_handler(parser, source_dir, argv))
     managed = start if args.command == 'start' else management[args.command]
     return _hermes_command(args, managed, parser, source_dir, argv)
+
+def _daemon_stdio_command(args, parser, source_dir, argv):
+    return daemon_command(args, profile_root=_profile_root, on_missing=_missing_handler(parser, source_dir, argv))
+
 
 def _import_storage(args, legacy_runs, parser, source_dir, argv):
     import sqlite3

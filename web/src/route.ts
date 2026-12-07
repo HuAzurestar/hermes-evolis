@@ -4,20 +4,45 @@ type Route = { profile: string; root: string; legacy: string } & (
   { page: "trace"; runId: string } | { page: Exclude<Page, "trace"> }
 );
 
-export function parseRoute(pathname: string): Route | null {
-  const segments: (string | undefined)[] = pathname.split("/");
-  const [, namespace, profile, mode, page = "runs", runId] = segments;
+export function dashboardMeta(name: "base" | "csrf"): string {
+  if (typeof document === "undefined") return "";
+  return (
+    document.querySelector<HTMLMetaElement>(`meta[name="evolis-${name}"]`)
+      ?.content ?? ""
+  );
+}
+
+export function dashboardBase(): string {
+  const prefix = dashboardMeta("base");
+  return /^(?:\/[A-Za-z0-9_-]+)*$/.test(prefix) ? prefix : "";
+}
+
+export function profileScope(root: string): string {
+  return root.replace(/(\/p\/[^/]+)\/next$/, "$1");
+}
+
+export function parseRoute(
+  pathname: string,
+  prefix = dashboardBase(),
+): Route | null {
+  if (!pathname.startsWith(`${prefix}/`)) return null;
+  const segments: (string | undefined)[] = pathname
+    .slice(prefix.length)
+    .split("/");
+  const [, namespace, profile] = segments;
+  const next = segments[3] === "next";
+  const [page = "runs", runId, ...extra] = segments.slice(next ? 4 : 3);
   if (
     namespace !== "p" ||
     profile === undefined ||
     !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) ||
-    mode !== "next" ||
-    segments.length > 6 ||
+    extra.length > 0 ||
     segments[0] !== ""
   )
     return null;
-  const root = `/p/${profile}/next`;
-  const legacy = `/p/${profile}/legacy`;
+  const scope = `${prefix}/p/${profile}`;
+  const root = next && !dashboardMeta("csrf") ? `${scope}/next` : scope;
+  const legacy = `${scope}/legacy`;
   if (page === "runs" && runId && /^[a-f0-9]{32}$/.test(runId)) {
     return {
       profile,

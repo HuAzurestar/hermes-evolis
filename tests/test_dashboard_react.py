@@ -20,10 +20,19 @@ from evolis.surfaces.dashboard.dashboard import DashboardServer, HOST, RemotePre
 PACKAGED_BUNDLE = dashboard_react.BUNDLE_ROOT
 SCRIPT = '/dashboard-react/assets/index-Abcd12_-X.js'
 STYLE = '/dashboard-react/assets/index-12345678.css'
-INDEX = (f'<!doctype html><div id="root"></div><script type="module" src="{SCRIPT}"></script>'
-         f'<link rel="stylesheet" href="{STYLE}">').encode()
+INDEX = (f'<!doctype html><head><script type="module" src="./assets/{Path(SCRIPT).name}"></script>'
+         f'<link rel="stylesheet" href="./assets/{Path(STYLE).name}"></head><div id="root"></div>').encode()
 SCRIPT_BYTES = b'export const dashboard = true;\n'
 STYLE_BYTES = b'body { margin: 0; }\n'
+
+
+def build_bundle(root):
+    assets = root / 'assets'
+    assets.mkdir(parents=True)
+    (root / 'index.html').write_bytes(INDEX)
+    (assets / Path(SCRIPT).name).write_bytes(SCRIPT_BYTES)
+    (assets / Path(STYLE).name).write_bytes(STYLE_BYTES)
+    return assets
 
 
 class UnixConnection(HTTPConnection):
@@ -68,12 +77,7 @@ class DashboardReactTests(unittest.TestCase):
         return temp.name
 
     def build(self):
-        assets = self.bundle / 'assets'
-        assets.mkdir(parents=True)
-        (self.bundle / 'index.html').write_bytes(INDEX)
-        (assets / Path(SCRIPT).name).write_bytes(SCRIPT_BYTES)
-        (assets / Path(STYLE).name).write_bytes(STYLE_BYTES)
-        return assets
+        return build_bundle(self.bundle)
 
     def start(self, server):
         self.addCleanup(server.server_close)
@@ -120,7 +124,7 @@ class DashboardReactTests(unittest.TestCase):
         for route, canonical in self.routes.items():
             with self.subTest(route=route):
                 status, headers, body = self.request('/p/evolis/next' + route)
-                self.assertEqual((status, body), (200, INDEX))
+                self.assertEqual((status, body), (200, dashboard_react.Mount(self.server.url).render(INDEX)))
                 self.assertEqual(headers['Content-Type'], 'text/html; charset=utf-8')
                 self.assertEqual(headers['Cache-Control'], 'no-store')
                 self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
@@ -186,7 +190,7 @@ class DashboardReactTests(unittest.TestCase):
         self.assertEqual((status, body),
                          self.request('/p/evolis/runs', server=proxy, headers=headers)[::2])
         self.assertIn(b'href="/operator/p/evolis/runs', body)
-        self.assertEqual(self.request('/p/evolis/next', server=proxy)[2], INDEX)
+        self.assertEqual(self.request('/p/evolis/next', server=proxy)[2], dashboard_react.Mount(proxy.url).render(INDEX))
 
     @unittest.skipUnless(os.name == 'posix' and hasattr(socket, 'AF_UNIX'), 'requires private Unix sockets')
     def test_authenticated_remote_preview_does_not_serve_modern_or_legacy_aliases(self):

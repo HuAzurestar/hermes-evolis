@@ -15,7 +15,7 @@ import test_pola98_blocked_revise as fixtures
 
 
 class RecoveryTests(unittest.TestCase):
-    def protected_wait(self, action='merge'):
+    def protected_wait(self, action='merge', *, issued_at=1000):
         case = fixtures.BlockedRevisionTests()
         self.addCleanup(case.doCleanups)
         tool = promotion.LAND if action == 'merge' else promotion.VERIFY
@@ -23,7 +23,7 @@ class RecoveryTests(unittest.TestCase):
         case.make_run(task, workflow=promotion.WORKFLOW)
         facts = dict(repository='org/repo', base_branch='develop', base_sha='a'*40, branch='candidate',
                      head_sha='b'*40, tree_sha='c'*40, pr_number=1)
-        with patch('evolis.release_promotion.time.time', return_value=1000):
+        with patch('evolis.release_promotion.time.time', return_value=issued_at):
             offer = promotion.approval(case.read(), action, facts)
         claim = case.read()['control']['claims'][task]
         prepared = case.append(dict(kind='task_tool_finished', task_name=task, **claim, call_id='protected-offer',

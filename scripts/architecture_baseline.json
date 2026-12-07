@@ -319,7 +319,7 @@
     "src/evolis/core/continuation.py": 607,
     "src/evolis/core/run_store.py": 528,
     "src/evolis/core/session_binding.py": 615,
-    "src/evolis/surfaces/dashboard/dashboard.py": 751,
+    "src/evolis/surfaces/dashboard/dashboard.py": 750,
     "src/evolis/surfaces/dashboard/dashboard_runs.py": 683,
     "src/evolis/workflows/development/builtin_pipeline.py": 687,
     "src/evolis/workflows/math_paper/math_role_dispatch.py": 644,

@@ -11,10 +11,12 @@ from evolis.contracts.dashboard import (
     RunSummary,
 )
 from evolis.core.continuation import pending_clarify_wake
+from evolis.core.interaction import StaleInteraction
 from evolis.core.query import QueryNotFound
 from evolis.core.run_events import read_observations
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
 
+from .actions import approval_choice
 from .read_common import aware_time, is_preview, page_items, safe_identifier, safe_text
 from .read_delegation import queued_delegation
 
@@ -115,6 +117,20 @@ def _epoch(value):
     return None
 
 
+def _approval_reason(spec, candidate):
+    try:
+        action = approval_choice(spec['questions'], 'approve')
+        approval_choice(spec['questions'], 'decline')
+    except StaleInteraction:
+        return None
+    head = safe_identifier(candidate.get('head_sha'), pattern=r'[a-f0-9]{40}')
+    if not head:
+        return None
+    target = candidate.get('target_branch') or (candidate.get('policy') or {}).get('base_branch')
+    branch = safe_identifier(target, pattern=r'[A-Za-z0-9][A-Za-z0-9_.+/-]{0,127}')
+    return f'{action} · Candidate {head}' + (f' · Target {branch}' if branch else '')
+
+
 def _interaction(snapshot, task):
     if not (pending := pending_clarify(snapshot)):
         return None
@@ -126,7 +142,8 @@ def _interaction(snapshot, task):
         return None
     fields = dict(interaction_id=wait['interaction_id'], claim_id=wait['claim_id'], task_name=task)
     if candidate:
-        return Approval(kind='approval', reason='Approval required', expires_at=_expiration(candidate), **fields)
+        reason = _approval_reason(spec, candidate)
+        return Approval(kind='approval', reason=reason, expires_at=_expiration(candidate), **fields) if reason else None
     if questions := _questions(spec):
         return InputRequest(kind='input', reason=safe_text(spec.get('reason')) or 'Input required',
                             questions=questions, **fields)
