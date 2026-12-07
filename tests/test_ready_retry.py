@@ -36,6 +36,28 @@ class ReadyRecoveryTests(unittest.TestCase):
         self.checkpoint.assert_called_once()
         write.assert_called_once()
 
+    def test_acknowledged_write_with_failed_readback_is_not_retryable(self):
+        def accepted(*_):
+            self.read.side_effect = gh.TransientNetworkError('readback timeout')
+
+        with (patch.object(gh, '_ready_for_review', side_effect=accepted) as write,
+              self.assertRaisesRegex(landing.ReadyRetryBlocked, 'verify the exact Ready PR') as caught):
+            self.run_ready()
+        write.assert_called_once()
+        self.reserve.assert_called_once()
+        self.assertEqual(task_tools._failure_kind(caught.exception), 'ready_retry_blocked')
+
+    def test_ambiguous_ready_cannot_retry_a_different_node(self):
+        def lost(*_):
+            self.pr.update(node_id='different', draft=False)
+            raise gh.TransientNetworkError('timeout')
+
+        with (patch.object(gh, '_ready_for_review', side_effect=lost) as write,
+              self.assertRaisesRegex(WorkspaceError, 'PR node')):
+            self.run_ready()
+        write.assert_called_once()
+        self.reserve.assert_called_once()
+
     def test_drift_and_auth_expiry_after_failure_prevent_second_write(self):
         for drift in (False, True):
             with self.subTest(drift=drift):
@@ -78,11 +100,19 @@ class ReadyRecoveryTests(unittest.TestCase):
 
         self.assertEqual(plan(), 'old')
         self.assertIsNone(plan(call=dict(current, turn_id='old-turn')))
+        self.assertIsNone(plan(call=dict(current, turn_id='unknown')))
         self.assertIsNone(plan(scope=dict(SCOPE, node='changed')))
         self.assertIsNone(plan(call=dict(current, binding_id='changed')))
+        self.assertIsNone(plan(call=dict(current, task_name='foreign')))
+        del prior['ready_scope']
+        self.assertIsNone(plan())
+        prior['ready_scope'] = SCOPE
         outcome = dict(kind='task_tool_finished', call_id='old', status='error', error_kind='transient_network_error')
         snapshot['decisions'].append(outcome)
         self.assertEqual(plan(), 'old')
+        prior['ready_operator_request'] = 'operator-retry'
+        self.assertIsNone(plan())
+        del prior['ready_operator_request']
         outcome['error_kind'] = 'ready_retry_blocked'
         self.assertIsNone(plan())
         outcome['error_kind'] = 'transient_network_error'

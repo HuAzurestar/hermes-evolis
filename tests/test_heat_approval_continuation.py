@@ -63,6 +63,10 @@ class HeatApprovalContinuationTests(unittest.TestCase):
             self.assertIn('execution_scope.review_only', context)
             self.assertIn('无须另行口头授权'.encode('unicode_escape').decode(), context)
             self.assertNotIn('call evolis_ask for "acceptance"', context)
+            if turn == 'settle-two':
+                self.assertIn('last automatic turn', context)
+                self.assertIn('so the Task enters B', context)
+                self.assertIn('or duplicate an existing approval request', context)
             self.cont.finish(self.caller, turn, user_message=token)
         self.assertEqual(self.read()['decisions'][-1]['stalled_alert']['reason'], 'heat_approval_not_requested')
 

@@ -3,8 +3,10 @@
 from dataclasses import asdict
 import json
 from pathlib import Path
+from typing import Any, cast
 
 from ..connectors.multica.multica_intake import binding as multica_binding
+from .ci_blocker import current_ci_blocker
 from .run_events import read_observations
 from .run_store import RunStore
 from .session_binding import terminal_state
@@ -26,10 +28,10 @@ _ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': 
 _STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
 
 
-def _stalled_record(record, revision) -> dict:
+def _stalled_record(record: dict[str, Any], revision) -> dict:
     """Project only public alert facts, not claim identifiers or detector internals."""
     alert = record.get('stalled_alert')
-    alert = alert if isinstance(alert, dict) else {}
+    alert = cast('dict[str, Any]', alert) if isinstance(alert, dict) else {}
     task = alert.get('task_name', record.get('task_name'))
     at = alert.get('timestamp') or record.get('created_at') or record.get('observed_at')
     result: dict = dict(kind=record['kind'], revision=revision, task_name=task if isinstance(task, str) else None,
@@ -37,12 +39,16 @@ def _stalled_record(record, revision) -> dict:
     if record['kind'] == 'stalled_alert':
         turns = alert.get('consecutive_idle_turns')
         fingerprint = alert.get('fingerprint')
-        if result['task_name'] and type(turns) is int and turns > 0:
-            result['stalled_alert'] = dict(task_name=task, consecutive_idle_turns=turns,
+        reason = alert.get('reason')
+        has_idle_turns = type(turns) is int and turns > 0
+        if result['task_name'] and (has_idle_turns or reason == 'automation_budget_exhausted'):
+            result['stalled_alert'] = dict(task_name=task,
                                            timestamp=result['observed_at'],
+                                           **({'consecutive_idle_turns': turns} if has_idle_turns else {}),
                                            **({'fingerprint': fingerprint} if isinstance(fingerprint, str) else {}))
-            if alert.get('reason') == 'heat_approval_not_requested':
-                result['stalled_alert']['reason'] = alert['reason']
+            if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
+                          'automation_budget_exhausted'):
+                result['stalled_alert']['reason'] = reason
     return result
 
 
@@ -95,8 +101,9 @@ def _summary(run):
         else:
             control_state = 'active'
     stalled_alert = _current_stalled_alert(run, active)
+    wait_cause = current_ci_blocker(cast('dict[str, Any]', run), cast('str | None', active))
     if control_state == 'active':
-        display_status = 'Stalled' if stalled_alert else _ACTIVE_LABELS.get(state, state)
+        display_status = 'Stalled' if stalled_alert or wait_cause else _ACTIVE_LABELS.get(state, state)
     else:
         display_status = _CONTROL_LABELS[control_state]
     clarify_status = None
@@ -111,6 +118,7 @@ def _summary(run):
                 execution_allowed=control.get('execution_allowed'),
                 **({'waiting_operation_id': (control.get('await') or {}).get('operation_id')} if state == 'Q' else {}),
                 **({'clarify_status': clarify_status} if clarify_status else {}),
+                **({'wait_cause': wait_cause} if wait_cause else {}),
                 **({'stalled_alert': stalled_alert} if stalled_alert else {}),
                 **({'summary': run['summary']} if 'summary' in run else {}))
 
