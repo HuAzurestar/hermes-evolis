@@ -49,6 +49,10 @@ jobs:
           pnpm --filter @evolis/dashboard format:check
           pnpm --filter @evolis/dashboard test
           pnpm --filter @evolis/dashboard build
+      - name: Check the pinned Pi host adapter
+        run: |
+          pnpm --filter @evolis/pi-extension lint
+          pnpm --filter @evolis/pi-extension test
       - name: Build and install the wheel
         run: |
           python -m pip wheel --no-deps --wheel-dir "$RUNNER_TEMP/evolis-wheel" .
