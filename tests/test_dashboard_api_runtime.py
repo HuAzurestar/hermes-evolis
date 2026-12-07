@@ -194,7 +194,7 @@ class CombinedDashboardTests(TestCase):
             self.assertEqual(result['interaction_result']['responses'][0]['user_response'], DECLINE)
             self.assertEqual(post_json(site + restart, {'component': 'daemon'}, headers),
                              (202, {'component': 'daemon', 'status': 'accepted'}))
-            supervisor.assert_called_once_with(case.binding.profile_root)
+            supervisor.assert_called_once_with(case.binding.profile_root.resolve())
 
     def test_authenticated_legacy_alias_keeps_the_previous_approval_form_and_post(self):
         fixtures.build_bundle(self.bundle)
