@@ -1,3 +1,7 @@
 packages:
   - web
   - adapters/pi/extension
+
+allowBuilds:
+  # Pi consumes the prebuilt package; its postinstall is not needed.
+  protobufjs@7.6.6: false
