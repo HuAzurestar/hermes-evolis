@@ -134,8 +134,8 @@ def _failure_kind(exc):
                 and exc.facts.get('category') == 'transient_network_error' or isinstance(exc, MulticaReadFailure)
                 and exc.facts.get('kind') == 'transient_network_error'):
             return 'transient_network_error'
-        if isinstance(exc, landing.ReadyRetryBlocked):
-            return 'ready_retry_blocked'
+        if isinstance(exc, (landing.ReadyRetryBlocked, pipeline.release_ci.ReleaseCINotPassing)):
+            return getattr(exc, 'kind', 'ready_retry_blocked')
         if (isinstance(exc, (TimeoutError, TimeoutExpired))
                 or isinstance(exc, (GitCommandFailure, MulticaReadFailure)) and exc.facts.get('kind') == 'timeout'):
             return 'timeout_or_hang'
@@ -324,10 +324,11 @@ def dispatch_task_tool(
         error_kind = _failure_kind(exc)
         result = {'error': str(exc) if isinstance(exc, (WorkspaceError, ControlDenied))
                   else 'Workspace tool execution failed.'}
-        if error_kind in ('transient_network_error', 'ready_retry_blocked'):
+        if error_kind in ('transient_network_error', 'ready_retry_blocked', 'ci_not_triggered'):
             result['error_kind'] = error_kind
-        if error_kind == 'ready_retry_blocked':
-            result.update(state='awaiting_human_ready', reason=str(exc), ready=False)
+        if error_kind in ('ready_retry_blocked', 'ci_not_triggered'):
+            result.update(state='awaiting_human_ready' if error_kind == 'ready_retry_blocked' else error_kind,
+                          reason=str(exc), ready=False)
         for failure, key in ((PublishFailure, 'experiment_failure'), (MulticaReadFailure, 'multica_failure'),
                              (GitCommandFailure, 'git_failure')):
             if isinstance(exc, failure):

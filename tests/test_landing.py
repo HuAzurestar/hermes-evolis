@@ -94,6 +94,39 @@ class LocalLandingTests(unittest.TestCase):
         self.ready.assert_called_once()
         self.merge.assert_not_called()
 
+    def test_merge_transport_error_never_replays_open_pr(self):
+        self.mark_ready()
+        self.merge.side_effect = landing.gh.TransientNetworkError('timeout')
+        self.assertIsNone(self.attempt())  # Ask the caller to verify; not landing proof.
+        self.authorize.assert_called_once_with(reserve=True, write_key='merge:' + HEAD)
+        with self.assertRaisesRegex(WorkspaceError, 'No repeat'):
+            self.attempt()
+        self.merge.assert_called_once()
+
+    def test_scoped_ready_intent_cannot_advance_another_pr_node_to_merge(self):
+        self.mark_ready()
+        self.reserve(write_key='ready:' + HEAD, ready_scope={'candidate': FACTS, 'node': 'other'})
+        with self.assertRaisesRegex(WorkspaceError, 'different candidate or PR node'):
+            self.attempt()
+        self.authorize.assert_not_called()
+        self.merge.assert_not_called()
+
+    def test_merge_repins_refs_and_permission_after_checks(self):
+        self.mark_ready()
+
+        def changed(_checkpoint):
+            self.read_open.side_effect = WorkspaceError('live base drifted after checks')
+            return True
+
+        with self.assertRaisesRegex(WorkspaceError, 'live base drifted'):
+            self.attempt(release_checks=changed)
+        self.read_open.side_effect = lambda: self.pr.copy()
+        self.allow_merge.side_effect = [True, False]
+        with self.assertRaisesRegex(WorkspaceError, 'merge authorization changed'):
+            self.attempt(release_checks=lambda _: True)
+        self.authorize.assert_not_called()
+        self.merge.assert_not_called()
+
 
 class DispatchFenceTests(unittest.TestCase):
     def test_generic_direct_honors_exact_approved_method_and_policy(self):
@@ -107,7 +140,7 @@ class DispatchFenceTests(unittest.TestCase):
         def merge(*_, **kwargs):
             self.assertEqual(json.loads(kwargs['data']), {'sha': HEAD, 'merge_method': 'squash'})
             pr.update(state='closed', merged=True)
-            return {'merged': True}
+            raise landing.gh.TransientNetworkError('response lost after write')
 
         with (patch.object(pipeline, 'enabled', return_value=True),
               patch.object(pipeline, '_spec', return_value=FACTS['policy']),

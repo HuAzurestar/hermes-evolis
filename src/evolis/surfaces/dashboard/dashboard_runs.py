@@ -14,11 +14,14 @@ from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from ...core.config.profile import valid_name
 from ...core.query import Queries, QueryNotFound
 
-
 UNKNOWN = 'Unknown — not recorded'
-PREVIEW_LIMIT = 64 * 1024
-PAGE_SIZE = 25
-STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.'}
+PREVIEW_LIMIT, PAGE_SIZE = 64 * 1024, 25
+STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.',
+                 'ci_not_triggered': 'Release CI did not start. Inspect GitHub Actions and recheck the candidate.',
+                 'hermes_host_approval_blocked': 'Hermes tool approval was denied or timed out.',
+                 'model_retry_exhausted': 'Automatic model retries exhausted. '
+                                          'Use /retry in the controlling Hermes session.',
+                 'automation_budget_exhausted': 'Automatic continuation budget exhausted.'}
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'clarify_wait': 'Clarify requested', 'clarify_resolved': 'Clarify form ended',
                 'clarify_result': 'Clarify result', 'run_unblock': 'Task unblocked by operator',
@@ -222,7 +225,7 @@ def filter_state(run):
 
 RUN_STATUSES = {'all': 'All', 'active': 'Active', 'completed': 'Completed', 'inactive': 'Inactive'}
 RUN_SORTS = {'active_first': 'Active first', 'created_desc': 'Newest created', 'updated_desc': 'Last updated'}
-INACTIVE_RUN_STATES = {'paused', 'logged_out', 'session_ended', 'cancelled', 'failed'}
+INACTIVE_RUN_STATES = {'paused', 'logged_out', 'session_ended', 'cancelled', 'failed', 'stalled'}
 
 
 def run_filters(params):
@@ -242,16 +245,11 @@ def with_run_filters(path, params):
 
 def matching_runs(runs, params):
     query = params.get('q', '').strip().casefold()
-    state = params.get('state', '')
-    activity = params.get('activity', '')
-    status = params.get('status', 'all')
-    workflow = params.get('workflow', '')
+    state, activity, status, workflow = map(params.get, ('state', 'activity', 'status', 'workflow'))
     matches = []
     for run in runs:
-        control = run.get('control_state', 'active')
-        if activity == 'active' and control != 'active':
-            continue
-        if status in ('active', 'completed') and control != status:
+        control = 'stalled' if run.get('display_status') == 'Stalled' else run.get('control_state', 'active')
+        if (activity == 'active' and control != 'active') or (status in ('active', 'completed') and control != status):
             continue
         if status == 'inactive' and control not in INACTIVE_RUN_STATES:
             continue
@@ -275,8 +273,8 @@ def run_time(run, sort):
 def order_runs(runs, sort='active_first'):
     def key(run):
         at = run_time(run, sort)
-        active = sort == 'active_first' and run.get('control_state', 'active') == 'active'
-        return active, at is not None, at
+        active = run.get('control_state', 'active') == 'active' and run.get('display_status') != 'Stalled'
+        return sort == 'active_first' and active, at is not None, at
 
     return sorted(sorted(runs, key=lambda run: run['run_id']), key=key, reverse=True)
 
@@ -376,13 +374,13 @@ def run_diagnostics(run, scope, params, *, ready_reason=None):
             target = wait.get('target') or {}
             if type(target.get('pr_number')) is int and isinstance(target.get('head_sha'), str):
                 reason += f" · PR #{target['pr_number']} · {target['head_sha']}"
-    elif run.get('stalled_alert'):
+    elif run.get('stalled_alert') or run.get('wait_cause'):
         reason = stalled_reason(run) or 'Automatic continuation stopped making progress.'
     else:
         reason = '当前没有等待或阻塞'
     if run['execution_allowed'] is False and task is not None:
         reason = '运行无执行许可。' + (reason if state in ('B', 'Q') else '')
-    tone = 'wait' if run.get('stalled_alert') else STATE.get(state, ('未知状态', 'idle'))[1]
+    tone = 'wait' if run.get('stalled_alert') or run.get('wait_cause') else STATE.get(state, ('未知状态', 'idle'))[1]
     return (f'<section class="run-summary {tone}" aria-labelledby="run-summary-title">'
             '<h2 id="run-summary-title">运行摘要</h2><dl>'
             f'<div><dt>当前任务</dt><dd>{current}</dd></div>'
@@ -391,7 +389,7 @@ def run_diagnostics(run, scope, params, *, ready_reason=None):
 
 
 def stalled_reason(run):
-    reason = (run.get('stalled_alert') or {}).get('reason')
+    reason = run.get('wait_cause') or (run.get('stalled_alert') or {}).get('reason')
     return STALL_REASONS.get(reason) if isinstance(reason, str) else None
 
 
@@ -401,7 +399,7 @@ def stalled_notice(run, scope, profile, params):
     task = alert['task_name']
     target = link(with_run_filters(scope + task_path(run['run_id'], task), params), task)
     reason = stalled_reason(run)
-    if reason:
+    if reason == STALL_REASONS['heat_approval_not_requested']:
         guidance = ('If you want to proceed toward the heat-test merge, ask the controlling Hermes TUI session '
                     'to open the required approval form. Review and submit the decision yourself; '
                     'resuming the session does not approve the merge.')
@@ -414,12 +412,12 @@ def stalled_notice(run, scope, profile, params):
         recovery = f'<p>To reopen the controlling session: <code>{text(command)}</code></p>'
     return ('<section class="run-summary wait" aria-labelledby="stalled-title">'
             '<h2 id="stalled-title">Run stalled</h2>'
-            f'<p>{target} · {text(alert["consecutive_idle_turns"])} consecutive idle turns · '
+            f'<p>{target} · ' + (f'{text(turns)} consecutive idle turns · '
+                                if (turns := alert.get('consecutive_idle_turns')) else '') +
             f'{time_label(timestamp(alert["timestamp"]))}</p>'
             f'<p>{text(reason or "Automatic continuation stopped making progress.")} {text(guidance)}</p>'
             f'{recovery}'
             '</section>')
-
 
 def _decode_preview(data):
     """Decode whole characters inside the limit; validate any split character."""
@@ -581,7 +579,9 @@ class RunViews:
             focus = ' class="current-step"' if key == run['current_task'] else ''
             target = link(with_run_filters(self.scope + task_path(run_id, key), params), node['task']['title'])
             tasks.append(f'<li{focus}><div class="step-caption"><span><span class="step-index mono">{index:02}</span>'
-                         f'{target} · <code>{text(key)}</code></span>{status_badge(run["task_states"][key])}</div></li>')
+                         f'{target} · <code>{text(key)}</code></span>'
+                         + (run_badge(run) if focus and 'stalled_alert' in run
+                            else status_badge(run['task_states'][key])) + '</div></li>')
 
         permission = ('永久停止执行' if run['control_state'] == 'cancelled' else
                       {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))

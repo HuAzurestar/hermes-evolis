@@ -88,6 +88,21 @@ class DashboardReadTests(TestCase):
         self.assertEqual((ref.run_id, ref.revision), (run_id, committed['revision']))
         self.assertEqual(reads.get_run(views, ref.run_id, {'revision': ref.revision}), detail)
 
+    def test_automation_budget_alert_does_not_offer_approval(self):
+        actor, run_id = self.create(1)
+        self.checkout.submit(actor, 'A', 'claim')
+        store = self.binding.store
+        snapshot = store.read(run_id)
+        store.commit(run_id, expected_revision=snapshot['revision'], task_states={}, decision=dict(
+            kind='stalled_alert', task_name='A', **snapshot['control']['claims']['A'],
+            stalled_alert=dict(task_name='A', reason='automation_budget_exhausted')))
+        views = RunViews(self.root, profile='dev')
+        detail = reads.get_run(views, run_id, {})
+        self.assertEqual((detail.activity, detail.wait_cause, detail.pending_interaction), ('stalled', None, None))
+        page = views.render('/runs/' + run_id)
+        self.assertIn(b'Automatic continuation budget exhausted.', page)
+        self.assertNotIn(b'consecutive idle turns', page)
+
     def test_math_role_projects_verified_child_path_and_dispatch_attempt(self):
         fixture = math.RoleAwaitTests()
         self.addCleanup(fixture.doCleanups)

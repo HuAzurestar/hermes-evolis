@@ -11,6 +11,7 @@ from evolis.contracts.dashboard import (
     RunSummary,
 )
 from evolis.core.continuation import pending_clarify_wake
+from evolis.core.continuation_recovery import HOST_APPROVAL
 from evolis.core.query import QueryNotFound
 from evolis.core.run_events import read_observations
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
@@ -31,7 +32,7 @@ def _activity(run, pending_wake):
         return 'pending_wake'
     if run['state'] == 'B':
         return 'awaiting_human'
-    if run.get('stalled_alert'):
+    if run.get('stalled_alert') or run.get('wait_cause') == 'ci_not_triggered':
         return 'awaiting_human' if _wait_cause(run) == 'host_approval_timeout' else 'stalled'
     return 'active' if control == 'active' and run['state'] in ('P', 'R') else 'inactive'
 
@@ -46,12 +47,15 @@ def run_summary(run, *, pending_wake=False):
 
 
 def _wait_cause(run):
-    if run['state'] == 'B' or run.get('stalled_alert'):
-        reason = (run.get('stalled_alert') or {}).get('reason')
-        if reason in ('heat_approval_not_requested', 'host_approval_timeout'):
-            return 'host_approval_timeout'
-        if reason == 'ci_not_triggered':
-            return reason
+    reason = (run.get('stalled_alert') or {}).get('reason')
+    if reason == HOST_APPROVAL:
+        return 'host_approval_timeout'
+    if run.get('wait_cause') == 'ci_not_triggered':
+        return 'ci_not_triggered'
+    if reason in ('heat_approval_not_requested', 'host_approval_timeout'):
+        return 'host_approval_timeout'
+    if reason == 'ci_not_triggered':
+        return reason
     return None
 
 
