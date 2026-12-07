@@ -10,6 +10,8 @@
 - 找不到 CLI：先用 `uv tool list` 确认安装，再运行 `uv tool update-shell` 并重开终端；私有仓库须先确认 Git 的读取授权。若使用非标准 Hermes 或自建 TUI，可分别用 `HERMES_PYTHON` 与 `HERMES_TUI_DIR` 指明解释器和包含 `dist/entry.js` 的目录。运行时环境变量优先于当前目录的 `.env`；凭据仍由 Hermes Profile 管理。
 - Dashboard 端口占用时用 `evolis dashboard --port 0`；查看离线备份可用 `evolis dashboard --profile-root "<备份目录>"`。
 
+`evolis doctor --profile <名称>` 在受管 Profile 上额外检查密钥库加密索引、未撤销且仍有使用额度的 Grant、弃用设置及 `.env` 中已知的明文凭据字段。Grant 检查会与已提交的 Run 快照核对；快照缺失或不可读时会单独提示，不能据此认定授权已残留。诊断只给出修复建议，不显示凭据、Grant ID 或密钥指纹，也不会迁移配置、续发密钥或撤销授权。新增提示不改变安装组件诊断的退出码。
+
 ## 网页审批与 HTTPS 反代
 
 待确认的 Run 会显示「待确认」或「待审批」。开通网页操作时，应由可信的 HTTPS 反代先认证拥有审批权限的操作员，删除所有客户端提供的 `X-Evolis-Operator-Proxy` 请求头，并仅在认证后注入服务端令牌。反代保留浏览器的 `Origin` 和 `Sec-Fetch-*`，将上游 `Host` 设置为 Dashboard 的回环地址。
