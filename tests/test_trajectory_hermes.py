@@ -212,10 +212,13 @@ class HermesTrajectoryTests(unittest.TestCase):
                 patch('evolis.session_binding.SessionBinding.bound_run', return_value=snapshot):
             plugin.register(ctx)
             system_digest = sha256(ctx.sections['evolis.system-guide'].encode('utf-8')).hexdigest()
-            observer = ctx.hooks['post_api_request'][0].func.__self__
+            hooks = ctx.hooks['post_api_request']
+            observer = next(hook.func.__self__ for hook in hooks
+                            if isinstance(hook.func.__self__, HermesTrajectory))
             self.addCleanup(observer.close)
             for session in ('s', 'other'):
-                ctx.hooks['post_api_request'][0](session_id=session, model='requested-alias', usage={'input_tokens': 1})
+                for hook in hooks:
+                    hook(session_id=session, model='requested-alias', usage={'input_tokens': 1})
             snapshot['task_states']['build'] = 'S'
         observer.close()
         bound, unbound = list(self.store.events())
