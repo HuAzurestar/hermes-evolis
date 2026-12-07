@@ -274,7 +274,7 @@ class ReleasePromotionTests(unittest.TestCase):
         root = self.work.parent.resolve()
         service = SessionBinding(root)
         store = Mock()
-        store.list_runs.return_value = [dict(source, run_id='2' * 32, task_states={'landing': 'R'}), source]
+        store.list_runs.return_value = [dict(source, run_id='2' * 32), source]
         store.read.return_value = source
         service.store = store
         self.assertEqual(promotion.from_run(store, repo, run_id), (self.source, self.heat))
@@ -294,13 +294,12 @@ class ReleasePromotionTests(unittest.TestCase):
               patch('evolis.session_binding._view', return_value={})):
             from contextlib import nullcontext
             store.binding_lock.return_value = nullcontext()
-            view = service.run(caller, args, None, human_issue=True)
+            view = service.run(caller, {**args, 'source_run_id': run_id}, None, human_issue=True)
             self.assertEqual(view['summary'], 'TEST-9: Promotion fixture')
         creation = store.create.call_args
         self.assertEqual(creation.args[0], promotion.WORKFLOW)
         self.assertEqual(creation.kwargs['execution_scope']['promotion_source_run'], run_id)
         self.assertEqual(creation.kwargs['workspace_selection'], entries[repo.casefold()][1])
-        store.list_runs.return_value = [source, dict(source, run_id='3' * 32)]
         with self.assertRaisesRegex(WorkspaceError, 'No unique completed'):
             promotion.source_run_for_issue(store, issue)
 

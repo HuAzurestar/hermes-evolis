@@ -4,7 +4,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import traceback
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import UUID
 
 from evolis.multica_intake import MulticaReadFailure
@@ -38,17 +38,17 @@ class GitRetryTests(unittest.TestCase):
                 sleep.assert_called_once_with(0.25)
 
     def test_exhausted_read_reports_only_final_category_and_safe_facts(self):
-        first = self.exit_failure(f'fatal: unable to access {self.url}: Could not resolve proxy')
+        first = self.exit_failure(f'fatal: unable to access {self.url}: EOF')
         final = self.exit_failure(f'fatal: unable to access {self.url}: Connection reset by peer', code=1)
-        with (patch('evolis.workspace.subprocess.run', side_effect=[first, final]) as run,
+        with (patch('evolis.workspace.subprocess.run', side_effect=[first, first, final]) as run,
               patch('evolis.workspace.time.sleep') as sleep,
               self.assertRaises(GitCommandFailure) as raised):
             _git('.', 'fetch', self.url)
-        self.assertEqual(run.call_count, 2)
-        sleep.assert_called_once_with(0.25)
+        self.assertEqual(run.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [call(0.25), call(0.5)])
         exc = raised.exception
         self.assertEqual(exc.facts, {'kind': 'exit', 'exit_code': 1, 'command': 'fetch',
-                                     'category': 'proxy_or_network'})
+                                     'category': 'transient_network_error'})
         self.assertIsNone(exc.__context__)
         diagnostic = ''.join(traceback.format_exception(exc)) + repr(exc.facts)
         for fragment in ('fixture-token', 'example.invalid', 'fixture-private-output', 'Connection reset'):

@@ -71,9 +71,8 @@ evolis run abort-wait <run-id> <task-name> --profile <name> \
 
 先安装 `evolis install --add-asset evolis-release-promote`。这是执行既有热测的晋级，不是开发新功能，不重开七阶段开发 Run。
 
-- 有明确的原 Multica 工单：调用 `evolis_run`，传 `workflow_name: evolis-release-promote` 和 `issue_url`。Evolis 用同一个连接、工作区、项目、工单及仓库匹配唯一已完成的热测 Run，不根据卡片正文选仓；找不到唯一 Run 时须显式指定 Run 或分支。
-- 有原 Run 或分支：以 `workflow_name: evolis-release-promote` 启动，在 `prepare-promote` 传 `source_run_id` 或 `source_branch` 加 `target`。工单入口已经锁定来源，准备时只传 `target`。
-- 晋级 `develop` 从带固定 tag 的已验热测分支切出；晋级 `main` 从带固定预览 tag 的 `develop` 切出（`source_branch: develop`）。使用原工单或 Run 晋级 `main` 时，要先确认原热测已经进入该预览。不能从热测直接跳到 `main`。
+- 调用 `evolis_run` 时必须传 `workflow_name: evolis-release-promote` 和已确认的 Multica `issue_url`。Evolis 用同一个连接、工作区、项目、工单及仓库匹配已完成的热测 Run。多个热测匹配时，在同一次启动调用中再传明确的 `source_run_id`；不会自动选最新的 Run。
+- 启动时已锁定来源，`prepare-promote` 只传 `target`。晋级 `develop` 从带固定 tag 的已验热测分支切出；晋级 `main` 从带固定预览 tag 的 `develop` 切出，且须验证原热测已进入该预览。不能从热测直接跳到 `main`。
 - 在晋级工作树解决冲突、更新版本并提交，由 `verify-promote` 跑完整测试。通过后可用 `publish: true` 请求原生授权开 Draft，也可用 `pr_number` 绑定已开的 Merge PR。`land-promote` 用空参数核验人工合入，或用 `merge: true` 请求授权直合。两条路径都核对实际 CI 树、合并与固定 tag；不自动移动渠道。Multica 委托执行由 POLA-97 实现，不是本流程当前的落地方式。
 
 ## Evolis 可选发布路径

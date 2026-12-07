@@ -1,6 +1,6 @@
 title: 准备并预演晋级
 guide: |
-  以工单启动时只填 target；否则填 source_branch 或 source_run_id 加 target。晋级 main 从带固定预览 tag 的 develop 切出，不允许热测跳级。核对已发布热测身份，锁定实时目标、候选版本并在隔离工作树预演合并。
+  新 Run 必须绑定 Multica 工单及热测来源，只填 target。晋级 main 从带固定预览 tag 的 develop 切出，不允许热测跳级。核对已发布热测身份，锁定实时目标、候选版本并在隔离工作树预演合并。
   仅以当前 ready 回执的 call_id Checkout。
 tools: [{ref: evolis_prepare_promote}]
 acceptance: [{method: evolis.release_prepare_promote}]
