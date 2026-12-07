@@ -2,15 +2,19 @@
 
 import json
 import os
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
-from http.client import HTTPConnection
+from http.client import HTTPConnection, IncompleteRead
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 import test_dashboard_react as fixtures
+import test_interaction_recovery as recovery_fixtures
 
 from evolis.connectors.multica.multica_integration import save_config
 from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
@@ -20,12 +24,57 @@ from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard import DashboardServer
 from evolis.surfaces.dashboard_api.transport import run_dashboard
+from evolis.workflows.development.builtin_pipeline import APPROVE, DECLINE
+
+
+MOUNT = '/evolis'
+PROXY_TOKEN = 'operator-test-token-with-32-bytes'
+
+
+class OperatorProxy(BaseHTTPRequestHandler):
+    """Test the production proxy contract on a real socket without changing a service."""
+
+    upstream: DashboardServer
+
+    def do_GET(self):
+        self.forward()
+
+    def do_POST(self):
+        self.forward()
+
+    def log_message(self, *_args):
+        pass
+
+    def forward(self):
+        if not self.path.startswith(MOUNT + '/') or self.headers.get('Cookie') != 'operator=fixture':
+            self.send_error(403)
+            return
+        allowed = {'content-length', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'x-evolis-csrf'}
+        headers = {name: value for name, value in self.headers.items() if name.lower() in allowed}
+        headers['X-Evolis-Operator-Proxy'] = PROXY_TOKEN
+        data = self.rfile.read(int(self.headers.get('Content-Length', '0'))) if self.command == 'POST' else None
+        conn = HTTPConnection('127.0.0.1', self.upstream.server_port, timeout=10)
+        try:
+            conn.request(self.command, self.path.removeprefix(MOUNT), body=data, headers=headers)
+            reply = conn.getresponse()
+            self.send_response(reply.status)
+            for name, value in reply.getheaders():
+                if name.lower() not in ('connection', 'transfer-encoding'):
+                    self.send_header(name, value)
+            self.end_headers()
+            while chunk := reply.read1(8192):
+                self.wfile.write(chunk)
+        except (OSError, IncompleteRead):
+            pass  # Browser navigation closes the prior page's SSE socket.
+        finally:
+            conn.close()
 
 
 class CombinedDashboardTests(TestCase):
     enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
     root: Path
     run_id: str
+    bundle: Path
 
     def setUp(self):
         # Reuse the disposable Profile setup, but start the real FastAPI transport.
@@ -83,9 +132,44 @@ class CombinedDashboardTests(TestCase):
             self.assertEqual(set(json.loads(body)), {'code', 'message'})
         headers = {'Origin': 'https://other.example.test'}
         self.assertEqual(self.get(base + '/runs', headers)[0], 403)
-        fixtures.DashboardReactTests.build(self)
+        fixtures.build_bundle(self.bundle)
         self.assertEqual(self.get(fixtures.SCRIPT)[2], fixtures.SCRIPT_BYTES)
-        self.assertIn("script-src 'self'", self.get('/p/evolis/next/runs')[1]['Content-Security-Policy'])
+        for page in ('runs', 'insights', 'approvals', 'system', f'runs/{self.run_id}'):
+            status, headers, body = self.get('/p/evolis/' + page)
+            self.assertEqual(status, 200)
+            self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
+            self.assertIn(fixtures.SCRIPT.encode(), body)
+        self.assertEqual(self.get('/?q=demo')[1]['Location'], '/p/default/runs?q=demo')
+        self.assertEqual(self.get('/p/evolis')[1]['Location'], '/p/evolis/runs')
+        self.assertNotIn(fixtures.SCRIPT.encode(), self.get('/legacy')[2])
+        self.assertIn(f'/p/evolis/legacy/runs/{self.run_id}'.encode(), self.get('/p/evolis/legacy/runs')[2])
+
+    def test_authenticated_legacy_alias_keeps_the_previous_approval_form_and_post(self):
+        fixtures.build_bundle(self.bundle)
+        recovery = recovery_fixtures.RecoveryTests()
+        self.addCleanup(recovery.doCleanups)
+        case, facts, _, _, waiting = recovery.protected_wait(issued_at=int(time()))
+        origin = 'https://operator.example.test'
+        with patch.dict(os.environ, EVOLIS_DASHBOARD_ACTION_ORIGIN=origin,
+                        EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN=PROXY_TOKEN, EVOLIS_DASHBOARD_OPERATOR_BASE_PATH=MOUNT):
+            self.start(DashboardServer(0, data_root=case.binding.profile_root))
+        path = f'/p/default/legacy/runs/{case.run_id}'
+        headers = {'X-Evolis-Operator-Proxy': PROXY_TOKEN, 'Origin': origin, 'Sec-Fetch-Site': 'same-origin',
+                   'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-User': '?1'}
+        status, _, body = self.get(path, headers)
+        self.assertEqual(status, 200)
+        self.assertIn(f'action="{case.run_id}/interaction"'.encode(), body)
+        self.assertIn(str(facts['head_sha']).encode(), body)
+        wait = waiting['decisions'][-1]
+        data = urlencode(dict(csrf=self.server.run_action_token, revision=waiting['revision'], run_id=case.run_id,
+                              interaction_id=wait['interaction_id'], claim_id=wait['claim_id'], answer_0=DECLINE))
+        with closing(self.connection()) as conn:
+            conn.request('POST', path + '/interaction', data,
+                         {**headers, 'Content-Type': 'application/x-www-form-urlencoded'})
+            response = conn.getresponse()
+            self.assertEqual((response.status, response.headers['Location']), (303, '../' + case.run_id))
+        result = case.read()['decisions'][len(waiting['decisions'])]
+        self.assertEqual(result['interaction_result']['responses'][0]['user_response'], DECLINE)
 
     def test_sse_emits_a_committed_change_without_blocking_html(self):
         connection = self.connection()
@@ -216,20 +300,69 @@ class CombinedDashboardTests(TestCase):
         connection.close()
 
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
-    def test_installed_frontend_reads_committed_run_without_mock_api(self):
+    def test_installed_frontend_reads_and_answers_with_real_api_at_both_mounts(self):
         from playwright.sync_api import expect, sync_playwright
 
-        # Use the installed wheel's frontend instead of the fixture bundle.
         from evolis.surfaces.dashboard import dashboard_react
-        from unittest.mock import patch
 
-        with patch.object(dashboard_react, 'BUNDLE_ROOT', fixtures.PACKAGED_BUNDLE), sync_playwright() as playwright:
-            browser = playwright.chromium.launch()
-            try:
-                page = browser.new_page()
-                with page.expect_response('**/api/v1/profiles/evolis/runs*') as response:
-                    page.goto(self.server.url + '/p/evolis/next/runs')
-                self.assertEqual(response.value.status, 200)
-                expect(page.get_by_text('demo', exact=True).first).to_be_visible()
-            finally:
-                browser.close()
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(dashboard_react, 'BUNDLE_ROOT', fixtures.PACKAGED_BUNDLE))
+            browser = stack.enter_context(sync_playwright()).chromium.launch()
+            stack.callback(browser.close)
+            recovery = recovery_fixtures.RecoveryTests()
+            self.addCleanup(recovery.doCleanups)
+            for proxied, button, choice in ((False, 'Approve', APPROVE), (True, 'Decline', DECLINE)):
+                with self.subTest(proxied=proxied):
+                    case, facts, _, _, waiting = recovery.protected_wait(issued_at=int(time()))
+                    site = self.browser_site(case.binding.profile_root, proxied)
+                    page = browser.new_page()
+                    if proxied:
+                        self.assertEqual(page.goto(site + '/').status, 403)
+                        page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': site + '/'}])
+                    self.check_browser_pages(expect, page, site, case.run_id)
+                    page.goto(f'{site}/p/default/runs/{case.run_id}')
+                    page.get_by_role('link', name='Open approvals').click()
+                    expect(page.get_by_text(f'Candidate {facts["head_sha"]}', exact=False)).to_be_visible()
+                    with page.expect_response('**/interactions/*/answer') as response:
+                        page.get_by_role('button', name=button, exact=True).click()
+                    self.assertEqual(response.value.status, 200)
+                    self.assertTrue(response.value.url.startswith(site + '/api/v1/'))
+                    expect(page.get_by_text('Answer recorded at revision', exact=False)).to_be_visible()
+                    expect(page.get_by_text('No pending interaction is visible', exact=False)).to_be_visible()
+                    result = case.read()['decisions'][len(waiting['decisions'])]
+                    self.assertEqual(result['interaction_result']['responses'][0]['user_response'], choice)
+                    page.get_by_role('link', name='Open legacy Run', exact=True).click()
+                    self.assertIn('/legacy/runs/', page.url)
+                    expect(page.get_by_role('link', name='Legacy page')).to_have_count(0)
+                    page.close()
+
+    def browser_site(self, profile_root, proxied):
+        if not proxied:
+            return self.start(DashboardServer(0, data_root=profile_root)).url
+        proxy = ThreadingHTTPServer(('127.0.0.1', 0), OperatorProxy)
+        self.addCleanup(proxy.server_close)
+        origin = f'http://127.0.0.1:{proxy.server_port}'
+        with patch.dict(os.environ, EVOLIS_DASHBOARD_ACTION_ORIGIN=origin,
+                        EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN=PROXY_TOKEN, EVOLIS_DASHBOARD_OPERATOR_BASE_PATH=MOUNT):
+            upstream = self.start(DashboardServer(0, data_root=profile_root))
+        # Each proxy is private to this test; never share an upstream across proxy instances.
+        proxy.RequestHandlerClass = type('BoundOperatorProxy', (OperatorProxy,), {'upstream': upstream})
+        thread = Thread(target=proxy.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(proxy.shutdown)
+        return origin + MOUNT
+
+    def check_browser_pages(self, expect, page, site, run):
+        with (page.expect_response('**/api/v1/profiles/default/runs*') as response,
+              page.expect_response('**/api/v1/profiles/default/events') as stream):
+            page.goto(site + '/')
+        self.assertEqual(response.value.status, 200)
+        self.assertEqual((stream.value.status, stream.value.url), (200, site + '/api/v1/profiles/default/events'))
+        self.assertEqual(page.url, site + '/p/default/runs')
+        expect(page.get_by_text(run, exact=True)).to_be_visible()
+        for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
+                             ('System', 'Configuration checks')):
+            page.get_by_role('link', name=nav, exact=True).click()
+            expect(page.get_by_role('heading', name=heading, exact=True)).to_be_visible()
+            self.assertTrue(page.url.startswith(site + '/p/default/'))

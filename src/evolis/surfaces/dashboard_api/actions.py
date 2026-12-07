@@ -10,10 +10,11 @@ from evolis.core.interaction import StaleInteraction, resolve_interaction
 from evolis.core.run_store import RunConflictError
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
 from evolis.surfaces.dashboard.dashboard_runs import RunViews
+from evolis.surfaces.dashboard.dashboard_wake import schedule_detached_retry
 from evolis.workflows.development.builtin_pipeline import APPROVE, DECLINE
 from evolis.workflows.release_promote.release_promotion import APPROVE_PUBLISH, DECLINE_PUBLISH
 
-__all__ = ['RestartInProgress', 'RestartUnavailable', 'answer', 'restart']
+__all__ = ['RestartInProgress', 'RestartUnavailable', 'answer', 'approval_choice', 'restart']
 
 
 class RestartInProgress(RunConflictError):
@@ -41,13 +42,13 @@ def _input_values(questions, supplied):
     return answers
 
 
-def _approval_value(questions, decision):
+def approval_choice(questions, decision):
     choices = questions[0]['choices']
     allowed = (APPROVE, APPROVE_PUBLISH) if decision == 'approve' else (DECLINE, DECLINE_PUBLISH)
     matching = [choice for choice in choices if choice in allowed]
     if len(matching) != 1:
         raise StaleInteraction('No matching protected approval choice.')
-    return matching
+    return matching[0]
 
 
 def _answer_values(wait, payload):
@@ -55,7 +56,7 @@ def _answer_values(wait, payload):
     if bool(wait.get('development_approval_call')) != isinstance(payload, ApprovalAnswer):
         raise StaleInteraction('Interaction kind changed.')
     if isinstance(payload, ApprovalAnswer):
-        return _approval_value(questions, payload.decision)
+        return [approval_choice(questions, payload.decision)]
     return _input_values(questions, payload.answers)
 
 
@@ -79,6 +80,7 @@ def answer(views: RunViews, run_id: str, interaction_id: str, payload: ApprovalA
     committed = resolve_interaction(store, run_id, expected_revision=payload.expected_revision,
                                     claim_id=payload.claim_id, interaction_id=interaction_id,
                                     source='evolis_dashboard', answers=_answer_values(wait, payload))
+    schedule_detached_retry(views.queries.root, committed)
     return ActionReceipt(run_id=run_id, revision=committed['revision'], interaction_id=interaction_id)
 
 

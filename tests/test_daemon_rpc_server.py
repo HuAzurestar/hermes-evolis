@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from evolis.contracts.rpc import MAX_FRAME_BYTES, ToolListResult, encode_frame
+from evolis.surfaces.daemon.dispatch import ProductionDispatch
 from evolis.surfaces.daemon.runtime import daemon_runtime
 from evolis.surfaces.daemon.server import UnixRPCServer
 
@@ -76,6 +77,22 @@ class UnixRPCServerTests(unittest.IsolatedAsyncioTestCase):
             async with UnixRPCServer(self.path):
                 reader, _ = await self.connect()
                 self.assertEqual(await asyncio.wait_for(reader.read(), 5), b'')
+
+    async def test_production_catalog_does_not_grant_workflow_authority(self):
+        context = {'session_id': 'claimed-session', 'turn_id': 'claimed-turn', 'run_id': 'a' * 32}
+        async with UnixRPCServer(self.path, dispatch=ProductionDispatch()):
+            reader, writer = await self.connect()
+            await self.exchange(reader, writer, 1, 'handshake', {'versions': [1]})
+            catalog = await self.exchange(reader, writer, 2, 'tool.list', context)
+            names = [tool['name'] for tool in catalog['result']['tools']]
+            self.assertEqual(names, ['evolis_daemon_status'])
+            args = {'context': {**context, 'call_id': 'original-call'}, 'name': names[0], 'arguments': {}}
+            status = await self.exchange(reader, writer, 3, 'tool.proxy', args)
+            self.assertEqual(status['result']['output'], {'status': 'ready', 'rpc_version': 1})
+            extra = await self.exchange(reader, writer, 4, 'tool.proxy', {**args, 'arguments': {'extra': True}})
+            self.assertEqual(extra['error']['code'], -32602)
+            denied = await self.exchange(reader, writer, 5, 'tool.proxy', {**args, 'name': 'evolis_checkout'})
+            self.assertEqual(denied['error']['code'], -32004)
 
     async def test_runtime_closes_listener_and_reaps_direct_child(self):
         async with daemon_runtime(self.path, grace_seconds=0.01) as children:

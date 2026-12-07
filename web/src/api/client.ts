@@ -1,4 +1,5 @@
 import type { components, operations } from "../api.js";
+import { dashboardBase } from "../route.js";
 
 type Query = Readonly<Record<string, string | number | undefined>>;
 type ListParams = operations["listRuns"]["parameters"]["query"];
@@ -11,7 +12,7 @@ type ReadJson<
 export function apiRoot(profile: string) {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile))
     throw new Error("Invalid Dashboard profile.");
-  return `/api/v1/profiles/${profile}`;
+  return `${dashboardBase()}/api/v1/profiles/${profile}`;
 }
 
 function runPath(runId: string) {
@@ -47,8 +48,46 @@ async function read<T>(
       `Dashboard API unavailable (HTTP ${String(response.status)}).`,
     );
   }
-  // OpenAPI is the server's wire contract. This boundary does not grant authority to perform writes.
   return (await response.json()) as T;
+}
+
+export async function answerInteraction(
+  profile: string,
+  runId: string,
+  interactionId: string,
+  answer: operations["answerInteraction"]["requestBody"]["content"]["application/json"],
+  csrf: string,
+) {
+  const response = await fetch(
+    `${apiRoot(profile)}${runPath(runId)}/interactions/${encodeURIComponent(interactionId)}/answer`,
+    {
+      method: "POST",
+      body: JSON.stringify(answer),
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Evolis-CSRF": csrf,
+      },
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+    },
+  );
+  if (response.status === 409)
+    throw new Error(
+      "This interaction changed, expired, or was already answered. Reload before making a decision.",
+    );
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error(
+      `No receipt received (HTTP ${String(response.status)}). Check the current Run before trying again.`,
+    );
+  }
+  return (await response.json()) as ReadJson<operations["answerInteraction"]>;
 }
 
 export const listRuns = (profile: string, params?: ListParams) =>

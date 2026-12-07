@@ -14,7 +14,6 @@ from socketserver import TCPServer
 import sqlite3
 from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
-from threading import Thread
 from typing import cast
 from urllib.parse import parse_qs, unquote
 
@@ -94,8 +93,8 @@ class DashboardServer(dashboard_config.ConfiguredDashboardServer):
             from .dashboard_runs import RunViews
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
-        self.integration_token = token_urlsafe(32)
-        self.asset_token = token_urlsafe(32)
+        self.integration_token, self.asset_token = token_urlsafe(32), token_urlsafe(32)
+        self.direct_action_token = token_urlsafe(32)
         self.run_action_token = token_urlsafe(32)
         self.feedback_token = token_urlsafe(32)
         self.pricing = pricing
@@ -223,6 +222,7 @@ _RSI_ENDPOINT = re.compile(r'(?:/p/[^/]+)?' + _RSI_ROUTE)
 
 class DashboardHandler(BaseHTTPRequestHandler):
     timeout = 5
+    react_default = False
 
     @property
     def dashboard(self) -> DashboardServer:
@@ -235,6 +235,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                location: str | None = None, filename: str | None = None):
         prefix = self.dashboard.operator_base_path if html and self._operator_request() else ''
         options = ResponseOptions(html=html, refresh=refresh, location=location, filename=filename)
+        if html and self.react_default and re.match(r'^/(?:p/[^/]+/)?legacy(?:[/?]|$)', self.path):
+            body = dashboard_react.legacy_links(body)
         send_response(self, status, body, options, operator_prefix=prefix)
 
     def _local_request(self) -> bool:
@@ -395,21 +397,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._local_request():
             return
         path, _, query = self.path.partition("?")
-        if path == '/favicon.ico':
-            self._reply(HTTPStatus.NO_CONTENT)
-            return
         from .dashboard_runs import ProfileViews
 
         views = self.dashboard.run_views
-        resolve = views.resolve if isinstance(views, ProfileViews) else None
-        origin = self.dashboard.url
-        if self._operator_request():
-            origin = None if self.dashboard.operator_base_path else self.dashboard.public_action_origin
-        legacy_path = dashboard_react.dispatch(self, path, resolve=resolve, origin=origin)
-        if legacy_path is not None and not self._get_service(legacy_path, query, resolve):
+        scoped = views if isinstance(views, ProfileViews) else None
+        mount = dashboard_react.request_mount(self.dashboard, operator=self._operator_request(),
+                                             production=self.react_default)
+        legacy_path = dashboard_react.dispatch(self, path, views=scoped, mount=mount)
+        if legacy_path is not None and not self._get_service(legacy_path, query, scoped.resolve if scoped else None):
             self._get_profile_page(legacy_path, query, views)
 
     def _get_service(self, path, query, resolve):
+        if path == '/favicon.ico':
+            self._reply(HTTPStatus.NO_CONTENT)
+            return True
         service = re.fullmatch(r'(?:/p/[^/]+)?(/requests|/updates)', path)
         scoped = None
         if service and resolve is not None:
@@ -448,7 +449,6 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         from .dashboard_assets import CONFIG_ROUTE, UPDATE_ROUTE, WORKFLOWS
 
-        # Insights and the inline Run narrative share captured conversation data.
         if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
             self._asset_request(path, query)
         elif (self.headers.get('Sec-Fetch-Site') in {'cross-site', 'same-site'} and
@@ -514,7 +514,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if UPDATE_ROUTE.fullmatch(path) or CONFIG_ROUTE.fullmatch(path):
             self._asset_request(path, query, data)
             return
-        if action := re.fullmatch(r'/p/[^/]+/runs/([0-9a-f]{32})/(clarify|interaction|interaction-recover|wake|cancel|retry-ready)', path):
+        if action := re.fullmatch(r'/p/[^/]+(?:/legacy)?/runs/([0-9a-f]{32})/'
+                                  r'(clarify|interaction|interaction-recover|wake|cancel|retry-ready)', path):
             self._run_action(path, action[1], action[2], query, data)
             return
         if _RSI_ENDPOINT.fullmatch(path):
@@ -551,16 +552,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
     def _run_action(self, path, run_id, action, query, data):
-        from .dashboard_cancel import submit_cancel
-        from .dashboard_clarify import StaleClarify, submit_clarify, valid_browser_submission
-        from .dashboard_interaction import submit_interaction, submit_recovery
-        from .dashboard_ready import submit_retry
+        from .dashboard_clarify import valid_browser_submission
         from .dashboard_runs import ProfileViews
-        from .dashboard_wake import detached_retry, request_retry
-        from ...core.run_store import RunConflictError
 
-        views = self.dashboard.run_views
-        if not isinstance(views, ProfileViews):
+        if not isinstance(views := self.dashboard.run_views, ProfileViews):
             self._reply(HTTPStatus.NOT_FOUND)
             return
         if not self._operator_request():
@@ -584,16 +579,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 or not valid_browser_submission(self.headers, origin, query, fields, token)):
             self._reply(HTTPStatus.FORBIDDEN)
             return
+        self._commit_run_action(scoped.queries.root, run_id, action, fields, scoped.queries.store)
+
+    def _commit_run_action(self, root, run_id, action, fields, store):
+        from .dashboard_cancel import submit_cancel
+        from .dashboard_clarify import StaleClarify, submit_clarify
+        from .dashboard_interaction import submit_interaction, submit_recovery
+        from .dashboard_ready import submit_retry
+        from .dashboard_wake import request_retry, schedule_detached_retry
+        from ...core.run_store import RunConflictError
         try:
             fields.pop('csrf')
             if action == 'cancel':
-                submit_cancel(scoped.queries.root, run_id, fields)
+                submit_cancel(root, run_id, fields)
                 committed = None
             else:
                 handler = {'clarify': submit_clarify, 'interaction': submit_interaction,
                            'interaction-recover': submit_recovery, 'wake': request_retry,
                            'retry-ready': submit_retry}[action]
-                committed = handler(scoped.queries.store, run_id, fields)
+                committed = handler(store, run_id, fields)
         except (StaleClarify, RunConflictError):
             message = (b'The Run changed or is already terminal. Reload the Run before cancelling.\n'
                        if action == 'cancel' else
@@ -611,12 +615,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._reply(HTTPStatus.SERVICE_UNAVAILABLE)
             return
         self._redirect_to_run(run_id)
-        if committed is None:
-            return  # Terminal control operation, never a detached wake.
-        from ...core.continuation import detached_local
-        if action not in ('interaction-recover', 'retry-ready') and detached_local(committed['control']):
-            Thread(target=detached_retry, args=(scoped.queries.root, run_id, committed['revision']),
-                   daemon=True, name='evolis-dashboard-wake').start()
+        if committed is not None and action not in ('interaction-recover', 'retry-ready'):
+            schedule_detached_retry(root, committed)
 
     def _redirect_to_run(self, run_id: str) -> None:
         self.send_response(HTTPStatus.SEE_OTHER)

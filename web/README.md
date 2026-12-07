@@ -1,6 +1,12 @@
-# Evolis React Dashboard (opt-in)
+# Evolis React Dashboard
 
-Requirements to develop or package UI assets: Node 24, the workspace-pinned pnpm, and a Python environment with Evolis installed.
+The installed Dashboard opens the selected Profile's Runs page at `/`. Its four primary pages are Runs (with Run trace), Insights, Approvals, and System. They read the same-origin FastAPI `/api/v1` endpoints. `/legacy` and `/p/<profile>/legacy` open the existing Python UI; Run detail has its own rollback at `/p/<profile>/legacy/runs/<run_id>`. `/p/<profile>/next/...` still works for existing links. Source trees without a built bundle fall back to the Python UI.
+
+On direct loopback, question and approval submissions require the exact local origin and a Dashboard-issued CSRF token. On a mounted operator proxy (for example `/evolis`), the proxy continues to authenticate the operator, strip the mount prefix and any client-supplied `X-Evolis-Operator-Proxy` header, inject the private operator token, and preserve `Origin` and `Sec-Fetch-*`. Forward the entire mount, including assets, `/api/v1` and its event stream. The Dashboard uses the configured prefix for links and requests; it doesn't trust forwarded path or origin headers. Secret entry and approval recovery remain on the authenticated legacy UI. The separate tailnet preview remains read-only and does not serve this frontend.
+
+## Build and check
+
+Use Node 24, the workspace-pinned pnpm, and a disposable Python environment with Evolis installed:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -13,14 +19,15 @@ pnpm --filter @evolis/dashboard build
 python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-The Vite build writes `src/evolis/surfaces/dashboard/static/react/`. Build before creating the wheel to include the UI. The installed Python Dashboard serves these assets without Node. Installs from unbuilt source deliberately retain legacy HTML. Use `/p/<profile>/next/runs` on the local operator Dashboard to opt in and `/p/<profile>/legacy` to return. Default routes and remote preview stay on Python.
+Vite writes `src/evolis/surfaces/dashboard/static/react/`. Include that regenerated directory when changing the frontend. Release CI rebuilds it and rejects drift so wheels built directly from Git tags need neither Node nor pnpm.
 
-For local development, set `EVOLIS_DASHBOARD_DEV_ORIGIN` to a local disposable Dashboard origin with the v1 API (or a contract fixture server), run `pnpm --filter @evolis/dashboard dev`, and open `/p/<profile>/next/runs` on the Vite host. Only run the dev server on loopback; do not expose it as an operator or preview surface. API reads and SSE use same-origin paths. The server must implement the [v1 contract](../docs/contracts/dashboard-v1.md); type generation does not create wire routes. Until B1a is available, the installed preview can render the shell and unavailable state but cannot load live v1 data. Approval writes, recovery and daemon restart must remain on verified legacy operator routes until same-origin operator authorization and CSRF are integrated and tested. Do not ship mock responses to the operator Dashboard.
+For local UI development, point `EVOLIS_DASHBOARD_DEV_ORIGIN` at a disposable Dashboard, run `pnpm --filter @evolis/dashboard dev`, and open `/p/<profile>/next/runs` on the Vite host. The dev server is loopback-only and does not issue approval CSRF tokens.
 
-For an installed-wheel browser check using contract fixtures (not live B1a):
+To verify the installed wheel and actual FastAPI endpoints through direct loopback and a disposable authenticated `/evolis` proxy:
 
 ```sh
-python -m pip install dist/hermes_evolis-*.whl playwright
+python -m pip install dist/hermes_evolis-*.whl 'playwright==1.65.3'
 python -m playwright install chromium
 EVOLIS_TEST_BROWSER=1 NO_PROXY=localhost,127.0.0.1 python -m unittest discover -s tests -p test_dashboard_react.py -v
+EVOLIS_TEST_BROWSER=1 NO_PROXY=localhost,127.0.0.1 python -m unittest discover -s tests -p test_dashboard_api_runtime.py -v
 ```

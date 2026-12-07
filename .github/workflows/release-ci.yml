@@ -49,6 +49,11 @@ jobs:
           pnpm --filter @evolis/dashboard format:check
           pnpm --filter @evolis/dashboard test
           pnpm --filter @evolis/dashboard build
+          # Git-tag installs build the Python wheel without Node. Check the exact shipped bundle.
+          if [ -n "$(git status --porcelain --untracked-files=all -- src/evolis/surfaces/dashboard/static/react)" ]; then
+            git status --short --untracked-files=all -- src/evolis/surfaces/dashboard/static/react
+            exit 1
+          fi
       - name: Check the pinned Pi host adapter
         run: |
           pnpm --filter @evolis/pi-extension lint

@@ -434,7 +434,9 @@ export default function Trace({ profile, runId, root }: TraceProps) {
           )}
           <RunFacts
             run={run.data}
-            {...(revision === undefined && { approvals: `${root}/approvals` })}
+            {...(revision === undefined && {
+              approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
+            })}
           />
           {revision === undefined ? (
             <section className="space-y-3">

@@ -77,7 +77,7 @@ def _write_endpoint(path: str, handler: Callable, body: Any, model: type[wire.Wi
     async def endpoint(request: Request) -> Response:
         dashboard = request.app.state.dashboard
         try:
-            authorize(request, dashboard, write=True)
+            authorize(request, dashboard, write=True, allow_direct=handler is _answer)
             params = read_parameters(request, path, 'post')
             views = await run_in_threadpool(profile_views, dashboard, params.pop('profile'), write=True)
             payload = await read_body(request, adapter)

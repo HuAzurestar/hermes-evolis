@@ -1,24 +1,34 @@
-"""Opt-in routes and packaged Vite files for the local Dashboard handler."""
+"""Profile routes and packaged Vite files for the operator Dashboard."""
 
 import re
 from collections.abc import Callable
+from dataclasses import dataclass
+from html import escape
 from html.parser import HTMLParser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
+from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 from evolis.core.query import QueryNotFound
 
 from .dashboard_deprecation import ResponseOptions, send_response
 
-__all__ = ['ASSET_PREFIX', 'BUNDLE_ROOT', 'SHELL_CSP', 'asset', 'dispatch', 'page_route', 'shell']
+if TYPE_CHECKING:
+    from .dashboard import DashboardServer
+    from .dashboard_runs import ProfileViews
+
+__all__ = ['ASSET_PREFIX', 'BUNDLE_ROOT', 'Mount', 'SHELL_CSP', 'asset', 'dispatch', 'legacy_links', 'page_route',
+           'request_mount', 'shell']
 
 BUNDLE_ROOT = Path(__file__).resolve().parent / 'static' / 'react'
 ASSET_PREFIX = '/dashboard-react/assets/'
-_ROUTE = re.compile(
-    r'(/p/[a-z0-9][a-z0-9_-]{0,63})/(next|legacy)'
-    r'(/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system)?'
-)
+_PAGE = r'/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system'
+_SCOPE = r'/p/[a-z0-9][a-z0-9_-]{0,63}'
+_ROUTE = re.compile(rf'({_SCOPE})(?:/(next|legacy))?({_PAGE})?')
+_ENTRY_ATTRIBUTE = re.compile(rb'((?:src|href)=")\./assets/')
+_LEGACY_LINK = re.compile(rb'((?:href|action)="/p/[a-z0-9][a-z0-9_-]{0,63})(/runs(?:/[0-9a-f]{32})?)(?=[?#"])')
 # The legacy dashboard has no standalone approvals or system panel. Its Run
 # list leads to the existing approval controls, and Updates covers versioning.
 _LEGACY = {'': '/platform-preview', '/insights': '/trajectory',
@@ -40,7 +50,11 @@ def page_route(path: str) -> tuple[str, str] | None:
     if match is None:
         return None
     route = match.group(3) or ''
-    return match[2], match[1] + _LEGACY.get(route, route)
+    return match[2] or 'default', match[1] + _LEGACY.get(route, route)
+
+
+def legacy_links(body: bytes) -> bytes:
+    return _LEGACY_LINK.sub(rb'\1/legacy\2', body)
 
 
 def _asset_file(path: str) -> tuple[Path, str] | None:
@@ -103,7 +117,7 @@ def shell() -> bytes | None:
     if not entries.has_module:
         return None
     for path, extension in entries.required:
-        entry = _asset_file(path)
+        entry = _asset_file(ASSET_PREFIX + path.removeprefix('./assets/')) if path.startswith('./assets/') else None
         if entry is None or entry[1] != _MEDIA_TYPES[extension] or not _regular_file(entry[0]):
             return None
     return body
@@ -119,49 +133,80 @@ def _serve_asset(handler: BaseHTTPRequestHandler, path: str) -> None:
     send_response(handler, HTTPStatus.OK, body, options)
 
 
-def _serve_page(
-    handler: BaseHTTPRequestHandler, path: str, fallback: str, resolve: Callable[[str], object], origin: str,
-) -> str | None:
+@dataclass(frozen=True)
+class Mount:
+    origin: str
+    prefix: str = ''
+    csrf: str = ''
+    production: bool = False
+
+    def allows_page(self, handler: BaseHTTPRequestHandler) -> bool:
+        return (handler.headers.get_all('Sec-Fetch-Site', []) in ([], ['none'], ['same-origin'])
+                and handler.headers.get_all('Origin', []) in ([], [self.origin]))
+
+    def render(self, body: bytes) -> bytes:
+        metadata = (f'<meta name="evolis-base" content="{escape(self.prefix)}">'
+                    f'<meta name="evolis-csrf" content="{escape(self.csrf)}">').encode()
+        body = _ENTRY_ATTRIBUTE.sub(rb'\1' + (self.prefix + ASSET_PREFIX).encode('ascii'), body)
+        return body.replace(b'<head>', b'<head>' + metadata, 1)
+
+
+def _serve_page(handler: BaseHTTPRequestHandler, path: str, body: bytes, mount: Mount,
+                resolve: Callable[[str], object]) -> None:
     try:
         resolve(path)
     except QueryNotFound:
         send_response(handler, HTTPStatus.NOT_FOUND, b'')
-        return None
     except (OSError, ValueError):
         send_response(handler, HTTPStatus.INTERNAL_SERVER_ERROR, b'')
-        return None
-    body = shell()
-    if body is None:
-        return fallback
-    if (handler.headers.get_all('Sec-Fetch-Site', []) not in ([], ['none'], ['same-origin'])
-            or handler.headers.get_all('Origin', []) not in ([], [origin])):
-        send_response(handler, HTTPStatus.FORBIDDEN, b'')
     else:
-        send_response(handler, HTTPStatus.OK, body, ResponseOptions(html=True, csp=SHELL_CSP))
-    return None
+        send_response(handler, HTTPStatus.OK, mount.render(body), ResponseOptions(html=True, csp=SHELL_CSP))
+
+
+def request_mount(dashboard: 'DashboardServer', *, operator: bool, production: bool) -> Mount:
+    if operator:
+        return Mount(dashboard.public_action_origin, dashboard.operator_base_path,
+                     dashboard.run_action_token if production else '', production)
+    return Mount(dashboard.url, csrf=dashboard.direct_action_token if production else '', production=production)
 
 
 def dispatch(
-    handler: BaseHTTPRequestHandler, path: str, *, resolve: Callable[[str], object] | None, origin: str | None,
+    handler: BaseHTTPRequestHandler, path: str, *, views: 'ProfileViews | None', mount: Mount,
 ) -> str | None:
-    """Return a legacy dispatch path, or None after sending a response.
-
-    A missing resolver disables React routes. A missing origin denotes an
-    operator subpath mount, which can only use the legacy page renderer.
-    """
-    route = page_route(path)
+    """Return a legacy dispatch path, or None after sending a response."""
+    scope = views.resolve('/')[0].scope if views and mount.production and path in ('/', '/runs', '/legacy') else ''
+    route = page_route(scope + ('/runs' if path == '/' else path) if scope else path)
     static = path == '/dashboard-react' or path.startswith('/dashboard-react/')
     if route is None and not static:
         return path
+    if route is not None and route[0] == 'default' and not mount.production:
+        return path
     # The HTTP handler normalizes leading //; reject aliases and wire fragments.
     target = handler.requestline.split()[1]
-    if resolve is None or target != handler.path or '#' in target:
+    if views is None or target != handler.path or '#' in target:
         send_response(handler, HTTPStatus.NOT_FOUND, b'')
     elif static:
         _serve_asset(handler, path)
     elif route is not None:
-        mode, fallback = route
-        if mode == 'legacy' or origin is None:
-            return fallback
-        return _serve_page(handler, path, fallback, resolve, origin)
+        return _dispatch_page(handler, route, views.resolve, mount, scope)
+    return None
+
+
+def _dispatch_page(handler: BaseHTTPRequestHandler, route: tuple[str, str],
+                   resolve: Callable[[str], object], mount: Mount, redirect_scope: str) -> str | None:
+    path, _, params = handler.path.partition('?')
+    mode, fallback = route
+    if mode == 'legacy':
+        return fallback
+    body = shell() if mount.production or not mount.prefix else None
+    if body is None:
+        return path if redirect_scope else fallback
+    if not mount.allows_page(handler):
+        send_response(handler, HTTPStatus.FORBIDDEN, b'')
+    elif redirect_scope or re.fullmatch(_SCOPE, path):
+        query = quote(params, safe="=&+;%/:?@!$'()*,-._~[]")
+        location = mount.prefix + (redirect_scope or path) + '/runs' + ('?' + query if query else '')
+        send_response(handler, HTTPStatus.TEMPORARY_REDIRECT, b'', ResponseOptions(location=location))
+    else:
+        _serve_page(handler, fallback, body, mount, resolve)
     return None
