@@ -66,6 +66,7 @@ v0.3 提供统一交互内核与网页审批、Workflow Config、项目上下文
 | 开发、评审和论文流程 | [开发工作流](docs/development-workflows.md) · [数学论文工作流](docs/math-paper-workflow.md) |
 | 配置与项目规则 | [Workflow Config](docs/workflow-config.md) · [项目上下文](docs/project-context.md) · [环境变量与凭据](docs/env-secrets.md) |
 | 表单、证据与时间线 | [交互内核](docs/interaction-kernel.md) · [Trajectory](docs/trajectory.md) |
+| Claude Code 适配器预览 | [Hook 配置与集成边界](docs/claude-code.md) |
 | 版本与仓库结构 | [发布治理](docs/release-governance.md) · [代码导航](AGENTS.md) |
 
 ## 许可
