@@ -131,7 +131,8 @@ def _failure_kind(exc):
         if isinstance(exc, ControlDenied):
             return 'control_denied'
         if (isinstance(exc, TransientNetworkError) or isinstance(exc, GitCommandFailure)
-                and exc.facts.get('category') in ('proxy_or_network', 'transient_network_error')):
+                and exc.facts.get('category') == 'transient_network_error' or isinstance(exc, MulticaReadFailure)
+                and exc.facts.get('kind') == 'transient_network_error'):
             return 'transient_network_error'
         if isinstance(exc, landing.ReadyRetryBlocked):
             return 'ready_retry_blocked'
@@ -330,7 +331,7 @@ def dispatch_task_tool(
         for failure, key in ((PublishFailure, 'experiment_failure'), (MulticaReadFailure, 'multica_failure'),
                              (GitCommandFailure, 'git_failure')):
             if isinstance(exc, failure):
-                result[key] = exc.facts
+                result[key] = cast(Any, exc).facts
                 break
 
     # Attach the outcome to the original call, even if checkout moved on.

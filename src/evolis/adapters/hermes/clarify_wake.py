@@ -113,6 +113,7 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
             'status': ('reserved' if kind == RESERVED else
                        _code(row.get('status'), ('scheduled', 'refused', 'skipped'), 'unknown')),
             'reason': _reason(row.get('reason'), 'unknown' if row.get('reason') is not None else None),
+            **({'native_reason': 'native_refused'} if row.get('native_reason') == 'native_refused' else {}),
             'backoff_seconds': _number(row.get('backoff_seconds')),
             'next_retry_at': _number(row.get('next_retry_at')),
             'accepted': bool(did and (did, 'delivery_accepted') in observation_keys),
@@ -189,7 +190,7 @@ class WakeRetry:
             return {'status': 'not_pending'}
         if self.available() is not True:
             return {'status': 'host_unavailable'}
-        offer, binding, offline = target
+        offer = target[0]
         did = offer['delivery_id']
         now = self.clock()
         last = _latest(snapshot, did)
@@ -207,39 +208,19 @@ class WakeRetry:
             return {'status': 'stale'}
 
         message = _message(did)
-        channel = 'cli_resume' if offline else 'native'
-        status = 'refused'
-        reason = self._still_current(reservation, target)
-        if reason:
-            status = 'skipped'
-        else:
-            reason = 'detached_local_session' if offline else 'native_refused'
-            if not offline:
-                try:
-                    if self.deliver(message, session_key=binding['session_key']) is True:
-                        status, reason = 'scheduled', None
-                except Exception:
-                    # A transport that raises might already have enqueued it.
-                    reason = 'native_injection_error'
-            if (reason in ('native_refused', 'detached_local_session')
-                    and (offline or is_local_route(binding['session_key']))):
-                if self._still_current(reservation, target) is None:
-                    try:
-                        fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
-                        if offline or fallback.get('status') not in ('disabled', 'not_local'):
-                            channel = 'cli_resume'
-                            reason = _reason(fallback.get('reason'), 'cli_resume_refused')
-                    except Exception:
-                        channel, reason = 'cli_resume', 'cli_resume_refused'
+        outcome = self._deliver_wake(reservation, target, message)
+        return self._persist_attempt(run_id, offer, fields, delay, outcome)
 
+    def _persist_attempt(self, run_id, offer, fields, delay, delivery):
+        status, channel, reason, native_reason = delivery
         # A native callback or the CLI can consume synchronously and advance
         # the Run. Persist diagnostics on the latest revision, not stale control.
         for _ in range(4):
             current = self.store.read(run_id)
-            latest = _latest(current, did)
+            latest = _latest(current, fields['delivery_id'])
             if not latest or latest.get('attempt_id') != fields['attempt_id'] or latest['kind'] != RESERVED:
                 break
-            consumed = any(e.get('delivery_id') == did and e['kind'] == 'delivery_consumed'
+            consumed = any(e.get('delivery_id') == fields['delivery_id'] and e['kind'] == 'delivery_consumed'
                            for e in read_observations(self.store, current))
             outcome = 'consumed' if consumed else status
             if consumed and channel == 'cli_resume':
@@ -249,7 +230,7 @@ class WakeRetry:
             try:
                 committed = self.store.commit(run_id, expected_revision=current['revision'], task_states={},
                                               decision=dict(fields, kind=ATTEMPT, at=at, status=status,
-                                                            reason=reason, channel=channel,
+                                                            reason=reason, channel=channel, native_reason=native_reason,
                                                             backoff_seconds=backoff, next_retry_at=at + backoff))
             except RunConflictError:
                 continue
@@ -257,3 +238,25 @@ class WakeRetry:
                 record_delivery(self.store, committed, offer, 'delivery_accepted', offer['origin_turn_id'])
             return {'status': outcome, 'channel': channel, 'reason': reason}
         return {'status': 'uncertain'}
+
+    def _deliver_wake(self, reservation, target, message):
+        _, binding, offline = target
+        channel = 'cli_resume' if offline else 'native'
+        if reason := self._still_current(reservation, target):
+            return 'skipped', channel, reason, None
+        if not offline:
+            try:
+                if self.deliver(message, session_key=binding['session_key']) is True:
+                    return 'scheduled', channel, None, None
+            except Exception:
+                # A transport that raises might already have enqueued it.
+                return 'refused', channel, 'native_injection_error', None
+        reason = 'detached_local_session' if offline else 'native_refused'
+        if not (offline or is_local_route(binding['session_key'])) or self._still_current(reservation, target):
+            return 'refused', channel, reason, None
+        try:
+            fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            fallback_reason = _reason(fallback.get('reason'), 'cli_resume_refused')
+        except Exception:
+            fallback_reason = 'cli_resume_refused'
+        return 'refused', 'cli_resume', fallback_reason, None if offline else reason

@@ -363,10 +363,10 @@ class Continuation:
         seen_tools = set(motion.get('tool_signals', ())) if automatic else set()
         changed = (revision != motion.get('revision') or worktree != motion.get('worktree')
                    or bool(tool_signals - set(motion.get('tool_signals', ()))))
-        fresh_input = not automatic and (bool(consumed) or bool(message and PREFIX not in message))
         progress = not automatic or changed
         idle = 0 if progress else motion['consecutive_idle_turns'] + 1
         active_alert = active_alert and _same_scope(alert_row, candidate)
+
         # Only actual failures from this Turn and claim count. A failed call
         # does not replenish the idle budget, even when prompted by a human.
         failures = set(tool_failures)
@@ -377,14 +377,13 @@ class Continuation:
                             and d.get('claim_id') == candidate['claim_id']
                             and d.get('binding_id') == binding_id and d.get('task_name') == candidate['task_name']
                             and not (d.get('late_after_stop') or d.get('late_after_takeover')))
-        if previous_current and previous['candidate'] == candidate and not changed and not fresh_input:
-            if active_alert or any(e['kind'] == 'delivery_rejected'
-                                   and e['delivery_id'] == previous['delivery_id'] for e in observed):
+        if previous_current and previous['candidate'] == candidate and not changed:
+            fresh_input = not automatic and (bool(consumed) or bool(message and PREFIX not in message))
+            if not fresh_input and any(e['kind'] == 'delivery_rejected'
+                                       and e['delivery_id'] == previous['delivery_id'] for e in observed):
                 return
-        if (active_alert and candidate['claim_id'] and previous_current
-                and previous['candidate'] == candidate and not changed
-                and failures and failures <= set(alert_row.get('tool_failures', ()))):
-            return  # Retrying the same failed action does not clear the committed stall.
+        if active_alert and not changed:
+            return  # A question or a repeated failure is not recovery.
         failure_history = failures | set(motion.get('tool_failures', ())) if idle else failures
         scope = {k: candidate[k] for k in ('task_name', 'binding_id', 'claim_id', 'stop_revision')
                  if k in candidate}

@@ -17,6 +17,12 @@ def issue_for(snapshot):
     return issue
 
 
+def pinned_source(snapshot):
+    if 'review' in snapshot['task_states']:
+        issue_for(snapshot)
+    return (snapshot.get('execution_scope') or {}).get('promotion_source_run')
+
+
 def reviewer_for(issue, backup=False):
     roles = issue.get('roles') or {}
     primary = (roles.get('reviewer') or {}).get('agent_id')

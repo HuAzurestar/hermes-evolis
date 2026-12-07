@@ -14,7 +14,7 @@ from evolis.contracts import config as contract
 
 from .project_context import PROJECTS, PROJECTS_YAML
 
-__all__ = ['MigrationError', 'migrate_config']
+__all__ = ['MigrationError', 'legacy_dotenv_names', 'migrate_config']
 
 # Never inspect the names/values of arbitrary credential settings for output.
 _LEGACY_FIELDS = {
@@ -36,6 +36,11 @@ _LEGACY_FIELDS = {
 
 class MigrationError(ValueError):
     """An operator-safe migration error (does not contain input values)."""
+
+
+def legacy_dotenv_names() -> frozenset[str]:
+    """Recognized non-secret assignments in the legacy Profile dotenv file."""
+    return frozenset(_LEGACY_FIELDS)
 
 
 def _member(obj: object, name: str) -> Any:

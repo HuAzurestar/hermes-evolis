@@ -1,17 +1,18 @@
 """Pinned Git inputs and version selection for an already published heat test."""
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-
 import logging
 import time
 from pathlib import Path
 import re
 import subprocess
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
+from . import promotion_review
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 
 WORKFLOW = 'evolis-release-promote'
@@ -418,19 +419,19 @@ def from_run(store, repository, run_id):
     return policy['base_branch'], landed['merge_sha']
 
 
-def source_run_for_issue(store, issue):
-    """Match the admitted issue to a unique completed, same-route heat Run."""
+def source_run_for_issue(store: Any, issue: dict[str, Any], source_run_id: str | None = None) -> str:
     from ...connectors.multica.multica_intake import BINDING_IDENTITY, binding
     matches = []
     for row in store.list_runs():
-        if (row['definition']['id'] != 'evolis-development' or not row['task_states']
+        if ((source_run_id is not None and row['run_id'] != source_run_id)
+                or row['definition']['id'] != 'evolis-development' or not row['task_states']
                 or any(state != 'S' for state in row['task_states'].values())):
             continue
         bound = binding(row)
         if bound and all(bound.get(key) == issue.get(key) for key in BINDING_IDENTITY):
             matches.append(row['run_id'])
     if len(matches) != 1:
-        raise WorkspaceError('No unique completed heat-test Run for this issue; supply the exact source Run or release branch.')
+        raise WorkspaceError('No unique completed heat-test Run; supply a matching source_run_id with issue_url.')
     from_run(store, issue['repository'], matches[0])
     return matches[0]
 
@@ -667,10 +668,9 @@ def _origin(snapshot, cwd):
 
 def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     from ..development.builtin_pipeline import _release_ci
-
     repository = _origin(snapshot, cwd)
     if tool == PREPARE:
-        pinned_run = (snapshot.get('execution_scope') or {}).get('promotion_source_run')
+        pinned_run = promotion_review.pinned_source(snapshot)
         expected_args = ({'target'},) if pinned_run else ({'source_branch', 'target'}, {'source_run_id', 'target'})
         gh._require(args.keys() in expected_args and isinstance(args.get('target'), str),
                     'Supply target alone for an issue-backed Run; otherwise supply source_branch or source_run_id plus target.')

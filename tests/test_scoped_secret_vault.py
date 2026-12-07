@@ -46,6 +46,7 @@ class ScopedSecretVaultTests(unittest.TestCase):
             'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
             'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
             'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
+            'vault_health',
         })
         self.assertTrue(all(hasattr(vault, name) for name in vault.__all__))
 
