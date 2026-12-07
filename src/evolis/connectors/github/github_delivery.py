@@ -15,7 +15,10 @@ from urllib.parse import urlencode
 
 from ...core.config import environment
 from ..multica.multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
-from ..git.workspace import WorkspaceError, _git, _identity
+from ..git import workspace as git_workspace
+
+WorkspaceError = git_workspace.WorkspaceError
+_git = git_workspace.run_git
 
 PREPARE = 'evolis_github_prepare'
 CANDIDATE = 'evolis_github_candidate'
@@ -137,7 +140,7 @@ def cleanup_recovery_source(snapshot, *, tool=CLEANUP, removed_now=False):
     repo = Path(workspace['repo_dir'])
     common = Path(workspace['git_common_dir'])
     try:
-        valid = repo.resolve(strict=True) == repo and _identity(repo)[0] == common
+        valid = repo.resolve(strict=True) == repo and git_workspace.worktree_identity(repo)[0] == common
     except (OSError, RuntimeError):
         valid = False
     _require(valid, 'Original source repository identity no longer matches.')
@@ -164,16 +167,9 @@ def cli_environment(executable, child_env=None):
     return env
 
 
-_BACKOFF = (0.25, 0.5)
+_BACKOFF = git_workspace.network.READ_BACKOFF
 READY_ATTEMPTS = len(_BACKOFF) + 1
-_PERMANENT = re.compile(r'\b(?:401|403|404|407|422)\b|unauthorized|forbidden|permission denied|'
-                        r'bad credentials|authentication failed|certificate verify failed|'
-                        r'x509: certificate|protected branch|resource not accessible', re.I)
-_TRANSIENT = re.compile(r'(?:HTTP\s+|status(?: code)?[=: ]+|\()(?:500|502|503|504)\b|'
-                        r'connection (?:reset|closed|refused)|timed out|timeout|\bEOF\b|'
-                        r'TLS handshake|SSL_ERROR_SYSCALL|temporary failure|could not resolve|'
-                        r'no such host|network is unreachable|internal server error|bad gateway|'
-                        r'service unavailable|gateway timeout|something went wrong while executing your query', re.I)
+transient_remote = git_workspace.network.transient_remote
 
 
 class TransientNetworkError(WorkspaceError):
@@ -182,15 +178,6 @@ class TransientNetworkError(WorkspaceError):
 
 class ReadyTransitionError(WorkspaceError):
     """GitHub did not confirm a Ready mutation."""
-
-
-def transient_remote(exc):
-    if isinstance(exc, (subprocess.TimeoutExpired, ConnectionError)):
-        return True
-    text = getattr(exc, 'stderr', '') or ''
-    if isinstance(text, bytes):
-        text = text.decode('utf-8', errors='replace')
-    return not _PERMANENT.search(text) and bool(_TRANSIENT.search(text))
 
 
 def remote_read(operation):
@@ -242,8 +229,7 @@ def _ready_for_review(cwd, node_id):
         return
     if isinstance(errors, list) and errors and all(isinstance(row, dict) and (
             str(row.get('type', '')).upper() in {'INTERNAL', 'INTERNAL_SERVER_ERROR', 'SERVICE_UNAVAILABLE'}
-            or (not _PERMANENT.search(str(row.get('message', '')))
-                and _TRANSIENT.search(str(row.get('message', ''))))) for row in errors):
+            or git_workspace.network.transient_diagnostic(str(row.get('message', '')))) for row in errors):
         raise TransientNetworkError('GitHub Ready transition: transient GraphQL failure.')
     raise ReadyTransitionError('GitHub rejected or did not confirm Ready. Check permissions and PR state.')
 
@@ -687,8 +673,8 @@ def execute(root, snapshot, cwd, tool, args, require_live):
             return _git(cwd, 'rev-parse', 'HEAD')
 
         current = clean_head()
-        base = _remote(cwd, base_ref)
-        _require(base is not None, 'Configured GitHub target branch does not exist.')
+        base = _remote(cwd, base_ref) or ''
+        _require(base, 'Configured GitHub target branch does not exist.')
         _require(not smoke or base == smoke['base_sha'], 'Smoke target is no longer at its pinned seed.')
         _require(current in (snapshot['workspace']['base_sha'], base),
                  'Run HEAD no longer matches its seed or the approved remote base; preserved.')

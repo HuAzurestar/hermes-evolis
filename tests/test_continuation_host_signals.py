@@ -211,9 +211,11 @@ class HostSignalsTests(unittest.TestCase):
             self.fire(host, 'post_llm_call', turn_id=turn, user_message=token)
         self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
         self.assertEqual(self.cleared, [])
-        self.fire(host, 'post_llm_call', turn_id='human', user_message='Continue')
+        self.assertTrue(json.loads(host.tools['evolis_checkout'](
+            {'task_name': 'A', 'action': 'claim'}, session_id='main'))['accepted'])
+        self.fire(host, 'post_llm_call', turn_id='human', user_message='Start task A')
         snapshot = RunStore(self.root).read(run)
-        self.assertEqual(snapshot['decisions'][-2]['kind'], 'stalled_alert_cleared')
+        self.assertEqual(snapshot['task_states'], {'A': 'R'})
         self.assertEqual(self.cleared, ['evolis.stalled'])
 
     def test_same_execution_failure_does_not_rearm_stalled_claim(self):

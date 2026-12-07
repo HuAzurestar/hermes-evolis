@@ -142,10 +142,10 @@ class MulticaIntakeTests(unittest.TestCase):
                 self.assertIsNone(self.bound(rid))
                 self.assertNotIn(private, json.dumps([reply, operation, current]))
                 prior = current
-        self.assertEqual(len(self.calls), 5)
+        self.assertEqual(len(self.calls), 7)  # The transport timeout gets two additional attempts.
         result = self.bind()
         self.assertEqual(result.get('issue_id'), self.issue, result)
-        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(len(self.calls), 8)
 
     def identifier_inputs(self):
         identifier = self.remote['identifier']
