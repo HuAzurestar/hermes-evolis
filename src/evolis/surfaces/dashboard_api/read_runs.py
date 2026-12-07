@@ -6,7 +6,6 @@ from evolis.contracts.dashboard import (
     Approval,
     InputQuestion,
     InputRequest,
-    QueuedDelegation,
     RunDetail,
     RunPage,
     RunSummary,
@@ -17,12 +16,11 @@ from evolis.core.run_events import read_observations
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
 
 from .read_common import aware_time, is_preview, page_items, safe_identifier, safe_text
-from .read_trajectory import observations
+from .read_delegation import queued_delegation
 
 __all__ = ['list_runs', 'get_run', 'run_summary']
 
 _MAX_EPOCH = 253402300800
-_QUEUE_START = frozenset(('await_operation', 'external_operation_started'))
 
 
 def _activity(run, pending_wake):
@@ -135,35 +133,6 @@ def _interaction(snapshot, task):
     return None
 
 
-def _started(row, fallback):
-    for key in ('started_at', 'observed_at', 'created_at'):
-        value = row.get(key)
-        if timestamp := _epoch(value) or aware_time(value):
-            return timestamp
-    return fallback
-
-
-def _queued(views, snapshot, run):
-    waiting = ((snapshot.get('control') or {}).get('await') or {}).get('operation_id')
-    if not waiting:
-        return None
-    rows = [(rev, row) for rev, row in enumerate(snapshot['decisions'], 1)
-            if row.get('task_name') == run.current_task and row.get('operation_id') == waiting]
-    entry = next(((rev, row) for rev, row in rows if row['kind'] in _QUEUE_START), None)
-    if entry is None:
-        return None
-    revision, start = entry
-    target = {'multica-review': 'Multica review', 'multica-role': 'Multica role'}.get(start.get('provider'),
-                                                                                  'Delegated task')
-    at = _started(start, None) or next((row['observed_at'] for row in observations(views, run_id=run.run_id)
-                                      if row['revision'] == revision and row['kind'] == f"run.{start['kind']}"), None)
-    if at is None:
-        return None  # No trustworthy start time for this older wait.
-    elapsed = max(0, int((datetime.now(timezone.utc) - at).total_seconds() * 1000))
-    return QueuedDelegation(target=target, issue_url=None, wait_duration_ms=elapsed,
-                            retry_count=sum(bool(row.get('retry_of')) for _, row in rows))
-
-
 def get_run(views, run_id, params):
     run, timeline, snapshot = views.queries.run_detail_with(run_id, lambda snapshot: snapshot)
     if params.get('revision', run['revision']) != run['revision']:
@@ -181,6 +150,6 @@ def get_run(views, run_id, params):
         **summary.model_dump(),
         task_states={key: value for key, value in run['task_states'].items() if safe_identifier(key)},
         pending_interaction=_interaction(snapshot, task) if visible and task and summary.state == 'B' else None,
-        queued_delegation=_queued(views, snapshot, summary) if visible and summary.state == 'Q' else None,
+        queued_delegation=queued_delegation(views, snapshot, summary) if visible else None,
         wait_cause=_wait_cause(run) if visible else None,
     ))

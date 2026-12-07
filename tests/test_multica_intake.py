@@ -614,8 +614,8 @@ class NamedRouteFactsTests(unittest.TestCase):
         self.assertNotIn(self.text, str(error.exception))
 
     def test_oversized_prose_is_not_projected_as_partial_routing_evidence(self):
-        self.rows['TEST-1'].update(title='Evolis | ' + 'x' * 1000,
-                                   description='Org/One ' + 'x' * 24000 + ' Org/Two')
-        result = self.facts()
-        self.assertEqual(result['routing_title'], '')
-        self.assertEqual(result['routing_description'], '')
+        self.rows['TEST-1'].update(title='Evolis | ' + 'x' * 1000, description='Org/One ' + 'x' * 24000 + ' Org/Two')
+        result = resolve_issue(self.root, self.target, include_routing=True, include_project_resources=False)
+        fields = ('routing_project_id', 'project_repos', 'routing_title', 'routing_description')
+        self.assertEqual(tuple(result[key] for key in fields), (self.project, (), '', ''))
+        self.assertEqual(self.calls, [('workspace', 'list'), ('issue', 'get', 'TEST-1')])

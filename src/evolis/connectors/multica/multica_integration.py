@@ -8,6 +8,7 @@ import re
 import subprocess
 import tempfile
 import time
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -17,6 +18,7 @@ from ..git import workspace
 
 generic_child_env = environment.generic_child_env
 WorkspaceError = workspace.WorkspaceError
+github_repository = workspace.github_repository
 
 CONFIG = Path('evolis/integrations/multica.json')
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -277,7 +279,7 @@ def _bound_fingerprint(cfg, name, *, cli=None):
     return hashlib.sha256(f'{generation}:{route}'.encode()).hexdigest() if generation else route
 
 
-def _read_json(command: list[str], env: dict[str, str] | None = None) -> Any:
+def _read_json(command: list[str], env: Mapping[str, str] | None = None) -> Any:
     for delay in (*workspace.network.READ_BACKOFF, None):
         try:
             return _read_json_once(command, env)
@@ -317,6 +319,13 @@ def _rows(data, key):
     return data
 
 
+# Shared CLI response validators; keep the legacy names for existing consumers.
+is_uuid = _uuid
+valid_label = _text
+read_json = _read_json
+response_rows = _rows
+
+
 def _workspaces(connection, command, env):
     rows = _rows(_read_json([*command, 'workspace', 'list', '--output', 'json'], env), 'workspaces')
     ids = set()
@@ -343,9 +352,15 @@ def test_connection(profile_root, connection_name):
 
 
 def _require_workspace(connection, workspace_id, command, env):
-    if (not _uuid(workspace_id) or not _policy_allows(connection, workspace_id)
-            or all(w['id'] != workspace_id for w in _workspaces(connection, command, env))):
-        raise WorkspaceError('The Multica workspace is outside the configured or accessible scope.')
+    _workspace_row(connection, workspace_id, command, env)
+
+
+def _workspace_row(connection, workspace_id, command, env):
+    if _uuid(workspace_id) and _policy_allows(connection, workspace_id):
+        for row in _workspaces(connection, command, env):
+            if row['id'] == workspace_id:
+                return row
+    raise WorkspaceError('The Multica workspace is outside the configured or accessible scope.')
 
 
 def _platform(row):
@@ -430,6 +445,11 @@ def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, s
                            for s in scopes)):
             raise WorkspaceError('The legacy Multica workspace or project is outside the configured scope.')
         return _legacy_command(profile_root, workspace_id, command, cfg=cfg)
+    _, command, env = _bound_workspace(cfg, bound_issue)
+    return command, env
+
+
+def _bound_workspace(cfg, bound_issue):
     cfg = _active(cfg)
     name = bound_issue.get('connection')
     connection = _named(cfg, name)
@@ -437,5 +457,18 @@ def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, s
     if bound_issue.get('connection_fingerprint') != _bound_fingerprint(cfg, name, cli=cli):
         raise WorkspaceError('The bound Multica connection, server, CLI, or authentication reference changed.')
     command, env = _command(connection, cfg, cli=cli)
-    _require_workspace(connection, bound_issue.get('workspace_id'), command, env)
-    return command, env
+    workspace = _workspace_row(connection, bound_issue.get('workspace_id'), command, env)
+    return f"{connection['server_url']}/{workspace['slug']}", command, env
+
+
+def bound_issue_url(root, issue, target):
+    """Project a verified review target onto its original authenticated route."""
+    if not issue or not issue.get('connection') or not _uuid(target.get('issue_id')):
+        return None
+    if any(issue.get(key) != target.get(key) for key in ('workspace_id', 'issue_id')):
+        return None
+    try:
+        base, _, _ = _bound_workspace(_load(root), issue)
+    except WorkspaceError:
+        return None
+    return f"{base}/issues/{target['issue_id']}"

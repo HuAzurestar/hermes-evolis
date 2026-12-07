@@ -2,16 +2,21 @@
 
 import json
 import os
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Thread
 from time import monotonic, sleep
 from unittest import TestCase, skipUnless
+from unittest.mock import patch
 
 import test_dashboard_react as fixtures
 
-from evolis.contracts.dashboard import RunPage, openapi_json
+from evolis.connectors.multica.multica_integration import save_config
+from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
+from evolis.core.checkout import Checkout
 from evolis.core.session_binding import Caller, SessionBinding
+from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard import DashboardServer
 from evolis.surfaces.dashboard_api.transport import run_dashboard
@@ -20,6 +25,7 @@ from evolis.surfaces.dashboard_api.transport import run_dashboard
 class CombinedDashboardTests(TestCase):
     enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
     root: Path
+    run_id: str
 
     def setUp(self):
         # Reuse the disposable Profile setup, but start the real FastAPI transport.
@@ -99,6 +105,63 @@ class CombinedDashboardTests(TestCase):
                 self.assertEqual(reply.readline(), b'\n')
             self.assertIn({'resource': 'run', 'run_id': changed}, found)
         connection.close()
+
+    def test_live_run_detail_reports_only_current_delegation_facts(self):
+        root = self.root / 'profiles' / 'evolis'
+        binding = SessionBinding(root)
+        store = binding.store
+        self.assertTrue(Checkout(binding, {}).submit(Caller('fixture', 'route'), 'A', 'claim')['accepted'])
+        snapshot = store.read(self.run_id)
+        control = snapshot['control']
+        owner = control['claims']['A']
+        workspace = '12345678-1234-1234-1234-123456789000'
+        issue = '12345678-1234-1234-1234-123456789001'
+        server = 'https://tracker.example.test:8443/platform'
+        expected_url = f'{server}/sandbox/issues/{issue}'
+        connection = dict(
+            label='Fixture', server_url=server, auth={'type': 'cli_profile'},
+            workspace_policy='allowlist', allowed_workspace_ids=[workspace])
+        config = dict(enabled=True, default_connection='fixture', connections={'fixture': connection})
+        save_config(root, config)
+        snapshot = store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={}, decision=dict(
+            kind='task_tool_finished', status='ok', tool_name='evolis_multica_issue_bind', task_name='A', **owner,
+            multica_binding=dict(connection='fixture', connection_fingerprint='committed-fixture',
+                                 workspace_id=workspace, issue_id=issue)))
+        target = dict(workspace_id=workspace, issue_id=issue, secret='hidden-target')
+        current = dict(kind='external_operation_started', task_name='A', status='waiting',
+                       provider='multica-review', operation_id='current', started_at=1,
+                       retry_count=2, target=target, issue_url=expected_url, **owner)
+        control['await'] = dict(operation_id='current', handle={'capability': 'hidden-capability'})
+        snapshot = store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'A': 'Q'},
+                                decision=current, control=control)
+        snapshot = store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={},
+                                decision={**current, 'claim_id': 'stale-claim', 'retry_count': 97, 'started_at': 0})
+        path = '/api/v1/profiles/evolis/runs/' + self.run_id
+        index = TrajectoryStore(root).index
+        index.unlink()
+        with (patch('subprocess.run', side_effect=AssertionError('Dashboard GET ran a provider command')),
+              patch('evolis.surfaces.dashboard_api.read_delegation.datetime', wraps=datetime) as clock):
+            clock.now.return_value = datetime.fromtimestamp(11, timezone.utc)
+            code, _, body = self.get(path)
+        self.assertEqual(code, 200)
+        wait = RunDetail.model_validate_json(body).queued_delegation
+        assert wait is not None
+        self.assertEqual((wait.target, wait.issue_url, wait.retry_count), ('Multica review', expected_url, 2))
+        self.assertEqual(wait.wait_duration_ms, 10_000)
+        self.assertNotIn(b'hidden-', body)
+        self.assertFalse(index.exists())
+        self.assertEqual(store.read(self.run_id), snapshot)
+
+        connection['allowed_workspace_ids'] = []
+        save_config(root, config)
+        blocked_link = json.loads(self.get(path)[2])['queued_delegation']
+        self.assertIsNone(blocked_link['issue_url'])
+        self.assertEqual(blocked_link['retry_count'], 2)
+
+        del control['await']
+        store.commit(self.run_id, expected_revision=snapshot['revision'], task_states={'A': 'R'}, control=control,
+                     decision={**current, 'kind': 'external_operation_finished', 'status': 'finished'})
+        self.assertIsNone(json.loads(self.get(path)[2])['queued_delegation'])
 
     def test_config_polling_invalidates_owner_system_without_rebinding(self):
         base = '/api/v1/profiles/default'

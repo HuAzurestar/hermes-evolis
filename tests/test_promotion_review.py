@@ -1,4 +1,5 @@
 import unittest
+from typing import Any
 from unittest.mock import Mock, patch
 
 from evolis import github_delivery as gh, promotion_review as review, release_promotion as promotion
@@ -7,7 +8,7 @@ from evolis.workspace import WorkspaceError
 
 class PromotionReviewTests(unittest.TestCase):
     def setUp(self):
-        self.issue = dict(issue_id='11111111-1111-4111-8111-111111111111',
+        self.issue: dict[str, Any] = dict(issue_id='11111111-1111-4111-8111-111111111111',
                           workspace_id='22222222-2222-4222-8222-222222222222',
                           roles={'reviewer': {'agent_id': '33333333-3333-4333-8333-333333333333'},
                                  'maintainer': {'agent_id': '44444444-4444-4444-8444-444444444444'}})
@@ -46,6 +47,17 @@ class PromotionReviewTests(unittest.TestCase):
             with self.assertRaisesRegex(WorkspaceError, 'identity changed'):
                 gh.review_wait_target(None, self.snapshot, 'review', 'claim', 'receipt')
 
+    def test_primary_failure_only_offers_an_available_distinct_backup(self):
+        reviewer = review.reviewer_for(self.issue)
+        failure = {'ready': False, 'recovery': 'human_required', 'reviewer_id': reviewer}
+        with (patch.object(promotion, 'pr_facts', return_value={'state': 'open', 'merged': False}),
+              patch.object(review.collaboration, 'review', return_value=failure)):
+            result = review.review(None, self.snapshot, None, self.facts, {}, Mock())
+            self.assertEqual(result['recovery'], 'backup_available')
+            self.issue['roles']['maintainer']['agent_id'] = reviewer
+            result = review.review(None, self.snapshot, None, self.facts, {}, Mock())
+            self.assertEqual(result['recovery'], 'human_required')
+
     def test_promote_await_wakes_and_checkout_unblocks_landing(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory
@@ -54,11 +66,19 @@ class PromotionReviewTests(unittest.TestCase):
         from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
         from evolis.continuation import Continuation
         from evolis.external_await import ExternalAwait
+        from evolis.connectors.multica import multica_integration as provider
         from evolis.session_binding import Caller, SessionBinding
         from evolis.task_tools import dispatch_task_tool
 
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
+            server = 'https://multica.example.test/platform'
+            provider.save_config(root, {'enabled': True, 'default_connection': 'fixture', 'connections': {
+                'fixture': {'label': 'Fixture', 'server_url': server, 'auth': {'type': 'cli_profile'}},
+            }})
+            self.issue.update(connection='fixture', connection_fingerprint=provider._bound_fingerprint(
+                provider._load(root), 'fixture'))
+            expected_url = f"{server}/sandbox/issues/{self.issue['issue_id']}"
             AssetManager(root).mutate('add', promotion.WORKFLOW)
             service, caller = SessionBinding(root), Caller('promotion', 'agent:main:local:dm:promotion')
             control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
@@ -78,11 +98,16 @@ class PromotionReviewTests(unittest.TestCase):
                            review_run_id='66666666-6666-4666-8666-666666666666')
             approved = dict(waiting, ready=True, state='approved', verdict='PASS')
             deliver = Mock(return_value=True)
-            observer = lambda _root, _snapshot, target: {**target, 'review_status': 'completed'}
-            external = ExternalAwait(service, deliver, lambda: True, observe=observer)
+            external = ExternalAwait(service, deliver, lambda: True)
+            provider_run = dict(id=waiting['review_run_id'], status='completed', workspace_id=waiting['workspace_id'],
+                                issue_id=waiting['issue_id'], agent_id=waiting['reviewer_id'])
             with (patch('evolis.task_tools.bound_worktree', return_value=root),
+                  patch('evolis.connectors.git.workspace.bound_worktree', return_value=root),
                   patch.object(promotion, 'prior', return_value=self.facts),
-                  patch.object(promotion, 'execute', side_effect=[waiting, approved])):
+                  patch.object(promotion, 'execute', side_effect=[waiting, approved]),
+                  patch.object(provider, '_workspaces', return_value=[{'id': self.issue['workspace_id'], 'slug': 'sandbox'}]),
+                  patch.object(gh, '_multica', return_value=['multica', 'issue', 'comment']),
+                  patch.object(gh, '_review_runs', return_value=[provider_run]) as poll):
                 initiated = dispatch_task_tool(service, caller, 'review', promotion.REVIEW, {},
                                                turn_id='dispatch', external=external)
                 snapshot = service.store.read(rid)
@@ -91,6 +116,9 @@ class PromotionReviewTests(unittest.TestCase):
                 self.assertEqual(snapshot['decisions'][-1]['target']['pr_number'], 7)
                 external.sweep()
                 self.assertEqual(service.store.read(rid)['task_states']['review'], 'R')
+                poll.assert_called_once()
+                self.assertEqual(snapshot['decisions'][-1].get('issue_url'), expected_url)
+                self.assertNotIn('issue_url', snapshot['decisions'][-1]['target'])
                 wake = Continuation(service, deliver).consume(caller, 'wake', deliver.call_args.args[0])
                 self.assertIn(promotion.REVIEW, wake['context'])
                 final = dispatch_task_tool(service, caller, 'review', promotion.REVIEW, {}, turn_id='wake')

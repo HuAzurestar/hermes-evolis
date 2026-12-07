@@ -1,17 +1,23 @@
 """Durable delegation admission and receipt reconciliation for a claimed Task."""
 
-from contextvars import copy_context
-from hashlib import sha256
 import logging
 import re
+from contextvars import copy_context
+from dataclasses import dataclass
+from hashlib import sha256
 from threading import Thread
+from time import time
+from typing import Any
 from uuid import uuid4
 
-from ...core.run_store import RunConflictError
-from ...core.session_binding import ControlDenied, require_controller, require_current_turn, require_execution
+from ...core import run_store, session_binding
+from ...ports import delegation
+
+__all__ = ['TOOL', 'AwaitTool', 'HostSubagentDelegation']
 
 TOOL = 'evolis_await_tool'
 TERMINAL = frozenset({'SUCCEEDED', 'FAILED', 'INTERRUPTED', 'CANCELLED'})
+MAX_GOAL_LENGTH = 4096
 logger = logging.getLogger(__name__)
 
 
@@ -46,6 +52,20 @@ def _receipt(snapshot, operation):
             **{key: operation[key] for key in ('child_state', 'summary', 'result_hash') if key in operation}}
 
 
+@dataclass(frozen=True)
+class _Scope:
+    caller: session_binding.Caller
+    task_name: str
+    turn_id: str | None
+    binding_id: str | None = None
+
+
+def _check_identity(operation, task_name, binding_id, goal_hash):
+    if (operation['task_name'], operation['binding_id']) != (task_name, binding_id) or (
+            goal_hash is not None and operation['goal_hash'] != goal_hash):
+        raise session_binding.ControlDenied('operation_id belongs to a different delegation.')
+
+
 class AwaitTool:
     def __init__(self, binding, lifecycle, *, wake_available=lambda: False):
         self.binding = binding
@@ -53,88 +73,125 @@ class AwaitTool:
         self.lifecycle = lifecycle
         self.wake_available = wake_available
 
-    def call(self, caller, task_name, operation_id, goal=None, *, turn_id=None):
+    def call(self, caller: session_binding.Caller, task_name: str, operation_id: str,
+             goal: str | None = None, *, turn_id: str | None = None) -> dict[str, Any]:
+        return self._operate(_Scope(caller, task_name, turn_id), operation_id, goal)
+
+    def delegation_port(self, caller: session_binding.Caller, task_name: str, *,
+                        turn_id: str | None = None) -> delegation.DelegationPort:
+        """Bind the host port to the same Task and controller as the legacy tool."""
+        return HostSubagentDelegation(self, caller, task_name, turn_id=turn_id)
+
+    def _admit(self, scope, operation_id, goal):
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', operation_id):
             raise ValueError('operation_id must be 1–64 ASCII letters, digits, underscores or hyphens.')
-        if goal is not None and (not goal.strip() or len(goal) > 4096):
+        if goal is not None and (not goal.strip() or len(goal) > MAX_GOAL_LENGTH):
             raise ValueError('Delegation goal must be nonempty and at most 4096 characters.')
-        snapshot = self.binding.bound_run(caller)
-        control = require_controller(snapshot, caller)
-        if control.get('execution_allowed') is not True:
-            raise ControlDenied('Run execution is not permitted.')
-        require_current_turn(self.store, snapshot, turn_id)
-        claim = (control['claims'].get(task_name) or {}).get('claim_id')
+        snapshot = self.binding.bound_run(scope.caller)
+        control = session_binding.require_controller(snapshot, scope.caller)
         binding_id = control['binding']['binding_id']
-        run_id = snapshot['run_id']
+        if scope.binding_id is not None and scope.binding_id != binding_id:
+            raise session_binding.ControlDenied('The delegation port belongs to a different Run binding.')
+        if control.get('execution_allowed') is not True:
+            raise session_binding.ControlDenied('Run execution is not permitted.')
+        session_binding.require_current_turn(self.store, snapshot, scope.turn_id)
         operation = _operation(snapshot, operation_id)
         goal_hash = sha256(goal.encode()).hexdigest() if goal is not None else None
         if operation is not None:
-            if (operation['task_name'], operation['binding_id']) != (task_name, binding_id) or (
-                    goal_hash is not None and operation['goal_hash'] != goal_hash):
-                raise ControlDenied('operation_id belongs to a different delegation.')
-            if operation['status'] == 'finished':
-                return _receipt(snapshot, operation)  # Read only, even after Task advancement.
-            if not self._matches(snapshot, operation):
-                raise ControlDenied('The operation is not the current wait for this Task claim.')
+            _check_identity(operation, scope.task_name, binding_id, goal_hash)
         else:
             if goal is None:
                 raise ValueError('Unknown operation_id; supply a goal only for a new delegation.')
-            if not claim:
-                raise ControlDenied('An effective Task claim is required.')
-            require_execution(snapshot, caller, task_id=task_name, claim_id=claim)
-            current = next((node for node in snapshot['definition']['tasks']
-                            if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
-            if current is None or current['id'] != task_name or TOOL not in current['task']['tools']:
-                raise ControlDenied('The current Task does not authorize delegation.')
+            self._require_new_operation(snapshot, scope)
+        return snapshot, operation, goal_hash
+
+    @staticmethod
+    def _require_new_operation(snapshot, scope):
+        task_name = scope.task_name
+        claim = (snapshot['control']['claims'].get(task_name) or {}).get('claim_id')
+        if not claim:
+            raise session_binding.ControlDenied('An effective Task claim is required.')
+        session_binding.require_execution(snapshot, scope.caller, task_id=task_name, claim_id=claim)
+        current = next((node for node in snapshot['definition']['tasks']
+                        if snapshot['task_states'][node['id']] not in ('C', 'S')), None)
+        if current is None or current['id'] != task_name or TOOL not in current['task']['tools']:
+            raise session_binding.ControlDenied('The current Task does not authorize delegation.')
+
+    def _operate(self, scope, operation_id, goal, *, submit_only=False):
+        snapshot, operation, goal_hash = self._admit(scope, operation_id, goal)
+        if operation is not None and (submit_only or operation['status'] == 'finished'):
+            return _receipt(snapshot, operation)  # Read only, even after Task advancement.
+        if operation is not None and not self._matches(snapshot, operation):
+            raise session_binding.ControlDenied('The operation is not the current wait for this Task claim.')
         if self.lifecycle is None:
-            raise ControlDenied('This Hermes host does not expose the subagent lifecycle API.')
-        stop_revision = control.get('stop_revision')
-        launching = operation is None
+            raise session_binding.ControlDenied('This Hermes host does not expose the subagent lifecycle API.')
+        stop_revision = snapshot['control'].get('stop_revision')
         if operation is None:
-            operation = dict(kind='await_operation', operation_id=operation_id, run_id=run_id,
-                             task_name=task_name, binding_id=binding_id, claim_id=claim,
-                             correlation_id=uuid4().hex, goal_hash=goal_hash, status='launching')
-            if caller.session_key and turn_id and self.wake_available():
-                operation.update(session_id=caller.session_id, origin_turn_id=turn_id,
-                                 stop_revision=stop_revision)
-            # Q is the exclusive reservation, before any host side effect. No write
-            # lock is held across host calls, and a CAS loser never launches.
-            control['await'] = {'operation_id': operation_id}
-            self.store.commit(run_id, expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
-                              control=control, decision=operation)
-            confirmed = self.store.read(run_id)
-            if not self._authorized(confirmed, operation, stop_revision):
-                return self._update(operation, 'unknown', stop_revision)
             try:
-                handle = _handle(self.lifecycle.launch({
-                    'goal': goal, 'role': 'leaf', 'allowed_toolsets': ['evolis'],
-                    'parent_session_id': caller.session_id, 'correlation_id': operation['correlation_id'],
-                    'metadata': {'run_id': run_id, 'task_name': task_name, 'operation_id': operation_id},
-                }))
-                if (handle.get('parent_session_id') != caller.session_id
-                        or handle.get('correlation_id') != operation['correlation_id']
-                        or not handle.get('subagent_id') or not handle.get('capability')):
-                    raise ValueError('Host handle does not match the operation.')
-            except Exception:
-                # The host might have started the child before failing to return.
-                # Never replay launch, including after a process restart.
-                return self._update(operation, 'unknown', stop_revision)
-            receipt = self._update(operation, 'waiting', stop_revision, handle=handle)
-            if receipt['status'] != 'waiting':
-                if receipt['status'] == 'late':
-                    self._watch_terminal(operation, handle, stop_revision)
-                return receipt
-        else:
-            handle = (control.get('await') or {}).get('handle')
-            if handle is None:
-                # 'launching' alone cannot prove a process still owns the launch.
-                return _receipt(snapshot, {**operation, 'status': 'unknown'})
+                operation = self._reserve(snapshot, scope, operation_id, goal_hash)
+            except run_store.RunConflictError:
+                if not submit_only:
+                    raise
+                latest = self.store.read(snapshot['run_id'])
+                existing = _operation(latest, operation_id)
+                if existing is None:
+                    raise
+                _check_identity(existing, scope.task_name, snapshot['control']['binding']['binding_id'], goal_hash)
+                return _receipt(latest, existing)
+            return self._launch(operation, scope.caller, goal, stop_revision, submit_only=submit_only)
+        handle = (snapshot['control'].get('await') or {}).get('handle')
+        if handle is None:
+            # 'launching' alone cannot prove a process still owns the launch.
+            return _receipt(snapshot, {**operation, 'status': 'unknown'})
         receipt = self._poll(operation, handle, stop_revision)
-        if receipt is None:  # The bounded host read did not reach a terminal result.
+        return receipt if receipt is not None else self._update(operation, 'waiting', stop_revision)
+
+    def _reserve(self, snapshot, scope, operation_id, goal_hash):
+        control = snapshot['control']
+        task_name = scope.task_name
+        operation = dict(kind='await_operation', operation_id=operation_id, run_id=snapshot['run_id'],
+                         task_name=task_name, binding_id=control['binding']['binding_id'],
+                         claim_id=control['claims'][task_name]['claim_id'], correlation_id=uuid4().hex,
+                         goal_hash=goal_hash, status='launching', started_at=time())
+        if scope.caller.session_key and scope.turn_id and self.wake_available():
+            operation.update(session_id=scope.caller.session_id, origin_turn_id=scope.turn_id,
+                             stop_revision=control.get('stop_revision'))
+        # Q is the exclusive reservation. No lock spans the host side effect, and a CAS loser never launches.
+        control['await'] = {'operation_id': operation_id}
+        self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
+                          control=control, decision=operation)
+        return operation
+
+    def _launch(self, operation, caller, goal, stop_revision, *, submit_only):
+        confirmed = self.store.read(operation['run_id'])
+        if not self._authorized(confirmed, operation, stop_revision):
+            return self._update(operation, 'unknown', stop_revision)
+        try:
+            handle = self._launch_handle(operation, caller, goal)
+        except Exception:
+            # A lost response may mean the child started. Never replay launch, including after restart.
+            return self._update(operation, 'unknown', stop_revision)
+        receipt = self._update(operation, 'waiting', stop_revision, handle=handle)
+        if receipt['status'] == 'waiting' and not submit_only:
+            terminal = self._poll(operation, handle, stop_revision)
+            if terminal is not None:
+                return terminal
             receipt = self._update(operation, 'waiting', stop_revision)
-            if launching and receipt['status'] in ('waiting', 'late'):
-                self._watch_terminal(operation, handle, stop_revision)
+        if receipt['status'] in ('waiting', 'late'):
+            self._watch_terminal(operation, handle, stop_revision)
         return receipt
+
+    def _launch_handle(self, operation, caller, goal):
+        handle = _handle(self.lifecycle.launch({
+            'goal': goal, 'role': 'leaf', 'allowed_toolsets': ['evolis'],
+            'parent_session_id': caller.session_id, 'correlation_id': operation['correlation_id'],
+            'metadata': {key: operation[key] for key in ('run_id', 'task_name', 'operation_id')},
+        }))
+        if (handle.get('parent_session_id') != caller.session_id
+                or handle.get('correlation_id') != operation['correlation_id']
+                or not handle.get('subagent_id') or not handle.get('capability')):
+            raise ValueError('Host handle does not match the operation.')
+        return handle
 
     def _poll(self, operation, handle, stop_revision):
         try:
@@ -197,7 +254,7 @@ class AwaitTool:
             snapshot = self.store.read(operation['run_id'])
             existing = _operation(snapshot, operation['operation_id'])
             if existing is None:
-                raise ControlDenied('The persisted delegation operation is unavailable.')
+                raise session_binding.ControlDenied('The persisted delegation operation is unavailable.')
             control, changes = snapshot['control'], {}
             current = self._matches(snapshot, operation)
             authorized = self._authorized(snapshot, operation, stop_revision)
@@ -233,6 +290,29 @@ class AwaitTool:
                 snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                              task_states=changes, control=control, decision=event)
                 return {**_receipt(snapshot, update), **({'status': 'late'} if event is not update else {})}
-            except RunConflictError:
+            except run_store.RunConflictError:
                 continue
-        raise RunConflictError('Delegation status could not be saved; poll the same operation_id, do not relaunch.')
+        raise run_store.RunConflictError(
+            'Delegation status could not be saved; poll the same operation_id, do not relaunch.')
+
+
+class HostSubagentDelegation:
+    """DelegationPort backed by the Hermes lifecycle and the durable Run ledger."""
+
+    def __init__(self, tool: AwaitTool, caller: session_binding.Caller, task_name: str, *, turn_id: str | None = None):
+        self._tool = tool
+        binding = tool.binding.bound_run(caller)['control']['binding']
+        self._scope = _Scope(caller, task_name, turn_id, binding['binding_id'])
+
+    def delegate(self, operation_id: str, target: delegation.DelegationTarget, goal: str) -> None:
+        if target != 'host_subagent':
+            raise ValueError('This delegation port only supports host_subagent.')
+        self._tool._operate(self._scope, operation_id, goal, submit_only=True)
+
+    def await_operation(self, operation_id: str) -> delegation.DelegationResult:
+        receipt = self._tool._operate(self._scope, operation_id, None)
+        if receipt['status'] != 'finished':
+            # The frozen port has no unknown result: only a verified terminal receipt can leave pending.
+            return delegation.DelegationResult('pending')
+        state = 'succeeded' if receipt['child_state'] == 'SUCCEEDED' else 'failed'
+        return delegation.DelegationResult(state, receipt.get('summary'))

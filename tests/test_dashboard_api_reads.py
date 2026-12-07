@@ -3,9 +3,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
+from unittest.mock import patch
 
 import test_dashboard_runs as legacy
+import test_external_await_roles as math
 
+from evolis.connectors.multica.multica_integration import _bound_fingerprint, _load, save_config
 from evolis.core.checkout import Checkout
 from evolis.core.interaction import begin_interaction
 from evolis.core.query import QueryNotFound
@@ -84,6 +87,48 @@ class DashboardReadTests(TestCase):
         ref = health.hotspots[0].drilldown[0]
         self.assertEqual((ref.run_id, ref.revision), (run_id, committed['revision']))
         self.assertEqual(reads.get_run(views, ref.run_id, {'revision': ref.revision}), detail)
+
+    def test_math_role_projects_verified_child_path_and_dispatch_attempt(self):
+        fixture = math.RoleAwaitTests()
+        self.addCleanup(fixture.doCleanups)
+        binding, _, run_id = fixture.fixture('writer')
+        root, store = binding.profile_root, binding.store
+        workspace = '12345678-1234-1234-1234-123456789000'
+        parent = '12345678-1234-1234-1234-123456789001'
+        child = '12345678-1234-1234-1234-123456789002'
+        server = 'https://tracker.example.test/platform'
+        connection = dict(label='Example', server_url=server, auth={'type': 'cli_profile'})
+        config = dict(enabled=True, default_connection='fixture', connections={'fixture': connection})
+        save_config(root, config)
+        snapshot = store.read(run_id)
+        snapshot = store.commit(run_id, expected_revision=snapshot['revision'], task_states={}, decision=dict(
+            kind='task_tool_finished', status='ok', tool_name='evolis_multica_issue_bind', task_name='writer',
+            multica_binding=dict(connection='fixture', connection_fingerprint=_bound_fingerprint(_load(root), 'fixture'),
+                                 workspace_id=workspace, issue_id=parent)))
+        target = dict(workspace_id=workspace, parent_issue_id=parent, child_issue_id=child, role='writer',
+                      round_number=3, attempt_number=2, write_key='hidden-role-key', child_identifier='DOC-12',
+                      child_issue_path='/platform/sandbox/issues/DOC-12')
+        control = snapshot['control']
+        control['await'] = {'operation_id': 'math-wait'}
+        store.commit(run_id, expected_revision=snapshot['revision'], task_states={'writer': 'Q'}, control=control,
+                     decision=dict(kind='external_operation_started', task_name='writer', status='waiting',
+                                   provider='math-role', operation_id='math-wait', target=target,
+                                   **control['claims']['writer']))
+        views = RunViews(root, profile='dev')
+        with patch('subprocess.run', side_effect=AssertionError('Dashboard GET ran a provider command')):
+            detail = reads.get_run(views, run_id, {})
+        wait = detail.queued_delegation
+        assert wait is not None
+        self.assertEqual((wait.target, wait.issue_url, wait.retry_count),
+                         ('Multica role: Writer', f'{server}/sandbox/issues/{child}', 1))
+        self.assertNotIn('hidden-role-key', detail.model_dump_json())
+        self.assertIsNone(reads.get_run(RunViews(root, scope='/p/dev', platform_preview=True), run_id,
+                                        {}).queued_delegation)
+        connection['server_url'] = 'https://new-tracker.example.test/platform'
+        save_config(root, config)
+        moved = reads.get_run(views, run_id, {}).queued_delegation
+        assert moved is not None
+        self.assertIsNone(moved.issue_url)
 
     def test_event_order_parent_order_redaction_and_read_only_log(self):
         _, run_id = self.create(1)

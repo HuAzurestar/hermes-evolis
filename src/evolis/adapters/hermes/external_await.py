@@ -11,6 +11,7 @@ from typing import Callable
 from uuid import uuid4
 
 from ...connectors.github.github_delivery import REVIEW_AWAIT, observe_review, review_wait_target
+from ...connectors.multica import multica_intake, multica_integration  # noqa: TID252 - relocatable Hermes payload
 from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
@@ -203,15 +204,17 @@ class ExternalAwait:
         op: dict = dict(kind='external_operation_started', operation_id=uuid4().hex, task_name=task_name,
                   binding_id=binding['binding_id'], claim_id=claim, session_id=binding['session_id'],
                   stop_revision=control.get('stop_revision'), origin_turn_id=turn_id,
-                  status='waiting', provider=provider, target=target)
+                  status='waiting', provider=provider, target=target, started_at=self.clock())
         returned = self._returned(run, op, observer.identity)
         if returned and not (rearm and _owns(run, returned[-1], 'R')
                              and returned[-1]['target'] == target
                              and all(d.get('role_event', {}).get('kind') in _INTERIM_EVENTS for d in returned)):
             raise ControlDenied('The result was already returned. '
                                 'Read the original result without starting another wait.')
-        if observer.action == 'external_role':
-            op['started_at'] = self.clock()
+        if provider == 'multica-review':
+            issue = multica_intake.binding(run) or (run.get('execution_scope') or {}).get('issue')
+            if issue_url := multica_integration.bound_issue_url(self.binding.profile_root, issue, target):
+                op['issue_url'] = issue_url  # Display metadata is not part of the provider identity.
         return op, {**control, 'await': {'operation_id': op['operation_id']}}
 
     @staticmethod

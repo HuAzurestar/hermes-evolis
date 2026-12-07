@@ -127,6 +127,29 @@ class QualityGuardTests(unittest.TestCase):
         self.assertTrue(all('# noqa:' in d.key[3] for d in env_findings))
 
     @unittest.skipUnless(find_spec('ruff'), 'install .[quality] for Ruff integration tests')
+    def test_only_discovered_payload_can_mark_relocatable_import(self):
+        shutil.copyfile(guard.ROOT / 'pyproject.toml', self.root / 'pyproject.toml')
+        source = self.root / guard.SOURCE
+        files = {
+            '_plugin/__init__.py': 'from ..connectors import included\n',
+            '_plugin/plugin.yaml': 'name: fixture\n',
+            'connectors/__init__.py': '',
+            'ports/__init__.py': '',
+            'connectors/included.py': 'from .. import ports  # noqa: TID252 - relocatable Hermes payload\n'
+                                      'from .. import ports as unmarked\n',
+            'connectors/hostonly.py': 'from .. import ports  # noqa: TID252 - relocatable Hermes payload\n',
+        }
+        for name, text in files.items():
+            path = source / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding='utf-8')
+        findings = guard.collect(self.root, 'ruff', guard.commands()['ruff'])
+        remaining = {(d.key[0], d.line) for d in findings if d.key[1] == 'TID252'}
+        self.assertNotIn(('src/evolis/connectors/included.py', 1), remaining)
+        self.assertIn(('src/evolis/connectors/included.py', 2), remaining)
+        self.assertIn(('src/evolis/connectors/hostonly.py', 1), remaining)
+
+    @unittest.skipUnless(find_spec('ruff'), 'install .[quality] for Ruff integration tests')
     def test_ruff_safety_rules_and_storage_is_not_baselinable(self):
         shutil.copyfile(guard.ROOT / 'pyproject.toml', self.root / 'pyproject.toml')
         path = self.root / guard.STORAGE / 'fixture.py'

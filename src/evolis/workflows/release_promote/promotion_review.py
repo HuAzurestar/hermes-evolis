@@ -42,6 +42,7 @@ def review(root, snapshot, cwd, facts, args, authorize):
     backup_key = 'multica-review-backup:' + facts['head_sha']
     backup = any(row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == promotion.REVIEW
                  and row.get('write_key') == backup_key for row in snapshot['decisions'])
+    primary_failure = None
     if retry:
         gh._require(not backup, 'The backup attempt is already reserved; read it back without retry.')
         control = snapshot['control']
@@ -58,6 +59,13 @@ def review(root, snapshot, cwd, facts, args, authorize):
                     and all(latest.get(k) == facts[k] for k in IDENTITY),
                     'Read back an attributable failure of the primary review before retrying.')
         backup = True
+        primary_failure = latest
     result = collaboration.review(root, snapshot, cwd, facts, authorize, promotion_issue=issue,
-                                  reviewer_id=reviewer_for(issue, backup), backup=backup)
-    return {**result, **{k: facts[k] for k in IDENTITY}, 'backup': backup}
+                                  reviewer_id=reviewer_for(issue, backup),
+                                  backup=collaboration.ReviewAttempt(backup, primary_failure))
+    roles = (issue or {}).get('roles') or {}
+    alternate = (roles.get('maintainer') or {}).get('agent_id')
+    if (result.get('recovery') == 'human_required' and not backup and _uuid(alternate)
+            and alternate != result.get('reviewer_id')):
+        result = {**result, 'recovery': 'backup_available'}
+    return {**result, **{k: facts[k] for k in IDENTITY}, 'backup': result.get('backup', backup)}
