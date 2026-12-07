@@ -108,16 +108,17 @@ def daemon_status(profile_root: Path) -> str:
 
 def _spawn(profile_root: Path, owner: int) -> int:
     package_parent = Path(__file__).resolve().parents[3]
-    inherited = owner + 1
+    inherited = max(owner + 1, 3)
     return os.posix_spawn(
         sys.executable,
         [sys.executable, '-E', '-c', _WORKER, str(package_parent), str(profile_root), str(inherited)],
         process_environment(),
         file_actions=[
+            # The lock may occupy a standard descriptor the caller had closed.
+            (os.POSIX_SPAWN_DUP2, owner, inherited),
             (os.POSIX_SPAWN_OPEN, 0, os.devnull, os.O_RDONLY, 0),
             (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0),
             (os.POSIX_SPAWN_DUP2, 1, 2),
-            (os.POSIX_SPAWN_DUP2, owner, inherited),
         ],
         setsigmask=(), setsigdef=(signal.SIGTERM, signal.SIGINT),
     )

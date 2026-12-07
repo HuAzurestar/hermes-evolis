@@ -167,14 +167,21 @@ def request_mount(dashboard: 'DashboardServer', *, operator: bool, production: b
     if operator:
         return Mount(dashboard.public_action_origin, dashboard.operator_base_path,
                      dashboard.run_action_token if production else '', production)
-    return Mount(dashboard.url, csrf=dashboard.direct_action_token if production else '', production=production)
+    return Mount(dashboard.url, production=production)
 
 
 def dispatch(
     handler: BaseHTTPRequestHandler, path: str, *, views: 'ProfileViews | None', mount: Mount,
 ) -> str | None:
     """Return a legacy dispatch path, or None after sending a response."""
-    scope = views.resolve('/')[0].scope if views and mount.production and path in ('/', '/runs', '/legacy') else ''
+    try:
+        scope = views.resolve('/')[0].scope if views and mount.production and path in ('/', '/runs', '/legacy') else ''
+    except QueryNotFound:
+        send_response(handler, HTTPStatus.NOT_FOUND, b'')
+        return None
+    except (OSError, ValueError):
+        send_response(handler, HTTPStatus.INTERNAL_SERVER_ERROR, b'')
+        return None
     route = page_route(scope + ('/runs' if path == '/' else path) if scope else path)
     static = path == '/dashboard-react' or path.startswith('/dashboard-react/')
     if route is None and not static:

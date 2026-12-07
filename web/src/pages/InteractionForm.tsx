@@ -10,6 +10,9 @@ type Answer =
   | components["schemas"]["ApprovalAnswer"]
   | components["schemas"]["InputAnswer"];
 
+// Preset choices are nonempty, so this cannot collide with a real answer.
+const otherChoice = "";
+
 function QuestionFields({
   question,
   index,
@@ -19,6 +22,9 @@ function QuestionFields({
 }) {
   const name = `answer-${index}`;
   const multi = question.kind === "multi_select";
+  const singleWithOther =
+    question.kind === "single_select" && question.allow_other;
+  const [otherSelected, setOtherSelected] = useState(false);
   return (
     <fieldset className="space-y-2">
       <legend>{question.question}</legend>
@@ -38,14 +44,39 @@ function QuestionFields({
                 name={name}
                 value={choice}
                 required={!multi && !question.allow_other && question.required}
+                onChange={
+                  singleWithOther
+                    ? () => {
+                        setOtherSelected(false);
+                      }
+                    : undefined
+                }
               />{" "}
               {choice}
             </label>
           ))}
+          {singleWithOther && (
+            <label className="block">
+              <input
+                type="radio"
+                name={name}
+                value={otherChoice}
+                onChange={() => {
+                  setOtherSelected(true);
+                }}
+              />{" "}
+              Other (write in)
+            </label>
+          )}
           {question.allow_other && (
             <label className="block">
-              Other{" "}
-              <input name={`other-${index}`} type="text" maxLength={4096} />
+              {singleWithOther ? "Specify Other" : "Other"}{" "}
+              <input
+                name={`other-${index}`}
+                type="text"
+                maxLength={4096}
+                disabled={singleWithOther && !otherSelected}
+              />
             </label>
           )}
         </>
@@ -63,9 +94,19 @@ function inputValues(questions: Question[], fields: FormData) {
           .map(String)
           .filter(Boolean);
         const other = fields.get(`other-${index}`);
+        const writeInSelected =
+          question.kind === "single_select" &&
+          question.allow_other &&
+          fields.get(`answer-${index}`) === otherChoice;
         const values =
-          typeof other === "string" && other ? [...selected, other] : selected;
+          (writeInSelected ||
+            (question.kind === "multi_select" && question.allow_other)) &&
+          typeof other === "string" &&
+          other
+            ? [...selected, other]
+            : selected;
         if (
+          (writeInSelected && !values[0]?.trim()) ||
           (question.required && !values.length) ||
           (question.kind !== "multi_select" && values.length > 1)
         ) {

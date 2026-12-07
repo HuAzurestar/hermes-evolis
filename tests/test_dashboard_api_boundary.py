@@ -13,8 +13,7 @@ from evolis.surfaces.dashboard_api.validation import read_body, read_parameters
 _ORIGIN = 'http://127.0.0.1:8765'
 _PUBLIC = 'https://operator.example.test'
 _DASHBOARD = SimpleNamespace(authority='127.0.0.1:8765', url=_ORIGIN, public_action_origin=_PUBLIC,
-                             operator_proxy_token='fixture-proxy', run_action_token='fixture-csrf',
-                             direct_action_token='fixture-local-csrf')
+                             operator_proxy_token='fixture-proxy', run_action_token='fixture-csrf')
 _RUNS = '/api/v1/profiles/{profile}/runs'
 
 
@@ -43,23 +42,22 @@ class BoundaryTests(IsolatedAsyncioTestCase):
         headers = [(b'origin', _PUBLIC.encode()), (b'x-evolis-operator-proxy', b'fixture-proxy'),
                    (b'x-evolis-csrf', b'fixture-csrf')]
         authorize(request(headers=headers), _DASHBOARD, write=True)
-        for index, header in enumerate(headers):
-            with self.subTest(header=header[0]), self.assertRaises(APIError) as caught:
-                authorize(request(headers=headers[:index] + headers[index + 1:]), _DASHBOARD, write=True)
+        missing = [headers[:index] + headers[index + 1:] for index in range(len(headers))]
+        extra = [(b'origin', _PUBLIC.encode()), (b'x-evolis-csrf', b'fixture-csrf'),
+                 (b'x-evolis-operator-proxy', b'fixture-proxy'), (b'sec-fetch-site', b'none'),
+                 (b'cookie', b'operator=fixture'), (b'authorization', b'fixture')]
+        for candidate in (*missing, *(headers + [header] for header in extra)):
+            with self.subTest(headers=candidate), self.assertRaises(APIError) as caught:
+                authorize(request(headers=candidate), _DASHBOARD, write=True)
             self.assertEqual(caught.exception.status, 403)
 
-    def test_direct_write_requires_endpoint_opt_in_exact_origin_and_distinct_csrf(self):
-        origin = (b'origin', _ORIGIN.encode())
-        csrf = (b'x-evolis-csrf', b'fixture-local-csrf')
-        valid = request(headers=(origin, csrf, (b'sec-fetch-site', b'same-origin')))
-        authorize(valid, _DASHBOARD, write=True, allow_direct=True)
-        with self.assertRaises(APIError):
-            authorize(valid, _DASHBOARD, write=True)
-        for headers in ((origin,), (csrf,), (origin, (b'x-evolis-csrf', b'fixture-csrf')),
-                        (origin, csrf, (b'x-evolis-operator-proxy', b'fixture-proxy')),
-                        (origin, csrf, (b'sec-fetch-site', b'cross-site'))):
-            with self.subTest(headers=headers), self.assertRaises(APIError) as caught:
-                authorize(request(headers=headers), _DASHBOARD, write=True, allow_direct=True)
+    def test_direct_write_is_forbidden_even_with_valid_csrf_and_local_origin(self):
+        direct = request(headers=((b'origin', _ORIGIN.encode()), (b'x-evolis-csrf', b'fixture-csrf'),
+                                  (b'sec-fetch-site', b'same-origin')))
+        unconfigured = SimpleNamespace(**{**vars(_DASHBOARD), 'operator_proxy_token': '', 'public_action_origin': ''})
+        for dashboard in (_DASHBOARD, unconfigured):
+            with self.subTest(configured=bool(dashboard.operator_proxy_token)), self.assertRaises(APIError) as caught:
+                authorize(direct, dashboard, write=True)
             self.assertEqual(caught.exception.status, 403)
 
     def test_query_is_strict_and_bound_to_operation(self):

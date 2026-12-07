@@ -92,6 +92,19 @@ class DaemonProcessTests(unittest.TestCase):
             self.assertEqual(self.endpoint.stat().st_ino, before.st_ino)
         self.endpoint.unlink()
 
+    def test_start_preserves_owner_lock_when_standard_descriptors_are_closed(self):
+        script = (
+            'import os, sys; from pathlib import Path; '
+            'from evolis.surfaces.daemon.lifecycle import start_daemon; '
+            'os.close(0); os.close(1); start_daemon(Path(sys.argv[1]))'
+        )
+        result = subprocess.run([sys.executable, '-c', script, str(self.profile)],
+                                capture_output=True, timeout=25, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+        self._expect_state('status', 'running')
+        self._expect_state('stop', 'stopped')
+        self.assertFalse(self.endpoint.exists())
+
     def test_mcp_discovers_and_calls_production_daemon(self):
         self._expect_state('start', 'running')
         sentinel = 'MUST_NOT_ECHO_ARGUMENT'

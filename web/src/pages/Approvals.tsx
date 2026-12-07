@@ -167,7 +167,7 @@ function RunApproval({
                 Offer expires: <Timestamp value={interaction.expires_at} />
               </p>
             )}
-          {csrf && (
+          {csrf ? (
             <InteractionForm
               key={`${interaction.interaction_id}:${run.data.revision}`}
               profile={profile}
@@ -180,6 +180,8 @@ function RunApproval({
                 void client.invalidateQueries({ queryKey: [profile] });
               }}
             />
+          ) : (
+            <p>Answering requires the authenticated operator Dashboard.</p>
           )}
           <p>
             <a className={linkClass} href={legacyRun}>

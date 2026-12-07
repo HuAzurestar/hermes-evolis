@@ -11,7 +11,7 @@ from threading import Thread
 from time import monotonic, sleep, time
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import test_dashboard_react as fixtures
 import test_interaction_recovery as recovery_fixtures
@@ -23,12 +23,21 @@ from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard import DashboardServer
+from evolis.surfaces.dashboard.dashboard_runs import RunViews
 from evolis.surfaces.dashboard_api.transport import run_dashboard
-from evolis.workflows.development.builtin_pipeline import APPROVE, DECLINE
+from evolis.workflows.development.builtin_pipeline import DECLINE
 
 
 MOUNT = '/evolis'
 PROXY_TOKEN = 'operator-test-token-with-32-bytes'
+
+
+def post_json(url, payload, headers):
+    target = urlsplit(url)
+    with closing(HTTPConnection(target.netloc, timeout=5)) as connection:
+        connection.request('POST', target.path, json.dumps(payload), {'Content-Type': 'application/json', **headers})
+        reply = connection.getresponse()
+        return reply.status, json.loads(reply.read())
 
 
 class OperatorProxy(BaseHTTPRequestHandler):
@@ -49,7 +58,8 @@ class OperatorProxy(BaseHTTPRequestHandler):
         if not self.path.startswith(MOUNT + '/') or self.headers.get('Cookie') != 'operator=fixture':
             self.send_error(403)
             return
-        allowed = {'content-length', 'content-type', 'cookie', 'origin', 'sec-fetch-site', 'x-evolis-csrf'}
+        # The proxy authenticates the Cookie; the Dashboard only sees its private attestation.
+        allowed = {'content-length', 'content-type', 'origin', 'sec-fetch-site', 'x-evolis-csrf'}
         headers = {name: value for name, value in self.headers.items() if name.lower() in allowed}
         headers['X-Evolis-Operator-Proxy'] = PROXY_TOKEN
         data = self.rfile.read(int(self.headers.get('Content-Length', '0'))) if self.command == 'POST' else None
@@ -139,10 +149,52 @@ class CombinedDashboardTests(TestCase):
             self.assertEqual(status, 200)
             self.assertIn("script-src 'self'", headers['Content-Security-Policy'])
             self.assertIn(fixtures.SCRIPT.encode(), body)
+            self.assertIn(b'<meta name="evolis-csrf" content="">', body)
         self.assertEqual(self.get('/?q=demo')[1]['Location'], '/p/default/runs?q=demo')
         self.assertEqual(self.get('/p/evolis')[1]['Location'], '/p/evolis/runs')
         self.assertNotIn(fixtures.SCRIPT.encode(), self.get('/legacy')[2])
         self.assertIn(f'/p/evolis/legacy/runs/{self.run_id}'.encode(), self.get('/p/evolis/legacy/runs')[2])
+
+    def test_top_level_profile_resolution_errors_are_contained(self):
+        fixtures.build_bundle(self.bundle)
+        for error in (ValueError, OSError):
+            with patch.object(type(self.server.run_views), 'resolve', side_effect=error('private-profile-path')):
+                for path in ('/', '/runs', '/legacy'):
+                    with self.subTest(path=path, error=error):
+                        status, headers, body = self.get(path)
+                        self.assertEqual((status, headers['Cache-Control'], body), (500, 'no-store', b''))
+
+    def test_json_mutations_require_operator_proxy_even_with_local_origin_and_csrf(self):
+        recovery = recovery_fixtures.RecoveryTests()
+        self.addCleanup(recovery.doCleanups)
+        case, _, _, _, waiting = recovery.protected_wait(issued_at=int(time()))
+        offer = waiting['decisions'][-1]
+        base = '/api/v1/profiles/default'
+        answer = f'{base}/runs/{case.run_id}/interactions/{offer["interaction_id"]}/answer'
+        payload = dict(kind='approval', decision='decline', claim_id=offer['claim_id'],
+                       expected_revision=waiting['revision'])
+        restart = base + '/system/restart'
+        with patch.object(RunViews, 'restart_supervisor', create=True) as supervisor:
+            for proxied in (False, True):
+                with self.subTest(proxy_configured=proxied):
+                    site = self.browser_site(case.binding.profile_root, proxied)
+                    direct = self.server.url
+                    headers = {'Origin': direct, 'X-Evolis-CSRF': self.server.run_action_token}
+                    for path, data in ((answer, payload), (restart, {'component': 'daemon'})):
+                        status, body = post_json(direct + path, data, headers)
+                        self.assertEqual((status, body['code']), (403, 'forbidden'))
+                    self.assertEqual(case.read()['revision'], waiting['revision'])
+                    supervisor.assert_not_called()
+            headers |= {'Origin': site.removesuffix(MOUNT), 'Cookie': 'operator=fixture', 'Sec-Fetch-Site': 'same-origin'}
+            status, body = post_json(site + answer, payload, headers)
+            self.assertEqual((status, body['interaction_id']), (200, offer['interaction_id']))
+            snapshot = case.read()
+            self.assertEqual(snapshot['revision'], body['revision'])
+            result = snapshot['decisions'][len(waiting['decisions'])]
+            self.assertEqual(result['interaction_result']['responses'][0]['user_response'], DECLINE)
+            self.assertEqual(post_json(site + restart, {'component': 'daemon'}, headers),
+                             (202, {'component': 'daemon', 'status': 'accepted'}))
+            supervisor.assert_called_once_with(case.binding.profile_root)
 
     def test_authenticated_legacy_alias_keeps_the_previous_approval_form_and_post(self):
         fixtures.build_bundle(self.bundle)
@@ -300,7 +352,7 @@ class CombinedDashboardTests(TestCase):
         connection.close()
 
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
-    def test_installed_frontend_reads_and_answers_with_real_api_at_both_mounts(self):
+    def test_installed_frontend_reads_directly_and_answers_through_the_prefix(self):
         from playwright.sync_api import expect, sync_playwright
 
         from evolis.surfaces.dashboard import dashboard_react
@@ -311,7 +363,7 @@ class CombinedDashboardTests(TestCase):
             stack.callback(browser.close)
             recovery = recovery_fixtures.RecoveryTests()
             self.addCleanup(recovery.doCleanups)
-            for proxied, button, choice in ((False, 'Approve', APPROVE), (True, 'Decline', DECLINE)):
+            for proxied in (False, True):
                 with self.subTest(proxied=proxied):
                     case, facts, _, _, waiting = recovery.protected_wait(issued_at=int(time()))
                     site = self.browser_site(case.binding.profile_root, proxied)
@@ -323,14 +375,19 @@ class CombinedDashboardTests(TestCase):
                     page.goto(f'{site}/p/default/runs/{case.run_id}')
                     page.get_by_role('link', name='Open approvals').click()
                     expect(page.get_by_text(f'Candidate {facts["head_sha"]}', exact=False)).to_be_visible()
-                    with page.expect_response('**/interactions/*/answer') as response:
-                        page.get_by_role('button', name=button, exact=True).click()
-                    self.assertEqual(response.value.status, 200)
-                    self.assertTrue(response.value.url.startswith(site + '/api/v1/'))
-                    expect(page.get_by_text('Answer recorded at revision', exact=False)).to_be_visible()
-                    expect(page.get_by_text('No pending interaction is visible', exact=False)).to_be_visible()
-                    result = case.read()['decisions'][len(waiting['decisions'])]
-                    self.assertEqual(result['interaction_result']['responses'][0]['user_response'], choice)
+                    if proxied:
+                        with page.expect_response('**/interactions/*/answer') as response:
+                            page.get_by_role('button', name='Decline', exact=True).click()
+                        self.assertEqual(response.value.status, 200)
+                        self.assertTrue(response.value.url.startswith(site + '/api/v1/'))
+                        expect(page.get_by_text('Answer recorded at revision', exact=False)).to_be_visible()
+                        expect(page.get_by_text('No pending interaction is visible', exact=False)).to_be_visible()
+                        result = case.read()['decisions'][len(waiting['decisions'])]
+                        self.assertEqual(result['interaction_result']['responses'][0]['user_response'], DECLINE)
+                    else:
+                        expect(page.get_by_role('button', name='Approve', exact=True)).to_have_count(0)
+                        expect(page.get_by_role('button', name='Decline', exact=True)).to_have_count(0)
+                        self.assertEqual(case.read()['revision'], waiting['revision'])
                     page.get_by_role('link', name='Open legacy Run', exact=True).click()
                     self.assertIn('/legacy/runs/', page.url)
                     expect(page.get_by_role('link', name='Legacy page')).to_have_count(0)

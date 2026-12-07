@@ -94,7 +94,6 @@ class DashboardServer(dashboard_config.ConfiguredDashboardServer):
             self.run_views = RunViews(profile_root, platform_preview=platform_preview, preview_roots=preview_roots)
         self.events: deque[Event] = deque(maxlen=MAX_EVENTS)
         self.integration_token, self.asset_token = token_urlsafe(32), token_urlsafe(32)
-        self.direct_action_token = token_urlsafe(32)
         self.run_action_token = token_urlsafe(32)
         self.feedback_token = token_urlsafe(32)
         self.pricing = pricing
