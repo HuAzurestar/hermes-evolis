@@ -95,11 +95,13 @@ await test('projects tool metadata and injects only one approved continuation', 
   const tool = { toolName: 'example', toolCallId: 'parent/1', parentToolCallId: 'parent', input: { secret: 'sentinel' } };
   await emit('tool_call', tool);
   await emit('tool_result', { ...tool, content: ['sentinel'] });
-  const boundary = { outcome: 'completed', context: { canContinue: true }, continue: false };
+  const entry = { type: 'custom', customType: 'other-extension', data: 'keep' };
+  const boundary = { outcome: 'completed', context: { canContinue: true }, continue: false, entries: [entry] };
   assert.equal(await emit('agent_before_settle', { ...boundary, outcome: 'aborted' }), undefined);
   assert.deepEqual(await emit('agent_before_settle', boundary), {
-    continue: true, entries: [{ type: 'custom_message', customType: 'evolis-continuation', content: prompt.prompt, display: true }],
+    continue: true, entries: [entry, { type: 'custom_message', customType: 'evolis-continuation', content: prompt.prompt, display: true }],
   });
+  emit('agent_start');
   emit('turn_start');
   assert.equal(await emit('agent_before_settle', boundary), undefined);
   const turn_id = hooks[0]?.turn_id;
@@ -108,6 +110,10 @@ await test('projects tool metadata and injects only one approved continuation', 
   assert.deepEqual(hooks, [
     { ...metadata, hook: 'pre_tool_call' }, { ...metadata, hook: 'post_tool_call' }, { ...authority, turn_id },
   ]);
+  emit('agent_settled');
+  emit('agent_start');
+  emit('turn_start');
+  assert.ok(await emit('agent_before_settle', boundary));
 });
 
 await test('pinned Pi boots the opt-in extension in RPC mode without a model call', async () => {

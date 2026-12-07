@@ -13,6 +13,10 @@ export function register(pi: ExtensionAPI, send: SendHook): void {
 
   pi.on('agent_start', () => {
     turn = undefined;
+  });
+  // Pi emits agent_start again within the same activity when it continues.
+  pi.on('agent_settled', () => {
+    turn = undefined;
     continued = false;
   });
   pi.on('session_start', () => {
@@ -45,7 +49,7 @@ export function register(pi: ExtensionAPI, send: SendHook): void {
       if (decision.decision !== 'prompt' || active !== turn || active.context.session_id !== ctx.sessionManager.getSessionId()) return;
       // Bound fixture continuation to one additional provider request per agent run.
       continued = true;
-      return { continue: true, entries: [{
+      return { continue: true, entries: [...event.entries, {
         type: 'custom_message', customType: 'evolis-continuation', content: decision.prompt, display: true,
       }] };
     } catch {
