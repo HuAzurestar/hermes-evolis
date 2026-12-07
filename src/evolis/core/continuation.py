@@ -15,8 +15,8 @@ from .config.environment import generic_child_env
 from .ci_blocker import current_ci_blocker
 from .continuation_budget import continuation_budget_exhausted
 from .continuation_guidance import BRIDGE_GUIDE, continuation_exit_guidance, external_review_guidance
-from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion, same_scope
-from .continuation_recovery import ContinuationRecovery, latest_offer, retry_input
+from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
+from .continuation_recovery import ContinuationRecovery, latest_offer, offer_scope_current, retry_input, same_scope
 from ..workflows.development.development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
 from ..adapters.hermes.external_await import _owns, external_action, external_candidate, role_wake_guidance
 from ..connectors.github.github_delivery import smoke_merge_enabled
@@ -124,24 +124,6 @@ def _progress_revision(snapshot: dict[str, Any]) -> int:
                     or row.get('status') == 'error' or row.get('tool_name') == 'evolis_git_status')):
             return revision
     return 0
-
-
-def _offer_scope_current(snapshot: dict[str, Any], offer: dict[str, Any]) -> bool:
-    # Equality of the current candidate is not enough: an intervening lifecycle
-    # transition can leave and re-enter the same claim or Pending state.
-    decisions: list[dict[str, Any]] = snapshot['decisions']
-    for row in reversed(decisions):
-        if row.get('delivery_id') == offer['delivery_id'] and row['kind'] == 'continuation_offer':
-            return True
-        if (row['kind'] in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
-                            'run_stop', 'run_resume', 'run_cancel', 'human_reply_resumed', 'run_unblock')
-                or (row['kind'] == 'stalled_alert' and same_scope(row, offer['candidate']))
-                or (row.get('task_name') == offer['task_name'] and row.get('from') is not None
-                    and row.get('to') is not None and row['from'] != row['to'])
-                or (row['kind'] == 'checkout' and row.get('action') == 'revise'
-                    and offer['task_name'] in row.get('task_states', {}))):
-            return False
-    return False
 
 
 def _checkout_material(history, node):
@@ -328,7 +310,7 @@ def _delivery_offer(snapshot: dict[str, Any], candidate: dict[str, Any], draft: 
             raise ControlDenied('No verified external completion.')
         return {'delivery_id': draft['delivery_id'], 'candidate': candidate, 'origin_turn_id': draft['origin_turn_id']}
     offer: dict[str, Any] | None = latest_offer(snapshot)
-    if not offer or not _offer_scope_current(snapshot, offer):
+    if not offer or not offer_scope_current(snapshot, offer):
         raise ControlDenied('No current offer.')
     return offer
 
@@ -345,8 +327,7 @@ class Continuation:
     def __init__(self, binding: Any, deliver: Any) -> None:
         self.binding = binding
         self.deliver = deliver
-        self.recovery = ContinuationRecovery(self.binding.store, _candidate, _offer_scope_current, _message,
-                                             _retry_allowed)
+        self.recovery = ContinuationRecovery(self.binding.store, _candidate, _message, _retry_allowed)
 
     def finish(self, caller: Caller, turn_id: str, **facts: Any) -> dict[str, Any] | None:
         if not callable(self.deliver):
@@ -356,7 +337,7 @@ class Continuation:
             return None
         snapshot, candidate = state.snapshot, state.candidate
         worktree = _worktree_fingerprint(snapshot.get('workspace')) if candidate['action'] != 'claim' else None
-        current_offer = bool(state.previous and _offer_scope_current(snapshot, state.previous))
+        current_offer = bool(state.previous and offer_scope_current(snapshot, state.previous))
         motion = measure_motion(state, (_progress_revision(snapshot), worktree),
                                 previous_current=current_offer, rules=(PREFIX, _fingerprint))
         if motion is None:
@@ -422,7 +403,7 @@ class Continuation:
         if clear and state.signals.on_recovered:
             state.signals.on_recovered()
         latest: dict[str, Any] = store.read(snapshot['run_id'])
-        if (not _offer_scope_current(latest, offer) or current_ci_blocker(latest, candidate['task_name'])
+        if (not offer_scope_current(latest, offer) or current_ci_blocker(latest, candidate['task_name'])
                 or _candidate(latest, caller, _observations(store, latest))[0] != candidate):
             return
         accepted = self.deliver(_message(offer['delivery_id']), session_key=caller.session_key) is True

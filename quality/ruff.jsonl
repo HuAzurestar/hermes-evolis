@@ -653,7 +653,7 @@
 ["src/evolis/surfaces/dashboard/dashboard_rsi.py", "I001", "Import block is un-sorted or un-formatted", "", 1]
 ["src/evolis/surfaces/dashboard/dashboard_rsi.py", "TID252", "Prefer absolute imports over relative imports from parent modules", "", 9]
 ["src/evolis/surfaces/dashboard/dashboard_runs.py", "C901", "`render` is too complex (18 > 10)", "", 1]
-["src/evolis/surfaces/dashboard/dashboard_runs.py", "E501", "Line too long (121 > 120)", "", 5]
+["src/evolis/surfaces/dashboard/dashboard_runs.py", "E501", "Line too long (121 > 120)", "", 4]
 ["src/evolis/surfaces/dashboard/dashboard_runs.py", "E501", "Line too long (122 > 120)", "", 2]
 ["src/evolis/surfaces/dashboard/dashboard_runs.py", "E501", "Line too long (123 > 120)", "", 1]
 ["src/evolis/surfaces/dashboard/dashboard_runs.py", "E501", "Line too long (124 > 120)", "", 2]

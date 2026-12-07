@@ -18,6 +18,9 @@ UNKNOWN = 'Unknown — not recorded'
 PREVIEW_LIMIT, PAGE_SIZE = 64 * 1024, 25
 STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.',
                  'ci_not_triggered': 'Release CI did not start. Inspect GitHub Actions and recheck the candidate.',
+                 'hermes_host_approval_blocked': 'Hermes tool approval was denied or timed out.',
+                 'model_retry_exhausted': 'Automatic model retries exhausted. '
+                                          'Use /retry in the controlling Hermes session.',
                  'automation_budget_exhausted': 'Automatic continuation budget exhausted.'}
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'clarify_wait': 'Clarify requested', 'clarify_resolved': 'Clarify form ended',
@@ -222,7 +225,7 @@ def filter_state(run):
 
 RUN_STATUSES = {'all': 'All', 'active': 'Active', 'completed': 'Completed', 'inactive': 'Inactive'}
 RUN_SORTS = {'active_first': 'Active first', 'created_desc': 'Newest created', 'updated_desc': 'Last updated'}
-INACTIVE_RUN_STATES = {'paused', 'logged_out', 'session_ended', 'cancelled', 'failed'}
+INACTIVE_RUN_STATES = {'paused', 'logged_out', 'session_ended', 'cancelled', 'failed', 'stalled'}
 
 
 def run_filters(params):
@@ -242,16 +245,11 @@ def with_run_filters(path, params):
 
 def matching_runs(runs, params):
     query = params.get('q', '').strip().casefold()
-    state = params.get('state', '')
-    activity = params.get('activity', '')
-    status = params.get('status', 'all')
-    workflow = params.get('workflow', '')
+    state, activity, status, workflow = map(params.get, ('state', 'activity', 'status', 'workflow'))
     matches = []
     for run in runs:
-        control = run.get('control_state', 'active')
-        if activity == 'active' and control != 'active':
-            continue
-        if status in ('active', 'completed') and control != status:
+        control = 'stalled' if run.get('display_status') == 'Stalled' else run.get('control_state', 'active')
+        if (activity == 'active' and control != 'active') or (status in ('active', 'completed') and control != status):
             continue
         if status == 'inactive' and control not in INACTIVE_RUN_STATES:
             continue
@@ -275,8 +273,8 @@ def run_time(run, sort):
 def order_runs(runs, sort='active_first'):
     def key(run):
         at = run_time(run, sort)
-        active = sort == 'active_first' and run.get('control_state', 'active') == 'active'
-        return active, at is not None, at
+        active = run.get('control_state', 'active') == 'active' and run.get('display_status') != 'Stalled'
+        return sort == 'active_first' and active, at is not None, at
 
     return sorted(sorted(runs, key=lambda run: run['run_id']), key=key, reverse=True)
 
@@ -581,7 +579,9 @@ class RunViews:
             focus = ' class="current-step"' if key == run['current_task'] else ''
             target = link(with_run_filters(self.scope + task_path(run_id, key), params), node['task']['title'])
             tasks.append(f'<li{focus}><div class="step-caption"><span><span class="step-index mono">{index:02}</span>'
-                         f'{target} · <code>{text(key)}</code></span>{status_badge(run["task_states"][key])}</div></li>')
+                         f'{target} · <code>{text(key)}</code></span>'
+                         + (run_badge(run) if focus and 'stalled_alert' in run
+                            else status_badge(run['task_states'][key])) + '</div></li>')
 
         permission = ('永久停止执行' if run['control_state'] == 'cancelled' else
                       {True: '允许运行', False: '暂停运行'}.get(run['execution_allowed'], '未记录执行许可'))

@@ -9,7 +9,8 @@ from uuid import uuid4
 from .run_events import read_observations, record_delivery  # pyright: ignore[reportUnknownVariableType]
 from .session_binding import Caller, ControlDenied
 
-__all__ = ['ContinuationRecovery', 'HOST_APPROVAL', 'latest_offer', 'retry_input']
+__all__ = ['ContinuationRecovery', 'HOST_APPROVAL', 'exhausted_model_retry', 'latest_offer',
+           'offer_scope_current', 'retry_input', 'same_scope']
 
 HOST_APPROVAL = 'hermes_host_approval_blocked'
 _SUSPENDED = 'continuation_suspended'
@@ -41,12 +42,47 @@ def _scope(candidate: dict[str, Any]) -> dict[str, Any]:
             if key in ('task_name', 'binding_id', 'claim_id', 'stop_revision')}
 
 
+def same_scope(row: dict[str, Any], candidate: dict[str, Any]) -> bool:
+    return all(row.get(key) == candidate.get(key) for key in ('task_name', 'binding_id', 'claim_id', 'stop_revision'))
+
+
+def _invalidates_offer(row: dict[str, Any], offer: dict[str, Any]) -> bool:
+    kind, task = row['kind'], offer['task_name']
+    return (kind in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
+                     'run_stop', 'run_resume', 'run_cancel', 'human_reply_resumed', 'run_unblock')
+            or (kind == 'stalled_alert' and same_scope(row, offer['candidate']))
+            or (row.get('task_name') == task and row.get('from') is not None
+                and row.get('to') is not None and row['from'] != row['to'])
+            or (kind == 'checkout' and row.get('action') == 'revise' and task in row.get('task_states', {})))
+
+
+def offer_scope_current(snapshot: dict[str, Any], offer: dict[str, Any]) -> bool:
+    # Re-entering a claim or Pending state does not revive a pre-transition offer.
+    decisions: list[dict[str, Any]] = snapshot['decisions']
+    for row in reversed(decisions):
+        if row.get('delivery_id') == offer['delivery_id'] and row['kind'] == 'continuation_offer':
+            return True
+        if _invalidates_offer(row, offer):
+            return False
+    return False
+
+
+def exhausted_model_retry(snapshot: dict[str, Any], scope: dict[str, Any]) -> dict[str, Any] | None:
+    """Read the current exhausted suspension without consulting or waking the host."""
+    offer = latest_offer(snapshot)
+    if not offer or not same_scope(offer['candidate'], scope) or not offer_scope_current(snapshot, offer):
+        return None
+    suspended: dict[str, Any] | None = _suspension(snapshot, offer)
+    if suspended and same_scope(suspended, scope) and suspended['next_retry_at'] is None:
+        return suspended
+    return None
+
+
 class ContinuationRecovery:
-    def __init__(self, store: Any, candidate: Any, scope_current: Any, message: Any,
+    def __init__(self, store: Any, candidate: Any, message: Any,
                  automatic_allowed: Callable[[dict[str, Any], dict[str, Any]], bool]) -> None:
         self.store = store
         self.candidate = candidate
-        self.scope_current = scope_current
         self.message = message
         self.automatic_allowed = automatic_allowed
         self.host = uuid4().hex  # Never give a restarted or peer host an automatic retry reservation.
@@ -131,7 +167,7 @@ class ContinuationRecovery:
         return cast('list[dict[str, Any]]', read_observations(self.store, snapshot))
 
     def _current(self, snapshot: Any, caller: Caller, offer: Any, observed: Any) -> bool:
-        if not self.scope_current(snapshot, offer):
+        if not offer_scope_current(snapshot, offer):
             return False
         try:
             return self.candidate(snapshot, caller, observed)[0] == offer['candidate']

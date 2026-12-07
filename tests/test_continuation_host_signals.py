@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from continuation_projection_fixture import assert_active_projection, assert_stall_projection
 import evolis._plugin as plugin
 from evolis._plugin.host_signals import edit_fingerprint, native_async_active
 from evolis.continuation import Continuation
@@ -114,10 +115,14 @@ class HostSignalsTests(unittest.TestCase):
                 due = clock.return_value + delay if delay is not None else None
                 self.assertEqual(stalled['next_retry_at'], due)
                 if due is None:
+                    assert_stall_projection(self, read(), reason='model_retry_exhausted',
+                                            message='Use /retry in the controlling Hermes session.',
+                                            activity='stalled', wait_cause=None)
                     clock.return_value += 500
                     self.supervisor._wake(read())
                     self.assertEqual(len(host.sent), 4)
                     break
+                assert_active_projection(self, read())
                 clock.return_value = due - 1
                 self.supervisor._wake(read())
                 self.assertEqual(len(host.sent), attempt + 1)
@@ -136,6 +141,20 @@ class HostSignalsTests(unittest.TestCase):
         with patch.object(plugin, '_host_viewer_submission', return_value='host-verified-retry'):
             self.assertIn('context', self.consume(host, 'viewer-retry', token))
             self.assertEqual(self.consume(host, 'duplicate-retry', token)['action'], 'block')
+        assert_active_projection(self, read())
+        self.disconnect(host, 'viewer-retry')
+        self.assertEqual(read()['decisions'][-1]['kind'], 'continuation_suspended')
+        self.assertEqual(read()['decisions'][-1]['next_retry_at'], None)
+        self.fire(host, 'post_api_request', turn_id='viewer-retry', api_request_id='successful')
+        self.assertEqual(read()['decisions'][-1]['kind'], 'continuation_model_recovered')
+        assert_active_projection(self, read())
+        self.disconnect(host, 'viewer-retry')
+        assert_stall_projection(self, read(), reason='model_retry_exhausted',
+                                message='Automatic model retries exhausted.', activity='stalled', wait_cause=None)
+        store, run_id = RunStore(self.root), read()['run_id']
+        store.set_execution(run_id, allowed=False)
+        store.set_execution(run_id, allowed=True)
+        assert_active_projection(self, read())
 
     def test_model_recovers_in_native_turn_and_does_not_wake_again(self):
         host, _ = self.host()
@@ -253,6 +272,9 @@ class HostSignalsTests(unittest.TestCase):
         blocked = read()
         self.assertEqual(blocked['control']['claims'], original['control']['claims'])
         self.assertEqual(blocked['decisions'][-1]['stalled_alert']['outcome'], 'denied')
+        assert_stall_projection(self, blocked, reason='hermes_host_approval_blocked',
+                                message='Hermes tool approval was denied or timed out.',
+                                activity='awaiting_human', wait_cause='host_approval_timeout')
         self.assertNotIn('private args', json.dumps(blocked))
         self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
         self.fire(host, 'post_llm_call', turn_id='tool-turn', user_message=token)
@@ -276,6 +298,7 @@ class HostSignalsTests(unittest.TestCase):
         self.fire(host, 'post_llm_call', turn_id='fresh', user_message='Try the same approved operation')
         self.assertEqual(read()['decisions'][-2]['kind'], 'stalled_alert_cleared')
         self.assertEqual(len(host.sent), 2)
+        assert_active_projection(self, read())
 
     def test_ledger_is_read_only_and_scoped_to_exact_session(self):
         self.assertFalse(native_async_active(self.root, self.caller))

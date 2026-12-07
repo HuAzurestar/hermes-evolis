@@ -4,9 +4,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
-from .continuation_recovery import HOST_APPROVAL, latest_offer
+from .continuation_recovery import HOST_APPROVAL, latest_offer, same_scope
 
-__all__ = ['FinishSignals', 'FinishState', 'Motion', 'finish_state', 'measure_motion', 'same_scope']
+__all__ = ['FinishSignals', 'FinishState', 'Motion', 'finish_state', 'measure_motion']
 
 
 @dataclass(frozen=True)
@@ -63,10 +63,6 @@ class Motion:
         return {'revision': self.revision, 'worktree': self.worktree,
                 'tool_signals': sorted(self.seen_tools | self.new_tools), 'consecutive_idle_turns': self.idle,
                 **({'tool_failures': sorted(self.failures)} if self.failures else {})}
-
-
-def same_scope(row: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    return all(row.get(key) == candidate.get(key) for key in ('task_name', 'binding_id', 'claim_id', 'stop_revision'))
 
 
 def finish_state(scope: tuple[dict[str, Any], dict[str, Any]], observed: list[dict[str, Any]],

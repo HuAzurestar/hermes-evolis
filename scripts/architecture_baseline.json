@@ -316,7 +316,7 @@
     "src/evolis/connectors/git/workspace.py": 549,
     "src/evolis/connectors/github/github_delivery.py": 780,
     "src/evolis/connectors/multica/multica_intake.py": 502,
-    "src/evolis/core/continuation.py": 602,
+    "src/evolis/core/continuation.py": 583,
     "src/evolis/core/run_store.py": 528,
     "src/evolis/core/session_binding.py": 615,
     "src/evolis/surfaces/dashboard/dashboard.py": 751,

@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from ..connectors.multica.multica_intake import binding as multica_binding
 from .ci_blocker import current_ci_blocker
+from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
 from .run_events import read_observations
 from .run_store import RunStore
 from .session_binding import terminal_state
@@ -17,7 +18,7 @@ class QueryNotFound(LookupError):
     """A requested record does not exist, rather than a recorded failure."""
 
 
-def _view(name, **fields):
+def _view(name: str, **fields: Any) -> dict[str, Any]:
     return {'schema': f'evolis.query.{name}/v1', **fields}
 
 
@@ -28,40 +29,43 @@ _ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': 
 _STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
 
 
-def _stalled_record(record: dict[str, Any], revision) -> dict:
+def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
     """Project only public alert facts, not claim identifiers or detector internals."""
     alert = record.get('stalled_alert')
     alert = cast('dict[str, Any]', alert) if isinstance(alert, dict) else {}
     task = alert.get('task_name', record.get('task_name'))
     at = alert.get('timestamp') or record.get('created_at') or record.get('observed_at')
-    result: dict = dict(kind=record['kind'], revision=revision, task_name=task if isinstance(task, str) else None,
-                        observed_at=at if isinstance(at, str) else None)
+    result: dict[str, Any] = dict(kind=record['kind'], revision=revision,
+                                 task_name=task if isinstance(task, str) else None,
+                                 observed_at=at if isinstance(at, str) else None)
     if record['kind'] == 'stalled_alert':
         turns = alert.get('consecutive_idle_turns')
         fingerprint = alert.get('fingerprint')
         reason = alert.get('reason')
         has_idle_turns = type(turns) is int and turns > 0
-        if result['task_name'] and (has_idle_turns or reason == 'automation_budget_exhausted'):
+        if result['task_name'] and (has_idle_turns or reason in ('automation_budget_exhausted', HOST_APPROVAL)):
             result['stalled_alert'] = dict(task_name=task,
                                            timestamp=result['observed_at'],
                                            **({'consecutive_idle_turns': turns} if has_idle_turns else {}),
                                            **({'fingerprint': fingerprint} if isinstance(fingerprint, str) else {}))
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
-                          'automation_budget_exhausted'):
+                          'automation_budget_exhausted', HOST_APPROVAL):
                 result['stalled_alert']['reason'] = reason
     return result
 
 
-def _current_stalled_alert(run, task):
+def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, Any] | None:
     if task is None or run['task_states'][task] not in ('P', 'R'):
         return None
-    control = run.get('control') or {}
-    claim = (control.get('claims') or {}).get(task) or {}
-    binding = control.get('binding') or {}
-    scope = dict(claim_id=claim.get('claim_id'), binding_id=binding.get('binding_id'),
-                 stop_revision=control.get('stop_revision'))
-    for revision in range(run['revision'], 0, -1):
-        row = run['decisions'][revision - 1]
+    control: dict[str, Any] = run.get('control') or {}
+    claims: dict[str, dict[str, Any]] = control.get('claims') or {}
+    claim = claims.get(task) or {}
+    binding: dict[str, Any] = control.get('binding') or {}
+    scope: dict[str, Any] = dict(claim_id=claim.get('claim_id'), binding_id=binding.get('binding_id'),
+                                 stop_revision=control.get('stop_revision'))
+    decisions: list[dict[str, Any]] = run['decisions']
+    for revision in range(len(decisions), 0, -1):
+        row = decisions[revision - 1]
         kind = row.get('kind')
         if kind in _STALLED_EVENTS:
             projected = _stalled_record(row, revision)
@@ -78,15 +82,19 @@ def _current_stalled_alert(run, task):
                 (kind == 'checkout' and row.get('action') == 'claim')
                 or (row.get('from') is not None and row.get('to') is not None and row['from'] != row['to']))):
             break
+    if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
+        # Project the existing suspension, rather than committing an alert that would revoke manual retry.
+        return dict(task_name=task, reason='model_retry_exhausted', timestamp=suspended.get('observed_at'),
+                    revision=decisions.index(suspended) + 1)
     return None
 
 
-def _summary(run):
-    states = run['task_states']
-    active = next((node['id'] for node in run['definition']['tasks']
-                   if states[node['id']] not in ('C', 'S')), None)
-    control = run.get('control') or {}
-    binding = control.get('binding') or {}
+def _summary(run: dict[str, Any]) -> dict[str, Any]:
+    states: dict[str, str] = run['task_states']
+    tasks: list[dict[str, Any]] = run['definition']['tasks']
+    active = next((node['id'] for node in tasks if states[node['id']] not in ('C', 'S')), None)
+    control: dict[str, Any] = run.get('control') or {}
+    binding: dict[str, Any] = control.get('binding') or {}
     state = states[active] if active is not None else 'S'
     control_state = terminal_state(run)
     if control_state is None:
@@ -101,7 +109,7 @@ def _summary(run):
         else:
             control_state = 'active'
     stalled_alert = _current_stalled_alert(run, active)
-    wait_cause = current_ci_blocker(cast('dict[str, Any]', run), cast('str | None', active))
+    wait_cause = current_ci_blocker(run, active)
     if control_state == 'active':
         display_status = 'Stalled' if stalled_alert or wait_cause else _ACTIVE_LABELS.get(state, state)
     else:
@@ -116,16 +124,18 @@ def _summary(run):
                 created_at=run.get('created_at'), current_task=active, task_states=states,
                 session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
                 execution_allowed=control.get('execution_allowed'),
-                **({'waiting_operation_id': (control.get('await') or {}).get('operation_id')} if state == 'Q' else {}),
+                **({'waiting_operation_id': cast('dict[str, Any]', control.get('await') or {}).get('operation_id')}
+                   if state == 'Q' else {}),
                 **({'clarify_status': clarify_status} if clarify_status else {}),
                 **({'wait_cause': wait_cause} if wait_cause else {}),
                 **({'stalled_alert': stalled_alert} if stalled_alert else {}),
                 **({'summary': run['summary']} if 'summary' in run else {}))
 
 
-def _decisions(run, task_name=None):
-    decisions = []
-    for revision, record in enumerate(run['decisions'], 1):
+def _decisions(run: dict[str, Any], task_name: str | None = None) -> list[dict[str, Any]]:
+    records: list[dict[str, Any]] = run['decisions']
+    decisions: list[dict[str, Any]] = []
+    for revision, record in enumerate(records, 1):
         if record.get('kind') in _STALLED_EVENTS:
             decision = _stalled_record(record, revision)
         else:
@@ -165,7 +175,8 @@ class Queries:
 
     def run_list(self):
         return _view('run_list', runs=[{**_summary(run), 'updated_at': run['updated_at']}
-                                       for run in self.store.list_runs(include_updated_at=True)])
+                                       for run in cast('list[dict[str, Any]]',
+                                                       self.store.list_runs(include_updated_at=True))])
 
     def task_card_list(self):
         return _view('task_card_list', task_cards=list_task_ids(self.root))
@@ -174,10 +185,10 @@ class Queries:
         return _view('task_card', task_id=task_id, definition=asdict(read_task_definition(self.root, task_id)),
                      capability_check='not_performed')
 
-    def run_snapshot(self, run_id):
+    def run_snapshot(self, run_id: str) -> dict[str, Any]:
         """Legacy local CLI output, not the versioned Web read model."""
         try:
-            return self.store.read(run_id)
+            return cast('dict[str, Any]', self.store.read(run_id))
         except (FileNotFoundError, NotADirectoryError) as exc:
             raise QueryNotFound(f'Run {run_id} not found') from exc
 
@@ -185,23 +196,24 @@ class Queries:
         return self._run_view(self.run_snapshot(run_id))
 
     @staticmethod
-    def _run_view(run):
-        workspace = run.get('workspace') or {}
+    def _run_view(run: dict[str, Any]) -> dict[str, Any]:
+        workspace: dict[str, Any] = run.get('workspace') or {}
         issue = multica_binding(run)
         return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
                      base_sha=workspace.get('base_sha'), **({'multica_issue': issue} if issue else {}))
 
     @staticmethod
-    def _task(run, task_name):
-        for task in run['definition']['tasks']:
+    def _task(run: dict[str, Any], task_name: str) -> dict[str, Any]:
+        tasks: list[dict[str, Any]] = run['definition']['tasks']
+        for task in tasks:
             if task['id'] == task_name:
                 return task
         raise QueryNotFound(f'Task {task_name!r} not found in Run {run["run_id"]}')
 
-    def task_show(self, run_id, task_name):
+    def task_show(self, run_id: str, task_name: str):
         return self._task_view(self.run_snapshot(run_id), task_name)
 
-    def _task_view(self, run, task_name):
+    def _task_view(self, run: dict[str, Any], task_name: str):
         task = self._task(run, task_name)
         decisions = _decisions(run, task_name)
         latest = decisions[-1] if decisions else None
@@ -221,28 +233,28 @@ class Queries:
                                         if evidence_record else None),
                      decisions=decisions)
 
-    def run_detail(self, run_id):
+    def run_detail(self, run_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
         """Pair a Run with its timeline from one committed Run snapshot."""
         run = self.run_snapshot(run_id)
         return self._run_view(run), self._events_view(run)
 
-    def run_detail_with(self, run_id, project):
+    def run_detail_with(self, run_id: str, project: Any) -> tuple[dict[str, Any], dict[str, Any], Any]:
         """Add a server-side projection without rereading or exporting the snapshot."""
         run = self.run_snapshot(run_id)
         return self._run_view(run), self._events_view(run), project(run)
 
-    def task_detail(self, run_id, task_name):
+    def task_detail(self, run_id: str, task_name: str):
         """Pair a Task with its timeline from one committed Run snapshot."""
         run = self.run_snapshot(run_id)
         return self._task_view(run, task_name), self._events_view(run, task_name)
 
-    def events(self, run_id, task_name=None):
+    def events(self, run_id: str, task_name: str | None = None):
         run = self.run_snapshot(run_id)
         if task_name is not None:
             self._task(run, task_name)
         return self._events_view(run, task_name)
 
-    def _events_view(self, run, task_name=None):
+    def _events_view(self, run: dict[str, Any], task_name: str | None = None) -> dict[str, Any]:
         events = []
         if initial := run.get('initial_binding'):
             events.append({'source': 'evolis', 'kind': 'bind', 'revision': 0, 'task_name': None,
