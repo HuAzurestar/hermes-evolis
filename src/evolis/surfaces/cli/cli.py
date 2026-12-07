@@ -18,6 +18,7 @@ from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 from . import benchmark_export, bootstrap, config_command, friction_export, run_commands
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
+from .hook_command import add_hook_parser, hook_command
 from .management_args import management_parsers
 from .trajectory_commands import trajectory_command, trajectory_parser
 
@@ -166,6 +167,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     parser.add_argument('--version', action='version', version=version)
     commands = parser.add_subparsers(dest="command", required=True)
     start, management = management_parsers(commands)
+    add_hook_parser(commands)
     dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
     config_command.add_parser(commands, _profile_options)
     legacy_runs = config_command.storage_parser(commands, _profile_options)
@@ -182,8 +184,9 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
     if args.command in ('storage', 'config'):
         return _configuration_command(args, legacy_runs, parser, source_dir, argv)
-    if args.command == 'update':
-        return _update_command(args, parser, source_dir, argv)
+    standalone = {'update': _update_command, 'hook': hook_command}
+    if args.command in standalone:
+        return standalone[args.command](args, parser, source_dir, argv)
     if args.command == 'trajectory':
         return _trajectory_dispatch(args, parser, source_dir, argv)
     if args.command in {'workflow', 'run', 'task', 'events'}:
