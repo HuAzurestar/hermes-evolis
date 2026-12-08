@@ -12,7 +12,7 @@ from .planning import Car, LineRange
 from .queue import RunNode
 from .topology import Topology
 
-__all__ = ['bind_delivery']
+__all__ = ['bind_delivery', 'source_repository']
 
 
 def _preview(snapshot: dict[str, Any]) -> tuple[str, str]:
@@ -38,6 +38,14 @@ def _repo(snapshot: dict[str, Any]) -> Path:
         raise ValueError('Train source is not from the registered Evolis repository')
     require_github_origin(repo, origin)
     return repo
+
+
+def source_repository(root: Path, run_ids: tuple[str, ...]) -> Path:
+    store = RunStore(root)
+    repos = {_repo(store.read(run_id)) for run_id in run_ids}
+    if len(repos) != 1:
+        raise ValueError('Train batch must use one exact source checkout')
+    return repos.pop()
 
 
 def bind_delivery(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:

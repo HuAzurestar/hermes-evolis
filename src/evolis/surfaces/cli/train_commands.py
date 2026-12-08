@@ -40,6 +40,8 @@ def add_train_parser(commands, scope):
     _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)
     plan = _leaf(actions, 'plan', 'Preview the batch plan without writing', scope)
     plan.add_argument('--dry-run', action='store_true')
+    pack = _leaf(actions, 'pack', 'Prepare and test an exact batch without publishing', scope, write=True)
+    pack.add_argument('run_ids', nargs='+', help='Run IDs in the order printed by train plan')
     _leaf(actions, 'pause', 'Pause the release train', scope, write=True).add_argument('--reason', required=True)
     _leaf(actions, 'resume', 'Resume the release train', scope, write=True)
     eject = _leaf(actions, 'eject', 'Eject an unpublished car', scope, write=True)

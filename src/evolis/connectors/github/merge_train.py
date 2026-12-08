@@ -148,6 +148,16 @@ class GitHubTrainVcs:
                          '--refmap=', 'origin', sha)
         return self._commit(sha, direct=not is_tag)
 
+    def fixed_tags(self) -> frozenset[str]:
+        tags = set()
+        for row in self._remote('ls-remote', '--tags', '--refs', 'origin').splitlines():
+            sha, _, ref = row.partition('\t')
+            _oid(sha)
+            if not ref.startswith('refs/tags/'):
+                raise WorkspaceError('Invalid remote tag listing.')
+            tags.add(ref.removeprefix('refs/tags/'))
+        return frozenset(tags)
+
     def _commit(self, sha: str, *, direct: bool = True) -> str:
         actual = _oid(self._local('rev-parse', '--verify', '--end-of-options', f'{_oid(sha)}^{{commit}}'))
         if direct and actual != sha:

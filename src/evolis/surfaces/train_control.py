@@ -2,10 +2,11 @@
 
 from pathlib import Path
 
-from evolis.contracts.dashboard_train import ConfigTrain, EjectTrain, GraphEdit, PauseTrain, TrainTarget
+from evolis.contracts.dashboard_train import ConfigTrain, EjectTrain, GraphEdit, PackTrain, PauseTrain, TrainTarget
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
+from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.merge_train.sources import bind_delivery
 
@@ -48,6 +49,18 @@ class TrainControl:
 
     def config(self, edit: ConfigTrain) -> dict:
         return self._project('config', self.fleet.configure(edit.revision, edit.max_pack_size))
+
+    def pack(self, request: PackTrain) -> dict:
+        pack = pack_local(self.root, self.fleet, request.revision, tuple(request.run_ids))
+        outcome = pack.preparation
+        candidate = outcome.result.candidate
+        status = 'blocked' if outcome.result.blocked else ('prepared' if candidate else 'no_candidate')
+        return {'target': self.target, 'revision': outcome.revision, 'pack_id': pack.pack_id,
+                'requested': list(outcome.requested), 'accepted': list(outcome.accepted),
+                'ejected': list(outcome.ejected), 'status': status,
+                'blocked_reason': outcome.result.blocked_reason,
+                'base_sha': candidate.base if candidate else None, 'head_sha': candidate.head if candidate else None,
+                'version': pack.version}
 
     def _project(self, view: str, snapshot: QueueSnapshot) -> dict:
         state, plan = snapshot.state, snapshot.plan

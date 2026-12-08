@@ -6,8 +6,9 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 
-__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'EjectTrain', 'GraphEdit', 'Pause', 'PauseTrain', 'RemoveRun',
-           'ReplaceRun', 'Resume', 'TrainConfig', 'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
+__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'EjectTrain', 'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause',
+           'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig', 'TrainGraph', 'TrainPlan',
+           'TrainTarget', 'train_operations']
 
 TrainTarget = Literal['develop', 'main']
 Commit = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{40}$')]
@@ -107,6 +108,24 @@ class ConfigTrain(RevisionInput):
     max_pack_size: PackSize
 
 
+class PackTrain(RevisionInput):
+    run_ids: Annotated[list[RunId], Field(min_length=1, max_length=16)]
+
+
+class PackReceipt(WireModel):
+    target: TrainTarget
+    revision: Count
+    pack_id: RunId
+    requested: list[RunId]
+    accepted: list[RunId]
+    ejected: list[RunId]
+    status: Literal['prepared', 'blocked', 'no_candidate']
+    blocked_reason: str | None
+    base_sha: Commit | None
+    head_sha: Commit | None
+    version: str | None
+
+
 def train_operations(operation, parameter):
     target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
     for path, name, description, view in (
@@ -121,6 +140,7 @@ def train_operations(operation, parameter):
         ('pause', 'setTrainPause', PauseTrain, TrainConfig),
         ('eject', 'ejectTrainRun', EjectTrain, TrainPlan),
         ('config', 'setTrainConfig', ConfigTrain, TrainConfig),
+        ('pack', 'prepareTrainPack', PackTrain, PackReceipt),
     ):
         operation('/train/' + path, name, 'Operator proxy, Origin, CSRF and exact queue revision required.',
                   view, target, body=payload)

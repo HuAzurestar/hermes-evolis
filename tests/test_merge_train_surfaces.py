@@ -70,3 +70,15 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         assert self.cli('plan', '--dry-run')[1]['blocked'][0]['reason'] == 'ejected'
         spec = json.loads(self.get('/openapi.json')[2])['paths']['/api/v1/profiles/{profile}/train/graph']
         assert set(spec) == {'get', 'post'} and spec['post']['security'] == [{'DashboardCsrf': []}]
+
+    def test_pack_checks_revision_and_batch_before_resolving_git_sources(self):
+        site = self.browser_site(self.root, True)
+        url = site + '/api/v1/profiles/default/train/pack'
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        run_id = 'a' * 32
+        with patch('evolis.workflows.merge_train.pack_service.source_repository') as source:
+            assert runtime.post_json(url, {'revision': 1, 'run_ids': [run_id]}, headers)[0] == 409
+            assert runtime.post_json(url, {'revision': 0, 'run_ids': [run_id]}, headers)[0] == 400
+            assert self.cli('pack', '--revision', '0', run_id)[0] == 1
+        source.assert_not_called()

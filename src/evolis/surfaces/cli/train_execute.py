@@ -12,6 +12,7 @@ from evolis.contracts.dashboard_train import (
     AddRun,
     ConfigTrain,
     EjectTrain,
+    PackTrain,
     Pause,
     RemoveRun,
     ReplaceRun,
@@ -43,6 +44,8 @@ def _command(control, args: argparse.Namespace) -> dict:
         return control.pause(model.model_validate(payload))
     if operation == 'eject':
         return control.eject(EjectTrain(revision=args.revision, run_id=args.run_id, confirm=args.confirm))
+    if operation == 'pack':
+        return control.pack(PackTrain(revision=args.revision, run_ids=args.run_ids))
     return control.config(ConfigTrain(revision=args.revision, max_pack_size=args.max_pack_size))
 
 

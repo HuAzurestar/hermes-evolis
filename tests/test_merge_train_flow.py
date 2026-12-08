@@ -6,7 +6,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from evolis.connectors.git.merge_train import assemble, finalize_version, package_version
 from evolis.ports import NodeResult, PullRequest, Worktree
@@ -17,6 +17,7 @@ from evolis.workflows.merge_train.delivery import Delivery, DeliveryPolicy, Land
 from evolis.workflows.merge_train.engine import Train
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.journal import TrainJournal
+from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.planning import Car, LineRange
 from evolis.workflows.merge_train.prepack import prepare_queue_batch
 from evolis.workflows.merge_train.queue import RunNode
@@ -126,6 +127,38 @@ class TrainScenario(unittest.TestCase):
         assert result.result.candidate is not None
         self.assertEqual(fleet.read().plan.batches, (('run-0',), ('run-2',)))
         self.vcs.push_branch.assert_not_called()
+
+    def test_local_pack_rebuilds_and_retests_after_target_advance_without_remote_write(self):
+        fleet = Fleet(QueueStorage(Database.for_profile(self.root), 'develop'))
+        selected = ('a' * 32, 'b' * 32)
+        for index, (run_id, car) in enumerate(zip(selected, self.cars()[:2], strict=True)):
+            fleet.add(index, RunNode(run_id, replace(car, changes=()), status='completed'))
+        bases = []
+
+        def gate(node, context):
+            bases.append(context.inputs['base_sha'])
+            if len(bases) == 1:
+                git(self.repo, 'switch', 'develop')
+                self.commit_file(self.repo, 'target-advanced', 'new target tip')
+                git(self.repo, 'switch', '--detach', self.base)
+            return self.check(node, context)
+
+        self.gate.execute.side_effect = gate
+        self.vcs.fixed_tags.return_value = frozenset()
+        module = 'evolis.workflows.merge_train.pack_service'
+        with (patch(module + '.source_repository', return_value=self.repo),
+              patch(module + '.GitHubTrainVcs', return_value=self.vcs),
+              patch(module + '.LocalPackGate', return_value=self.gate)):
+            result = pack_local(self.root, fleet, 2, selected)
+        tip = git(self.repo, 'rev-parse', 'develop')
+        assert bases == [self.base, tip]
+        prepared = result.preparation
+        assert prepared.accepted == selected and prepared.result.candidate is not None
+        assert prepared.result.candidate.base == tip
+        assert git(self.repo, 'show', f'{prepared.result.candidate.head}:target-advanced') == 'new target tip'
+        assert result.version == '0.3.15'
+        self.vcs.push_branch.assert_not_called()
+        self.vcs.open_pull_request.assert_not_called()
 
     def test_conflict_with_target_ejects_only_proven_bad_car_and_records_paths(self):
         car, good, _ = self.cars()

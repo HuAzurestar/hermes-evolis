@@ -13,7 +13,11 @@ from .journal import TrainJournal
 from .planning import Car, batches, dependent_branches, isolate
 from .topology import Topology
 
-__all__ = ['PreparedBatch', 'Train']
+__all__ = ['PreparedBatch', 'StaleTrainBase', 'Train']
+
+
+class StaleTrainBase(ValueError):
+    """A new target tip requires a fresh preparation and fresh evidence."""
 
 
 @dataclass(frozen=True)
@@ -87,7 +91,7 @@ class Train:
             'blocked_reason': 'Target advanced' if stale else prepared.blocked_reason,
         }, previous=0)
         if stale:
-            raise ValueError('The train base moved during verification')
+            raise StaleTrainBase('The train base moved during verification')
         return PreparedBatch(prepared.candidate, prepared.accepted, ejected, prepared.blocked, prepared.blocked_reason)
 
     def _check_sources(self, cars: tuple[Car, ...]) -> None:
@@ -114,7 +118,7 @@ class Train:
             record['status'] = 'already_integrated'
             return True, None
         record['status'] = 'gate_unavailable'
-        passed = verify(self.gate, self.journal.run_id, 'pre_merge', candidate)
+        passed = verify(self.gate, self.journal.run_id, 'pre_merge', candidate, evidence=record)
         record['status'] = 'passed' if passed else 'failed'
         return passed, candidate
 
