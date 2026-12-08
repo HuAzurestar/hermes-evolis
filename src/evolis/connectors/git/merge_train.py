@@ -11,7 +11,8 @@ from evolis.core.config import git_child_env
 
 from .workspace import run_local_git_bytes
 
-__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'finalize_version', 'package_version', 'revert']
+__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'package_version',
+           'revert']
 
 
 class MergeTrainGitError(ValueError):
@@ -46,6 +47,8 @@ _AUTHOR_NAME = 'Evolis Merge Train'
 _AUTHOR_EMAIL = 'merge-train@evolis.invalid'
 _MERGE_PARENT_COUNT = 2
 _CONFLICT_STAGES = 3
+_HUNK = re.compile(r'^@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,[0-9]+)? @@', re.MULTILINE)
+_WHOLE_FILE = (0, 2**63 - 1)
 _VERSION_LINE = re.compile(rb'(?m)^version[ \t]*=[ \t]*"[0-9][0-9a-z.+-]*"[ \t]*\r?$')
 _PROJECT_SECTION = re.compile(rb'(?ms)^\[project\][ \t]*\r?\n(?P<body>.*?)(?=^\[|\Z)')
 # The built-in union driver can silently resolve overlapping edits.
@@ -258,6 +261,46 @@ def revert(path: Path, merge_sha: str) -> str:
     if worktree.parents(reverted) != (tip,):
         raise MergeTrainGitError('Git revert did not produce a commit on the original tip.')
     return reverted
+
+
+def _version_only(worktree: _Worktree, before: str, after: str) -> bool:
+    normalized = []
+    for sha in (before, after):
+        result = worktree._run('cat-file', 'blob', sha)
+        if result.returncode:
+            return False
+        try:
+            first, last = _project_version_span(result.stdout)
+        except MergeTrainGitError:
+            return False
+        normalized.append(result.stdout[:first] + b'<version>' + result.stdout[last:])
+    return normalized[0] == normalized[1]
+
+
+def _file_ranges(worktree: _Worktree, base: str, head: str, record: str, path: str) -> tuple[tuple[int, int], ...]:
+    old_mode, new_mode, old_blob, new_blob, status = record.removeprefix(':').split()
+    if status != 'M' or old_mode != new_mode or old_mode not in {'100644', '100755'}:
+        return (_WHOLE_FILE,)
+    if path == 'pyproject.toml' and _version_only(worktree, old_blob, new_blob):
+        return ()
+    diff = worktree._read('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0',
+                          '--no-renames', base, head, '--', f':(top,literal){path}')
+    hunks = ((int(first), int(count) if count else 1) for first, count in _HUNK.findall(diff))
+    return tuple((first, first + max(0, count - 1)) for first, count in hunks) or (_WHOLE_FILE,)
+
+
+def changed_ranges(path: Path, head: str) -> tuple[tuple[str, int, int, str], ...]:
+    """Return first-parent source spans with old blob identities, not working-tree data."""
+    worktree = _Worktree(path)
+    head = worktree.commit(head)
+    parents = worktree.parents(head)
+    if not parents:
+        raise MergeTrainGitError('Train source needs a parent to compute its change ranges.')
+    base = worktree.commit(parents[0])
+    records = worktree._read('diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, head, '--').split('\0')[:-1]
+    return tuple((name, first, last, record.split()[2])
+                 for record, name in zip(records[::2], records[1::2], strict=True)
+                 for first, last in _file_ranges(worktree, base, head, record, name))
 
 
 def _project_version_span(content: bytes) -> tuple[int, int]:

@@ -1,0 +1,52 @@
+"""Manual merge-train graph, queue, planning and configuration CLI."""
+
+__all__ = ['add_train_parser']
+
+
+def _leaf(parent, name, help_text, scope, *, write=False):
+    leaf = parent.add_parser(name, help=help_text, description=help_text)
+    scope(leaf)
+    leaf.add_argument('--target', choices=('develop', 'main'), default='develop')
+    leaf.add_argument('--output', choices=('text', 'json'), default='text')
+    leaf.set_defaults(train_operation=name, train_parser=leaf)
+    if write:
+        leaf.add_argument('--revision', type=int, required=True, help='Exact revision from a train read')
+    return leaf
+
+
+def _graph(parent, scope):
+    actions = parent.add_parser('graph', help='Manage the Run dependency DAG').add_subparsers(required=True)
+    _leaf(actions, 'show', 'Show the dependency graph', scope).set_defaults(train_operation='graph')
+    for name, description in (
+        ('add', 'Add an exact completed release Run'), ('dep', 'Add a prerequisite edge'),
+        ('remove', 'Remove an unreferenced car'), ('replace', 'Replace an ejected Run, preserving dependencies'),
+    ):
+        leaf = _leaf(actions, name, description, scope, write=True)
+        leaf.set_defaults(graph_action=name, train_operation='graph-edit')
+        leaf.add_argument('run_id')
+        if name == 'add':
+            leaf.add_argument('--priority', type=int, default=0)
+            leaf.add_argument('--no-pack', action='store_true')
+        elif name == 'dep':
+            leaf.add_argument('after', help='Prerequisite Run ID')
+        elif name == 'replace':
+            leaf.add_argument('replacement', help='New completed release Run ID')
+
+
+def add_train_parser(commands, scope):
+    train = commands.add_parser('train', help='Manage the manual release train')
+    actions = train.add_subparsers(required=True)
+    _graph(actions, scope)
+    _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)
+    plan = _leaf(actions, 'plan', 'Preview the batch plan without writing', scope)
+    plan.add_argument('--dry-run', action='store_true')
+    _leaf(actions, 'pause', 'Pause the release train', scope, write=True).add_argument('--reason', required=True)
+    _leaf(actions, 'resume', 'Resume the release train', scope, write=True)
+    eject = _leaf(actions, 'eject', 'Eject an unpublished car', scope, write=True)
+    eject.add_argument('run_id')
+    eject.add_argument('--confirm', required=True, choices=('eject',))
+    config = actions.add_parser('config', help='Manage train policy').add_subparsers(required=True)
+    _leaf(config, 'show', 'Show train settings', scope).set_defaults(train_operation='config')
+    configure = _leaf(config, 'set', 'Set maximum pack size', scope, write=True)
+    configure.set_defaults(train_operation='configure')
+    configure.add_argument('--max-pack-size', type=int, required=True)

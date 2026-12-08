@@ -1,0 +1,65 @@
+"""Bind a queue car to the exact committed delivery and its remote fixed tag."""
+
+from pathlib import Path
+from typing import Any
+
+from evolis.connectors.git.merge_train import changed_ranges
+from evolis.connectors.git.workspace import EVOLIS_REPO, github_origin, require_github_origin
+from evolis.core.run_store import RunStore
+from evolis.workflows.release_promote.release_promotion import LAND, WORKFLOW, from_run, pin_heat, pin_preview
+
+from .planning import Car, LineRange
+from .queue import RunNode
+from .topology import Topology
+
+__all__ = ['bind_delivery']
+
+
+def _preview(snapshot: dict[str, Any]) -> tuple[str, str]:
+    decisions = snapshot['decisions']
+    checkout = next((d for d in reversed(decisions) if d.get('kind') == 'checkout' and
+                     d.get('task_name') == 'land-promote' and d.get('action') == 'success' and
+                     d.get('to') == 'S'), {})
+    call_id = checkout.get('metadata', {}).get('call_id')
+    result = next((d.get('result', {}) for d in decisions if call_id and d.get('call_id') == call_id and
+                   d.get('kind') == 'task_tool_finished' and d.get('task_name') == 'land-promote' and
+                   d.get('tool_name') == LAND and d.get('status') == 'ok' and
+                   d.get('claim_id') == checkout.get('claim_id')), {})
+    if (snapshot['definition']['id'] != WORKFLOW or result.get('ready') is not True or
+            result.get('base_branch') != 'develop' or result.get('repository') != EVOLIS_REPO):
+        raise ValueError('Stable train source needs a completed develop promotion Run')
+    return result['merge_sha'], result['fixed_tag']
+
+
+def _repo(snapshot: dict[str, Any]) -> Path:
+    repo = Path(snapshot['workspace']['repo_dir']).resolve(strict=True)
+    origin, slug = github_origin(repo)
+    if slug != EVOLIS_REPO:
+        raise ValueError('Train source is not from the registered Evolis repository')
+    require_github_origin(repo, origin)
+    return repo
+
+
+def bind_delivery(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:
+    store = RunStore(root)
+    snapshot = store.read(run_id)
+    states = snapshot.get('task_states')
+    if not states or set(states.values()) != {'S'}:
+        raise ValueError('Train source needs a completed release Run')
+    repo = _repo(snapshot)
+    if target == 'develop':
+        branch, pinned = from_run(store, EVOLIS_REPO, run_id)
+        head, tag = pin_heat(repo, branch)
+        if head != pinned:
+            raise ValueError('Heat branch moved after the Run landed')
+        changes = tuple(LineRange(*span) for span in changed_ranges(repo, head))
+    elif target == 'main':
+        branch, changes = 'develop', ()
+        head, tag = pin_preview(repo, branch)
+        if head is None or (head, tag) != _preview(snapshot):
+            raise ValueError('Develop tip does not match the Run fixed-tag receipt')
+    else:
+        raise ValueError('Unknown train target')
+    car = Car(branch, head, changes, fixed_tag=tag)
+    Topology.validate(target, (car,))
+    return RunNode(run_id, car, status='completed', priority=priority, no_pack=no_pack)

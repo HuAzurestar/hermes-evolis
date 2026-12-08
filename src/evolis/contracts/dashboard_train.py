@@ -1,0 +1,126 @@
+"""Wire contract shared by train CLI JSON and Dashboard v1."""
+
+from typing import Annotated, Literal
+
+from pydantic import Field, StringConstraints
+
+from .dashboard_mutations import Count, RunId, WireModel
+
+__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'EjectTrain', 'GraphEdit', 'Pause', 'PauseTrain', 'RemoveRun',
+           'ReplaceRun', 'Resume', 'TrainConfig', 'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
+
+TrainTarget = Literal['develop', 'main']
+Commit = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{40}$')]
+PackSize = Annotated[int, Field(ge=1, le=16)]
+Note = Annotated[str, StringConstraints(min_length=1, max_length=300)]
+Priority = Annotated[int, Field(ge=-100, le=100)]
+
+
+class TrainNode(WireModel):
+    run_id: RunId
+    branch: str
+    head_sha: Commit
+    fixed_tag: str
+    workflow_id: Literal['evolis-release-promote']
+    status: Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
+    priority: Priority
+    no_pack: bool
+    after: list[RunId]
+
+
+class TrainView(WireModel):
+    target: TrainTarget
+    revision: Count
+    paused: bool
+    pause_reason: str
+
+
+class TrainGraph(TrainView):
+    nodes: list[TrainNode]
+
+
+class BlockedRun(WireModel):
+    run_id: RunId
+    wait_for: list[RunId]
+    reason: Literal['dependencies', 'pending', 'ejected', 'replaced']
+
+
+class TrainPlan(TrainView):
+    ready: list[RunId]
+    batches: list[list[RunId]]
+    blocked: list[BlockedRun]
+
+
+class TrainConfig(TrainView):
+    max_pack_size: PackSize
+
+
+class RevisionInput(WireModel):
+    revision: Count
+
+
+class AddRun(RevisionInput):
+    action: Literal['add']
+    run_id: RunId
+    priority: Priority = 0
+    no_pack: bool = False
+
+
+class AddDependency(RevisionInput):
+    action: Literal['dep']
+    run_id: RunId
+    after: RunId
+
+
+class RemoveRun(RevisionInput):
+    action: Literal['remove']
+    run_id: RunId
+
+
+class ReplaceRun(RevisionInput):
+    action: Literal['replace']
+    run_id: RunId
+    replacement: RunId
+
+
+GraphEdit = Annotated[AddRun | AddDependency | RemoveRun | ReplaceRun, Field(discriminator='action')]
+
+
+class Pause(RevisionInput):
+    action: Literal['pause']
+    reason: Note
+
+
+class Resume(RevisionInput):
+    action: Literal['resume']
+
+
+PauseTrain = Annotated[Pause | Resume, Field(discriminator='action')]
+
+
+class EjectTrain(RevisionInput):
+    run_id: RunId
+    confirm: Literal['eject']
+
+
+class ConfigTrain(RevisionInput):
+    max_pack_size: PackSize
+
+
+def train_operations(operation, parameter):
+    target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
+    for path, name, description, view in (
+        ('graph', 'getTrainGraph', 'Read the Run dependency graph.', TrainGraph),
+        ('queue', 'getTrainQueue', 'Read the current readiness and blocked dependencies.', TrainPlan),
+        ('plan', 'getTrainPlan', 'Preview conflict-aware batches without changing state.', TrainPlan),
+        ('config', 'getTrainConfig', 'Read the train policy for this Profile and target.', TrainConfig),
+    ):
+        operation('/train/' + path, name, description, view, target)
+    for path, name, payload, view in (
+        ('graph', 'editTrainGraph', GraphEdit, TrainGraph),
+        ('pause', 'setTrainPause', PauseTrain, TrainConfig),
+        ('eject', 'ejectTrainRun', EjectTrain, TrainPlan),
+        ('config', 'setTrainConfig', ConfigTrain, TrainConfig),
+    ):
+        operation('/train/' + path, name, 'Operator proxy, Origin, CSRF and exact queue revision required.',
+                  view, target, body=payload)
