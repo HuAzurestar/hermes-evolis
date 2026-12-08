@@ -20,6 +20,7 @@ is not a path; Run IDs are 32 lowercase hexadecimal characters.
 | GET | `/insights` | `getInsights` | Profile health KPIs, breakdowns and friction hotspots, optionally bounded by `since` (inclusive) and `until` (exclusive) |
 | POST | `/runs/{run_id}/interactions/{interaction_id}/answer` | `answerInteraction` | Commit an approval or input response |
 | GET | `/system` | `getSystem` | Safe Profile, version, access mode and service status |
+| GET | `/release-notice` | `getReleaseNotice` | Cached, read-only CLI version notification |
 | POST | `/system/restart` | `restartDaemon` | Request local daemon restart (operator only) |
 | GET | `/events` | `subscribeInvalidations` | Same-origin SSE invalidations; not a trajectory endpoint |
 
@@ -80,6 +81,13 @@ is not a path; Run IDs are 32 lowercase hexadecimal characters.
   operator-only `restart_required` flag. Unknown or withheld scalar status is
   `null`; use `[]` for unavailable or withheld lists. Do not expose PID, argv,
   bind addresses, socket/config paths, env values, or raw diagnostics.
+- The release notice reports `current_version`, `checking`, and a nullable
+  `update` with `channel` (`stable` or `preview`) and `version`. The highest
+  version strictly newer than the running CLI is shown; heat-test releases are
+  not checked. No notice is shown when the comparison fails or finds nothing
+  newer. The first read and later reads after a 15-minute cooldown can start
+  one bounded, asynchronous lookup per listener. The Dashboard polls only to
+  display the result. Neither the read nor the notice installs or restarts anything.
 
 ## Access and writes
 

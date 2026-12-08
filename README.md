@@ -18,6 +18,8 @@ evolis start
 
 在另一个终端运行 `evolis dashboard`，打开命令打印的本机 URL（默认 `http://127.0.0.1:8765`）。首次使用时运行列表可能为空，Dashboard 不依赖终端界面保持打开。远程网页审批须配置[受信任的 HTTPS 反代](docs/operator-setup.md#网页审批与-https-反代)。
 
+在 macOS 或 Linux 上，可以先运行 `evolis up` 做本机诊断，无需设置环境变量。它报告 Hermes、Claude Code 和 Pi 的探测结果，只初始化或修复 Evolis 管理的 Profile，并启动诊断 Daemon 与单 Profile 本机 Dashboard。未安装 Hermes 时，默认在 `~/.evolis/profiles/` 下创建诊断 Profile。要停止这两个服务，使用 `evolis daemon stop --profile-root <命令打印的 Profile 路径>`。`up` 不安装宿主适配器、配置凭据或启动 Run；要运行 Hermes 工作流，仍按上面的安装步骤操作。
+
 ## 选装工作流
 
 `evolis install` 不默认选装工作流。以下命令列出内置资产、安装 `verify-only`，以及在升级 CLI 后更新已选装资产：
@@ -40,6 +42,8 @@ evolis install --upgrade-asset verify-only
 ## 升级与卸载
 
 `@latest` 跟踪稳定渠道，`@preview` 跟踪预览渠道，`@0.3` 固定于 0.3 版（tag 不加 `v`）。
+
+默认 React Dashboard 的顶栏会提示有更新的稳定版或预览版可用。提醒只读，不安装更新或重启进程；`evolis up` 打印的单 Profile 旧版页面不显示这条提醒。
 
 ```sh
 evolis update --check  # 只检查稳定版

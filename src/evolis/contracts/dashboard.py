@@ -17,8 +17,8 @@ __all__ = [
     'ActionReceipt', 'Approval', 'ApprovalAnswer', 'ConfigIssue', 'DaemonStatus', 'Error',
     'ErrorClassCount', 'FrictionCount', 'FrictionHotspot', 'HealthBreakdown', 'HealthInsights',
     'HealthMetrics', 'InputAnswer', 'InputRequest', 'InteractionAnswer', 'Invalidation',
-    'PendingInteraction', 'PortStatus', 'QueuedDelegation', 'RestartReceipt', 'RestartRequest',
-    'RunActivity', 'RunDetail', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
+    'NewRelease', 'PendingInteraction', 'PortStatus', 'QueuedDelegation', 'ReleaseNotice', 'RestartReceipt',
+    'RestartRequest', 'RunActivity', 'RunDetail', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
     'SystemPanel', 'TrajectoryEventPage', 'TrajectoryTreePage', 'WireModel', 'openapi_document',
 ]
 
@@ -263,6 +263,17 @@ class SystemPanel(WireModel):
     restart_required: bool | None
 
 
+class NewRelease(WireModel):
+    channel: Literal['stable', 'preview']
+    version: NonEmpty
+
+
+class ReleaseNotice(WireModel):
+    current_version: NonEmpty
+    checking: bool
+    update: NewRelease | None
+
+
 class RestartRequest(WireModel):
     component: Literal['daemon']
 
@@ -374,6 +385,9 @@ def openapi_document() -> dict:
               'Forbidden in preview mode. A receipt confirms the commit, not downstream execution.',
               ActionReceipt, [run_id, interaction_id], body=InteractionAnswer)
     operation('/system', 'getSystem', 'Read safe Profile and service status.', SystemPanel)
+    operation('/release-notice', 'getReleaseNotice',
+              'Read the cached CLI release notice; refresh asynchronously without installing or restarting.',
+              ReleaseNotice)
     operation('/system/restart', 'restartDaemon', 'Request a restart of the Profile daemon via the local supervisor. '
               'Requires loopback, operator scope, same Origin and CSRF token. Forbidden in preview mode. '
               'Refetch system status after acceptance; never retry automatically.', RestartReceipt,
