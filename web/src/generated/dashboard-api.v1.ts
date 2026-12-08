@@ -478,7 +478,7 @@ export interface components {
             /** Updated At */
             updated_at: string | null;
             /** Wait Cause */
-            wait_cause: ("host_approval_timeout" | "ci_not_triggered") | null;
+            wait_cause: ("host_approval_timeout" | "ci_not_triggered" | "work_budget_exhausted") | null;
             /** Workflow Id */
             workflow_id: string;
         };

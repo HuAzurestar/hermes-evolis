@@ -16,6 +16,8 @@ const waitCauses: Record<
     "The host approval request timed out. A timeout is not a decision.",
   ci_not_triggered:
     "CI did not start. Check the Run for recovery steps; this is not an approval request.",
+  work_budget_exhausted:
+    "The Task budget is exhausted. Stop and resume the Run to reset it; this is not an approval request.",
 };
 
 function RunShortlist({ profile, root }: PageProps) {

@@ -433,7 +433,7 @@ def _revise_promotion(request: _RevisionRequest) -> RevisionPlan:
         raise ControlDenied('Promotion revision requires a current review or land-promote claim and a reason only.')
     request.authorize()
     cwd = bound_worktree(snapshot.get('workspace'), None)
-    candidate = cast('Row', promotion.revision_candidate(snapshot, cwd))
+    candidate = promotion.revision_candidate(snapshot, cwd)
     states = {promotion.STAGES[promotion.VERIFY]: 'P', task: 'C'}
     if 'review' in snapshot['task_states']:
         states.update(review='C', **{'land-promote': 'C'})

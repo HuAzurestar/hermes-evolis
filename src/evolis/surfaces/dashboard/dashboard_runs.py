@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode
 from ...core.checkout import _file, _url
 from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from ...core.config.profile import valid_name
-from ...core.query import Queries, QueryNotFound
+from evolis.core.query import Queries, QueryNotFound, run_is_stalled
 
 UNKNOWN = 'Unknown — not recorded'
 PREVIEW_LIMIT, PAGE_SIZE = 64 * 1024, 25
@@ -21,7 +21,8 @@ STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has no
                  'hermes_host_approval_blocked': 'Hermes tool approval was denied or timed out.',
                  'model_retry_exhausted': 'Automatic model retries exhausted. '
                                           'Use /retry in the controlling Hermes session.',
-                 'automation_budget_exhausted': 'Automatic continuation budget exhausted.'}
+                 'automation_budget_exhausted': 'Automatic continuation budget exhausted.',
+                 'work_budget_exhausted': 'Task budget exhausted. Stop and resume the Run to reset it.'}
 EVENT_LABELS = {'checkout': 'Checkout', 'delivery_accepted': 'Delivery accepted',
                 'clarify_wait': 'Clarify requested', 'clarify_resolved': 'Clarify form ended',
                 'clarify_result': 'Clarify result', 'run_unblock': 'Task unblocked by operator',
@@ -248,7 +249,7 @@ def matching_runs(runs, params):
     state, activity, status, workflow = map(params.get, ('state', 'activity', 'status', 'workflow'))
     matches = []
     for run in runs:
-        control = 'stalled' if run.get('display_status') == 'Stalled' else run.get('control_state', 'active')
+        control = 'stalled' if run_is_stalled(run) else run.get('control_state', 'active')
         if (activity == 'active' and control != 'active') or (status in ('active', 'completed') and control != status):
             continue
         if status == 'inactive' and control not in INACTIVE_RUN_STATES:
@@ -273,7 +274,7 @@ def run_time(run, sort):
 def order_runs(runs, sort='active_first'):
     def key(run):
         at = run_time(run, sort)
-        active = run.get('control_state', 'active') == 'active' and run.get('display_status') != 'Stalled'
+        active = run.get('control_state', 'active') == 'active' and not run_is_stalled(run)
         return sort == 'active_first' and active, at is not None, at
 
     return sorted(sorted(runs, key=lambda run: run['run_id']), key=key, reverse=True)
@@ -392,7 +393,6 @@ def stalled_reason(run):
     reason = run.get('wait_cause') or (run.get('stalled_alert') or {}).get('reason')
     return STALL_REASONS.get(reason) if isinstance(reason, str) else None
 
-
 def stalled_notice(run, scope, profile, params):
     if not (alert := run.get('stalled_alert')):
         return ''
@@ -404,10 +404,10 @@ def stalled_notice(run, scope, profile, params):
                     'to open the required approval form. Review and submit the decision yourself; '
                     'resuming the session does not approve the merge.')
     else:
-        guidance = ('In the controlling Hermes TUI session, send a message to continue or give a specific '
-                    'next step, or stop the Run to pause execution.')
+        guidance = '' if alert.get('reason') == 'work_budget_exhausted' else ('In the controlling Hermes TUI session, '
+                    'send a message to continue or give a specific next step, or stop the Run to pause execution.')
     recovery = ''
-    if session := run.get('session_id'):
+    if (session := run.get('session_id')) and alert.get('reason') != 'work_budget_exhausted':
         command = shlex.join(['hermes', '--profile', profile, 'chat', '--resume', session])
         recovery = f'<p>To reopen the controlling session: <code>{text(command)}</code></p>'
     return ('<section class="run-summary wait" aria-labelledby="stalled-title">'
