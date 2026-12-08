@@ -103,7 +103,10 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.cont.finish(self.caller, 'later', user_message=message)
         self.deliver.assert_called_once()
         after = self.read()
-        self.assertEqual(after['decisions'][:-1], before['decisions'])
+        self.assertEqual(after['decisions'][:before['revision']], before['decisions'])
+        appended = after['decisions'][before['revision']:]
+        self.assertEqual([row['kind'] for row in appended], ['work_budget_sample', 'continuation_offer'])
+        self.assertNotIn('private answer', str(appended))
         self.assertEqual(after['task_states'], before['task_states'])
         self.assertEqual(after['decisions'][-1]['motion']['consecutive_idle_turns'], 0)
         self.assertEqual([(e['kind'], e['turn_id']) for e in self.observed()],

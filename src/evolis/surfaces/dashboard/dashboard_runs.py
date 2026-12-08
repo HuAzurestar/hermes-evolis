@@ -404,8 +404,8 @@ def stalled_notice(run, scope, profile, params):
                     'to open the required approval form. Review and submit the decision yourself; '
                     'resuming the session does not approve the merge.')
     else:
-        guidance = ('' if alert.get('reason') == 'work_budget_exhausted' else
-                    'In the controlling Hermes session, send a next step or stop the Run to pause execution.')
+        guidance = '' if alert.get('reason') == 'work_budget_exhausted' else ('In the controlling Hermes TUI session, '
+                    'send a message to continue or give a specific next step, or stop the Run to pause execution.')
     recovery = ''
     if (session := run.get('session_id')) and alert.get('reason') != 'work_budget_exhausted':
         command = shlex.join(['hermes', '--profile', profile, 'chat', '--resume', session])
