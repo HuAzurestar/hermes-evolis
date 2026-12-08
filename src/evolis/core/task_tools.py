@@ -96,6 +96,25 @@ _register_paper_and_promotion(_ROUTES)
 TASK_TOOL_REGISTRY = _ROUTES.capabilities()
 
 
+def _promotion_retry_fields(live: dict[str, Any], call: dict[str, Any], key: str) -> dict[str, Any]:
+    if call['tool_name'] != promotion.LAND or not key.startswith('merge-retry:'):
+        return {}
+    candidate = promotion.prior(live, promotion.VERIFY)
+    head = candidate['head_sha']
+    if key != 'merge-retry:' + head or promotion.approval(live, 'merge', candidate) is not None:
+        raise ControlDenied('The exact merge approval expired or changed before retry.')
+    for row in reversed(live['decisions']):
+        if any(row.get(field) != call[field] for field in ('task_name', 'claim_id', 'binding_id')):
+            continue
+        if row.get('development_approval') or row.get('development_declined'):
+            break  # Do not borrow an approval recorded after the first request.
+        if (row['kind'] == 'delivery_write_intent' and row.get('tool_name') == promotion.LAND
+                and row.get('write_key') == 'merge:' + head and row.get('call_id') == call['call_id']
+                and row.get('stop_revision') == live['control'].get('stop_revision')):
+            return {'merge_retry_of': row['call_id']}
+    raise ControlDenied('Merge retry requires the original live reservation from this call.')
+
+
 def preflight_task_tool(workflow_id: str, task_name: str, tool_name: str, workspace: str | None) -> str | None:
     """Check the static requirements of the task-tool route, not caller authority."""
     return _ROUTES.preflight(workflow_id, task_name, tool_name, workspace)
@@ -216,7 +235,7 @@ def dispatch_task_tool(
         if live['control'].get('stop_revision') != control.get('stop_revision'):
             raise ControlDenied('The original delivery call was stopped.')
         if reserve:
-            facts = {'stop_revision': control.get('stop_revision')}
+            facts: dict[str, Any] = {'stop_revision': cast('dict[str, Any]', control).get('stop_revision')}
             if paper_land:
                 facts['approval_call_id'] = math_landing.require_live_grant(live, paper_grant)
                 if math_landing.terminal_intent(live):
@@ -232,7 +251,8 @@ def dispatch_task_tool(
             if write_key is not None:
                 if not (full or bundled or math_stage or paper_land or promote) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
-                facts['write_key'] = write_key
+                facts.update(write_key=write_key, **_promotion_retry_fields(
+                    cast('dict[str, Any]', live), cast('dict[str, Any]', call), cast('str', write_key)))
             if ready_after is not None:
                 if (tool_name not in (pipeline.LAND, promotion.LAND) or not write_key or not write_key.startswith('ready:')
                         or type(ready_after) is not int or ready_after < 0):

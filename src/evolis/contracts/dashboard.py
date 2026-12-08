@@ -34,7 +34,7 @@ RunSort = Literal['active_first', 'created_desc', 'updated_desc']
 ControlState = Literal['active', 'paused', 'logged_out', 'session_ended', 'reconnect_required',
                        'completed', 'cancelled', 'failed']
 RunActivity = Literal['active', 'awaiting_human', 'stalled', 'pending_wake', 'inactive']
-WaitCause = Literal['host_approval_timeout', 'ci_not_triggered']
+WaitCause = Literal['host_approval_timeout', 'ci_not_triggered', 'work_budget_exhausted']
 ServiceHealth = Literal['ok', 'degraded', 'unavailable']
 
 

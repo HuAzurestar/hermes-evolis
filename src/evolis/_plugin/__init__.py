@@ -434,7 +434,7 @@ def _register_run_tools(ctx):
                     caller, (turn_id, tool_call_id), result, (tool_name, args, status)):
                 if signal := edit_fingerprint(tool_name, status, args, result):
                     tool_progress.record(caller, turn_id, signal)
-                if signal := execution_failure(tool_name, status, error_type, error_message):
+                if signal := execution_failure(tool_name, status, error_type, error_message, (tool_call_id, result)):
                     tool_failures.record(caller, turn_id, signal)
         except (ControlDenied, PermissionError, ImportError, OSError, RunConflictError):
             pass
