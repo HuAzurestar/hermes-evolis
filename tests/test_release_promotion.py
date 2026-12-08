@@ -441,7 +441,10 @@ class ReleasePromotionTests(unittest.TestCase):
 
         def merge_new(_cwd, path, sha):
             self.assertEqual((path, sha), (f'repos/{repo}/pulls/8', revised['head_sha']))
-            self.assertEqual(prs[7]['state'], 'closed')
+            if merge.call_count == 1:
+                raise promotion.gh.TransientNetworkError('Injected EOF before merge')
+            self.assertEqual((prs[7]['state'], read()['decisions'][-1]['merge_retry_of']),
+                             ('closed', read()['decisions'][-2]['call_id']))
             self.git('switch', 'develop')
             self.git('merge', '--no-ff', '--no-edit', sha)
             merged = self.git('rev-parse', 'HEAD')
@@ -571,17 +574,15 @@ class ReleasePromotionTests(unittest.TestCase):
             self.assertEqual(merge_offer['authorization']['scope']['head_sha'], new_head)
             merge.assert_not_called()
             grant(land, merge_offer)
-            checks[8] = checks[7].copy()
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'awaiting_ready_release_ci')
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
             checks[8]['id'] += 1
-            # Before the fix, a revised Draft could exist with the old Draft still open.
-            if not native:
+            if not native:  # Old deployments could leave a superseded Draft open.
                 prs[7].update(state='open')
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'fixed_tag_pending')
             self.assertEqual(close.call_count, 1 if native else 2)
-            merge.assert_called_once()
+            self.assertEqual(merge.call_count, 2)
             self.git('tag', revised['version'])
             self.git('push', 'origin', revised['version'])
             if not native:
@@ -598,7 +599,6 @@ class ReleasePromotionTests(unittest.TestCase):
             self.assertTrue(success(land, landed)['accepted'])
             self.assertEqual(landed['pr_number'], 8)
             self.assertEqual({args[1]['head_sha'] for args, _ in ci_tree.call_args_list}, {new_head})
-        self.assertEqual(read()['run_id'], run_id)
         self.assertEqual(set(read()['task_states'].values()), {'S'})
         self.assertEqual(self.git('ls-remote', 'origin', 'refs/heads/' + plan['branch']).split()[0], old_head)
         self.assertEqual(prs[7]['state'], 'closed')

@@ -23,6 +23,7 @@ from ..connectors.github.github_delivery import smoke_merge_enabled
 from ..workflows.development.landing import ready_blocker
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
+from .work_budget import BUDGET_RECORDS, apply_budget, budget_guidance
 from .session_binding import (
     Caller, ControlDenied, local_route_profile, require_controller, require_execution, run_view, terminal_state,
 )
@@ -33,10 +34,8 @@ _IDLE_LIMIT = 2
 _OFFER_LIMIT = 120
 _BUDGET_EXHAUSTED = 'automation_budget_exhausted'
 _WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'child_result'))
-_BOOKKEEPING = frozenset(('continuation_offer', 'continuation_suspended', 'continuation_model_recovered',
-                          'stalled_alert', 'stalled_alert_cleared', 'task_tool_started'))
-
-
+_BOOKKEEPING = BUDGET_RECORDS | frozenset(('continuation_offer', 'continuation_suspended',
+    'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared', 'task_tool_started'))
 _HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
 
 
@@ -73,7 +72,6 @@ def _heat_claim_phase(snapshot: Any, candidate: Any) -> str | None:
         if is_handoff and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True:
             handoff = True
     return 'form_missing' if handoff else 'handoff_missing'
-
 
 
 def _message(delivery_id: Any) -> str:
@@ -333,7 +331,7 @@ class Continuation:
         if not callable(self.deliver):
             return None
         state = self._finish_state(caller, FinishSignals(turn_id, **facts))
-        if state is None or not _finish_authorized(state):
+        if state is None or not _finish_authorized(state) or (state := apply_budget(self.binding.store, state)) is None:
             return None
         snapshot, candidate = state.snapshot, state.candidate
         worktree = _worktree_fingerprint(snapshot.get('workspace')) if candidate['action'] != 'claim' else None
@@ -472,7 +470,7 @@ class Continuation:
                        draft: dict[str, Any] | None) -> dict[str, str]:
         task = json.dumps(candidate['task_name'], ensure_ascii=True)
         action: str = candidate['action']
-        text = self._offer_text(snapshot, candidate, draft)
+        text = self._offer_text(snapshot, candidate, draft) + budget_guidance(snapshot, candidate)
         motion: dict[str, Any] = offer.get('motion') or {}
         text += continuation_exit_guidance(
             task, action, phase=_heat_approval_phase(snapshot, candidate),

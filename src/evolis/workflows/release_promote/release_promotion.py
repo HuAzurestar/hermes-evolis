@@ -14,6 +14,7 @@ from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
 from . import promotion_review
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
+from .merge_recovery import merge_time, merge_with_readback
 
 WORKFLOW = 'evolis-release-promote'
 PREPARE = 'evolis_prepare_promote'
@@ -254,7 +255,7 @@ def test_candidate(cwd, head, *, debug=False):
             _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
 
 
-def prior(snapshot, tool):
+def prior(snapshot: dict[str, Any], tool: str) -> dict[str, Any]:
     task = STAGES[tool]
     gh._require(snapshot['task_states'].get(task) == 'S', f'Checkout must first complete {task}.')
     rows = snapshot['decisions']
@@ -320,24 +321,16 @@ def _close_superseded(snapshot, cwd, facts, authorize, action):
                     'Superseded Draft closure unconfirmed.')
 
 
-def _merge_time(pr):
-    value = pr.get('merged_at')
-    try:
-        result = datetime.fromisoformat(value.replace('Z', '+00:00')) if isinstance(value, str) else None
-    except ValueError:
-        return None
-    return result if result is not None and result.utcoffset() is not None else None
-
-
 def _check_superseded_landing(cwd, revisions, facts, pr, merged):
     """Allow GitHub's inherited merge marker only after proving the new merge."""
+
     for _, previous in revisions:
         old_head = previous['head_sha']
         old = pr_facts(cwd, previous, old_head, previous['pr_number'], allow_base_drift=True)
         if old.get('merged') is not True:
             _assert_unmerged(old)
             continue
-        old_time, landed_time = _merge_time(old), _merge_time(pr)
+        old_time, landed_time = merge_time(old), merge_time(pr)
         # GitHub can report the inherited head itself as merge_commit_sha.
         # The ordered first parent must not already contain that head.
         gh._require(old.get('state') == 'closed'
@@ -350,7 +343,7 @@ def _check_superseded_landing(cwd, revisions, facts, pr, merged):
                     'The previous PR was independently merged or its inherited merge cannot be verified.')
 
 
-def revision_candidate(snapshot, cwd):
+def revision_candidate(snapshot: dict[str, Any], cwd: Path) -> dict[str, Any]:
     """Read the checked-out candidate before atomically superseding it."""
     from ..development.builtin_pipeline import _reserved
 
@@ -463,7 +456,7 @@ def offer_retired(snapshot, task, claim, binding, call_id):
                == (task, claim, binding, call_id) for row in snapshot['decisions'])
 
 
-def approval(snapshot, action, facts):
+def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> dict[str, Any] | None:
     from ..development.builtin_pipeline import APPROVE, DECLINE
     task = STAGES[VERIFY if action == 'publish' else LAND]
     control = snapshot['control']
@@ -608,7 +601,8 @@ def _matches_ci_tree(cwd, facts, run):
 def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     from ..development.builtin_pipeline import _evolis_checks, _merge_permission, _release_ci
     from ..development.landing import ready_intents, ready_wait, retry_ready
-    repo, head, base, number = (facts[k] for k in ('repository', 'head_sha', 'base_sha', 'pr_number'))
+
+    repo, head, number = (facts[k] for k in ('repository', 'head_sha', 'pr_number'))
     gh._require(_merge_permission(root, WORKFLOW, repo), 'Direct merge is not allowed for this Profile; use manual readback.')
     gh._require(pr.get('state') == 'open', 'Only an open PR can be landed.')
     operator = ready_wait(snapshot)[1] if ready_only else None
@@ -620,16 +614,19 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     prior = ready_intents(snapshot, LAND, ready_key)
     checkpoint = prior[-1].get('ready_after', 0) if prior else 0
     gh._require(validate_head(cwd, facts) == (head, facts['tree_sha']), 'Candidate drifted before landing.')
+    def read_pr():
+        return pr_facts(cwd, facts, head, number)
+
+    def allowed():
+        return (validate_head(cwd, facts) == (head, facts['tree_sha'])
+                and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None)
+
     if pr.get('draft') is True:
         def read_open():
-            current = pr_facts(cwd, facts, head, number)
+            current = read_pr()
             gh._require(current.get('state') == 'open' and current.get('merged') is not True,
                         'The exact PR must still be open before Ready.')
             return current
-
-        def allowed():
-            return (validate_head(cwd, facts) == (head, facts['tree_sha'])
-                    and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None)
 
         retry_ready(cwd, pr, facts=facts, read_open=read_open,
                     authorize=authorize, checkpoint=lambda: max(checkpoint, _release_ci(cwd, facts).get('id', 0)),
@@ -644,16 +641,17 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
             or not _evolis_checks(cwd, facts, ready_after=checkpoint)):
         return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked', 'draft': pr.get('draft')}
     check_ci_tree(cwd, facts, run)
-    current = pr_facts(cwd, facts, head, number)
-    gh._require(current.get('mergeable_state') == 'clean' and current.get('draft') is False
-                and validate_head(cwd, facts) == (head, facts['tree_sha'])
-                and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None,
+    current = read_pr()
+    gh._require(current.get('mergeable_state') == 'clean' and current.get('draft') is False and allowed(),
                 'Candidate or authorization changed before merge.')
     _close_superseded(snapshot, cwd, facts, authorize, 'merge')
     gh._require(approval(snapshot, 'merge', facts) is None, 'Merge authorization expired before merging.')
     authorize(reserve=True, write_key='merge:' + head)
-    result = gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head)
-    gh._require(isinstance(result, dict) and result.get('merged') is True, 'Merge outcome unconfirmed; read back this PR.')
+    def retry():
+        gh._require(_evolis_checks(cwd, facts, ready_after=checkpoint) and allowed(), 'Merge retry preconditions changed.')
+        authorize(reserve=True, write_key='merge-retry:' + head)
+
+    merge_with_readback(lambda: gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head), read_pr, retry)
     return _DirectLanding(run)
 
 
