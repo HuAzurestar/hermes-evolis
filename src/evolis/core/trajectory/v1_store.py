@@ -104,6 +104,17 @@ class SQLiteTrajectoryStore(TrajectoryStore):
                 (event.run_id, event_json, sha),
             )
 
+    def append_observation(self, event: TrajectoryEvent) -> bool:
+        """Append metadata only; return false if no trajectory header exists."""
+        event = TrajectoryEvent.model_validate(event.model_dump(by_alias=True))
+        with self._database.connect() as conn:
+            cursor = conn.execute(
+                '''INSERT INTO trajectory_events (run_id, event_json)
+                   SELECT run_id, ? FROM trajectory_run_headers WHERE run_id = ?''',
+                (event.model_dump_json(by_alias=True), event.run_id),
+            )
+            return cursor.rowcount == 1
+
     def iter_events(self, run_id: str) -> Generator[TrajectoryEvent, None, None]:
         """Yield envelopes only, in append order rather than timestamp order."""
         with closing(self._iter_event_rows(run_id)) as rows:

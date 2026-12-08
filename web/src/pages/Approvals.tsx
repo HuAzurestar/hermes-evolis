@@ -1,7 +1,9 @@
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getRun, listRuns } from "../api/client.js";
+import { dashboardMeta, profileScope } from "../route.js";
+import { InteractionForm } from "./InteractionForm.js";
 import { Activity, Timestamp, buttonClass, linkClass } from "./readViews.js";
 
 type PageProps = { profile: string; root: string };
@@ -117,6 +119,9 @@ function RunApproval({
   runId: string;
   legacyRun: string;
 }) {
+  const client = useQueryClient();
+  const [receipt, setReceipt] = useState<number | null>(null);
+  const csrf = dashboardMeta("csrf");
   const run = useQuery({
     queryKey: [profile, "run", runId],
     queryFn: () => getRun(profile, runId),
@@ -137,6 +142,9 @@ function RunApproval({
         Run {runId} · Revision {run.data.revision} ·{" "}
         <Activity value={run.data.activity} />
       </p>
+      {receipt !== null && (
+        <p role="status">Answer recorded at revision {receipt}.</p>
+      )}
       {waitCause !== null && (
         <p role="status" className="rounded border border-amber-500/50 p-3">
           {waitCauses[waitCause]}
@@ -159,12 +167,26 @@ function RunApproval({
                 Offer expires: <Timestamp value={interaction.expires_at} />
               </p>
             )}
+          {csrf ? (
+            <InteractionForm
+              key={`${interaction.interaction_id}:${run.data.revision}`}
+              profile={profile}
+              runId={runId}
+              revision={run.data.revision}
+              interaction={interaction}
+              csrf={csrf}
+              onReceipt={(revision) => {
+                setReceipt(revision);
+                void client.invalidateQueries({ queryKey: [profile] });
+              }}
+            />
+          ) : (
+            <p>Answering requires the authenticated operator Dashboard.</p>
+          )}
           <p>
-            This screen does not submit decisions or collect answers.{" "}
             <a className={linkClass} href={legacyRun}>
               Review the current offer on the legacy Run page
-            </a>{" "}
-            if you have operator access.
+            </a>
           </p>
         </div>
       )}
@@ -173,7 +195,7 @@ function RunApproval({
 }
 
 export default function Approvals({ profile, root }: PageProps) {
-  const legacy = root.replace(/\/next$/, "/legacy");
+  const legacy = `${profileScope(root)}/legacy`;
   const selection = new URLSearchParams(window.location.search).getAll("run");
   const runId =
     selection.length === 1 && runIdPattern.test(selection[0])
@@ -185,8 +207,8 @@ export default function Approvals({ profile, root }: PageProps) {
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Approvals</h1>
       <p>
-        Inspect pending interactions and wait causes. Operator actions remain on
-        the legacy Dashboard.
+        Review and answer pending interactions. Recovery and secret entry remain
+        on the legacy Dashboard.
       </p>
       <div className="flex flex-wrap gap-4">
         {runId !== null && (

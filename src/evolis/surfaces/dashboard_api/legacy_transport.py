@@ -23,6 +23,8 @@ class _TimedOutBody(BytesIO):
 class _CapturedHandler(DashboardHandler):
     """Supply request fields directly; leave routing and policy to the handler."""
 
+    react_default = True
+
     def __init__(self, request: Request, server: DashboardServer, headers: HTTPMessage):
         # ASGI owns the connection and HTTP framing, so do not invoke the socket handler's initializer.
         self.server = server

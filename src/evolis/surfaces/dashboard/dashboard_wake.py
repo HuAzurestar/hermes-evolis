@@ -9,6 +9,7 @@ Offer from HTTP inputs. A wake does not approve, submit, or reopen a form.
 import math
 import shlex
 from html import escape
+from threading import Thread
 from time import time
 
 from ...adapters.hermes.clarify_wake import ATTEMPT as ATTEMPT, RESERVED as RESERVED, WakeRetry, wake_diagnostics
@@ -31,6 +32,13 @@ def detached_retry(profile_root, run_id, expected_revision):
 
     return WakeRetry(binding, pending=pending, deliver=None, available=lambda: True).retry(
         run_id, expected_revision=expected_revision)
+
+
+def schedule_detached_retry(profile_root, committed):
+    """Share the legacy delivery path; a successful answer is not a wake receipt."""
+    if detached_local(committed['control']):
+        Thread(target=detached_retry, args=(profile_root, committed['run_id'], committed['revision']),
+               daemon=True, name='evolis-dashboard-wake').start()
 
 
 def request_retry(store, run_id, fields):

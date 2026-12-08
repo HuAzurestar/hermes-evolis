@@ -42,9 +42,22 @@ class BoundaryTests(IsolatedAsyncioTestCase):
         headers = [(b'origin', _PUBLIC.encode()), (b'x-evolis-operator-proxy', b'fixture-proxy'),
                    (b'x-evolis-csrf', b'fixture-csrf')]
         authorize(request(headers=headers), _DASHBOARD, write=True)
-        for index, header in enumerate(headers):
-            with self.subTest(header=header[0]), self.assertRaises(APIError) as caught:
-                authorize(request(headers=headers[:index] + headers[index + 1:]), _DASHBOARD, write=True)
+        missing = [headers[:index] + headers[index + 1:] for index in range(len(headers))]
+        extra = [(b'origin', _PUBLIC.encode()), (b'x-evolis-csrf', b'fixture-csrf'),
+                 (b'x-evolis-operator-proxy', b'fixture-proxy'), (b'sec-fetch-site', b'none'),
+                 (b'cookie', b'operator=fixture'), (b'authorization', b'fixture')]
+        for candidate in (*missing, *(headers + [header] for header in extra)):
+            with self.subTest(headers=candidate), self.assertRaises(APIError) as caught:
+                authorize(request(headers=candidate), _DASHBOARD, write=True)
+            self.assertEqual(caught.exception.status, 403)
+
+    def test_direct_write_is_forbidden_even_with_valid_csrf_and_local_origin(self):
+        direct = request(headers=((b'origin', _ORIGIN.encode()), (b'x-evolis-csrf', b'fixture-csrf'),
+                                  (b'sec-fetch-site', b'same-origin')))
+        unconfigured = SimpleNamespace(**{**vars(_DASHBOARD), 'operator_proxy_token': '', 'public_action_origin': ''})
+        for dashboard in (_DASHBOARD, unconfigured):
+            with self.subTest(configured=bool(dashboard.operator_proxy_token)), self.assertRaises(APIError) as caught:
+                authorize(direct, dashboard, write=True)
             self.assertEqual(caught.exception.status, 403)
 
     def test_query_is_strict_and_bound_to_operation(self):

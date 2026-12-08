@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect } from "react";
 import { subscribe } from "./api/client.js";
-import { parseRoute } from "./route.js";
+import { parseRoute, profileScope } from "./route.js";
 
 const Runs = lazy(() => import("./pages/Runs.js"));
 const Trace = lazy(() => import("./pages/Trace.js"));
@@ -51,6 +51,7 @@ export default function App() {
       </main>
     );
   const { profile, root, page, legacy } = route;
+  const scope = profileScope(root);
   const props = { profile, root };
   const nav = [
     ["runs", "Runs"],
@@ -87,18 +88,14 @@ export default function App() {
           </nav>
           <nav aria-label="Legacy Dashboard" className="flex flex-wrap gap-4">
             <a href={legacy}>Legacy page</a>
-            <a href={`/p/${profile}/projects`}>Projects</a>
-            <a href={`/p/${profile}/integrations`}>Integrations</a>
-            <a href={`/p/${profile}/updates`}>Updates</a>
-            <a href={`/p/${profile}/platform-preview`}>Platform preview</a>
+            <a href={`${scope}/projects`}>Projects</a>
+            <a href={`${scope}/integrations`}>Integrations</a>
+            <a href={`${scope}/updates`}>Updates</a>
+            <a href={`${scope}/platform-preview`}>Platform preview</a>
           </nav>
         </div>
       </header>
       <main id="dashboard-main" className="mx-auto max-w-7xl p-4 sm:p-6">
-        <p className="mb-4 rounded border border-slate-300 bg-white p-3 text-sm">
-          Opt-in Dashboard. If the v1 API is not available in this installation,
-          use the <a href={legacy}>legacy page</a>.
-        </p>
         <Suspense fallback={<p role="status">Loading Dashboard…</p>}>
           {page === "runs" ? (
             <Runs {...props} />
