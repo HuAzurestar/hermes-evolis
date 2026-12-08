@@ -20,7 +20,7 @@ it("opens validated web targets and offers resume copy", () => {
   expect(html).toContain("Copy resume command");
   for (const session_url of [
     null,
-    "javascript:alert(1)",
+    "data:text/html,unsafe",
     "https://user@example.test/chat",
   ])
     expect(
