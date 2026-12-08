@@ -15,15 +15,25 @@ from evolis.contracts.rpc import ProtocolError
 from evolis.core.config.environment import process_environment
 
 from .client import LocalRPCClient
+from .dashboard_worker import LocalDashboard, dashboard_responds
 from .dispatch import ProductionDispatch
 from .runtime import daemon_runtime
 
-__all__ = ['DaemonError', 'daemon_status', 'run_worker', 'socket_path', 'start_daemon', 'stop_daemon']
+__all__ = [
+    'DaemonError', 'daemon_status', 'run_worker', 'socket_path', 'start_daemon', 'start_dashboard', 'stop_daemon',
+]
 
 _WAIT = 8.0
 _INTERVAL = 0.05
 _READY = b'R'
 _STOP = b'S'
+# Byte zero is the existing daemon control. A separate slot requests the
+# Dashboard and reports a bound ephemeral port or an error, under the same lock.
+_DASHBOARD_OFFSET = 1
+_DASHBOARD_REQUEST = b'D\0\0'
+_DASHBOARD_ERROR = b'E\0\0'
+_DASHBOARD_PORT = b'P'
+_DASHBOARD_SIZE = 3
 _WORKER = ('import sys; sys.path[0] = sys.argv.pop(1); '
            'from evolis.surfaces.daemon.lifecycle import run_worker; run_worker()')
 
@@ -181,6 +191,33 @@ def start_daemon(profile_root: Path) -> str:
     return 'running'
 
 
+def start_dashboard(profile_root: Path) -> str:
+    """Start or reuse the owned loopback Dashboard and return its verified URL."""
+    start_daemon(profile_root)
+    path = socket_path(profile_root)
+    with _open_lock(path.parent / 'operation.lock') as operation, _open_lock(path.parent / 'owner.lock') as owner:
+        fcntl.flock(operation, fcntl.LOCK_EX)
+        if _status(path) != 'running':
+            raise DaemonError('Daemon stopped before Dashboard startup; retry `evolis up`')
+        if os.pread(owner, _DASHBOARD_SIZE, _DASHBOARD_OFFSET) in (b'', _DASHBOARD_ERROR):
+            os.pwrite(owner, _DASHBOARD_REQUEST, _DASHBOARD_OFFSET)
+        return _wait_dashboard(owner)
+
+
+def _wait_dashboard(owner: int) -> str:
+    deadline = monotonic() + _WAIT
+    while monotonic() < deadline and _locked_elsewhere(owner):
+        state = os.pread(owner, _DASHBOARD_SIZE, _DASHBOARD_OFFSET)
+        if state == _DASHBOARD_ERROR:
+            raise DaemonError('Dashboard failed to start; check the local Dashboard configuration and retry')
+        if len(state) == _DASHBOARD_SIZE and state.startswith(_DASHBOARD_PORT):
+            port = int.from_bytes(state[1:], 'big')
+            if port and dashboard_responds(port):
+                return f'http://127.0.0.1:{port}/'
+        sleep(_INTERVAL)
+    raise DaemonError('Dashboard did not become ready; check the Profile or restart its daemon and retry')
+
+
 def stop_daemon(profile_root: Path) -> str:
     path = socket_path(profile_root)
     try:
@@ -213,10 +250,35 @@ async def _serve(profile_root: Path, owner: int) -> None:
     loop = asyncio.get_running_loop()
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, stop.set)
-    async with daemon_runtime(socket_path(profile_root), dispatch=ProductionDispatch()):
-        os.pwrite(owner, _READY, 0)
-        while not stop.is_set() and os.pread(owner, 1, 0) != _STOP:
+    dashboard = None
+    try:
+        async with daemon_runtime(socket_path(profile_root), dispatch=ProductionDispatch()):
+            os.pwrite(owner, _READY, 0)
+            while not stop.is_set() and os.pread(owner, 1, 0) != _STOP:
+                dashboard = _dashboard_tick(profile_root, owner, dashboard)
+                await asyncio.sleep(_INTERVAL)
+    finally:
+        deadline = monotonic() + 6
+        while dashboard is not None and dashboard.running and monotonic() < deadline:
+            dashboard.request_stop()
             await asyncio.sleep(_INTERVAL)
+
+
+def _dashboard_tick(profile_root: Path, owner: int, dashboard: LocalDashboard | None) -> LocalDashboard | None:
+    if dashboard is not None and not dashboard.running:
+        os.pwrite(owner, _DASHBOARD_ERROR, _DASHBOARD_OFFSET)
+        return None
+    if os.pread(owner, _DASHBOARD_SIZE, _DASHBOARD_OFFSET) != _DASHBOARD_REQUEST:
+        return dashboard
+    if dashboard is None:
+        try:
+            return LocalDashboard(profile_root)
+        except RuntimeError:
+            os.pwrite(owner, _DASHBOARD_ERROR, _DASHBOARD_OFFSET)
+        return None
+    if (port := dashboard.port) is not None:
+        os.pwrite(owner, _DASHBOARD_PORT + port.to_bytes(2, 'big'), _DASHBOARD_OFFSET)
+    return dashboard
 
 
 def run_worker() -> None:

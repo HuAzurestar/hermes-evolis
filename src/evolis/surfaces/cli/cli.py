@@ -22,6 +22,7 @@ from .dashboard_flags import dashboard_parser
 from .hook_command import add_hook_parser, hook_command
 from .management_args import management_parsers
 from .trajectory_commands import trajectory_command, trajectory_parser
+from .up_command import add_up_parser, up_command
 
 __all__ = ["launch_tui", "main", "missing_dependency"]
 
@@ -170,6 +171,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     start, management = management_parsers(commands)
     add_hook_parser(commands)
     add_daemon_parsers(commands, _profile_options)
+    add_up_parser(commands)
     dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
     config_command.add_parser(commands, _profile_options)
     legacy_runs = config_command.storage_parser(commands, _profile_options)
@@ -186,7 +188,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
     if args.command in ('storage', 'config'):
         return _configuration_command(args, legacy_runs, parser, source_dir, argv)
-    standalone = {'update': _update_command, 'hook': hook_command,
+    standalone = {'up': _up_command, 'update': _update_command, 'hook': hook_command,
                   'daemon': _daemon_stdio_command, 'mcp': _daemon_stdio_command}
     if args.command in standalone:
         return standalone[args.command](args, parser, source_dir, argv)
@@ -200,6 +202,10 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
                                  on_missing=_missing_handler(parser, source_dir, argv))
     managed = start if args.command == 'start' else management[args.command]
     return _hermes_command(args, managed, parser, source_dir, argv)
+
+def _up_command(args, parser, source_dir, argv):
+    return up_command(args, on_missing=_missing_handler(parser, source_dir, argv))
+
 
 def _daemon_stdio_command(args, parser, source_dir, argv):
     return daemon_command(args, profile_root=_profile_root, on_missing=_missing_handler(parser, source_dir, argv))

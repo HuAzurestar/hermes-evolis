@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect } from "react";
 import { subscribe } from "./api/client.js";
+import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileScope } from "./route.js";
 
 const Runs = lazy(() => import("./pages/Runs.js"));
@@ -93,6 +94,7 @@ export default function App() {
             <a href={`${scope}/updates`}>Updates</a>
             <a href={`${scope}/platform-preview`}>Platform preview</a>
           </nav>
+          <ReleaseNotice profile={profile} />
         </div>
       </header>
       <main id="dashboard-main" className="mx-auto max-w-7xl p-4 sm:p-6">

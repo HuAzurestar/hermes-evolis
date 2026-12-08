@@ -110,6 +110,8 @@ export const getInsights = (profile: string) =>
   read<ReadJson<operations["getInsights"]>>(profile, "/insights");
 export const getSystem = (profile: string) =>
   read<ReadJson<operations["getSystem"]>>(profile, "/system");
+export const getReleaseNotice = (profile: string) =>
+  read<ReadJson<operations["getReleaseNotice"]>>(profile, "/release-notice");
 
 export function decodeInvalidation(
   raw: unknown,

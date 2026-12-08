@@ -57,7 +57,7 @@ class DashboardContractTests(unittest.TestCase):
                     self.assertEqual(stream['x-event-data-schema'], {'$ref': '#/components/schemas/Invalidation'})
         self.assertEqual(operations, {
             'listRuns', 'getRun', 'getTrajectoryTree', 'listTrajectoryEvents', 'getInsights',
-            'answerInteraction', 'getSystem', 'restartDaemon', 'subscribeInvalidations',
+            'answerInteraction', 'getSystem', 'getReleaseNotice', 'restartDaemon', 'subscribeInvalidations',
         })
         for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(document)):
             prefix = '#/components/schemas/'
