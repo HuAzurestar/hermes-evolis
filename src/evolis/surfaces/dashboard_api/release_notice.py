@@ -5,7 +5,7 @@ from time import monotonic
 from typing import Literal
 
 from evolis.adapters.hermes import updates
-from evolis.contracts.dashboard import NewRelease, ReleaseNotice
+from evolis.contracts.dashboard_updates import NewRelease, ReleaseNotice
 
 __all__ = ['ReleaseNoticeCache']
 

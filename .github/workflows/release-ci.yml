@@ -94,3 +94,5 @@ jobs:
           python -m playwright install --with-deps chromium
           python -m unittest discover -s tests -p test_dashboard_react.py -v
           python -m unittest discover -s tests -p test_dashboard_api_runtime.py -v
+          python -m unittest discover -s tests -p test_dashboard_layout.py -v
+          python -m unittest discover -s tests -p test_dashboard_run_mutations.py -v

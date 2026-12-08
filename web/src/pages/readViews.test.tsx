@@ -22,6 +22,15 @@ const run: Schema["RunDetail"] = {
   task_states: { Review: "Q" },
   created_at: null,
   updated_at: null,
+  summary: null,
+  status_label: null,
+  repository: null,
+  issue: null,
+  pr_number: null,
+  pr_url: null,
+  session_id: null,
+  session_url: null,
+  resume_command: null,
   pending_interaction: null,
   queued_delegation: {
     target: "Reviewer",
@@ -78,6 +87,33 @@ it("renders the exact requested revision without presenting latest trajectory as
   expect(html).toContain("CI not triggered");
   expect(html).toContain("Trajectory is available only on the latest Run.");
   expect(html).not.toContain("Narrated tree");
+});
+
+it("uses the issue title and short Run ID, and links only a matching pull request", () => {
+  const issueUrl =
+    "https://tracker.example.test/multica/polaris/issues/DEMO-12";
+  const candidate = {
+    ...run,
+    summary: "DEMO-12: Migrate Dashboard",
+    issue: { identifier: "DEMO-12", url: issueUrl },
+    repository: "team/project",
+    pr_number: 7,
+    pr_url: "https://github.com/team/project/pull/7",
+  } satisfies Schema["RunSummary"];
+  const page = <Runs profile={profile} root={root} />;
+  const key = [profile, "runs", {}];
+  const html = render(page, key, { items: [candidate], next_cursor: null });
+  expect(html).toContain("Migrate Dashboard");
+  expect(html).toContain(`>${runId.slice(0, 8)}</code>`);
+  expect(html).toContain(`href="${issueUrl}"`);
+  expect(html).toContain(`href="${candidate.pr_url}"`);
+  const mismatched = render(page, key, {
+    items: [
+      { ...candidate, pr_url: "https://github.com/other/project/pull/7" },
+    ],
+    next_cursor: null,
+  });
+  expect(mismatched).not.toContain("github.com/other");
 });
 
 it("shows measured zero, missing values, independent chart categories, and a revision drilldown", () => {

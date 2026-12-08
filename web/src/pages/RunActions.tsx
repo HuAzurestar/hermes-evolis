@@ -1,0 +1,163 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { getRunActions, submitRunAction } from "../api/client.js";
+import { buttonClass, ReadError } from "./readViews.js";
+
+interface Props {
+  profile: string;
+  runId: string;
+  csrf: string;
+}
+
+type Action = "wake" | "retry-ready" | "cancel" | "interaction-recover";
+
+export function RunActions({ profile, runId, csrf }: Props) {
+  const client = useQueryClient();
+  const [confirmCancel, setConfirmCancel] = useState<number | null>(null);
+  const [reason, setReason] = useState("");
+  const [pruneWorktree, setPruneWorktree] = useState(false);
+  const options = useQuery({
+    queryKey: [profile, "run", runId, "actions"],
+    queryFn: () => getRunActions(profile, runId),
+  });
+  const mutation = useMutation({
+    retry: false,
+    mutationFn: async (action: Action) => {
+      if (!options.data) throw new Error("Run actions are unavailable.");
+      const { expected_revision, recovery } = options.data;
+      switch (action) {
+        case "cancel":
+          if (confirmCancel !== expected_revision)
+            throw new Error("Confirm cancellation for the current revision.");
+          return submitRunAction(
+            profile,
+            runId,
+            action,
+            {
+              expected_revision,
+              confirm: "cancel",
+              prune_worktree: pruneWorktree,
+              reason,
+            },
+            csrf,
+          );
+        case "interaction-recover":
+          if (!recovery)
+            throw new Error("This interaction is no longer recoverable.");
+          return submitRunAction(profile, runId, action, recovery, csrf);
+        default:
+          return submitRunAction(
+            profile,
+            runId,
+            action,
+            { expected_revision },
+            csrf,
+          );
+      }
+    },
+    onSettled: async () => {
+      setConfirmCancel(null);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: [profile, "run", runId] }),
+        client.invalidateQueries({ queryKey: [profile, "runs"] }),
+      ]);
+    },
+  });
+  const values = options.data;
+  const confirming =
+    confirmCancel !== null && confirmCancel === values?.expected_revision;
+  const controls: { action: Action; label: string }[] = [];
+  if (values?.wake) controls.push({ action: "wake", label: "Retry wake" });
+  if (values?.retry_ready)
+    controls.push({ action: "retry-ready", label: "Request Ready retry" });
+  if (values?.recovery)
+    controls.push({
+      action: "interaction-recover",
+      label: "Recover expired interaction (no answer)",
+    });
+  if (values?.cancel && confirming)
+    controls.push({ action: "cancel", label: "Confirm cancellation" });
+  return (
+    <section aria-label="Run actions" className="space-y-2">
+      {options.isError && (
+        <ReadError
+          message="Could not load Run actions."
+          retry={() => {
+            void options.refetch();
+          }}
+        />
+      )}
+      <div className="flex flex-wrap gap-2">
+        {values?.cancel && !confirming && (
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={mutation.isPending}
+            onClick={() => {
+              setReason("");
+              setPruneWorktree(false);
+              setConfirmCancel(values.expected_revision);
+            }}
+          >
+            Cancel Run
+          </button>
+        )}
+        {controls.map(({ action, label }) => (
+          <button
+            key={action}
+            type="button"
+            className={buttonClass}
+            disabled={mutation.isPending}
+            onClick={() => {
+              mutation.mutate(action);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {confirming && (
+        <div className="space-y-2">
+          <p>
+            Cancellation cannot be undone and does not stop dispatched external
+            work.
+          </p>
+          <label className="block">
+            Cancellation reason (optional){" "}
+            <input
+              maxLength={1000}
+              value={reason}
+              onChange={(event) => {
+                setReason(event.currentTarget.value);
+              }}
+            />
+          </label>
+          <label className="block">
+            <input
+              type="checkbox"
+              checked={pruneWorktree}
+              onChange={(event) => {
+                setPruneWorktree(event.currentTarget.checked);
+              }}
+            />{" "}
+            Remove the clean worktree (keep the branch)
+          </label>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={mutation.isPending}
+            onClick={() => {
+              setConfirmCancel(null);
+            }}
+          >
+            Keep Run
+          </button>
+        </div>
+      )}
+      {mutation.isError && <p role="alert">{mutation.error.message}</p>}
+      {mutation.isSuccess && (
+        <p role="status">Recorded at Run revision {mutation.data.revision}.</p>
+      )}
+    </section>
+  );
+}

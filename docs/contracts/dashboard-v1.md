@@ -8,24 +8,56 @@ does not serve v1. Profile-scoped operator mutations use the existing trusted
 operator proxy and its scoped CSRF token. Without a trusted daemon supervisor,
 restart reports `503`; it never invokes an arbitrary local process.
 
-All paths below are relative to `/api/v1/profiles/{profile}`. A Profile name
-is not a path; Run IDs are 32 lowercase hexadecimal characters.
+`GET /api/v1/profiles` (`listProfiles`) lists discoverable names, the default
+Profile and the launcher-selected Profile. A client can provide `?current=`
+to describe its selection; it never changes server-wide state. All other paths
+below are relative to `/api/v1/profiles/{profile}`. A Profile name is not a path;
+Run IDs are 32 lowercase hexadecimal characters.
+
+The React Dashboard follows the system color scheme by default. Its Theme
+picker keeps an explicit Light or Dark choice in the current browser tab
+across page navigation and Profile switches; it does not change Profile settings.
 
 | Method | Path | Operation ID | Purpose |
 | --- | --- | --- | --- |
 | GET | `/runs` | `listRuns` | Filtered, paginated committed Runs |
+| GET | `/projects` | `listProjects` | Selected Profile’s project IDs, repository aliases, workflow configuration names, and tracker route counts |
+| GET | `/assets` | `listAssets` | Profile plugin, Workflow and Task asset versions and installation status; never repairs or installs assets |
+| GET | `/assets/{kind}/{name}` | `getAssetDefinition` | Local Workflow nodes and dependencies or Task title, without guides or prompts |
+| GET | `/integrations` | `getIntegrations` | Saved Multica enablement, connection count and default alias; does not contact Multica |
 | GET | `/runs/{run_id}` | `getRun` | Latest or exact committed Run revision, activity, task state and visible wait details |
+| GET | `/runs/{run_id}/tasks/{task_name}` | `getRunTask` | Latest committed Task state and submitted/recorded Evidence references |
+| GET | `/runs/{run_id}/tasks/{task_name}/evidence` | `getEvidencePreview` | Text preview of a named committed file reference; `source` defaults to `submitted` |
 | GET | `/runs/{run_id}/trajectory/tree` | `getTrajectoryTree` | Narrated nodes in parent-first order; `parent_id: null` marks a root |
 | GET | `/runs/{run_id}/trajectory/events` | `listTrajectoryEvents` | Redacted raw event timeline, oldest first with event ID breaking timestamp ties |
 | GET | `/insights` | `getInsights` | Profile health KPIs, breakdowns and friction hotspots, optionally bounded by `since` (inclusive) and `until` (exclusive) |
 | POST | `/runs/{run_id}/interactions/{interaction_id}/answer` | `answerInteraction` | Commit an approval or input response |
-| GET | `/system` | `getSystem` | Safe Profile, version, access mode and service status |
+| POST | `/runs/{run_id}/wake` | `requestRunWake` | Retry an eligible existing wake offer |
+| GET | `/runs/{run_id}/actions` | `getRunActions` | Current action eligibility, available only through the trusted operator proxy |
+| POST | `/runs/{run_id}/retry-ready` | `retryRunReady` | Record a Ready-only retry; does not merge |
+| POST | `/runs/{run_id}/interaction-recover` | `recoverRunInteraction` | Recover an expired approval without recording an answer |
+| POST | `/runs/{run_id}/cancel` | `cancelRun` | Revoke Run execution; does not stop external work |
+| GET | `/runs/{run_id}/rsi/benchmark` | `getBenchmark` | Structure-only failed, rework, or all observed cases for the Run or frozen Task, from committed index metadata |
+| GET | `/runs/{run_id}/rsi/feedback` | `getFeedbackHistory` | Latest ten entries for one Run or Task; trusted operator proxy required |
+| POST | `/runs/{run_id}/rsi/feedback` | `recordFeedback` | Append Run or Task feedback to trajectory; returns an event ID and does not change the Run revision |
+| GET | `/assets/workflow/{name}/upgrade` | `previewAssetUpgrade` | Operator-only preview for one bundled Workflow and its dependencies in a managed Profile |
+| GET | `/projects/editor` | `getProjectEditor` | Operator-only JSON editor for one project and its registry revision; no provider calls |
+| POST | `/projects/editor` | `editProject` | Create, update, or explicitly confirm deletion against the current JSON registry revision; stale writes return `409` |
+| POST | `/projects/resources` | `projectResources` | Discover or refresh and import IDs from the project's single saved Multica workspace; requires operator proxy and CSRF |
+| POST | `/assets/workflow/{name}/upgrade` | `applyAssetUpgrade` | Apply the exact preview; stale previews return `409`. Does not install the plugin or change Workflow configuration |
+| GET | `/system` | `getSystem` | Safe Profile, version, access mode, service status, daemon restart support and buffered Hook receipt count |
 | GET | `/release-notice` | `getReleaseNotice` | Cached, read-only CLI version notification |
 | POST | `/system/restart` | `restartDaemon` | Request local daemon restart (operator only) |
+| GET | `/updates` | `getUpdates` | Cached, listener-wide release status; does not contact a provider |
+| POST | `/updates/check` | `checkUpdates` | Request a release lookup through the trusted operator proxy; never installs an update |
 | GET | `/events` | `subscribeInvalidations` | Same-origin SSE invalidations; not a trajectory endpoint |
 
 ## Read semantics
 
+- Project summaries distinguish configured tracker routes (`tracker_routes`) from distinct `(connection, workspace_id)` pairs (`tracker_workspaces`). Discovery requires exactly one pair, even if multiple tracker routes share it.
+- Hook diagnostics show the current service-wide buffer count and, when present, the latest receipt's UTC timestamp and UTF-8 byte size. These are not execution results. The compatible local `POST /events` remains unchanged; v1 does not expose submitted bodies or query strings.
+
+- Evidence previews are capped at 64 KiB and returned as JSON text, never served as HTML or fetched from remote URLs. The API returns neither local reference paths nor raw Checkout metadata. Historical Run views do not load current Task Evidence.
 - Lists return `{items, next_cursor}`. A `null` cursor ends pagination. Treat
   cursors as opaque, reuse the same resource and filters, and request the first
   page again to refresh. The default limit is 50 (allowed range 1–200).
@@ -34,6 +66,12 @@ is not a path; Run IDs are 32 lowercase hexadecimal characters.
   group, and ties use ascending Run ID. Filters intersect. `active` matches
   `activity: active`; `completed` matches `control_state: completed`; `inactive`
   matches the remainder. `state` filters independently by Task state.
+- Run summaries include a display title, task status, repository, tracker
+  identifier, pull request and observed session ID when available. Issue links
+  require a persisted canonical URL on the configured Multica route; older
+  Runs may have an identifier without a link. PR links must come from a
+  committed delivery receipt for the same repository and number. Session
+  routing keys and raw tool receipts are never returned.
 - `control_state` records persisted control state; `activity` describes observed
   progress. A false-running (F7) projection is `awaiting_human` if blocked on a
   human, otherwise `stalled`, never `active`. An ended session with a pending
@@ -89,6 +127,23 @@ is not a path; Run IDs are 32 lowercase hexadecimal characters.
   one bounded, asynchronous lookup per listener. The Dashboard polls only to
   display the result. Neither the read nor the notice installs or restarts anything.
 
+Run list and detail include nullable `session_id`, `session_url`, and
+`resume_command`. Recognized Hermes session IDs can be resumed with the selected
+Profile's TUI command. The Web target uses that Profile's `dashboard.public_url`,
+falling back to the root Hermes configuration for named Profiles. An invalid or
+missing URL in both locations leaves the TUI command available without a Web link.
+The standalone preview does not expose session targets. Unrecognized host IDs
+do not receive a guessed command or Web target.
+
+## Visual review
+
+The Chromium layout suite exercises the built Dashboard against the real listener at
+1440×900, 1280×800, and 390×844. With `EVOLIS_TEST_BROWSER=1` and
+`EVOLIS_TEST_SCREENSHOTS` set to a disposable output directory, run
+`python -m unittest discover -s tests -p test_dashboard_layout.py -v` to capture the
+Runs list in light/dark mode and Run detail in dark mode. The PNGs are for visual
+review; the tests assert layout and interactions, not pixel equality across hosts.
+
 ## Access and writes
 
 The operator API is same-origin on loopback. A tailnet preview is separately
@@ -135,6 +190,23 @@ object in `data`. `run_id` is set for `run` and `trajectory`, and `null` for
 Profile-level resources. These are refetch hints, not authoritative data or
 mutation receipts. There is no replay; refetch visible views after reconnect.
 A preview stream may emit hints only for resources visible in that preview.
+
+Trajectory tree and event reads use committed SQLite metadata, not the raw
+trajectory log or payload blobs. Event cursors seek by timestamp and event ID.
+Tree cursors seek within the indexed root or child sequence and do not load all
+events belonging to a Run. Recorded task dimensions distinguish turn groups;
+only tasks in the Run's definition are rendered as named tasks.
+An empty Profile can return an empty page; if a log exists but its index is
+missing or has an unsupported schema, those reads return `503` rather than
+rebuild it in the request. SSE checks the newest indexed offset and, when it
+advances, the affected visible Runs. An unindexed append is not yet visible to
+these reads or SSE.
+
+Insights aggregates SQLite metadata by time window. Recently queried windows
+merge newly indexed rows rather than recounting history for every append.
+The first trajectory writer or maintenance read upgrades a version-2 index;
+tree and Insights return `503` until that upgrade commits. Event reads and SSE
+can still use version 2. The Dashboard does not rebuild the index on demand.
 
 ## Regenerate and verify
 

@@ -1,4 +1,5 @@
-export type Page = "runs" | "trace" | "insights" | "approvals" | "system";
+export type Page =
+  "runs" | "trace" | "insights" | "approvals" | "system" | "projects";
 
 type Route = { profile: string; root: string; legacy: string } & (
   { page: "trace"; runId: string } | { page: Exclude<Page, "trace"> }
@@ -19,6 +20,12 @@ export function dashboardBase(): string {
 
 export function profileScope(root: string): string {
   return root.replace(/(\/p\/[^/]+)\/next$/, "$1");
+}
+
+export function profileRunsPath(root: string, profile: string): string | null {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile)) return null;
+  const next = root !== profileScope(root) ? "/next" : "";
+  return `${dashboardBase()}/p/${profile}${next}/runs`;
 }
 
 export function parseRoute(
@@ -58,6 +65,7 @@ export function parseRoute(
       page === "runs" ||
       page === "insights" ||
       page === "approvals" ||
+      page === "projects" ||
       page === "system"
     )
   )

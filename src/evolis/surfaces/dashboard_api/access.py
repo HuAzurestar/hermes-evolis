@@ -40,7 +40,7 @@ def _matches(request: Request, name: str, secret: str) -> bool:
     return bool(secret and len(headers) == 1 and headers[0].isascii() and compare_digest(headers[0], secret))
 
 
-def authorize(request: Request, dashboard, *, write: bool) -> None:
+def authorize(request: Request, dashboard, *, write: bool, operator: bool = False) -> None:
     """A proxy token changes the trusted origin, never the allowed listener."""
     headers = request.headers
     if request.client is None or request.client.host != HOST or headers.getlist('host') != [dashboard.authority]:
@@ -48,7 +48,7 @@ def authorize(request: Request, dashboard, *, write: bool) -> None:
     if any(name in headers for name in ('authorization', 'proxy-authorization', 'cookie', 'tailscale-funnel-request')):
         raise APIError(403)
     proxied = _matches(request, 'x-evolis-operator-proxy', dashboard.operator_proxy_token)
-    if 'x-evolis-operator-proxy' in headers and not proxied:
+    if not proxied and (operator or 'x-evolis-operator-proxy' in headers):
         raise APIError(403)
     origin = dashboard.public_action_origin if proxied else dashboard.url
     origins = headers.getlist('origin')

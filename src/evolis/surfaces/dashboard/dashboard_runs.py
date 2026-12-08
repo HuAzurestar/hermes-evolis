@@ -1,6 +1,5 @@
 """Server-rendered views over the same local read models as the offline CLI."""
 
-from codecs import getincrementaldecoder
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -9,13 +8,14 @@ import re
 import shlex
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
-from ...core.checkout import _file, _url
-from .dashboard import INTEGRATIONS, PROJECTS_PATH
-from ...core.config.profile import valid_name
+from evolis.core.checkout import _file, _url
+from evolis.core.config.profile import valid_name
 from evolis.core.query import Queries, QueryNotFound, run_is_stalled
+from .dashboard import INTEGRATIONS, PROJECTS_PATH
+from .evidence_preview import preview_file
 
 UNKNOWN = 'Unknown — not recorded'
-PREVIEW_LIMIT, PAGE_SIZE = 64 * 1024, 25
+PAGE_SIZE = 25
 STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.',
                  'ci_not_triggered': 'Release CI did not start. Inspect GitHub Actions and recheck the candidate.',
                  'hermes_host_approval_blocked': 'Hermes tool approval was denied or timed out.',
@@ -419,18 +419,6 @@ def stalled_notice(run, scope, profile, params):
             f'{recovery}'
             '</section>')
 
-def _decode_preview(data):
-    """Decode whole characters inside the limit; validate any split character."""
-    decoder = getincrementaldecoder('utf-8')()
-    prefix = decoder.decode(data[:PREVIEW_LIMIT], final=len(data) <= PREVIEW_LIMIT)
-    pending, _ = decoder.getstate()
-    if pending:
-        first = pending[0]
-        width = 2 if first < 0xE0 else 3 if first < 0xF0 else 4
-        decoder.decode(data[PREVIEW_LIMIT:PREVIEW_LIMIT + width - len(pending)], final=True)
-    return prefix
-
-
 class ProfileViews:
     """Resolve each page in one Profile, without a mutable server-wide selection."""
 
@@ -667,17 +655,12 @@ class RunViews:
         if not item or item['kind'] != 'file':
             raise QueryNotFound('Evidence not found')
         root = self.queries.root / 'evolis' / 'evidence' / run_id
-        try:
-            path = _file(root, item['ref'])
-            with path.open('rb') as stream:
-                data = stream.read(PREVIEW_LIMIT + 3)  # At most three bytes complete a split code point.
-        except (OSError, ValueError) as exc:
-            raise QueryNotFound('Evidence not available') from exc
-        try:
-            content = '<pre>' + text(_decode_preview(data)) + '</pre>'
-            if len(data) > PREVIEW_LIMIT:
+        preview, truncated = preview_file(root, item['ref'])
+        if preview is not None:
+            content = '<pre>' + text(preview) + '</pre>'
+            if truncated:
                 content += '<p>Preview limited to the first 64 KiB.</p>'
-        except UnicodeDecodeError:
+        else:
             content = '<p>No UTF-8 text preview. Open the reference locally.</p>'
         return self._page('Evidence: ' + name, f'<p>{text(item["ref"])}</p>' + content,
                           link(self.scope + task_path(run_id, task), 'Task details'), selected=run_id)

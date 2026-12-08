@@ -48,3 +48,4 @@ def submit_cancel(profile_root, run_id, fields):
                         source='dashboard_operator_proxy', expected_revision=expected_revision)
     if not result['changed']:
         raise RunConflictError('The Run was cancelled concurrently.')
+    return result

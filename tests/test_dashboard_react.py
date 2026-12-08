@@ -227,7 +227,8 @@ class DashboardReactTests(unittest.TestCase):
                               friction_density=None, waste_rate=None, silent_false_run_count=0,
                               error_classes=[], friction_codes=[], breakdowns=[], hotspots=[])),
             '/system': (SystemPanel, dict(profile='evolis', version='0.4.0', access_mode='local_operator', health='ok',
-                            daemon=None, restart_required=False, ports=[], subprocesses=[], config_errors=[])),
+                            daemon=None, restart_required=False, ports=[], subprocesses=[], config_errors=[],
+                            hook_events_buffered=0)),
         }
         payloads = {path: model.model_validate_json(json.dumps(body)).model_dump(mode='json')
                     for path, (model, body) in fixtures.items()}

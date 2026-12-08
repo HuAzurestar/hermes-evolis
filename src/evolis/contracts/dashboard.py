@@ -1,31 +1,39 @@
 """Dashboard v1 wire DTOs and offline OpenAPI generation (no HTTP router)."""
-
 from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter,
-                      field_validator, model_validator)
+from pydantic import AwareDatetime, Field, StringConstraints, TypeAdapter, field_validator, model_validator
 
+from evolis.contracts.dashboard_mutations import (CancelRunRequest, Count, NonEmpty, RecoverInteractionRequest,
+                                                 RunActionOptions, RunId, RunMutationReceipt, RunRevisionRequest,
+                                                 WireModel)
 from evolis.ports.trajectory import ErrorClass, FrictionCode
+from .dashboard_assets import asset_operations
+from .dashboard_integrations import integration_operations
+from .dashboard_projects import project_operations
+from .dashboard_rsi import rsi_operations
+from .dashboard_updates import update_operations
 
 __all__ = [
     'ActionReceipt', 'Approval', 'ApprovalAnswer', 'ConfigIssue', 'DaemonStatus', 'Error',
     'ErrorClassCount', 'FrictionCount', 'FrictionHotspot', 'HealthBreakdown', 'HealthInsights',
     'HealthMetrics', 'InputAnswer', 'InputRequest', 'InteractionAnswer', 'Invalidation',
-    'NewRelease', 'PendingInteraction', 'PortStatus', 'QueuedDelegation', 'ReleaseNotice', 'RestartReceipt',
-    'RestartRequest', 'RunActivity', 'RunDetail', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
+    'PendingInteraction', 'PortStatus', 'ProfileList', 'QueuedDelegation', 'RestartReceipt', 'RestartRequest',
+    'RunActivity', 'RunDetail', 'RunIssue', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
     'SystemPanel', 'TrajectoryEventPage', 'TrajectoryTreePage', 'WireModel', 'openapi_document',
 ]
 
-RunId = Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{32}$')]
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
-NonEmpty = Annotated[str, StringConstraints(min_length=1)]
-Count = Annotated[int, Field(ge=0)]
+Repository = Annotated[
+    str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$'),
+]
+PullUrl = Annotated[
+    str, StringConstraints(pattern=r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$'),
+]
 Limit = Annotated[int, Field(ge=1, le=200)]
 Rate = Annotated[float, Field(ge=0, le=1)]
 TaskState = Literal['C', 'P', 'R', 'Q', 'B', 'E', 'F', 'S']
@@ -38,8 +46,17 @@ WaitCause = Literal['host_approval_timeout', 'ci_not_triggered', 'work_budget_ex
 ServiceHealth = Literal['ok', 'degraded', 'unavailable']
 
 
-class WireModel(BaseModel):
-    model_config = ConfigDict(strict=True, extra='forbid', allow_inf_nan=False, hide_input_in_errors=True)
+class ProfileList(WireModel):
+    profiles: list[ProfileName]
+    default_profile: ProfileName
+    current_profile: ProfileName
+
+
+class RunIssue(WireModel):
+    identifier: Annotated[str, StringConstraints(pattern=r'^[A-Z0-9]{1,64}-[0-9]{1,20}$')]
+    url: Annotated[
+        str, StringConstraints(pattern=r'^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9_.-]+)*/issues/[A-Za-z0-9-]+$'),
+    ] | None
 
 
 class RunSummary(WireModel):
@@ -52,11 +69,23 @@ class RunSummary(WireModel):
     current_task: NonEmpty | None
     created_at: AwareDatetime | None
     updated_at: AwareDatetime | None
+    summary: Annotated[str, StringConstraints(min_length=1, max_length=300)] | None = None
+    status_label: NonEmpty | None = None
+    repository: Repository | None = None
+    issue: RunIssue | None = None
+    pr_number: Annotated[int, Field(gt=0)] | None = None
+    pr_url: PullUrl | None = None
+    session_id: NonEmpty | None = None
+    session_url: NonEmpty | None = None
+    resume_command: NonEmpty | None = None
 
     @model_validator(mode='after')
     def check_activity(self):
         if self.activity == 'active' and self.control_state != 'active':
             raise ValueError('Only an active control state can have active activity.')
+        if (self.pr_url is not None or self.pr_number is not None) and (
+                self.repository is None or self.pr_url != f'https://github.com/{self.repository}/pull/{self.pr_number}'):
+            raise ValueError('Pull request must match the repository and number.')
         return self
 
 
@@ -128,6 +157,26 @@ class RunDetail(RunSummary):
         if self.queued_delegation is not None and self.state != 'Q':
             raise ValueError('Queued delegation requires Task state Q.')
         return self
+
+
+class TaskEvidence(WireModel):
+    name: NonEmpty
+    source: Literal['submitted', 'recorded']
+    kind: Literal['file', 'url']
+    url: str | None
+
+
+class RunTask(WireModel):
+    task_name: NonEmpty
+    state: TaskState
+    revision: Count
+    submission_revision: Count | None
+    evidence: list[TaskEvidence]
+
+
+class EvidencePreview(WireModel):
+    text: str | None
+    truncated: bool
 
 
 class ApprovalAnswer(WireModel):
@@ -261,17 +310,10 @@ class SystemPanel(WireModel):
     ports: list[PortStatus]
     config_errors: list[ConfigIssue]
     restart_required: bool | None
-
-
-class NewRelease(WireModel):
-    channel: Literal['stable', 'preview']
-    version: NonEmpty
-
-
-class ReleaseNotice(WireModel):
-    current_version: NonEmpty
-    checking: bool
-    update: NewRelease | None
+    restart_supported: bool = False
+    hook_events_buffered: Count | None = Field(description='Service-wide buffered Hook receipts, not task outcomes.')
+    hook_last_received_at: AwareDatetime | None = None
+    hook_last_body_bytes: Count | None = None
 
 
 class RestartRequest(WireModel):
@@ -309,6 +351,38 @@ ERRORS = {
 }
 
 
+def _profile_and_task_operations(operation, parameter, run_id):
+    for register in (asset_operations, project_operations):
+        register(operation, parameter)
+    for register in (integration_operations, update_operations):
+        register(operation)
+    operation('/api/v1/profiles', 'listProfiles', 'List visible Profile names.', ProfileList, [
+        parameter('current', ProfileName, description='Client-selected Profile; omit for launcher selection.')])
+    task = parameter('task_name', NonEmpty, location='path', description='Frozen Task identifier.')
+    name = {**parameter('name', NonEmpty, description='Evidence name.'), 'required': True}
+    source = parameter('source', Literal['submitted', 'recorded'], default='submitted',
+                       description='Checkout submission or recorded Evidence.')
+    path = '/runs/{run_id}/tasks/{task_name}'
+    operation(path, 'getRunTask', 'Read committed Task and Evidence references.', RunTask, [run_id, task])
+    operation(path + '/evidence', 'getEvidencePreview', 'Read a bounded UTF-8 preview.',
+              EvidencePreview, [run_id, task, name, source])
+
+
+def _run_mutations(operation, parameter, run_id):
+    rsi_operations(operation, parameter, run_id)
+    operation('/runs/{run_id}/actions', 'getRunActions',
+              'Read current Run action eligibility. Operator proxy required.', RunActionOptions, [run_id])
+    for path, name, description, request in (
+        ('wake', 'requestRunWake', 'Request a retry of the existing wake offer.', RunRevisionRequest),
+        ('retry-ready', 'retryRunReady', 'Record one Ready-only retry request.', RunRevisionRequest),
+        ('cancel', 'cancelRun', 'Cancel Run execution; external work is not stopped.', CancelRunRequest),
+        ('interaction-recover', 'recoverRunInteraction', 'Recover an expired approval without answering it.',
+         RecoverInteractionRequest),
+    ):
+        operation(f'/runs/{{run_id}}/{path}', name, description + ' Operator proxy, Origin and CSRF required.',
+                  RunMutationReceipt, [run_id], body=request)
+
+
 def openapi_document() -> dict:
     """Build an OpenAPI 3.1 document from the actual wire types."""
     schemas: dict = {}
@@ -334,7 +408,8 @@ def openapi_document() -> dict:
     profile = parameter('profile', ProfileName, location='path', description='Profile name (not a filesystem path).')
     run_id = parameter('run_id', RunId, location='path', description='Run identifier.')
     revision = parameter('revision', Count, description='Exact committed Run revision; omit for latest.')
-    interaction_id = parameter('interaction_id', NonEmpty, location='path', description='Current interaction identifier.')
+    interaction_id = parameter('interaction_id', NonEmpty, location='path',
+                               description='Current interaction identifier.')
     page = [parameter('cursor', NonEmpty, description='Opaque continuation for this Profile, route and filter set.'),
             parameter('limit', Limit, default=50, description='Maximum number of items.')]
     since = parameter('since', AwareDatetime, description='Inclusive start timestamp (RFC 3339).')
@@ -343,35 +418,35 @@ def openapi_document() -> dict:
                parameter('sort', RunSort, default='active_first', description='Ordering; Run ID breaks ties.'),
                parameter('state', TaskState, description='Exact current Task state.'),
                parameter('workflow_id', NonEmpty, description='Exact workflow identifier.')]
-    prefix = '/api/v1/profiles/{profile}'
     paths: dict = {}
-    error_schema = schema(Error)
 
     def operation(path, operation_id, description, result, parameters=(), *, body=None, stream=False,
                   accepted=False, conflict=None):
-        status = {'description': ('Invalidation notifications' if stream else
-                                  'Restart accepted, not completed' if accepted else 'Success'), 'content': {}}
+        scoped = not path.startswith('/api/v1/')
+        description_status = 'Restart accepted, not completed' if accepted else 'Success'
+        status = {'description': 'Invalidation notifications' if stream else description_status, 'content': {}}
         if stream:
-            status['content']['text/event-stream'] = {
-                'schema': {'type': 'string'}, 'x-event-data-schema': schema(Invalidation),
-            }
+            status['content']['text/event-stream'] = {'schema': {'type': 'string'},
+                                                       'x-event-data-schema': schema(Invalidation)}
         else:
             status['content']['application/json'] = {'schema': schema(result)}
-        entry = {'operationId': operation_id, 'description': description, 'parameters': [profile, *parameters],
+        entry = {'operationId': operation_id, 'description': description,
+                 'parameters': [profile, *parameters] if scoped else list(parameters),
                  'responses': {'202' if accepted else '200': status}}
         for code, (error_code, text) in ERRORS.items():
             if body is None and code in ('409', '413', '415'):
                 continue
             entry['responses'][code] = {
                 'description': conflict if code == '409' and conflict else text,
-                'content': {'application/json': {'schema': {'allOf': [error_schema],
+                'content': {'application/json': {'schema': {'allOf': [schema(Error)],
                     'properties': {'code': {'const': error_code}}}}},
             }
         if body is not None:
             entry['requestBody'] = {'required': True, 'content': {'application/json': {'schema': schema(body)}}}
             entry['security'] = [{'DashboardCsrf': []}]
-        paths[prefix + path] = {'post' if body is not None else 'get': entry}
-
+        paths.setdefault('/api/v1/profiles/{profile}' + path if scoped else path, {})['post' if body else 'get'] = entry
+    _profile_and_task_operations(operation, parameter, run_id)
+    _run_mutations(operation, parameter, run_id)
     operation('/runs', 'listRuns', 'List committed Runs for this Profile.', RunPage, [*filters, *page])
     operation('/runs/{run_id}', 'getRun', 'Read exact committed Run detail or the latest revision. '
               'Historical revisions never expose actionable interactions.', RunDetail, [run_id, revision])
@@ -385,9 +460,6 @@ def openapi_document() -> dict:
               'Forbidden in preview mode. A receipt confirms the commit, not downstream execution.',
               ActionReceipt, [run_id, interaction_id], body=InteractionAnswer)
     operation('/system', 'getSystem', 'Read safe Profile and service status.', SystemPanel)
-    operation('/release-notice', 'getReleaseNotice',
-              'Read the cached CLI release notice; refresh asynchronously without installing or restarting.',
-              ReleaseNotice)
     operation('/system/restart', 'restartDaemon', 'Request a restart of the Profile daemon via the local supervisor. '
               'Requires loopback, operator scope, same Origin and CSRF token. Forbidden in preview mode. '
               'Refetch system status after acceptance; never retry automatically.', RestartReceipt,
@@ -396,10 +468,8 @@ def openapi_document() -> dict:
               'SSE event `invalidate`: refetch affected GET views; no event history or replay. '
               'Reconnect by refetching visible views. Preview receives only visible resource invalidations.',
               None, stream=True)
-
     return {
-        'openapi': '3.1.0',
-        'info': {'title': 'Evolis Dashboard API', 'version': '1.0.0',
+        'openapi': '3.1.0', 'info': {'title': 'Evolis Dashboard API', 'version': '1.0.0',
                  'description': 'Contract only; no runtime implementation is implied. Same-origin loopback '
                                 'operator access; separately scoped tailnet preview is read-only.'},
         'paths': paths,
@@ -412,7 +482,6 @@ def openapi_document() -> dict:
 
 def openapi_json() -> str:
     return json.dumps(openapi_document(), ensure_ascii=False, indent=2, sort_keys=True) + '\n'
-
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)

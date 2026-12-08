@@ -3,12 +3,19 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
 import type { components } from "../api.js";
 import { getEvents, getRun, getTree } from "../api/client.js";
+import { TaskEvidence } from "./TaskEvidence.js";
+import { RunActions } from "./RunActions.js";
+import { FeedbackForm } from "./FeedbackForm.js";
+import { OpenSession } from "./OpenSession.js";
+import { BenchmarkPreview } from "./BenchmarkPreview.js";
+import { dashboardMeta } from "../route.js";
 import {
   Activity,
   ReadError,
   Timestamp,
   buttonClass,
   linkClass,
+  safeIssueLink,
 } from "./readViews.js";
 
 type Schema = components["schemas"];
@@ -264,36 +271,17 @@ function Trajectory({
   );
 }
 
-function delegationIssueLink(value: string | null): string | null {
-  if (!value || !value.startsWith("https://") || /[\\\s]/u.test(value))
-    return null;
-  try {
-    const url = new URL(value);
-    if (
-      url.protocol !== "https:" ||
-      !url.hostname ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      !/\/issues\/[^/]+\/?$/.test(url.pathname)
-    )
-      return null;
-    return url.href;
-  } catch {
-    return null;
-  }
-}
-
 function RunFacts({
   run,
   approvals,
+  liveProfile,
 }: {
   run: Schema["RunDetail"];
   approvals?: string;
+  liveProfile?: string;
 }) {
   const wait = run.queued_delegation;
-  const issueUrl = delegationIssueLink(wait?.issue_url ?? null);
+  const issueUrl = safeIssueLink(wait?.issue_url);
   const interaction = run.pending_interaction;
   return (
     <>
@@ -369,6 +357,14 @@ function RunFacts({
           </a>
         </p>
       )}
+      {approvals !== undefined &&
+        run.activity === "awaiting_human" &&
+        !interaction && (
+          <p role="status">
+            This Run is waiting for input, but no form is available here. Check
+            the Run’s legacy view or original session.
+          </p>
+        )}
       <section className="space-y-1">
         <h2 className="font-semibold">Task states</h2>
         {Object.keys(run.task_states).length === 0 ? (
@@ -378,7 +374,16 @@ function RunFacts({
             {Object.entries(run.task_states).map(([task, state]) => (
               <div key={task} className="flex gap-2">
                 <dt>{task}</dt>
-                <dd>{state}</dd>
+                <dd className="min-w-0">
+                  {state}
+                  {liveProfile !== undefined && (
+                    <TaskEvidence
+                      profile={liveProfile}
+                      runId={run.run_id}
+                      task={task}
+                    />
+                  )}
+                </dd>
               </div>
             ))}
           </dl>
@@ -400,13 +405,21 @@ export default function Trace({ profile, runId, root }: TraceProps) {
     queryFn: () => getRun(profile, runId, revision),
   });
   const latest = `${root}/runs/${encodeURIComponent(runId)}`;
+  const csrf = dashboardMeta("csrf");
   return (
     <section className="space-y-4">
       <a className={linkClass} href={`${root}/runs`}>
         Back to runs
       </a>
-      <h1 className="text-2xl font-semibold">Run trace</h1>
-      <p className="break-all font-mono text-sm">{runId}</p>
+      <h1 className="wrap-anywhere text-2xl font-semibold">
+        {run.data?.summary || run.data?.issue?.identifier || "Run trace"}
+      </h1>
+      <details className="text-sm">
+        <summary className="cursor-pointer">
+          Run ID <code>{runId.slice(0, 8)}</code>
+        </summary>
+        <code className="break-all">{runId}</code>
+      </details>
       {!valid && <p role="alert">Invalid Run revision.</p>}
       {valid && run.isPending && <p role="status">Loading run…</p>}
       {valid && run.isError && (
@@ -430,6 +443,7 @@ export default function Trace({ profile, runId, root }: TraceProps) {
       )}
       {valid && run.data && (
         <>
+          {revision === undefined && <OpenSession {...run.data} />}
           {revision !== undefined && (
             <p>Viewing committed revision {revision}.</p>
           )}
@@ -437,10 +451,27 @@ export default function Trace({ profile, runId, root }: TraceProps) {
             run={run.data}
             {...(revision === undefined && {
               approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
+              liveProfile: profile,
             })}
           />
+          {revision === undefined && csrf && (
+            <>
+              <RunActions profile={profile} runId={runId} csrf={csrf} />
+              <FeedbackForm
+                profile={profile}
+                runId={runId}
+                csrf={csrf}
+                tasks={Object.keys(run.data.task_states)}
+              />
+            </>
+          )}
           {revision === undefined ? (
             <section className="space-y-3">
+              <BenchmarkPreview
+                profile={profile}
+                runId={runId}
+                tasks={Object.keys(run.data.task_states)}
+              />
               <h2 className="text-lg font-semibold">Trajectory</h2>
               <div
                 role="group"

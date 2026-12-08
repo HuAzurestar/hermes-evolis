@@ -24,7 +24,7 @@ __all__ = ['ASSET_PREFIX', 'BUNDLE_ROOT', 'Mount', 'SHELL_CSP', 'asset', 'dispat
 
 BUNDLE_ROOT = Path(__file__).resolve().parent / 'static' / 'react'
 ASSET_PREFIX = '/dashboard-react/assets/'
-_PAGE = r'/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system'
+_PAGE = r'/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system|/projects'
 _SCOPE = r'/p/[a-z0-9][a-z0-9_-]{0,63}'
 _ROUTE = re.compile(rf'({_SCOPE})(?:/(next|legacy))?({_PAGE})?')
 _ENTRY_ATTRIBUTE = re.compile(rb'((?:src|href)=")\./assets/')
@@ -186,7 +186,7 @@ def dispatch(
     static = path == '/dashboard-react' or path.startswith('/dashboard-react/')
     if route is None and not static:
         return path
-    if route is not None and route[0] == 'default' and not mount.production:
+    if route is not None and route[0] == 'default' and (not mount.production or path.endswith('/projects')):
         return path
     # The HTTP handler normalizes leading //; reject aliases and wire fragments.
     target = handler.requestline.split()[1]

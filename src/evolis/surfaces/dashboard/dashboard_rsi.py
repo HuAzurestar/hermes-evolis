@@ -11,7 +11,9 @@ from urllib.parse import parse_qs, urlencode
 from ...core.query import Queries, QueryNotFound
 from ...core.trajectory.trajectory import TrajectoryStore
 from ...core.trajectory.trajectory_business import tags
-from ...core.trajectory.trajectory_rsi import AnnotationError, SELECTIONS, annotate, annotations, export_benchmark
+from evolis.core.trajectory.trajectory_rsi import (
+    ANNOTATION, AnnotationError, SELECTIONS, annotate, export_benchmark,
+)
 
 FEEDBACK_LABELS = ('pass', 'ui_quality', 'prompt_drift', 'guide_mismatch', 'env_failure')
 MAX_NOTE_LENGTH = 240
@@ -49,13 +51,15 @@ def _feedback_fields(data, token):
     supplied = fields.get('token', [''])[0]
     if not token or not supplied.isascii() or not compare_digest(supplied, token):
         raise FeedbackForbidden('Invalid feedback token')
-    label = fields.get('label', [''])[0]
+    return fields.get('label', [''])[0], fields.get('note', [''])[0]
+
+
+def _validate_feedback(label, note):
     if label not in FEEDBACK_LABELS:
         raise AnnotationError('Choose a supported feedback label')
-    note = fields.get('note', [''])[0]
     if len(note) > MAX_NOTE_LENGTH or any(unicodedata.category(char) in {'Cc', 'Cs', 'Zl', 'Zp'} for char in note):
         raise AnnotationError(f'Use a single line of at most {MAX_NOTE_LENGTH} characters')
-    return label, note.strip() or None
+    return note.strip() or None
 
 
 def submit_feedback(root, run_id, data, *, token, task=None):
@@ -66,8 +70,24 @@ def submit_feedback(root, run_id, data, *, token, task=None):
     cross-process writer lock for its log and derived index.
     """
     label, note = _feedback_fields(data, token)
+    return record_feedback(root, run_id, label=label, note=note, task=task)
+
+
+def record_feedback(root, run_id, *, label, note, task=None):
+    note = _validate_feedback(label, note)
     _, version = _target(root, run_id, task)
     return annotate(TrajectoryStore(root), run_id=run_id, task=version, outcome=None, label=label, note=note)
+
+
+def feedback_history(root, run_id, *, task=None):
+    _, version = _target(root, run_id, task)
+    store = TrajectoryStore(root)
+    rows = []
+    for event in store.recent_committed_events(run_id, 'evolis', ANNOTATION, version, limit=10):
+        payload = store.resolve_payload(event) or {}
+        rows.append({'event_id': event['event_id'], 'label': payload.get('outcome_label') or event['outcome'],
+                     'note': payload.get('note')})
+    return rows
 
 
 def _text(value):
@@ -76,17 +96,14 @@ def _text(value):
 
 def render_feedback(root, run_id, *, action, token=None, task=None):
     """Render local history with an optional form. Paths must be server-built."""
-    _, version = _target(root, run_id, task)
     try:
-        rows = annotations(TrajectoryStore(root), run_id=run_id, task=version)
+        rows = feedback_history(root, run_id, task=task)
     except (OSError, sqlite3.Error, ValueError):
         return '<section id="rsi-feedback"><h2>RSI feedback</h2><p>Feedback records are unavailable.</p></section>'
-    if version is None:
-        rows = [row for row in rows if row['task'] is None]
     entries = ''.join(
-        f'<li><strong>{_text(row["outcome_label"] or row["outcome"])}</strong>'
+        f'<li><strong>{_text(row["label"])}</strong>'
         + (f' — {_text(row["note"])}' if row['note'] else '') + '</li>'
-        for row in reversed(rows[-10:]))
+        for row in rows)
     body = '<section id="rsi-feedback"><h2>RSI feedback</h2>'
     body += '<ul>' + entries + '</ul>' if entries else '<p>No feedback recorded for this target.</p>'
     if token:
@@ -108,7 +125,7 @@ def render_bad_case_links(path):
             f'<a href="{_text(rework)}">Preview rework cases</a></p>')
 
 
-def benchmark_bytes(root, run_id, *, selection='failed', task=None):
+def benchmark(root, run_id, *, selection='failed', task=None):
     """Build the same structure-only JSON for preview and download.
 
     Scope to the committed Run (and exact frozen Task version if requested).
@@ -121,10 +138,15 @@ def benchmark_bytes(root, run_id, *, selection='failed', task=None):
     filters = {'run_id': run_id}
     if version is not None:
         filters['task'] = version
-    result = export_benchmark(
-        TrajectoryStore(root).metadata_events(**filters), selection=selection, outcome_kind='task.checkout',
+    return export_benchmark(
+        TrajectoryStore(root).metadata_events(committed=True, **filters),
+        selection=selection, outcome_kind='task.checkout',
         base_sha=lambda _: (run.get('workspace') or {}).get('base_sha'),
     )
+
+
+def benchmark_bytes(root, run_id, *, selection='failed', task=None):
+    result = benchmark(root, run_id, selection=selection, task=task)
     return (json.dumps(result, ensure_ascii=True, indent=2, allow_nan=False) + '\n').encode('ascii')
 
 
