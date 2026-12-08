@@ -1,0 +1,135 @@
+"""Manual train graph mutations and durable snapshots shared by all surfaces."""
+
+from dataclasses import dataclass, replace
+
+from pydantic import TypeAdapter
+
+from evolis.storage.train_queue import QueueChanged, QueueStorage
+
+from .queue import DEFAULT_PACK_SIZE, QueuePlan, RunNode, plan_queue
+
+__all__ = ['Fleet', 'FleetState', 'QueueChanged', 'QueueSnapshot']
+
+
+@dataclass(frozen=True)
+class FleetState:
+    nodes: tuple[RunNode, ...] = ()
+    paused: bool = False
+    pause_reason: str = ''
+    max_pack_size: int = DEFAULT_PACK_SIZE
+
+
+@dataclass(frozen=True)
+class QueueSnapshot:
+    revision: int
+    state: FleetState
+    plan: QueuePlan
+
+
+_STATE = TypeAdapter(FleetState)
+
+
+class Fleet:
+    def __init__(self, storage: QueueStorage) -> None:
+        self.storage = storage
+
+    def read(self) -> QueueSnapshot:
+        row = self.storage.read()
+        if row is None:
+            revision, state = 0, FleetState()
+        else:
+            revision, payload = row
+            state = _STATE.validate_json(payload, strict=True)
+        return QueueSnapshot(revision, state, self._plan(state))
+
+    def _plan(self, state: FleetState) -> QueuePlan:
+        return plan_queue(state.nodes, target=self.storage.target, max_pack_size=state.max_pack_size)
+
+    def _read_at(self, expected: int) -> FleetState:
+        snapshot = self.read()
+        if snapshot.revision != expected:
+            raise QueueChanged('Train queue changed; reload and confirm the new revision')
+        return snapshot.state
+
+    def _commit(self, expected: int, state: FleetState, event: str) -> QueueSnapshot:
+        plan = self._plan(state)
+        revision = self.storage.write(expected, _STATE.dump_json(state).decode(), event)
+        return QueueSnapshot(revision, state, plan)
+
+    def add(self, expected: int, node: RunNode) -> QueueSnapshot:
+        state = self._read_at(expected)
+        if node.status not in {'pending', 'completed'}:
+            raise ValueError('New train nodes must be pending or completed')
+        return self._commit(expected, replace(state, nodes=(*state.nodes, node)), 'add')
+
+    def add_dependency(self, expected: int, run_id: str, after: str) -> QueueSnapshot:
+        state = self._read_at(expected)
+        node = _node(state, run_id)
+        if node.status not in {'pending', 'completed'} or _node(state, after).status == 'replaced':
+            raise ValueError('Cannot add a dependency to or from an archived Run')
+        return self._change(expected, state, run_id, replace(node, after=(*node.after, after)), 'dep')
+
+    def remove(self, expected: int, run_id: str) -> QueueSnapshot:
+        state = self._read_at(expected)
+        if _node(state, run_id).status in {'landed', 'replaced'} or any(run_id in n.after for n in state.nodes):
+            raise ValueError('Cannot remove an archived Run or a prerequisite')
+        nodes = tuple(node for node in state.nodes if node.run_id != run_id)
+        return self._commit(expected, replace(state, nodes=nodes), 'remove')
+
+    def replace_ejected(self, expected: int, run_id: str, node: RunNode) -> QueueSnapshot:
+        state = self._read_at(expected)
+        old = _node(state, run_id)
+        if old.status != 'ejected' or node.status not in {'pending', 'completed'}:
+            raise ValueError('Only an ejected Run can be replaced by a pending or completed Run')
+        if any(entry.run_id == node.run_id for entry in state.nodes):
+            raise ValueError('Replacement requires a new Run ID')
+        new = replace(node, after=old.after, priority=old.priority, no_pack=old.no_pack)
+        nodes = tuple(new if entry.run_id == run_id else _rewire(entry, run_id, new.run_id)
+                      for entry in state.nodes)
+        archived = replace(old, status='replaced')
+        return self._commit(expected, replace(state, nodes=(*nodes, archived)), 'replace')
+
+    def complete(self, expected: int, run_id: str) -> QueueSnapshot:
+        """The caller must match a verified completion to the pinned source."""
+        state = self._read_at(expected)
+        node = _node(state, run_id)
+        if node.status != 'pending':
+            raise ValueError('Only a pending Run can complete')
+        return self._change(expected, state, run_id, replace(node, status='completed'), 'complete')
+
+    def eject(self, expected: int, run_id: str) -> QueueSnapshot:
+        return self.eject_batch(expected, (run_id,))
+
+    def eject_batch(self, expected: int, run_ids: tuple[str, ...]) -> QueueSnapshot:
+        state = self._read_at(expected)
+        if not run_ids or any(_node(state, run_id).status not in {'pending', 'completed'} for run_id in run_ids):
+            raise ValueError('Only a pending or completed Run can be ejected')
+        rejected = set(run_ids)
+        nodes = tuple(replace(node, status='ejected') if node.run_id in rejected else node for node in state.nodes)
+        return self._commit(expected, replace(state, nodes=nodes), 'eject')
+
+    def set_pause(self, expected: int, *, paused: bool, reason: str = '') -> QueueSnapshot:
+        state = self._read_at(expected)
+        if paused and not reason.strip():
+            raise ValueError('Pausing a train requires a reason')
+        return self._commit(expected, replace(state, paused=paused, pause_reason=reason if paused else ''),
+                            'pause' if paused else 'resume')
+
+    def configure(self, expected: int, max_pack_size: int) -> QueueSnapshot:
+        state = self._read_at(expected)
+        return self._commit(expected, replace(state, max_pack_size=max_pack_size), 'config')
+
+    def _change(self, expected: int, state: FleetState, run_id: str, node: RunNode, event: str) -> QueueSnapshot:
+        nodes = tuple(node if entry.run_id == run_id else entry for entry in state.nodes)
+        return self._commit(expected, replace(state, nodes=nodes), event)
+
+
+def _node(state: FleetState, run_id: str) -> RunNode:
+    for node in state.nodes:
+        if node.run_id == run_id:
+            return node
+    raise ValueError('Unknown train Run ID')
+
+
+def _rewire(node: RunNode, previous: str, replacement: str) -> RunNode:
+    return replace(node, after=tuple(replacement if parent == previous else parent for parent in node.after))

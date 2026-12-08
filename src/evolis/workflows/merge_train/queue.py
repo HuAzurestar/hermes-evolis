@@ -10,8 +10,10 @@ from .topology import Topology
 
 __all__ = ['QueuePlan', 'RunNode', 'plan_queue']
 
-Status = Literal['pending', 'completed', 'landed', 'ejected']
+Status = Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
 WORKFLOW = 'evolis-release-promote'
+DEFAULT_PACK_SIZE = 4
+MAX_PACK_SIZE = 16
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,7 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
     index = {node.run_id: node for node in nodes}
     if len(index) != len(nodes) or '' in index:
         raise ValueError('Each train node needs a unique Run ID')
-    active_branches = [n.car.branch for n in nodes if n.status != 'ejected']
+    active_branches = [n.car.branch for n in nodes if n.status in {'pending', 'completed'}]
     if len(set(active_branches)) != len(active_branches):
         raise ValueError('Each active train node needs a unique source branch')
     for node in nodes:
@@ -102,18 +104,22 @@ def _permits(batch: list[RunNode], node: RunNode) -> bool:
     )
 
 
-def _batches(ready: list[RunNode], *, single: bool) -> tuple[tuple[str, ...], ...]:
+def _batches(ready: list[RunNode], limit: int) -> tuple[tuple[str, ...], ...]:
     batches: list[list[RunNode]] = []
     for node in ready:
-        if not batches or single or not _permits(batches[-1], node):
+        if not batches or len(batches[-1]) >= limit or not _permits(batches[-1], node):
             batches.append([])
         batches[-1].append(node)
     return tuple(tuple(node.run_id for node in batch) for batch in batches)
 
 
-def plan_queue(nodes: Iterable[RunNode], *, target: str = 'develop') -> QueuePlan:
+def plan_queue(nodes: Iterable[RunNode], *, target: str = 'develop',
+               max_pack_size: int = DEFAULT_PACK_SIZE) -> QueuePlan:
     """Project a queue without I/O. Input order is durable FIFO among equal priorities."""
     if target not in {'develop', 'main'}:
         raise ValueError('Invalid train target')
+    if type(max_pack_size) is not int or not 1 <= max_pack_size <= MAX_PACK_SIZE:
+        raise ValueError(f'Train pack size must be an integer from 1 to {MAX_PACK_SIZE}')
     ready, blocked = _admit(_topological(_index(tuple(nodes), target)))
-    return QueuePlan(tuple(node.run_id for node in ready), _batches(ready, single=target == 'main'), blocked)
+    return QueuePlan(tuple(node.run_id for node in ready), _batches(ready, 1 if target == 'main' else max_pack_size),
+                     blocked)

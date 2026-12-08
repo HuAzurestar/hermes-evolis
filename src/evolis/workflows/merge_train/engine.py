@@ -22,6 +22,7 @@ class PreparedBatch:
     accepted: tuple[Car, ...]
     ejected: tuple[Car, ...]
     blocked: bool = False
+    blocked_reason: str | None = None
 
 
 class Train:
@@ -51,39 +52,43 @@ class Train:
         finally:
             self.vcs.remove_worktree(tree, repo_key=PRIMARY_REPO_KEY)
 
-    def _clean_batch(self, target: str, base: str,
-                     cars: tuple[Car, ...]) -> tuple[tuple[Car, ...], Candidate | None]:
-        accepted = cars
-        while accepted:
-            result, candidate = self._build(target, base, accepted)
-            if not result.conflicts:
-                return accepted, candidate
-            removed = set(result.conflicts)
-            rejected = dependent_branches(accepted, {car.branch for car in accepted if car.head in removed})
-            accepted = tuple(car for car in accepted if car.branch not in rejected)
-        return (), None
-
     def prepare(self, target: str, cars: tuple[Car, ...]) -> PreparedBatch:
         """Prepare one connected batch on a fresh base; never update a remote ref."""
         plan = self.plan(target, cars)
         if len(plan) != 1:
             raise ValueError('Prepare one connected train batch at a time')
-        ordered = plan[0]
+        return self._prepare(target, plan[0])
+
+    def prepare_ordered(self, target: str, cars: tuple[Car, ...]) -> PreparedBatch:
+        """Accept the queue's pinned order, including independent non-conflicting cars."""
+        Topology.validate(target, cars)
+        seen: set[str] = set()
+        for car in cars:
+            if car.branch in seen or not seen.issuperset(car.dependencies):
+                raise ValueError('Queue batch contains an unordered dependency or duplicate branch')
+            seen.add(car.branch)
+        return self._prepare(target, cars)
+
+    def _prepare(self, target: str, ordered: tuple[Car, ...]) -> PreparedBatch:
         base = self.vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY)
         self._check_sources(ordered)
         self.journal.begin({'target': target, 'base': base, 'sources': [
             {'branch': car.branch, 'head': car.head, 'tag': car.fixed_tag} for car in ordered
         ]})
-        accepted, candidate = self._clean_batch(target, base, ordered)
-        prepared = self._verify_batch(target, base, accepted, candidate)
-        if self.vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY) != base:
-            raise ValueError('The train base moved during verification')
+        evidence: list[dict[str, object]] = []
+        prepared = self._verify_batch(target, base, ordered, evidence)
         ejected = tuple(car for car in ordered if car not in prepared.accepted)
-        self.journal.record('blocked' if prepared.blocked else 'prepared', {
+        stale = self.vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY) != base
+        phase = 'stale_base' if stale else ('blocked' if prepared.blocked else 'prepared')
+        self.journal.record(phase, {
             'target': target, 'base': base, 'head': prepared.candidate.head if prepared.candidate else None,
             'accepted': [car.branch for car in prepared.accepted], 'ejected': [car.branch for car in ejected],
+            'probes': evidence,
+            'blocked_reason': 'Target advanced' if stale else prepared.blocked_reason,
         }, previous=0)
-        return PreparedBatch(prepared.candidate, prepared.accepted, ejected, prepared.blocked)
+        if stale:
+            raise ValueError('The train base moved during verification')
+        return PreparedBatch(prepared.candidate, prepared.accepted, ejected, prepared.blocked, prepared.blocked_reason)
 
     def _check_sources(self, cars: tuple[Car, ...]) -> None:
         for car in cars:
@@ -95,33 +100,41 @@ class Train:
             if tag_sha != car.head:
                 raise ValueError('A fixed train tag does not match its pinned source')
 
-    def _verify_batch(self, target: str, base: str, cars: tuple[Car, ...],
-                      candidate: Candidate | None) -> PreparedBatch:
+    def _probe(self, target: str, base: str, cars: tuple[Car, ...],
+               evidence: list[dict[str, object]]) -> tuple[bool, Candidate | None]:
+        assembly, candidate = self._build(target, base, cars)
+        record: dict[str, object] = {
+            'sources': [car.head for car in cars], 'head': candidate.head if candidate else None,
+        }
+        evidence.append(record)
+        if assembly.conflicts:
+            record.update(status='merge_conflict', conflict_files=dict(assembly.conflict_files))
+            return False, None
         if candidate is None:
-            return PreparedBatch(None, cars, ())
-        if verify(self.gate, self.journal.run_id, 'pre_merge', candidate):
-            return PreparedBatch(candidate, cars, ())
+            record['status'] = 'already_integrated'
+            return True, None
+        record['status'] = 'gate_unavailable'
+        passed = verify(self.gate, self.journal.run_id, 'pre_merge', candidate)
+        record['status'] = 'passed' if passed else 'failed'
+        return passed, candidate
+
+    def _verify_batch(self, target: str, base: str, cars: tuple[Car, ...],
+                      evidence: list[dict[str, object]]) -> PreparedBatch:
+        probes: dict[tuple[Car, ...], tuple[bool, Candidate | None]] = {}
 
         def check(subset: tuple[Car, ...]) -> bool:
-            included = {car.branch for car in subset}
-            if any(set(car.dependencies) - included for car in subset):
-                raise GateUnavailable('An isolation probe omitted a required dependency')
-            _, probe = self._build(target, base, subset)
-            if probe is None:
-                raise GateUnavailable('An isolation probe could not be assembled')
-            return verify(self.gate, self.journal.run_id, 'pre_merge', probe)
+            if subset not in probes:
+                probes[subset] = self._probe(target, base, subset, evidence)
+            return probes[subset][0]
 
         try:
+            if check(cars):
+                return PreparedBatch(probes[cars][1], cars, ())
             bad = isolate(cars, check)
         except GateUnavailable:
-            bad = None
+            return PreparedBatch(None, cars, (), blocked=True, blocked_reason='Gate has no exact terminal result')
         if bad is None:
-            return PreparedBatch(None, cars, (), blocked=True)
+            return PreparedBatch(None, cars, (), blocked=True, blocked_reason='No uniquely isolated failing Run')
         rejected = dependent_branches(cars, {bad.branch})
         remainder = tuple(car for car in cars if car.branch not in rejected)
-        if not remainder:
-            return PreparedBatch(None, (), ())
-        _, head = self._build(target, base, remainder)
-        if head is None or not verify(self.gate, self.journal.run_id, 'pre_merge', head):
-            return PreparedBatch(None, cars, (), blocked=True)
-        return PreparedBatch(head, remainder, ())
+        return PreparedBatch(probes[remainder][1] if remainder else None, remainder, ())

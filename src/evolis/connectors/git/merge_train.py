@@ -22,6 +22,7 @@ class MergeTrainGitError(ValueError):
 class Assembly:
     head_sha: str
     conflicts: tuple[str, ...]
+    conflict_files: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 _GIT_CONFIG = (
@@ -190,23 +191,24 @@ class _Worktree:
         self._read('commit', '--no-edit')
         return True
 
-    def apply(self, previous: str, marker: str, *args: str, keep_packaging_version: bool = False) -> bool:
-        """Return false only after an unmerged index was successfully aborted."""
+    def apply(self, previous: str, marker: str, *args: str,
+              keep_packaging_version: bool = False) -> tuple[str, ...]:
+        """Return conflict paths only after the unmerged operation was safely aborted."""
         result = self._run(*args)
         if result.returncode == 0:
-            return True
+            return ()
         operation = args[0]
         if self._has_state(marker):
-            unmerged = bool(self._read('ls-files', '--unmerged', '-z'))
+            index = self._read('ls-files', '--unmerged', '-z').split('\0')[:-1]
             if self._read('rev-parse', '--verify', 'HEAD') != previous:
                 raise MergeTrainGitError(f'HEAD changed during failed Git {operation}; refusing to abort.')
-            if result.returncode == 1 and unmerged and keep_packaging_version and self._keep_packaging_version():
-                return True
+            if result.returncode == 1 and index and keep_packaging_version and self._keep_packaging_version():
+                return ()
             self._read(operation, '--abort')
             if self.clean_head() != previous:
                 raise MergeTrainGitError(f'Git {operation} abort did not restore the prior HEAD.')
-            if result.returncode == 1 and unmerged:
-                return False
+            if result.returncode == 1 and index:
+                return tuple(sorted({entry.split('\t', 1)[1] for entry in index}))
         raise MergeTrainGitError(f'Git {operation} failed (exit {result.returncode}).')
 
 
@@ -224,10 +226,13 @@ def assemble(path: Path, base_sha: str, heads: tuple[str, ...], *, keep_packagin
         raise MergeTrainGitError('Detached HEAD does not match the pinned assembly base.')
     worktree.check_merge_attributes(base, *candidates)
     conflicts = []
+    conflict_files = []
     for head in candidates:
-        if not worktree.apply(tip, 'MERGE_HEAD', 'merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
-                              '--strategy=ort', '--', head, keep_packaging_version=keep_packaging_version):
+        paths = worktree.apply(tip, 'MERGE_HEAD', 'merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
+                               '--strategy=ort', '--', head, keep_packaging_version=keep_packaging_version)
+        if paths:
             conflicts.append(head)
+            conflict_files.append((head, paths))
             continue
         merged = worktree.clean_head()
         if merged == tip and worktree.is_ancestor(head, tip):
@@ -235,7 +240,7 @@ def assemble(path: Path, base_sha: str, heads: tuple[str, ...], *, keep_packagin
         if worktree.parents(merged) != (tip, head):
             raise MergeTrainGitError('Git merge did not produce the expected two-parent commit.')
         tip = merged
-    return Assembly(tip, tuple(conflicts))
+    return Assembly(tip, tuple(conflicts), tuple(conflict_files))
 
 
 def revert(path: Path, merge_sha: str) -> str:
@@ -247,7 +252,7 @@ def revert(path: Path, merge_sha: str) -> str:
     if len(parents) != _MERGE_PARENT_COUNT or not worktree.is_ancestor(target, tip):
         raise MergeTrainGitError('Expected a two-parent merge in the detached HEAD history.')
     worktree.check_merge_attributes(tip, target, parents[0])
-    if not worktree.apply(tip, 'REVERT_HEAD', 'revert', '--no-edit', '--strategy=ort', '-m', '1', '--', target):
+    if worktree.apply(tip, 'REVERT_HEAD', 'revert', '--no-edit', '--strategy=ort', '-m', '1', '--', target):
         raise MergeTrainGitError('Git revert conflicted and was aborted.')
     reverted = worktree.clean_head()
     if worktree.parents(reverted) != (tip,):

@@ -3,6 +3,7 @@
 import os
 import subprocess
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
@@ -10,10 +11,15 @@ from unittest.mock import Mock
 from evolis.connectors.git.merge_train import assemble, finalize_version, package_version
 from evolis.ports import NodeResult, PullRequest, Worktree
 from evolis.storage.database import Database
+from evolis.storage.state import load_run
+from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.delivery import Delivery, DeliveryPolicy, Landing, Proposal
 from evolis.workflows.merge_train.engine import Train
+from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.journal import TrainJournal
 from evolis.workflows.merge_train.planning import Car, LineRange
+from evolis.workflows.merge_train.prepack import prepare_queue_batch
+from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.release_promote.release_policy import release_plan
 
 __all__: list[str] = []
@@ -107,6 +113,50 @@ class TrainScenario(unittest.TestCase):
         files = git(self.repo, 'ls-tree', '--name-only', head).splitlines()
         bad = any(git(self.repo, 'show', f'{head}:{name}') == 'bad' for name in files if name.startswith('car-'))
         return NodeResult('failed' if bad or node.id.endswith('post_merge') else 'succeeded', context.inputs)
+
+    def test_independent_tail_pack_ejects_bad_car_without_blocking_head(self):
+        fleet = Fleet(QueueStorage(self.db, 'develop'))
+        for index, car in enumerate(self.cars(bad_index=2)):
+            fleet.add(index, RunNode(f'run-{index}', replace(car, changes=()), status='completed', no_pack=index == 0))
+        self.assertEqual(fleet.read().plan.batches, (('run-0',), ('run-1', 'run-2')))
+        result = prepare_queue_batch(fleet, self.train, 3, ('run-1', 'run-2'))
+        self.assertEqual(result.revision, 4)
+        self.assertEqual(result.accepted, ('run-2',))
+        self.assertEqual(result.ejected, ('run-1',))
+        assert result.result.candidate is not None
+        self.assertEqual(fleet.read().plan.batches, (('run-0',), ('run-2',)))
+        self.vcs.push_branch.assert_not_called()
+
+    def test_conflict_with_target_ejects_only_proven_bad_car_and_records_paths(self):
+        car, good, _ = self.cars()
+        car = self.add_shared_edit(car, 'car')
+        git(self.repo, 'switch', 'develop')
+        self.commit_file(self.repo, 'shared', 'target')
+        git(self.repo, 'switch', '--detach', self.base)
+        prepared = self.train.prepare_ordered('develop', (car, good))
+        assert prepared.accepted == (good,)
+        assert prepared.ejected == (car,)
+        with self.db.connect() as conn:
+            row = load_run(conn, self.journal.run_id)
+        assert row is not None
+        assert row['details']['probes'][0]['conflict_files'] == {car.head: ['shared']}
+
+    def test_conflict_between_cars_pauses_without_guessing_blame(self):
+        cars = self.cars()
+        first = self.add_shared_edit(cars[0], 'first')
+        second = self.add_shared_edit(cars[1], 'second')
+        prepared = self.train.prepare_ordered('develop', (first, second))
+        assert prepared.blocked_reason == 'No uniquely isolated failing Run'
+        assert not prepared.ejected
+        self.vcs.push_branch.assert_not_called()
+
+    def add_shared_edit(self, car: Car, content: str) -> Car:
+        git(self.repo, 'switch', car.branch)
+        head = self.commit_file(self.repo, 'shared', content)
+        assert car.fixed_tag is not None
+        git(self.repo, 'tag', '--force', car.fixed_tag, head)
+        git(self.repo, 'switch', '--detach', self.base)
+        return replace(car, head=head)
 
     def test_three_cars_merge_in_one_pr_and_post_failure_opens_revert(self):
         cars = self.cars()
