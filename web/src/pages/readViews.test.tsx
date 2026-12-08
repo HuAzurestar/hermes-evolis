@@ -29,6 +29,8 @@ const run: Schema["RunDetail"] = {
   pr_number: null,
   pr_url: null,
   session_id: null,
+  session_url: null,
+  resume_command: null,
   pending_interaction: null,
   queued_delegation: {
     target: "Reviewer",

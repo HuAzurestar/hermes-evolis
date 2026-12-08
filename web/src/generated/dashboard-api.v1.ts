@@ -1126,6 +1126,11 @@ export interface components {
              * @default null
              */
             repository: string | null;
+            /**
+             * Resume Command
+             * @default null
+             */
+            resume_command: string | null;
             /** Revision */
             revision: number;
             /** Run Id */
@@ -1135,6 +1140,11 @@ export interface components {
              * @default null
              */
             session_id: string | null;
+            /**
+             * Session Url
+             * @default null
+             */
+            session_url: string | null;
             /**
              * State
              * @enum {string}
@@ -1228,6 +1238,11 @@ export interface components {
              * @default null
              */
             repository: string | null;
+            /**
+             * Resume Command
+             * @default null
+             */
+            resume_command: string | null;
             /** Revision */
             revision: number;
             /** Run Id */
@@ -1237,6 +1252,11 @@ export interface components {
              * @default null
              */
             session_id: string | null;
+            /**
+             * Session Url
+             * @default null
+             */
+            session_url: string | null;
             /**
              * State
              * @enum {string}

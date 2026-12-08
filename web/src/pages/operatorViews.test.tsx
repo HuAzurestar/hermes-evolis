@@ -7,13 +7,27 @@ import Approvals from "./Approvals.js";
 import { OpenSession } from "./OpenSession.js";
 import System from "./System.js";
 
-it("links only stored Hermes session IDs", () => {
-  const id = "20261208_083000_a1b2c3";
-  expect(renderToStaticMarkup(<OpenSession id={id} />)).toContain(
-    `href="hermes://open/${id}"`,
+it("opens validated web targets and offers resume copy", () => {
+  const id = `local-${"a".repeat(64)}`;
+  const html = renderToStaticMarkup(
+    <OpenSession
+      session_url={`https://hermes.example/chat?profile=evolis&resume=${id}`}
+      resume_command={`hermes --tui --resume ${id}`}
+    />,
   );
-  for (const invalid of [null, "settings", "plugin/install", "unknown"])
-    expect(renderToStaticMarkup(<OpenSession id={invalid} />)).toBe("");
+  expect(html).toContain(`resume=${id}`);
+  expect(html).toContain('target="_blank" rel="noopener noreferrer"');
+  expect(html).toContain("Copy resume command");
+  for (const session_url of [
+    null,
+    "javascript:alert(1)",
+    "https://user@example.test/chat",
+  ])
+    expect(
+      renderToStaticMarkup(
+        <OpenSession session_url={session_url} resume_command={null} />,
+      ),
+    ).toBe("");
 });
 
 const profile = "stage";
@@ -40,6 +54,8 @@ const run: components["schemas"]["RunDetail"] = {
   pr_number: null,
   pr_url: null,
   session_id: null,
+  session_url: null,
+  resume_command: null,
 };
 const system: components["schemas"]["SystemPanel"] = {
   access_mode: "local_operator",

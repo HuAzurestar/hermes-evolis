@@ -3,6 +3,7 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+from shutil import copytree
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -14,8 +15,9 @@ from evolis.connectors.multica.multica_integration import _bound_fingerprint, _l
 from evolis.core.checkout import Checkout
 from evolis.core.interaction import begin_interaction
 from evolis.core.query import QueryNotFound
-from evolis.core.session_binding import SessionBinding
+from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
+from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard_runs import RunViews
 from evolis.surfaces.dashboard_api import reads
 from evolis.surfaces.dashboard_api.read_common import safe_text
@@ -24,9 +26,34 @@ from evolis.surfaces.dashboard_api.read_common import safe_text
 class DashboardReadTests(TestCase):
     root: Path
     checkout: Checkout
+    registry: CapabilityRegistry
     binding: SessionBinding
     setUp = legacy.DashboardRunTests.setUp
     create = legacy.DashboardRunTests.create
+
+    def test_session_targets_use_the_selected_profile_and_safe_config_fallback(self):
+        root = self.root / 'profiles' / 'evolis'
+        root.mkdir(parents=True)
+        for name in ('workflow', 'task'):
+            copytree(self.root / name, root / name)
+        views = RunViews(root, profile='evolis')
+        config = self.root / 'config.yaml'
+        config.write_text('dashboard:\n  public_url: https://hermes.example/agent/\n')
+        local = root / 'config.yaml'
+        local.write_text('dashboard:\n  public_url: https://credential@example.test\n')
+        binding = SessionBinding(root)
+        for session_id in ('local-' + 'a' * 64, '20261208_123456_abcdef'):
+            run_id = binding.run(Caller(session_id, session_id), {'workflow_name': 'demo'}, self.registry)['run_id']
+            data = reads.get_run(views, run_id, {})
+            listed = next(row for row in reads.list_runs(views, {}).items if row.run_id == run_id)
+            for row in (data, listed):
+                self.assertEqual(row.session_id, session_id)
+                self.assertEqual(row.session_url, f'https://hermes.example/agent/chat?profile=evolis&resume={session_id}')
+                self.assertEqual(row.resume_command, f'hermes --profile evolis --tui --resume {session_id}')
+        config.write_text('dashboard:\n  public_url: https://hermes.example/path?private=query\n')
+        row = reads.get_run(views, run_id, {})
+        self.assertIsNone(row.session_url)
+        self.assertIsNotNone(row.resume_command)
 
     def test_run_identity_matches_committed_receipts_on_list_and_detail(self):
         _, run_id = self.create(1)

@@ -443,9 +443,7 @@ export default function Trace({ profile, runId, root }: TraceProps) {
       )}
       {valid && run.data && (
         <>
-          {revision === undefined && csrf && (
-            <OpenSession id={run.data.session_id} />
-          )}
+          {revision === undefined && <OpenSession {...run.data} />}
           {revision !== undefined && (
             <p>Viewing committed revision {revision}.</p>
           )}

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
+import { OpenSession } from "./OpenSession.js";
 import { listRuns } from "../api/client.js";
 import type { components, operations } from "../api.js";
 import {
@@ -220,6 +221,7 @@ export default function Runs({
                 <tr key={run.run_id}>
                   <th scope="row" className={`${cellClass} font-normal`}>
                     <RunHeading run={run} root={root} />
+                    <OpenSession {...run} />
                   </th>
                   <td className={`${cellClass} hidden lg:table-cell`}>
                     {run.workflow_id}

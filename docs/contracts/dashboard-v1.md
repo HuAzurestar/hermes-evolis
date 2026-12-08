@@ -127,6 +127,14 @@ across page navigation and Profile switches; it does not change Profile settings
   one bounded, asynchronous lookup per listener. The Dashboard polls only to
   display the result. Neither the read nor the notice installs or restarts anything.
 
+Run list and detail include nullable `session_id`, `session_url`, and
+`resume_command`. Recognized Hermes session IDs can be resumed with the selected
+Profile's TUI command. The Web target uses that Profile's `dashboard.public_url`,
+falling back to the root Hermes configuration for named Profiles. An invalid or
+missing URL in both locations leaves the TUI command available without a Web link.
+The standalone preview does not expose session targets. Unrecognized host IDs
+do not receive a guessed command or Web target.
+
 ## Visual review
 
 The Chromium layout suite exercises the built Dashboard against the real listener at

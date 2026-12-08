@@ -1838,6 +1838,19 @@
             "default": null,
             "title": "Repository"
           },
+          "resume_command": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resume Command"
+          },
           "revision": {
             "minimum": 0,
             "title": "Revision",
@@ -1860,6 +1873,19 @@
             ],
             "default": null,
             "title": "Session Id"
+          },
+          "session_url": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Url"
           },
           "state": {
             "enum": [
@@ -2189,6 +2215,19 @@
             "default": null,
             "title": "Repository"
           },
+          "resume_command": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Resume Command"
+          },
           "revision": {
             "minimum": 0,
             "title": "Revision",
@@ -2211,6 +2250,19 @@
             ],
             "default": null,
             "title": "Session Id"
+          },
+          "session_url": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Url"
           },
           "state": {
             "enum": [

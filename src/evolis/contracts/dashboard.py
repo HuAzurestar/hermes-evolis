@@ -1,7 +1,5 @@
 """Dashboard v1 wire DTOs and offline OpenAPI generation (no HTTP router)."""
-
 from __future__ import annotations
-
 import argparse
 import json
 from pathlib import Path
@@ -78,6 +76,8 @@ class RunSummary(WireModel):
     pr_number: Annotated[int, Field(gt=0)] | None = None
     pr_url: PullUrl | None = None
     session_id: NonEmpty | None = None
+    session_url: NonEmpty | None = None
+    resume_command: NonEmpty | None = None
 
     @model_validator(mode='after')
     def check_activity(self):

@@ -11,9 +11,13 @@ import test_dashboard_api_runtime as runtime
 import test_dashboard_projects as project_fixtures
 from evolis.connectors.multica.multica_integration import save_config
 from evolis.core.assets.asset_install import AssetManager
+from evolis.core.checkout import Checkout
 from evolis.core.config.profile import OWNER, OWNER_FILE
-from evolis.core.session_binding import SessionBinding
+from evolis.core.interaction import begin_interaction
+from evolis.core.session_binding import Caller, SessionBinding
+from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard import dashboard_react
+from evolis.surfaces.dashboard.dashboard import DashboardServer
 
 
 def capture_layout(page, name):
@@ -25,6 +29,47 @@ def capture_layout(page, name):
 
 
 class DashboardLayoutTests(TestCase):
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_session_link_and_copy_on_run_and_approval_views(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = runtime.CombinedDashboardTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        root = fixture.root / 'profiles' / 'evolis'
+        (root / 'config.yaml').write_text('dashboard:\n  public_url: https://hermes.example/agent\n')
+        session = 'local-' + 'a' * 64
+        caller = Caller(session, 'browser-fixture')
+        binding = SessionBinding(root)
+        run_id = binding.run(caller, {'workflow_name': 'demo'}, CapabilityRegistry({}, {}))['run_id']
+        self.assertTrue(Checkout(binding, {}).submit(caller, 'A', 'claim')['accepted'])
+        snap = binding.store.read(run_id)
+        begin_interaction(binding.store, run_id, expected_revision=snap['revision'], task_name='A',
+                          claim_id=snap['control']['claims']['A']['claim_id'], turn_id='test-turn',
+                          call_id='test-call', reason='Input needed', mode='question',
+                          questions=[dict(question='Continue?', kind='single_select', choices=['Yes', 'No'])])
+        site = fixture.start(DashboardServer(0, data_root=fixture.root)).url
+        destination = f'https://hermes.example/agent/chat?profile=evolis&resume={session}'
+        command = f'hermes --profile evolis --tui --resume {session}'
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE), sync_playwright() as pw):
+            browser = pw.chromium.launch()
+
+            context = browser.new_context(permissions=['clipboard-read', 'clipboard-write'])
+            context.route('https://hermes.example/**', lambda route: route.fulfill(body='Destination fixture'))
+            page = context.new_page()
+            page.set_default_timeout(5000)
+            for path in ('runs', f'runs/{run_id}', 'approvals'):
+                page.goto(f'{site}/p/evolis/{path}')
+                link = page.get_by_role('link', name='Open Session', exact=True)
+                expect(link).to_have_attribute('href', destination)
+                with page.expect_popup() as opened:
+                    link.click()
+                expect(opened.value).to_have_url(destination)
+                opened.value.close()
+                page.get_by_role('button', name='Copy resume command').click()
+                expect(page.get_by_text('Resume command copied.', exact=True)).to_be_visible()
+                self.assertEqual(page.evaluate('navigator.clipboard.readText()'), command)
+
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_browser_restart_requires_confirmation_and_reports_acceptance_only(self):
         from playwright.sync_api import expect, sync_playwright
