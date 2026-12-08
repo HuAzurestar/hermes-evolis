@@ -27,14 +27,15 @@ router = APIRouter()
 
 def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None):
     async def endpoint(request: Request) -> Response:
-        dashboard = request.app.state.dashboard
+        state = request.app.state
+        dashboard = state.dashboard
         try:
             authorize(request, dashboard, write=False)
             params = read_parameters(request, path, 'get')
             views = await run_in_threadpool(profile_views, dashboard, params.pop('profile'), write=False)
             if model is None:
                 return await invalidation_stream(views, dashboard)
-            result = await run_in_threadpool(handler, views, dashboard, params)
+            result = await run_in_threadpool(handler, views, state, params)
         except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error) as error:
             return _failure(error)
         return _json_result(model, result)
@@ -90,20 +91,22 @@ def _write_endpoint(path: str, handler: Callable, body: Any, model: type[wire.Wi
 
 
 def _for_run(handler: Callable) -> Callable:
-    def project(views, _dashboard, params):
+    def project(views, _state, params):
         return handler(views, params.pop('run_id'), params)
 
     return project
 
 
 for _path, _operation, _handler, _model in (
-    ('/runs', 'listRuns', lambda views, _dashboard, params: reads.list_runs(views, params), wire.RunPage),
+    ('/runs', 'listRuns', lambda views, _state, params: reads.list_runs(views, params), wire.RunPage),
     ('/runs/{run_id}', 'getRun', _for_run(reads.get_run), wire.RunDetail),
     ('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', _for_run(reads.trajectory_tree), wire.TrajectoryTreePage),
     ('/runs/{run_id}/trajectory/events', 'listTrajectoryEvents', _for_run(reads.trajectory_events),
      wire.TrajectoryEventPage),
-    ('/insights', 'getInsights', lambda views, _dashboard, params: reads.insights(views, params), wire.HealthInsights),
-    ('/system', 'getSystem', lambda views, dashboard, _params: reads.system(views, dashboard), wire.SystemPanel),
+    ('/insights', 'getInsights', lambda views, _state, params: reads.insights(views, params), wire.HealthInsights),
+    ('/system', 'getSystem', lambda views, state, _params: reads.system(views, state.dashboard), wire.SystemPanel),
+    ('/release-notice', 'getReleaseNotice',
+     lambda _views, state, _params: state.release_notice.read(), wire.ReleaseNotice),
     ('/events', 'subscribeInvalidations', invalidation_stream, None),
 ):
     router.add_api_route(_PREFIX + _path, _read_endpoint(_PREFIX + _path, _handler, _model), methods=['GET'],
