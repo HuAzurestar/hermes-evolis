@@ -874,7 +874,6 @@
 ["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (127 > 120)", "", 1]
 ["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (128 > 120)", "", 1]
 ["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (133 > 120)", "", 1]
-["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (143 > 120)", "", 1]
 ["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (146 > 120)", "", 1]
 ["src/evolis/workflows/release_promote/release_promotion.py", "E501", "Line too long (153 > 120)", "", 1]
 ["src/evolis/workflows/release_promote/release_promotion.py", "I001", "Import block is un-sorted or un-formatted", "", 2]

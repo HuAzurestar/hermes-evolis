@@ -6,7 +6,7 @@ from .engine import PreparedBatch, Train
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .planning import Car
 
-__all__ = ['QueuePreparation', 'prepare_queue_batch']
+__all__ = ['QueuePreparation', 'prepare_queue_batch', 'validate_selection']
 
 
 @dataclass(frozen=True)
@@ -18,11 +18,16 @@ class QueuePreparation:
     result: PreparedBatch
 
 
-def _ordered_cars(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> tuple[Car, ...]:
+def validate_selection(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> None:
     if snapshot.state.paused:
         raise ValueError('Train is paused')
-    if selected not in snapshot.plan.batches:
+    # The queue head can release independently of a proposed batch or tail job.
+    if not selected or (selected not in snapshot.plan.batches and selected != snapshot.plan.ready[:1]):
         raise ValueError('Selection does not match a planned batch')
+
+
+def _ordered_cars(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> tuple[Car, ...]:
+    validate_selection(snapshot, selected)
     by_id = {node.run_id: node for node in snapshot.state.nodes}
     included = set(selected)
     result = []

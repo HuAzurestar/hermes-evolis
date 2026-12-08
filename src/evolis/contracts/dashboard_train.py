@@ -6,9 +6,9 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 
-__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'EjectTrain', 'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause',
-           'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig', 'TrainGraph', 'TrainPlan',
-           'TrainTarget', 'train_operations']
+__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain', 'GraphEdit',
+           'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig',
+           'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
 
 TrainTarget = Literal['develop', 'main']
 Commit = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{40}$')]
@@ -126,6 +126,22 @@ class PackReceipt(WireModel):
     version: str | None
 
 
+class DispatchTrain(RevisionInput):
+    pack_id: RunId
+
+
+class DispatchReceipt(WireModel):
+    target: TrainTarget
+    revision: Count
+    pack_id: RunId
+    base_sha: Commit
+    head_sha: Commit
+    tree_sha: Commit
+    version: str
+    run_ids: list[RunId]
+    status: Literal['pending_promotion']
+
+
 def train_operations(operation, parameter):
     target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
     for path, name, description, view in (
@@ -141,6 +157,7 @@ def train_operations(operation, parameter):
         ('eject', 'ejectTrainRun', EjectTrain, TrainPlan),
         ('config', 'setTrainConfig', ConfigTrain, TrainConfig),
         ('pack', 'prepareTrainPack', PackTrain, PackReceipt),
+        ('dispatch', 'dispatchTrainPack', DispatchTrain, DispatchReceipt),
     ):
         operation('/train/' + path, name, 'Operator proxy, Origin, CSRF and exact queue revision required.',
                   view, target, body=payload)

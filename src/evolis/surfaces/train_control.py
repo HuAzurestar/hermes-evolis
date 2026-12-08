@@ -2,9 +2,18 @@
 
 from pathlib import Path
 
-from evolis.contracts.dashboard_train import ConfigTrain, EjectTrain, GraphEdit, PackTrain, PauseTrain, TrainTarget
+from evolis.contracts.dashboard_train import (
+    ConfigTrain,
+    DispatchTrain,
+    EjectTrain,
+    GraphEdit,
+    PackTrain,
+    PauseTrain,
+    TrainTarget,
+)
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueStorage
+from evolis.workflows.merge_train.dispatch import reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.queue import RunNode
@@ -61,6 +70,12 @@ class TrainControl:
                 'blocked_reason': outcome.result.blocked_reason,
                 'base_sha': candidate.base if candidate else None, 'head_sha': candidate.head if candidate else None,
                 'version': pack.version}
+
+    def dispatch(self, request: DispatchTrain) -> dict:
+        reserved = reserve_dispatch(self.root, self.fleet, request.revision, request.pack_id)
+        return {**{key: reserved[key] for key in ('target', 'pack_id', 'base_sha', 'head_sha', 'tree_sha', 'version')},
+                'revision': reserved['queue_revision'], 'status': reserved['phase'],
+                'run_ids': [source['run_id'] for source in reserved['sources']]}
 
     def _project(self, view: str, snapshot: QueueSnapshot) -> dict:
         state, plan = snapshot.state, snapshot.plan

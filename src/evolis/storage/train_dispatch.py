@@ -1,0 +1,85 @@
+"""Atomic local handoff from a prepared train pack to native promotion."""
+
+import sqlite3
+from contextlib import closing
+from typing import Any
+
+from .database import Database
+from .state import append_audit, load_run, save_run
+from .train_queue import QueueChanged
+
+__all__ = ['DispatchIndex']
+
+
+class DispatchIndex:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    def pack(self, pack_id: str) -> dict[str, Any] | None:
+        return self._read('train-pack:' + pack_id)
+
+    def current(self, target: str) -> dict[str, Any] | None:
+        return self._read('train-dispatch:' + target)
+
+    def _read(self, identity: str) -> dict[str, Any] | None:
+        path = self.database.path
+        if not path.is_file():
+            return None
+        with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
+            return load_run(conn, identity)
+
+    def record_pack(self, pack_id: str, manifest: dict[str, Any]) -> None:
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            identity = 'train-pack:' + pack_id
+            if load_run(conn, identity) is not None:
+                raise QueueChanged('Train pack already has a manifest')
+            _record(conn, identity, manifest, 'pack_prepared')
+
+    def dispatch(self, target: str, revision: int, manifest: dict[str, Any]) -> dict[str, Any]:
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            identity = 'train-dispatch:' + target
+            active = load_run(conn, identity)
+            if active is not None:
+                if active['pack_id'] == manifest['pack_id'] and active['queue_revision'] == revision:
+                    return active
+                raise QueueChanged('A different promotion dispatch is still reserved for this target')
+            row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (target,)).fetchone()
+            if row is None or row[0] != revision:
+                raise QueueChanged('Train queue changed before dispatch reservation')
+            pinned = load_run(conn, 'train-pack:' + manifest['pack_id'])
+            if pinned != manifest or manifest['target'] != target:
+                raise QueueChanged('Train pack manifest changed before dispatch reservation')
+            snapshot = {**manifest, 'queue_revision': revision, 'phase': 'pending_promotion'}
+            return _record(conn, identity, snapshot, 'dispatch_reserved')
+
+    def bind(self, target: str, pack_id: str, promotion_run_id: str) -> dict[str, Any]:
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            identity = 'train-dispatch:' + target
+            active = load_run(conn, identity)
+            if not active or active['pack_id'] != pack_id:
+                raise QueueChanged('No current dispatch reservation for this pack')
+            row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (target,)).fetchone()
+            if row is None or row[0] != active['queue_revision']:
+                raise QueueChanged('The queue changed after dispatch; the pack cannot be claimed')
+            if bound := active.get('promotion_run_id'):
+                if bound != promotion_run_id:
+                    raise QueueChanged('This dispatch already belongs to another promotion Run')
+                return active
+            bound = {**active, 'revision': active['revision'] + 1, 'promotion_run_id': promotion_run_id}
+            if not save_run(conn, bound):
+                raise QueueChanged('Train dispatch binding was not committed')
+            append_audit(conn, 'merge_train.dispatch_bound', actor='merge-train', run_id=identity,
+                         details={'pack_id': pack_id, 'promotion_run_id': promotion_run_id})
+            return bound
+
+
+def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str) -> dict[str, Any]:
+    snapshot = {**manifest, 'run_id': identity, 'revision': 0}
+    if not save_run(conn, snapshot):
+        raise QueueChanged('Train dispatch state was not committed')
+    append_audit(conn, 'merge_train.' + event, actor='merge-train', run_id=identity,
+                 details={'pack_id': manifest['pack_id'], 'target': manifest['target']})
+    return snapshot

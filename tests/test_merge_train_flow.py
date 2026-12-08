@@ -12,8 +12,10 @@ from evolis.connectors.git.merge_train import assemble, finalize_version, packag
 from evolis.ports import NodeResult, PullRequest, Worktree
 from evolis.storage.database import Database
 from evolis.storage.state import load_run
+from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.delivery import Delivery, DeliveryPolicy, Landing, Proposal
+from evolis.workflows.merge_train.dispatch import reserve_dispatch
 from evolis.workflows.merge_train.engine import Train
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.journal import TrainJournal
@@ -21,6 +23,7 @@ from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.planning import Car, LineRange
 from evolis.workflows.merge_train.prepack import prepare_queue_batch
 from evolis.workflows.merge_train.queue import RunNode
+from evolis.workflows.release_promote import release_promotion as promotion
 from evolis.workflows.release_promote.release_policy import release_plan
 
 __all__: list[str] = []
@@ -159,6 +162,54 @@ class TrainScenario(unittest.TestCase):
         assert result.version == '0.3.15'
         self.vcs.push_branch.assert_not_called()
         self.vcs.open_pull_request.assert_not_called()
+        self.exercise_native_dispatch(fleet, result.pack_id, selected, prepared.result.candidate.head)
+
+    def exercise_native_dispatch(self, fleet, pack_id, selected, head):
+        manifest = DispatchIndex(Database.for_profile(self.root)).pack(pack_id)
+        assert manifest is not None and manifest['head_sha'] == head
+        dispatch_module = 'evolis.workflows.merge_train.dispatch'
+        with (patch(dispatch_module + '.source_repository', return_value=self.repo),
+              patch(dispatch_module + '.GitHubTrainVcs', return_value=self.vcs)):
+            first = reserve_dispatch(self.root, fleet, 2, pack_id)
+            assert first == reserve_dispatch(self.root, fleet, 2, pack_id)
+            args = {'target': 'develop', 'train_pack_id': pack_id}
+            plan = self.prepare_native_train(args, selected[0])
+            assert plan['ready'] and git(self.repo, 'rev-parse', 'HEAD') == head
+            assert [source['run_id'] for source in plan['train']['sources']] == list(selected)
+            with self.assertRaisesRegex(ValueError, 'already belongs'):
+                self.prepare_native_train(args, selected[1], run_id='e' * 32)
+        self.check_native_draft_approval(plan, manifest)
+        authorized_write = Mock()
+        _, guard = promotion.train_binding.guard_train_claim(self.root, {'run_id': 'd' * 32}, plan, authorized_write)
+        fleet.set_pause(2, paused=True, reason='operator pause while preparing a write')
+        with self.assertRaisesRegex(ValueError, 'queue or pause state changed'):
+            guard(reserve=True, write_key='draft:' + head)
+        authorized_write.assert_not_called()
+
+    def prepare_native_train(self, args, anchor, run_id='d' * 32):
+        describe = lambda _root, row: {**row, 'issue': 'POLA-1', 'summary': 'Fixture car'}
+        with (patch.object(promotion, '_origin', return_value='HuAzurestar/hermes-evolis'),
+              patch.object(promotion.promotion_review, 'pinned_source', return_value=anchor),
+              patch.object(promotion, 'from_run', return_value=('release-unused', '0' * 40)),
+              patch.object(promotion.train_binding, '_describe', side_effect=describe)):
+            return promotion.execute(self.root, {'run_id': run_id}, self.repo, promotion.PREPARE, args, Mock())
+
+    def check_native_draft_approval(self, plan, manifest):
+        snapshot = {'definition': {'id': promotion.WORKFLOW}, 'decisions': [],
+                    'control': {'claims': {'verify-promote': {'claim_id': 'claimed'}},
+                                'binding': {'binding_id': 'binding'}}}
+        facts = {**plan, 'head_sha': manifest['head_sha'], 'tree_sha': manifest['tree_sha']}
+        authorize = Mock()
+        with patch.object(promotion.gh, '_gh', return_value=[]) as api:
+            offer = promotion.publish_draft(snapshot, self.repo, facts, authorize)
+        assert isinstance(offer, dict)
+        assert offer['state'] == 'publish_approval_required'
+        assert offer['authorization']['scope']['train'] == facts['train']
+        question = offer['clarify']['questions'][0]['question']
+        assert all(source['tag'] in question for source in facts['train']['sources'])
+        authorize.assert_not_called()
+        api.assert_called_once()
+        assert not api.call_args.kwargs
 
     def test_conflict_with_target_ejects_only_proven_bad_car_and_records_paths(self):
         car, good, _ = self.cars()

@@ -11,6 +11,7 @@ from evolis.contracts.dashboard_train import (
     AddDependency,
     AddRun,
     ConfigTrain,
+    DispatchTrain,
     EjectTrain,
     PackTrain,
     Pause,
@@ -46,6 +47,12 @@ def _command(control, args: argparse.Namespace) -> dict:
         return control.eject(EjectTrain(revision=args.revision, run_id=args.run_id, confirm=args.confirm))
     if operation == 'pack':
         return control.pack(PackTrain(revision=args.revision, run_ids=args.run_ids))
+    return _configure_or_dispatch(control, args)
+
+
+def _configure_or_dispatch(control, args):
+    if args.train_operation == 'dispatch':
+        return control.dispatch(DispatchTrain(revision=args.revision, pack_id=args.pack_id))
     return control.config(ConfigTrain(revision=args.revision, max_pack_size=args.max_pack_size))
 
 

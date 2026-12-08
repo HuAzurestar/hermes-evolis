@@ -9,7 +9,11 @@ import test_dashboard_api_runtime as runtime
 import test_dashboard_discovery as discovery
 
 from evolis.contracts.dashboard_train import TrainGraph, TrainPlan
+from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
+from evolis.storage.train_queue import QueueStorage
 from evolis.surfaces.cli.cli import main
+from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.planning import Car
 from evolis.workflows.merge_train.queue import RunNode
 
@@ -82,3 +86,28 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
             assert runtime.post_json(url, {'revision': 0, 'run_ids': [run_id]}, headers)[0] == 400
             assert self.cli('pack', '--revision', '0', run_id)[0] == 1
         source.assert_not_called()
+
+    def test_dispatch_commits_once_and_cli_reads_the_same_reservation(self):
+        site = self.browser_site(self.root, True)
+        url = site + '/api/v1/profiles/default/train/dispatch'
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        database = Database.for_profile(self.root)
+        fleet = Fleet(QueueStorage(database, 'develop'))
+        run_id, pack_id = 'a' * 32, 'b' * 32
+        car = Car('release-20261209000000-aaa', 'a' * 40, fixed_tag='0.3.32.20261209000000.aaa')
+        fleet.add(0, RunNode(run_id, car, status='completed'))
+        index = DispatchIndex(database)
+        manifest = {'pack_id': pack_id, 'queue_revision': 1, 'target': 'develop', 'base_sha': 'b' * 40,
+                    'head_sha': 'c' * 40, 'tree_sha': 'd' * 40, 'version': '0.3.33', 'ejected': [],
+                    'sources': [{'run_id': run_id, 'head_sha': car.head, 'branch': car.branch, 'tag': car.fixed_tag}]}
+        index.record_pack(pack_id, manifest)
+        with patch('evolis.workflows.merge_train.dispatch.check_dispatch_live') as live:
+            status, receipt = runtime.post_json(url, {'revision': 1, 'pack_id': pack_id}, headers)
+            assert status == 200 and receipt['head_sha'] == manifest['head_sha']
+            assert receipt['status'] == 'pending_promotion'
+            assert self.cli('dispatch', '--revision', '1', pack_id) == (0, receipt)
+            assert runtime.post_json(url, {'revision': 1, 'pack_id': 'c' * 32}, headers)[0] == 409
+            live.assert_called_once()
+        saved = index.current('develop')
+        assert saved and saved['pack_id'] == pack_id and 'promotion_run_id' not in saved

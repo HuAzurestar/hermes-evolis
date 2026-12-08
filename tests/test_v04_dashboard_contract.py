@@ -43,7 +43,8 @@ class DashboardContractTests(unittest.TestCase):
                     self.assertIn(key, {'answerInteraction', 'restartDaemon', 'requestRunWake', 'retryRunReady',
                                         'cancelRun', 'recoverRunInteraction', 'checkUpdates', 'recordFeedback',
                                         'applyAssetUpgrade', 'editProject', 'projectResources', 'editTrainGraph',
-                                        'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack'})
+                                        'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack',
+                                        'dispatchTrainPack'})
                     self.assertEqual(operation['security'], [{'DashboardCsrf': []}])
                     self.assertIn('409', operation['responses'])
                 if key == 'restartDaemon':
@@ -66,7 +67,7 @@ class DashboardContractTests(unittest.TestCase):
             'recordFeedback', 'getFeedbackHistory', 'getBenchmark', 'previewAssetUpgrade', 'applyAssetUpgrade',
             'getProjectEditor', 'editProject', 'projectResources',
             'getTrainGraph', 'getTrainQueue', 'getTrainPlan', 'getTrainConfig',
-            'editTrainGraph', 'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack',
+            'editTrainGraph', 'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack', 'dispatchTrainPack',
         })
         for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(document)):
             prefix = '#/components/schemas/'

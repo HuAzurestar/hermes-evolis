@@ -5,16 +5,18 @@ from pathlib import Path
 from uuid import uuid4
 
 from evolis.connectors.git.merge_train import finalize_version, package_version
+from evolis.connectors.git.workspace import run_git
 from evolis.connectors.github.merge_train import GitHubTrainVcs
 from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
 from evolis.workflows.release_promote.release_policy import REPO
 from evolis.workflows.release_promote.release_promotion import select_version
 
 from .engine import StaleTrainBase, Train
-from .fleet import Fleet, QueueChanged
+from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .journal import TrainJournal
 from .local_pack_gate import LocalPackGate
-from .prepack import QueuePreparation, prepare_queue_batch
+from .prepack import QueuePreparation, prepare_queue_batch, validate_selection
 from .sources import source_repository
 
 __all__ = ['LocalPack', 'pack_local']
@@ -32,8 +34,7 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
     snapshot = fleet.read()
     if snapshot.revision != revision:
         raise QueueChanged('Train queue changed; reload and confirm the new revision')
-    if snapshot.state.paused or run_ids not in snapshot.plan.batches:
-        raise ValueError('Pack requires a current batch of an unpaused train')
+    validate_selection(snapshot, run_ids)
     repo = source_repository(root, run_ids)
     database = Database.for_profile(root)
     execution = root / 'evolis' / 'train' / 'packs'
@@ -56,5 +57,24 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
             continue
         candidate = preparation.result.candidate
         version = package_version(repo, candidate.head) if candidate else None
-        return LocalPack(pack_id, preparation, version)
+        saved = LocalPack(pack_id, preparation, version)
+        if candidate is not None:
+            _record_manifest(database, repo, snapshot, saved)
+        return saved
     raise RuntimeError('Train preparation exhausted its local retry')
+
+
+def _record_manifest(database: Database, repo: Path, snapshot: QueueSnapshot, pack: LocalPack) -> None:
+    result = pack.preparation
+    candidate = result.result.candidate
+    if candidate is None or result.result.blocked or pack.version is None:
+        raise ValueError('Only a tested train candidate can be recorded')
+    tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', candidate.head + '^{tree}', local_only=True)
+    nodes = {node.run_id: node for node in snapshot.state.nodes}
+    sources = [{'run_id': run_id, 'branch': nodes[run_id].car.branch,
+                'head_sha': nodes[run_id].car.head, 'tag': nodes[run_id].car.fixed_tag} for run_id in result.accepted]
+    DispatchIndex(database).record_pack(pack.pack_id, {
+        'pack_id': pack.pack_id, 'queue_revision': result.revision, 'version': pack.version,
+        'target': candidate.target, 'base_sha': candidate.base, 'head_sha': candidate.head, 'tree_sha': tree,
+        'sources': sources, 'ejected': list(result.ejected),
+    })

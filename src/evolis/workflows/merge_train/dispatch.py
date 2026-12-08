@@ -1,0 +1,61 @@
+"""Freeze a tested pack as an exact local handoff, never as an approval."""
+
+import re
+from pathlib import Path
+from typing import Any
+
+from evolis.connectors.git.workspace import run_git
+from evolis.connectors.github.merge_train import GitHubTrainVcs
+from evolis.ports import PRIMARY_REPO_KEY
+from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
+from evolis.workflows.release_promote.release_policy import REPO
+
+from .fleet import Fleet, QueueChanged
+from .sources import source_repository
+
+__all__ = ['check_dispatch_live', 'reserve_dispatch']
+
+_PACK_ID = re.compile(r'[a-f0-9]{32}')
+
+
+def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:
+    if not _PACK_ID.fullmatch(pack_id):
+        raise ValueError('Expected an exact train pack ID')
+    index = DispatchIndex(Database.for_profile(root))
+    target = fleet.storage.target
+    if target != 'develop':
+        raise ValueError('Stable promotion uses the existing single-car native workflow')
+    active = index.current(target)
+    if active:
+        if (active['pack_id'], active['queue_revision']) == (pack_id, revision):
+            return active
+        raise QueueChanged('A different promotion dispatch is still reserved for this target')
+    manifest = index.pack(pack_id)
+    if manifest is None or manifest['target'] != target:
+        raise FileNotFoundError('No prepared pack for this train target')
+    snapshot = fleet.read()
+    accepted = tuple(source['run_id'] for source in manifest['sources'])
+    if (snapshot.revision != revision or manifest['queue_revision'] != revision or snapshot.state.paused
+            or not accepted or snapshot.plan.ready[:len(accepted)] != accepted):
+        raise QueueChanged('Dispatch requires the exact current unpaused queue head and pack revision')
+    check_dispatch_live(root, manifest, accepted)
+    return index.dispatch(target, revision, manifest)
+
+
+def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[str, ...]) -> None:
+    repo = source_repository(root, accepted)
+    vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
+    if vcs.resolve_ref(f'refs/heads/{manifest["target"]}', repo_key=PRIMARY_REPO_KEY) != manifest['base_sha']:
+        raise QueueChanged('Train target advanced; prepare and verify a fresh pack')
+    if manifest['version'] in vcs.fixed_tags():
+        raise QueueChanged('Train version is already published; prepare and verify a fresh pack')
+    head = manifest['head_sha']
+    tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', head + '^{tree}', local_only=True)
+    if tree != manifest['tree_sha']:
+        raise QueueChanged('The exact tested train tree is unavailable')
+    for source in manifest['sources']:
+        branch = vcs.resolve_ref(f'refs/heads/{source["branch"]}', repo_key=PRIMARY_REPO_KEY)
+        tag = vcs.resolve_ref(f'refs/tags/{source["tag"]}^{{commit}}', repo_key=PRIMARY_REPO_KEY)
+        if branch != source['head_sha'] or tag != source['head_sha']:
+            raise QueueChanged('A train source branch or fixed tag moved')
