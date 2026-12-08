@@ -91,6 +91,11 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     return None
 
 
+def run_is_stalled(summary: dict[str, Any]) -> bool:
+    """Use diagnostic state, not a localized badge, for activity projections."""
+    return bool(summary.get('stalled_alert') or summary.get('wait_cause'))
+
+
 def _summary(run: dict[str, Any]) -> dict[str, Any]:
     states: dict[str, str] = run['task_states']
     tasks: list[dict[str, Any]] = run['definition']['tasks']

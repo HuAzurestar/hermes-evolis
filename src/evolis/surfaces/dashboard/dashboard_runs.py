@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, quote, unquote, urlencode
 from ...core.checkout import _file, _url
 from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from ...core.config.profile import valid_name
-from ...core.query import Queries, QueryNotFound
+from evolis.core.query import Queries, QueryNotFound, run_is_stalled
 
 UNKNOWN = 'Unknown — not recorded'
 PREVIEW_LIMIT, PAGE_SIZE = 64 * 1024, 25
@@ -249,7 +249,7 @@ def matching_runs(runs, params):
     state, activity, status, workflow = map(params.get, ('state', 'activity', 'status', 'workflow'))
     matches = []
     for run in runs:
-        control = 'stalled' if run.get('display_status') == 'Stalled' else run.get('control_state', 'active')
+        control = 'stalled' if run_is_stalled(run) else run.get('control_state', 'active')
         if (activity == 'active' and control != 'active') or (status in ('active', 'completed') and control != status):
             continue
         if status == 'inactive' and control not in INACTIVE_RUN_STATES:
@@ -274,7 +274,7 @@ def run_time(run, sort):
 def order_runs(runs, sort='active_first'):
     def key(run):
         at = run_time(run, sort)
-        active = run.get('control_state', 'active') == 'active' and run.get('display_status') != 'Stalled'
+        active = run.get('control_state', 'active') == 'active' and not run_is_stalled(run)
         return sort == 'active_first' and active, at is not None, at
 
     return sorted(sorted(runs, key=lambda run: run['run_id']), key=key, reverse=True)

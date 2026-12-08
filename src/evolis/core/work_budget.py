@@ -31,6 +31,7 @@ def _epoch(value: Any) -> float | None:
 
 def _window(decisions: list[dict[str, Any]], scope: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     window: list[dict[str, Any]] = []
+    unfenced = {**scope, 'stop_revision': None}
     revisions = 0
     collecting = True
     for row in reversed(decisions):
@@ -41,8 +42,9 @@ def _window(decisions: list[dict[str, Any]], scope: dict[str, Any]) -> tuple[lis
             revisions += 1
         if not collecting or row.get('task_name') != scope['task_name']:
             continue
-        matched = same_scope(row, scope) or (kind == 'checkout' and 'stop_revision' not in row
-                  and all(row.get(key) == scope.get(key) for key in ('claim_id', 'binding_id')))
+        # Older receipts omit the fence. The reset above and the late flags
+        # below still keep pre-stop operations out of the resumed window.
+        matched = same_scope(row, scope if 'stop_revision' in row else unfenced)
         if matched and not (row.get('late_after_stop') or row.get('late_after_takeover')):
             window.append(row)
         if row.get('from') in ('B', 'Q') or row.get('action') == 'claim':
@@ -56,7 +58,8 @@ def sample_budget(snapshot: dict[str, Any], scope: dict[str, Any], *, turn: str,
         return False, None
     window, revisions = _window(snapshot['decisions'], scope)
     elapsed = now.timestamp() - next((at for row in reversed(window)
-                                      if (at := _epoch(row.get('timestamp') or row.get('created_at'))) is not None),
+                                      if (at := _epoch(row.get('timestamp') or row.get('created_at')
+                                                       or row.get('observed_at'))) is not None),
                                      now.timestamp())
     existing = [row for row in window if row['kind'] in (_SAMPLE, BUDGET_EVENT)]
     if any(row.get('severity') == 'hard' for row in existing):

@@ -6,7 +6,7 @@ from .dashboard import INTEGRATIONS, PROJECTS_PATH
 from .dashboard_layout import LAYOUT_CSS, STATE
 from .dashboard_runs import (has_run_filter, link, list_controls, matching_runs, order_runs,
                              run_path, segment, stalled_reason, text, timestamp, time_label, with_run_filters)
-from ...core.query import QueryNotFound
+from evolis.core.query import QueryNotFound, run_is_stalled
 from ...core.workflow import WorkflowLoadError
 
 HOME = '/platform-preview'
@@ -67,7 +67,7 @@ def status_badge(state):
 def run_badge(run):
     if run.get('clarify_status'):
         return f'<span class="status wait">{text(run["clarify_status"])}</span>'
-    if run.get('stalled_alert') and run.get('control_state') == 'active':
+    if run_is_stalled(run) and run.get('control_state') == 'active':
         return f'<span class="status wait">{text(run["display_status"])}</span>'
     if run.get('control_state', 'active') == 'active' or not run.get('display_status'):
         return status_badge(run['state'])

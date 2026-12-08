@@ -5,7 +5,7 @@ import unittest
 
 from evolis.core.query import Queries
 from evolis.core.work_budget import BUDGET_EVENT, BUDGET_PAUSE, sample_budget
-from evolis.surfaces.dashboard.dashboard_runs import RunViews
+from evolis.surfaces.dashboard.dashboard_runs import RunViews, matching_runs, order_runs
 from evolis.surfaces.dashboard_api import reads
 import test_continuation_host_signals as host_fixture
 
@@ -37,15 +37,34 @@ class WorkBudgetTests(unittest.TestCase):
 
     def test_wait_time_is_excluded_and_operator_reset_clears_budget(self):
         wake = dict(self.scope, kind='interaction_result', **{'from': 'B', 'to': 'R'},
-                    timestamp=(self.now + timedelta(minutes=89)).isoformat())
+                    observed_at=(self.now + timedelta(minutes=89)).isoformat())
         paused, event = self.sample([self.claim, wake], minutes=90)
         self.assertFalse(paused)
+        assert event is not None
         self.assertNotEqual(event['kind'], BUDGET_EVENT)
+        _, timed = self.sample([self.claim, wake, event], minutes=119, turn='later')
+        assert timed is not None
+        self.assertEqual((timed['severity'], timed['triggers']), ('soft', ['seconds']))
         _, hard = self.sample([self.claim], errors=20)
         self.assertEqual(self.sample([self.claim, hard], minutes=90, turn='later'), (True, None))
         paused, event = self.sample([self.claim, hard, {'kind': 'run_stop'}, {'kind': 'run_resume'}], minutes=90)
         self.assertFalse(paused)
+        assert event is not None
         self.assertNotEqual(event['kind'], BUDGET_EVENT)
+
+    def test_post_resume_events_count_without_a_legacy_stop_fence(self):
+        for count, severity in ((120, 'soft'), (240, 'hard')):
+            with self.subTest(severity=severity):
+                scope = {**self.scope, 'stop_revision': 17}
+                legacy = dict(task_name='work', claim_id='claim', binding_id='binding', kind='task_tool_finished')
+                rows = [self.claim, *([legacy] * 240), {'kind': 'run_stop'}, {'kind': 'run_resume'},
+                        dict(legacy, late_after_stop=True), dict(legacy, late_after_takeover=True),
+                        dict(legacy, stop_revision=16), dict(legacy, binding_id='other'), *([legacy] * count)]
+                paused, event = sample_budget({'decisions': rows}, scope, turn='resumed', now=self.now,
+                                              terminal_errors=0)
+                assert event is not None
+                self.assertEqual((paused, event['severity'], event['counts']['events']),
+                                 (severity == 'hard', severity, count))
 
     def test_repeated_terminal_errors_pause_and_exclude_run_from_active_lists(self):
         fixture = host_fixture.HostSignalsTests()
@@ -66,11 +85,21 @@ class WorkBudgetTests(unittest.TestCase):
         fixture.fire(host, 'post_llm_call', turn_id='followup', user_message='What happened?')
         self.assertEqual(paused, read())
         self.assertEqual(paused['decisions'][-1]['stalled_alert']['reason'], BUDGET_PAUSE)
-        self.assertEqual(Queries(fixture.root).run_show(run_id)['display_status'], '等待人工恢复')
+        queries = Queries(fixture.root)
+        self.assertEqual(queries.run_show(run_id)['display_status'], '等待人工恢复')
         views = RunViews(fixture.root, profile='dev')
         detail = reads.get_run(views, run_id, {})
         self.assertEqual((detail.activity, detail.wait_cause), ('awaiting_human', BUDGET_PAUSE))
         self.assertEqual(reads.list_runs(views, {'status': 'active'}).items, [])
+        for query in ('status=active', 'activity=active'):
+            self.assertNotIn(run_id.encode(), views.render('/runs', query))
+        self.assertIn(run_id.encode(), views.render('/runs', 'status=inactive'))
+        listed, = queries.run_list()['runs']
+        older_active = {**listed, 'run_id': 'active', 'created_at': '2025-01-01T00:00:00Z',
+                        'display_status': '执行中', 'stalled_alert': None}
+        self.assertEqual([row['run_id'] for row in order_runs([listed, older_active])], ['active', run_id])
+        waiting_ci = {**older_active, 'wait_cause': 'ci_not_triggered'}
+        self.assertEqual(matching_runs([waiting_ci], {'status': 'active'}), [])
         page = views.render('/runs/' + run_id)
         self.assertIn(b'Task budget exhausted', page)
         self.assertNotIn('R · 执行中'.encode(), page)
