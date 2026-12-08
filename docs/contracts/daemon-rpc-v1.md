@@ -1,12 +1,12 @@
 # Evolis daemon JSON-RPC v1
 
-The contract and codec live in `evolis.contracts.rpc`. `evolis.surfaces.daemon.server.UnixRPCServer` implements the opt-in Linux/macOS listener; importing the package starts nothing and existing CLI and Hermes routes are unchanged.
+The contract and codec live in `evolis.contracts.rpc`. `evolis.surfaces.daemon.server.UnixRPCServer` implements the opt-in Linux/macOS listener; importing the package starts nothing and the installed Hermes plugin still uses its existing in-process routes.
 
 The caller supplies an absolute or relative socket path with a trusted parent path (the immediate directory must be owner-controlled and private). Keep the path short enough for the OS Unix socket address limit. The server does not overwrite an existing endpoint; after an unclean exit, an operator must verify no daemon is listening before removing a stale socket. A normal shutdown closes client connections and removes the socket. Connections are capped and incomplete reads and blocked writes time out. Connections process frames in order; a new connection starts unnegotiated. Without an injected dispatcher all non-handshake operations are denied. A dispatcher is responsible for validating tool arguments and binding calls to an authorized session; peer UID equality alone does not authorize a tool call.
 
 `evolis.surfaces.daemon.runtime.daemon_runtime` composes the listener with a POSIX child supervisor, without loading Hermes. On exit it stops RPC ingress before terminating owned process groups and reaping direct children. This is not a general orphan reaper: children must keep their group leader alive while work is active and must not leave their group. The core does not yet provide log redirection or rotation.
 
-This phase does not wire Dashboard or wake supervision, server-initiated events, Windows named pipes, MCP, or daemon lifecycle commands. There is no earlier wire version than v1, and no second tool-schema revision is advertised. The future push protocol must be specified separately; v1 rejects notifications.
+The CLI can start and stop the listener, and `evolis mcp` bridges stdio discovery and invocation to it. The production catalog currently advertises only `evolis_daemon_status`: it accepts an empty object and reports that the v1 listener is responding, not that any Run or host is ready. The listener does not infer Run ownership from caller-supplied IDs. Workflow tools, authoritative host hooks, native approvals and external wakes remain unavailable over this connection until their authorization and delivery contracts are reviewed. The Dashboard runs separately. Windows named pipes are not implemented. There is no earlier wire version than v1, and no second tool-schema revision is advertised. The future push protocol must be specified separately; v1 rejects notifications.
 
 ## Opt-in Hermes client
 

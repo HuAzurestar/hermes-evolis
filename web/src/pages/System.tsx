@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getSystem } from "../api/client.js";
+import { profileScope } from "../route.js";
 import { linkClass } from "./readViews.js";
 
 type SystemPanel = components["schemas"]["SystemPanel"];
@@ -114,8 +115,8 @@ export default function System({
   profile: string;
   root: string;
 }) {
-  const legacy = root.replace(/\/next$/, "/legacy");
-  const scope = root.replace(/\/next$/, "");
+  const scope = profileScope(root);
+  const legacy = `${scope}/legacy`;
   const system = useQuery({
     queryKey: [profile, "system"],
     queryFn: () => getSystem(profile),
