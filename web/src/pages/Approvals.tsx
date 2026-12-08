@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getRun, listRuns } from "../api/client.js";
 import { dashboardMeta, profileScope } from "../route.js";
+import { OpenSession } from "./OpenSession.js";
 import { InteractionForm } from "./InteractionForm.js";
 import { Activity, Timestamp, buttonClass, linkClass } from "./readViews.js";
 
@@ -80,6 +81,7 @@ function RunShortlist({ profile, root }: PageProps) {
                 {run.current_task ?? "No current task"} ·{" "}
                 <Activity value={run.activity} />
               </p>
+              <OpenSession {...run} />
             </li>
           ))}
         </ul>
@@ -144,6 +146,7 @@ function RunApproval({
         Run {runId} · Revision {run.data.revision} ·{" "}
         <Activity value={run.data.activity} />
       </p>
+      <OpenSession {...run.data} />
       {receipt !== null && (
         <p role="status">Answer recorded at revision {receipt}.</p>
       )}

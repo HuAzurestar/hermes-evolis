@@ -57,6 +57,8 @@ def read_parameters(request: Request, path: str, method: str) -> dict:
         values = request.path_params if parameter['in'] == 'path' else query
         if name in values:
             result[name] = _parameter(values[name], schema)
+        elif parameter['required']:
+            raise APIError(400)
         elif 'default' in schema:
             result[name] = schema['default']
     return result

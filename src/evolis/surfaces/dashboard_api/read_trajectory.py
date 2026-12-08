@@ -1,15 +1,14 @@
 """Read-only trajectory metadata and safe, correlated wire views."""
-import hashlib
-import json
-from collections import defaultdict
+from datetime import datetime
 from operator import attrgetter
 
 from evolis.contracts.dashboard import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
-from evolis.core.trajectory.trajectory import OUTCOMES, TRACKS, TrajectoryStore
+from evolis.core.trajectory.index_activity import run_observations, run_tree
+from evolis.core.trajectory.trajectory import OUTCOMES, TrajectoryStore
 
-from .read_common import aware_time, page_items, safe_identifier
+from .read_common import aware_time, page_window, read_cursor, safe_identifier
 
-__all__ = ['trajectory_events', 'trajectory_tree', 'observations', 'task_label']
+__all__ = ['trajectory_events', 'trajectory_tree', 'task_label']
 
 _LABELS = {
     'run.created': 'Run created', 'task.checkout': 'Checkout',
@@ -20,86 +19,50 @@ _LABELS = {
     'subagent.started': 'Subagent started', 'subagent.finished': 'Subagent ended',
     'child.span': 'Child execution', 'friction_detected': 'Friction detected',
 }
-_METADATA = ('event_id', 'run_id', 'session_id', 'turn_id', 'task', 'track', 'kind', 'outcome',
-             'observed_at', 'model', 'agent_runtime', 'checkout_action', 'error_kind',
-             'error_class', 'friction_code', 'subtype', 'revision', 'wait_cause')
 
 
-def observations(views, *, run_id=None, since=None, until=None):
-    # The legacy indexed query can repair its SQLite index. On GET read only
-    # complete, published JSONL lines instead; never resolve payload references.
-    for row in TrajectoryStore(views.queries.root).published_events():
-        if run_id is not None and row.get('run_id') != run_id:
-            continue
-        at = aware_time(row.get('observed_at'))
-        if at is not None and (since is None or since <= at) and (until is None or at < until):
-            metadata = {key: row.get(key) for key in _METADATA}
-            payload = row.get('payload')
-            if row.get('track') == 'evolis' and isinstance(payload, dict):
-                revision = payload.get('revision')
-                if type(revision) is int:
-                    metadata['revision'] = revision
-            yield metadata | {'observed_at': at}
-
-
-def task_label(row, known_tasks):
-    value = row.get('task')
+def task_label(value, known_tasks):
     task = value.rsplit('@', 1)[0] if isinstance(value, str) else None
     return safe_identifier(task) if task in known_tasks else None
 
 
-def _event_rows(views, run_id):
+def _event_rows(views, run_id, *, cursor=None, limit=-1):
     snapshot = views.queries.run_snapshot(run_id)  # Never expose trajectory for an unknown Run.
-    rows = []
-    for row in observations(views, run_id=run_id):
-        if not safe_identifier(row['event_id'], pattern=r'[a-f0-9]{32}') or row['track'] not in TRACKS:
-            continue
-        task = task_label(row, snapshot['task_states'])
-        rows.append((row, task))
-    return sorted(rows, key=lambda pair: (pair[0]['observed_at'], pair[0]['event_id']))
+    store = TrajectoryStore(views.queries.root)
+    for row in run_observations(store, run_id, cursor=cursor, limit=limit):
+        if (at := aware_time(row['observed_at'])) is not None:
+            yield row, task_label(row['task'], snapshot['task_states']), at
 
 
-def _group(row, task):
-    session, turn = row['session_id'], row['turn_id']
-    if all(isinstance(item, str) and item and item not in ('unknown', '[REDACTED]') for item in (session, turn)):
-        raw = json.dumps([row['run_id'], task, session, turn]).encode()
-        return 'turn-' + hashlib.sha256(raw).hexdigest()
-    return None
+def _kind(kind):
+    return safe_identifier(kind) or 'unknown'
 
 
-def _kind(row):
-    return safe_identifier(row['kind']) or 'unknown'
-
-
-def _label(row):
-    return _LABELS.get(_kind(row), 'Recorded event')
+def _label(kind):
+    return _LABELS.get(_kind(kind), 'Recorded event')
 
 
 def trajectory_events(views, run_id, params):
+    resource = f'trajectory/events/{run_id}'
+    limit = params.get('limit', 50)
+    rows = _event_rows(views, run_id, cursor=read_cursor(views, resource, params), limit=limit + 1)
     events = [TrajectoryEvent(event_id=row['event_id'], node_id=row['event_id'], task_name=task,
-                              track=row['track'], kind=_kind(row), occurred_at=row['observed_at'],
-                              outcome=row['outcome'] if row['outcome'] in OUTCOMES else None, summary=_label(row))
-              for row, task in _event_rows(views, run_id)]
-    return TrajectoryEventPage(**page_items(views, f'trajectory/events/{run_id}', events, params,
-                                            identity=attrgetter('event_id')))
+                              track=row['track'], kind=_kind(row['kind']), occurred_at=at,
+                              outcome=row['outcome'] if row['outcome'] in OUTCOMES else None,
+                              summary=_label(row['kind']))
+              for row, task, at in rows]
+    return TrajectoryEventPage(**page_window(views, resource, events, limit, identity=attrgetter('event_id')))
 
 
 def trajectory_tree(views, run_id, params):
-    groups = defaultdict(list)
-    nodes = []
-    for row, task in _event_rows(views, run_id):
-        parent = _group(row, task)
-        node = TrajectoryNode(node_id=row['event_id'], parent_id=parent, task_name=task,
-                              occurred_at=row['observed_at'], label=_label(row), narration=None)
-        if parent is None:
-            nodes.append(node)
-        else:
-            groups[parent].append(node)
-    for parent, children in groups.items():
-        first = children[0]
-        nodes.append(TrajectoryNode(node_id=parent, parent_id=None, task_name=first.task_name,
-                                    occurred_at=first.occurred_at, label='Turn', narration=None))
-    nodes.sort(key=lambda node: (node.occurred_at, node.node_id))
-    ordered = [item for root in nodes for item in (root, *groups.get(root.node_id, ()))]
-    return TrajectoryTreePage(**page_items(views, f'trajectory/tree/{run_id}', ordered, params,
-                                           identity=attrgetter('node_id')))
+    resource = f'trajectory/tree/{run_id}'
+    limit = params.get('limit', 50)
+    snapshot = views.queries.run_snapshot(run_id)
+    store = TrajectoryStore(views.queries.root)
+    rows = run_tree(store, run_id, cursor=read_cursor(views, resource, params), limit=limit + 1)
+    nodes = [TrajectoryNode(node_id=row.node_id, parent_id=row.parent_id or None,
+                            task_name=task_label(row.task, snapshot['task_states']),
+                            occurred_at=datetime.fromisoformat(row.observed_at),
+                            label='Turn' if row.node_id != row.event_id else _label(row.kind), narration=None)
+             for row in rows]
+    return TrajectoryTreePage(**page_window(views, resource, nodes, limit, identity=attrgetter('node_id')))

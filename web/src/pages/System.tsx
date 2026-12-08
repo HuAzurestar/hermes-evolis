@@ -1,8 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
-import { getSystem } from "../api/client.js";
-import { profileScope } from "../route.js";
-import { linkClass } from "./readViews.js";
+import { getIntegrations, getSystem } from "../api/client.js";
+import { dashboardMeta, profileScope } from "../route.js";
+import { linkClass, Timestamp } from "./readViews.js";
+import { ReleaseCheck } from "./ReleaseCheck.js";
+import { AssetInventory } from "./AssetInventory.js";
+import { DaemonRestart } from "./DaemonRestart.js";
 
 type SystemPanel = components["schemas"]["SystemPanel"];
 const configMessages: Record<
@@ -33,6 +36,8 @@ function OperatorStatus({
   status: SystemPanel;
   scope: string;
 }) {
+  const csrf = dashboardMeta("csrf");
+  const canRestart = status.restart_supported && csrf;
   const {
     daemon,
     restart_required: restartRequired,
@@ -63,13 +68,34 @@ function OperatorStatus({
           <p role="status">The daemon needs a restart.</p>
         )}
         <p>
-          Restart is not available from this screen. Check{" "}
+          {!canRestart && "Restart is not available from this screen. "}Check{" "}
           <a className={linkClass} href={`${scope}/requests`}>
             legacy service diagnostics
           </a>{" "}
-          for more context; use your local operator procedure to restart the
-          daemon.
+          for more context.
         </p>
+        {canRestart && (
+          <DaemonRestart
+            key={status.profile}
+            profile={status.profile}
+            csrf={csrf}
+          />
+        )}
+      </section>
+      <section className="space-y-2" aria-label="Hook diagnostics">
+        <h2 className="text-lg font-semibold">Hook diagnostics</h2>
+        <p>
+          Buffered receipts (all Profiles):{" "}
+          {status.hook_events_buffered ?? "Unavailable"}
+        </p>
+        <p>A receipt does not indicate tool or Task success.</p>
+        {status.hook_last_received_at != null && (
+          <p>
+            Latest receipt: <Timestamp value={status.hook_last_received_at} />
+            {status.hook_last_body_bytes != null &&
+              ` · ${status.hook_last_body_bytes} body bytes`}
+          </p>
+        )}
       </section>
       <section className="space-y-2" aria-label="Subprocesses">
         <h2 className="text-lg font-semibold">Subprocesses</h2>
@@ -98,13 +124,42 @@ function OperatorStatus({
             ({ component, code }) => `${component}: ${configMessages[code]}`,
           )}
         />
-        <p>
-          <a className={linkClass} href={`${scope}/integrations`}>
-            Open legacy integrations settings
-          </a>
-        </p>
       </section>
     </>
+  );
+}
+
+function IntegrationStatus({
+  profile,
+  scope,
+}: {
+  profile: string;
+  scope: string;
+}) {
+  const saved = useQuery({
+    queryKey: [profile, "integrations"],
+    queryFn: () => getIntegrations(profile),
+  });
+  return (
+    <section className="space-y-2" aria-label="Integrations">
+      <h2 className="text-lg font-semibold">Integrations</h2>
+      {saved.isPending && (
+        <p role="status">Loading saved integration settings…</p>
+      )}
+      {saved.isError && (
+        <p role="alert">Saved integration settings are unavailable.</p>
+      )}
+      {saved.data && (
+        <p>
+          Multica: {saved.data.enabled ? "Enabled" : "Disabled"} · Connections:{" "}
+          {saved.data.connection_count} · Default:{" "}
+          {saved.data.default_connection ?? "None"}
+        </p>
+      )}
+      <a className={linkClass} href={`${scope}/integrations`}>
+        Open legacy integrations settings
+      </a>
+    </section>
   );
 }
 
@@ -151,7 +206,12 @@ export default function System({
             <dd>{system.data.health}</dd>
           </dl>
           {system.data.access_mode === "local_operator" ? (
-            <OperatorStatus status={system.data} scope={scope} />
+            <>
+              <ReleaseCheck profile={profile} />
+              <IntegrationStatus profile={profile} scope={scope} />
+              <AssetInventory profile={profile} scope={scope} />
+              <OperatorStatus status={system.data} scope={scope} />
+            </>
           ) : (
             <p>
               Daemon, subprocess, port, configuration, and restart details are

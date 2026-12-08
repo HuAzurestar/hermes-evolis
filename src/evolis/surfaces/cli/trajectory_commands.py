@@ -21,7 +21,8 @@ def trajectory_parser(commands, query_options, profile_options):
     export = sub.add_parser('export-case', aliases=['export'], parents=[query_options],
                             help='Export a structure-only benchmark to stdout')
     compare = sub.add_parser('compare', parents=[query_options], help='Compare two local benchmark artifacts')
-    for leaf in (timeline, stats, annotate, export):
+    compact = sub.add_parser('compact', parents=[query_options], help='Seal and compress local log segments')
+    for leaf in (timeline, stats, annotate, export, compact):
         profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
     for leaf in (timeline, stats, export):
@@ -104,7 +105,19 @@ def trajectory_command(args, *, profile_root, on_missing):
 
     if args.trajectory_action in ('annotate', 'export-case', 'export', 'compare'):
         return _trajectory_benchmark(args, profile_root, trajectory.TrajectoryStore, stats.Pricing)
+    if args.trajectory_action == 'compact':
+        return _compact(trajectory.TrajectoryStore(profile_root(args, args.profile_parser)))
     return _trajectory_read(args, profile_root, trajectory, stats)
+
+
+def _compact(store):
+    try:
+        segments, saved = store.compact()
+    except (OSError, EOFError, ValueError, sqlite3.Error) as exc:
+        sys.stderr.write(f'evolis trajectory compact: {exc}\n')
+        return 1
+    sys.stdout.write(json.dumps({'segments_compressed': segments, 'bytes_saved': saved}) + '\n')
+    return 0
 
 
 def _read_filters(args, trajectory):
@@ -168,7 +181,7 @@ def _trajectory_read(args, profile_root, trajectory, stats):
                 _write_timeline(rows)
                 return 0
             result = {'events': rows}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, DecimalException) as exc:
+    except (OSError, EOFError, ValueError, KeyError, TypeError, AttributeError, sqlite3.Error, DecimalException) as exc:
         sys.stderr.write(f'evolis trajectory {action}: could not read records: {exc}\n')
         return 1
     output = json.dumps({'schema': f'evolis.query.trajectory_{action}/v1', **result}, indent=None if args.json else 2)

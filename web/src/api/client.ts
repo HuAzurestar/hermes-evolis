@@ -20,24 +20,17 @@ function runPath(runId: string) {
   return `/runs/${runId}`;
 }
 
-async function read<T>(
-  profile: string,
-  path: string,
-  query: Query = {},
-): Promise<T> {
+async function readJson<T>(path: string, query: Query = {}): Promise<T> {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) params.set(name, String(value));
   }
-  const response = await fetch(
-    `${apiRoot(profile)}${path}${params.size ? `?${params}` : ""}`,
-    {
-      headers: { Accept: "application/json" },
-      credentials: "same-origin",
-      redirect: "error",
-      cache: "no-store",
-    },
-  );
+  const response = await fetch(`${path}${params.size ? `?${params}` : ""}`, {
+    headers: { Accept: "application/json" },
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
   if (
     !response.ok ||
     !/^application\/json(?:;|$)/i.test(
@@ -50,6 +43,16 @@ async function read<T>(
   }
   return (await response.json()) as T;
 }
+
+function read<T>(profile: string, path: string, query?: Query) {
+  return readJson<T>(`${apiRoot(profile)}${path}`, query);
+}
+
+export const listProfiles = (current: string) =>
+  readJson<ReadJson<operations["listProfiles"]>>(
+    `${dashboardBase()}/api/v1/profiles`,
+    { current },
+  );
 
 export async function answerInteraction(
   profile: string,
@@ -92,8 +95,145 @@ export async function answerInteraction(
 
 export const listRuns = (profile: string, params?: ListParams) =>
   read<ReadJson<operations["listRuns"]>>(profile, "/runs", params);
+export const listProjects = (profile: string) =>
+  read<ReadJson<operations["listProjects"]>>(profile, "/projects");
+export const getProjectEditor = (profile: string, project?: string) =>
+  read<ReadJson<operations["getProjectEditor"]>>(profile, "/projects/editor", {
+    project,
+  });
+
+export type ProjectEdit =
+  operations["editProject"]["requestBody"]["content"]["application/json"];
+
+export async function projectResources(
+  profile: string,
+  body: operations["projectResources"]["requestBody"]["content"]["application/json"],
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}/projects/resources`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error(
+      `Resource request failed (HTTP ${String(response.status)}). Reopen the editor before retrying.`,
+    );
+  }
+  return (await response.json()) as ReadJson<operations["projectResources"]>;
+}
+
+export async function editProject(
+  profile: string,
+  body: ProjectEdit,
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}/projects/editor`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(body),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (response.status === 409)
+    throw new Error("Registry changed. Reopen the editor before saving.");
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error(
+      `No save receipt (HTTP ${String(response.status)}). Check the registry before retrying.`,
+    );
+  }
+  return (await response.json()) as ReadJson<operations["editProject"]>;
+}
 export const getRun = (profile: string, runId: string, revision?: number) =>
   read<ReadJson<operations["getRun"]>>(profile, runPath(runId), { revision });
+export const getRunActions = (profile: string, runId: string) =>
+  read<ReadJson<operations["getRunActions"]>>(
+    profile,
+    `${runPath(runId)}/actions`,
+  );
+
+type RunActionBody = {
+  [K in "wake" | "retry-ready"]: components["schemas"]["RunRevisionRequest"];
+} & {
+  cancel: components["schemas"]["CancelRunRequest"];
+  "interaction-recover": components["schemas"]["RecoverInteractionRequest"];
+  "rsi/feedback": operations["recordFeedback"]["requestBody"]["content"]["application/json"];
+};
+
+type RunActionResult<K extends keyof RunActionBody> = K extends "rsi/feedback"
+  ? ReadJson<operations["recordFeedback"]>
+  : ReadJson<operations["cancelRun"]>;
+
+export async function submitRunAction<K extends keyof RunActionBody>(
+  profile: string,
+  runId: string,
+  action: K,
+  body: RunActionBody[K],
+  csrf: string,
+) {
+  const response = await fetch(
+    `${apiRoot(profile)}${runPath(runId)}/${action}`,
+    {
+      method: "POST",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Evolis-CSRF": csrf,
+      },
+      body: JSON.stringify(body),
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+    },
+  );
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  )
+    throw new Error(
+      `No receipt received (HTTP ${String(response.status)}). Reload the Run before trying again.`,
+    );
+  return (await response.json()) as RunActionResult<K>;
+}
+const taskPath = (runId: string, task: string) =>
+  `${runPath(runId)}/tasks/${encodeURIComponent(task)}`;
+export const getRunTask = (profile: string, runId: string, task: string) =>
+  read<ReadJson<operations["getRunTask"]>>(profile, taskPath(runId, task));
+export const getEvidencePreview = (
+  profile: string,
+  runId: string,
+  task: string,
+  query: operations["getEvidencePreview"]["parameters"]["query"],
+) =>
+  read<ReadJson<operations["getEvidencePreview"]>>(
+    profile,
+    `${taskPath(runId, task)}/evidence`,
+    query,
+  );
 export const getTree = (profile: string, runId: string, cursor?: string) =>
   read<ReadJson<operations["getTrajectoryTree"]>>(
     profile,
@@ -108,10 +248,143 @@ export const getEvents = (profile: string, runId: string, cursor?: string) =>
   );
 export const getInsights = (profile: string) =>
   read<ReadJson<operations["getInsights"]>>(profile, "/insights");
+export const getBenchmark = (
+  profile: string,
+  runId: string,
+  query: operations["getBenchmark"]["parameters"]["query"],
+) =>
+  read<ReadJson<operations["getBenchmark"]>>(
+    profile,
+    `${runPath(runId)}/rsi/benchmark`,
+    query,
+  );
+export const getFeedbackHistory = (
+  profile: string,
+  runId: string,
+  task: string,
+) =>
+  read<ReadJson<operations["getFeedbackHistory"]>>(
+    profile,
+    `${runPath(runId)}/rsi/feedback`,
+    task ? { task } : {},
+  );
 export const getSystem = (profile: string) =>
   read<ReadJson<operations["getSystem"]>>(profile, "/system");
 export const getReleaseNotice = (profile: string) =>
   read<ReadJson<operations["getReleaseNotice"]>>(profile, "/release-notice");
+
+export async function restartDaemon(profile: string, csrf: string) {
+  const response = await fetch(`${apiRoot(profile)}/system/restart`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify({
+      component: "daemon",
+    } satisfies operations["restartDaemon"]["requestBody"]["content"]["application/json"]),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (
+    response.status !== 202 ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error(
+      `No restart receipt (HTTP ${String(response.status)}). Check the daemon before retrying.`,
+    );
+  }
+  return (await response.json()) as operations["restartDaemon"]["responses"][202]["content"]["application/json"];
+}
+export const listAssets = (profile: string) =>
+  read<ReadJson<operations["listAssets"]>>(profile, "/assets");
+export const getAssetDefinition = (
+  profile: string,
+  kind: operations["getAssetDefinition"]["parameters"]["path"]["kind"],
+  name: string,
+) =>
+  read<ReadJson<operations["getAssetDefinition"]>>(
+    profile,
+    `/assets/${kind}/${encodeURIComponent(name)}`,
+  );
+const assetUpgradePath = (name: string) =>
+  `/assets/workflow/${encodeURIComponent(name)}/upgrade`;
+export const previewAssetUpgrade = (profile: string, name: string) =>
+  read<ReadJson<operations["previewAssetUpgrade"]>>(
+    profile,
+    assetUpgradePath(name),
+  );
+
+export async function applyAssetUpgrade(
+  profile: string,
+  name: string,
+  revision: string,
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}${assetUpgradePath(name)}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify({
+      revision,
+      confirm: "apply",
+    } satisfies operations["applyAssetUpgrade"]["requestBody"]["content"]["application/json"]),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  ) {
+    throw new Error(
+      `No asset receipt (HTTP ${String(response.status)}). Preview again before retrying.`,
+    );
+  }
+  return (await response.json()) as ReadJson<operations["applyAssetUpgrade"]>;
+}
+
+export const getIntegrations = (profile: string) =>
+  read<ReadJson<operations["getIntegrations"]>>(profile, "/integrations");
+export const getUpdates = (profile: string) =>
+  read<ReadJson<operations["getUpdates"]>>(profile, "/updates");
+
+export async function checkUpdates(
+  profile: string,
+  includeTest: boolean,
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}/updates/check`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify({
+      include_test: includeTest,
+    } satisfies operations["checkUpdates"]["requestBody"]["content"]["application/json"]),
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (
+    !response.ok ||
+    !/^application\/json(?:;|$)/i.test(
+      response.headers.get("content-type") ?? "",
+    )
+  )
+    throw new Error("Could not request a release check.");
+}
 
 export function decodeInvalidation(
   raw: unknown,

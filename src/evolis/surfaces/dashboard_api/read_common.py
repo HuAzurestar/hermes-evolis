@@ -10,10 +10,13 @@ from datetime import datetime, timezone
 
 from evolis.core.trajectory.trajectory import redact
 
-__all__ = ['aware_time', 'is_preview', 'page_items', 'safe_identifier', 'safe_text']
+__all__ = ['aware_time', 'is_preview', 'page_items', 'page_window', 'read_cursor', 'safe_identifier', 'safe_text']
 
 _MAX_TEXT = 2048
 _CURSOR_FIELDS = 2
+_PRIVATE_TEXT = re.compile(r'\\|(?:password|passphrase|secret|credentials?|token|api.key)', re.I)
+# Accept word/word labels while rejecting rooted paths, URLs and path-like segments.
+_PATH_TEXT = re.compile(r'(?<![^\W\d_])/|/(?![^\W\d_])|[\w.-]+/[\w-]+(?:/|\.[\w-])')
 
 
 def aware_time(value):
@@ -43,8 +46,7 @@ def safe_text(value):
     # Fail closed on redaction; choices are submitted verbatim and must not be rewritten.
     if not isinstance(value, str) or not (1 <= len(value) <= _MAX_TEXT) or not value.isprintable():
         return None
-    if redact(value) != value or re.search(r'[/\\]|(?:password|passphrase|secret|credentials?|token|api.key)',
-                                           value, re.I):
+    if redact(value) != value or _PRIVATE_TEXT.search(value) or _PATH_TEXT.search(value):
         return None
     return value if value.strip() else None
 
@@ -68,19 +70,27 @@ def _cursor_anchor(cursor, scope):
         raise ValueError('Invalid cursor') from exc
 
 
+def read_cursor(views, resource, params):
+    if (cursor := params.get('cursor')) is not None:
+        return _cursor_anchor(cursor, _cursor_scope(views, resource))
+    return None
+
+
+def page_window(views, resource, rows, limit, *, identity):
+    items = rows[:limit]
+    next_cursor = None
+    if len(rows) > limit:
+        payload = json.dumps([_cursor_scope(views, resource), identity(items[-1])], separators=(',', ':')).encode()
+        next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip('=')
+    return {'items': items, 'next_cursor': next_cursor}
+
+
 def page_items(views, resource, rows, params, *, identity):
     """A continuation is scoped to one visible resource and its normalized filters."""
-    scope = _cursor_scope(views, resource)
     start = 0
-    if (cursor := params.get('cursor')) is not None:
-        anchor = _cursor_anchor(cursor, scope)
+    if (anchor := read_cursor(views, resource, params)) is not None:
         start = next((index + 1 for index, row in enumerate(rows) if identity(row) == anchor), 0)
         if not start:
             raise ValueError('Cursor no longer identifies an item')
-    end = start + params.get('limit', 50)
-    items = rows[start:end]
-    next_cursor = None
-    if end < len(rows):
-        payload = json.dumps([scope, identity(items[-1])], separators=(',', ':')).encode()
-        next_cursor = base64.urlsafe_b64encode(payload).decode().rstrip('=')
-    return {'items': items, 'next_cursor': next_cursor}
+    limit = params.get('limit', 50)
+    return page_window(views, resource, rows[start:start + limit + 1], limit, identity=identity)

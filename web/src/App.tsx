@@ -1,18 +1,21 @@
 import {
   QueryClient,
   QueryClientProvider,
+  useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect } from "react";
-import { subscribe } from "./api/client.js";
+import { listProfiles, subscribe } from "./api/client.js";
 import ReleaseNotice from "./ReleaseNotice.js";
-import { parseRoute, profileScope } from "./route.js";
+import { parseRoute, profileRunsPath, profileScope } from "./route.js";
+import { ThemePicker } from "./ThemePicker.js";
 
 const Runs = lazy(() => import("./pages/Runs.js"));
 const Trace = lazy(() => import("./pages/Trace.js"));
 const Insights = lazy(() => import("./pages/Insights.js"));
 const Approvals = lazy(() => import("./pages/Approvals.js"));
 const System = lazy(() => import("./pages/System.js"));
+const Projects = lazy(() => import("./pages/Projects.js"));
 const client = new QueryClient({
   defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
 });
@@ -43,6 +46,37 @@ function LiveUpdates({ profile }: { profile: string }) {
   return null;
 }
 
+function ProfilePicker({ profile, root }: { profile: string; root: string }) {
+  const { data } = useQuery({
+    queryKey: ["dashboard-profiles", profile],
+    queryFn: () => listProfiles(profile),
+  });
+  const available = data?.profiles.filter((name) =>
+    profileRunsPath(root, name),
+  );
+  return available?.includes(profile) && available.length > 1 ? (
+    <label className="flex items-center gap-2 text-sm text-slate-600">
+      Profile
+      <select
+        className="max-w-44"
+        value={profile}
+        onChange={(event) => {
+          const path = profileRunsPath(root, event.currentTarget.value);
+          if (path) window.location.assign(path);
+        }}
+      >
+        {available.map((name) => (
+          <option key={name} value={name}>
+            {name === data?.default_profile ? `${name} (default)` : name}
+          </option>
+        ))}
+      </select>
+    </label>
+  ) : (
+    <span className="text-sm text-slate-600">Profile: {profile}</span>
+  );
+}
+
 export default function App() {
   const route = parseRoute(window.location.pathname);
   if (!route)
@@ -59,6 +93,7 @@ export default function App() {
     ["insights", "Insights"],
     ["approvals", "Approvals & input"],
     ["system", "System"],
+    ["projects", "Projects"],
   ] as const;
   return (
     <QueryClientProvider client={client}>
@@ -67,16 +102,20 @@ export default function App() {
         Skip to content
       </a>
       <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center gap-5 p-4">
-          <strong>
-            Evolis{" "}
-            <span className="font-normal text-slate-600">/ {profile}</span>
-          </strong>
-          <nav aria-label="Dashboard" className="flex flex-wrap gap-4">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:px-6">
+          <strong>Evolis</strong>
+          <ProfilePicker {...props} />
+          <ThemePicker />
+          <nav aria-label="Dashboard" className="flex flex-wrap gap-1">
             {nav.map(([key, label]) => (
               <a
                 key={key}
-                href={`${root}/${key}`}
+                href={
+                  key === "projects"
+                    ? `${scope}/next/projects`
+                    : `${root}/${key}`
+                }
+                className="rounded-md px-3 py-2 text-sm font-medium text-slate-700 no-underline hover:bg-slate-100 aria-[current=page]:bg-slate-100"
                 aria-current={
                   key === (page === "trace" ? "runs" : page)
                     ? "page"
@@ -87,17 +126,25 @@ export default function App() {
               </a>
             ))}
           </nav>
-          <nav aria-label="Legacy Dashboard" className="flex flex-wrap gap-4">
-            <a href={legacy}>Legacy page</a>
-            <a href={`${scope}/projects`}>Projects</a>
-            <a href={`${scope}/integrations`}>Integrations</a>
-            <a href={`${scope}/updates`}>Updates</a>
-            <a href={`${scope}/platform-preview`}>Platform preview</a>
-          </nav>
+          <details className="relative text-sm sm:ml-auto">
+            <summary className="cursor-pointer rounded-md px-3 py-2 hover:bg-slate-100">
+              Legacy tools
+            </summary>
+            <nav
+              aria-label="Legacy Dashboard"
+              className="absolute z-10 grid min-w-40 gap-2 rounded border border-slate-200 bg-white p-3 shadow-md sm:right-0"
+            >
+              <a href={legacy}>Legacy page</a>
+              <a href={`${scope}/projects`}>Projects</a>
+              <a href={`${scope}/integrations`}>Integrations</a>
+              <a href={`${scope}/updates`}>Updates</a>
+              <a href={`${scope}/platform-preview`}>Platform preview</a>
+            </nav>
+          </details>
           <ReleaseNotice profile={profile} />
         </div>
       </header>
-      <main id="dashboard-main" className="mx-auto max-w-7xl p-4 sm:p-6">
+      <main id="dashboard-main" className="min-w-0 p-4 sm:p-6">
         <Suspense fallback={<p role="status">Loading Dashboard…</p>}>
           {page === "runs" ? (
             <Runs {...props} />
@@ -107,6 +154,8 @@ export default function App() {
             <Insights {...props} />
           ) : page === "approvals" ? (
             <Approvals {...props} />
+          ) : page === "projects" ? (
+            <Projects {...props} />
           ) : (
             <System {...props} />
           )}

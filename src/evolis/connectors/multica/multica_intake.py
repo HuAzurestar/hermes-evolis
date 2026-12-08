@@ -20,7 +20,7 @@ TOOLS = frozenset((BIND, READ, DETAILS))
 METHOD = 'evolis.multica_intake_receipt'
 _PROFILE = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
 BINDING_FIELDS = ('workspace_id', 'project_id', 'issue_id', 'identifier', 'repository',
-                  'connection', 'connection_fingerprint', 'roles')
+                  'connection', 'connection_fingerprint', 'roles', 'issue_url')
 BINDING_IDENTITY = ('workspace_id', 'project_id', 'issue_id', 'repository', 'connection', 'connection_fingerprint')
 _ROUTING_TITLE_LIMIT = 1000
 _ROUTING_DESCRIPTION_LIMIT = 24000
@@ -258,7 +258,7 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
         if (row['id'], row['project_id']) != (bound['issue_id'], bound['project_id']):
             raise WorkspaceError('Multica did not return the bound issue and project.')
         return _result(row, details=details, include_title=include_title, **{k: bound[k] for k in (
-            'repository', 'connection', 'connection_fingerprint', 'roles') if k in bound})
+            'repository', 'connection', 'connection_fingerprint', 'roles', 'issue_url') if k in bound})
 
     cfg = _load(root)
     from_link = identity.keys() == {'issue_url'}
@@ -268,14 +268,14 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
             raise WorkspaceError('The named Multica connection is not configured.')
         return _fetch(root, cwd, args, details=details, include_title=include_title)
     row, workspace, name, command, env = _configured_issue(_active(cfg), identity)
-    connection = cfg['connections'][name]
-    wid = workspace['id']
+    connection, wid = cfg['connections'][name], workspace['id']
     if repository is None:
         defaults = connection.get('defaults', {}).get(wid, {})
         if 'project_id' not in defaults or defaults['project_id'] == row['project_id']:
             repository = defaults.get('repository')
     result = _result(row, details=details, include_title=include_title,
                      connection=name, connection_fingerprint=_bound_fingerprint(cfg, name),
+                     issue_url=f"{connection['server_url']}/{workspace['slug']}/issues/{row['id']}",
                      roles=connection['roles'].get(wid, {}), **({'repository': repository} if repository else {}))
     if include_routing:
         result.update(_routing_facts(row, command, env, include_project_resources=include_project_resources))

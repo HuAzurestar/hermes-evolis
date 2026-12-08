@@ -79,7 +79,7 @@ class TrajectoryTest(unittest.TestCase):
 
     def test_default_blob_threshold_and_exact_boundary(self):
         store = TrajectoryStore(self.store.root.parent)
-        self.assertEqual(DEFAULT_BLOB_THRESHOLD, 8192)
+        self.assertEqual(DEFAULT_BLOB_THRESHOLD, 2048)
         at_limit = 'a' * (DEFAULT_BLOB_THRESHOLD - 2)  # two JSON quotes
         ids = [store.append(track='agent', kind='tool.finished', trajectory_id='s', payload=payload)
                for payload in (at_limit, at_limit + 'b')]
@@ -87,6 +87,34 @@ class TrajectoryTest(unittest.TestCase):
         self.assertEqual(inline['payload'], at_limit)
         self.assertNotIn('format', blob['payload_ref'])
         self.assertEqual(store.resolve_payload(blob), at_limit + 'b')
+
+    def test_rotation_replays_unindexed_append_and_preserves_history_after_compaction(self):
+        store = TrajectoryStore(self.store.root.parent, segment_bytes=512)
+        payload = {'result': 'long tool output ' * 220}
+        fields = dict(track='agent', kind='tool.finished', trajectory_id='fixture', run_id='run', payload=payload)
+        old = store.append(**fields, observed_at='2026-01-01T00:00:03Z')
+        with patch.object(store, '_index', side_effect=RuntimeError('interrupted')):
+            with self.assertRaisesRegex(RuntimeError, 'interrupted'):
+                store.append(**fields, observed_at='2026-01-01T00:00:02Z')
+        new = store.append(**fields, observed_at='2026-01-01T00:00:01Z')
+        self.assertGreaterEqual(len(list((store.root / 'segments').glob('*.jsonl'))), 2)
+        raw = list(store.events())
+        self.assertEqual(len(raw), 3)
+        self.assertEqual([raw[0]['event_id'], raw[-1]['event_id']], [new, old])
+        self.assertEqual([store.resolve_payload(row) for row in raw], [payload] * 3)
+
+        with patch('evolis.core.trajectory.log_segments.os.replace', side_effect=OSError('archive publish failed')):
+            with self.assertRaisesRegex(OSError, 'archive publish failed'):
+                store.compact()
+        self.assertEqual(list(store.events()), raw)
+        self.assertEqual(store.compact()[0], 3)
+        self.assertEqual(store.compact(), (0, 0))
+        self.assertFalse(store.log.exists())
+        self.assertTrue(store.log.with_suffix('.jsonl.gz').is_file())
+        self.assertEqual(list(store.events()), raw)
+        store.index.unlink()
+        self.assertEqual(list(store.events()), raw)
+        self.assertEqual({row['event_id'] for row in store.published_events()}, {row['event_id'] for row in raw})
 
     def test_request_histories_share_redacted_elements_and_reduce_bytes(self):
         store = TrajectoryStore(self.store.root.parent)

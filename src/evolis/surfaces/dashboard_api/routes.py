@@ -11,11 +11,37 @@ from starlette.requests import ClientDisconnect
 from starlette.responses import JSONResponse, Response
 
 from evolis.contracts import dashboard as wire
+from evolis.contracts import dashboard_mutations as mutations
+from evolis.contracts.dashboard_assets import (
+    AssetInventory,
+    AssetPlan,
+    AssetPlanReceipt,
+    AssetPlanRequest,
+    DefinitionDetail,
+)
+from evolis.contracts.dashboard_integrations import IntegrationStatus
+from evolis.contracts.dashboard_projects import (
+    ProjectEdit,
+    ProjectEditor,
+    ProjectEditReceipt,
+    ProjectList,
+    ProjectResourceRequest,
+    ProjectResources,
+)
+from evolis.contracts.dashboard_rsi import BenchmarkPreview, FeedbackHistory, FeedbackReceipt, FeedbackRequest
+from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateStatus
 from evolis.core.query import QueryNotFound
 from evolis.core.run_store import RunConflictError
+from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history, record_feedback
 
-from . import actions, reads
+from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
+from .read_assets import apply_upgrade, get_definition, list_assets, preview_upgrade
+from .read_integrations import get_integrations
+from .read_profiles import list_profiles
+from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
+from .read_tasks import evidence_preview, get_task
+from .release_status import check_updates, get_updates
 from .stream import invalidation_stream
 from .validation import read_body, read_parameters
 
@@ -25,17 +51,19 @@ _PREFIX = '/api/v1/profiles/{profile}'
 router = APIRouter()
 
 
-def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None):
+def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None, *, operator: bool = False,
+                   use_app_state: bool = False):
     async def endpoint(request: Request) -> Response:
         state = request.app.state
         dashboard = state.dashboard
         try:
-            authorize(request, dashboard, write=False)
+            authorize(request, dashboard, write=False, operator=operator)
             params = read_parameters(request, path, 'get')
-            views = await run_in_threadpool(profile_views, dashboard, params.pop('profile'), write=False)
+            profile = params.pop('profile', None)
+            views = None if profile is None else await run_in_threadpool(profile_views, dashboard, profile, write=False)
             if model is None:
-                return await invalidation_stream(views, dashboard)
-            result = await run_in_threadpool(handler, views, state, params)
+                return await invalidation_stream(views, dashboard, state.stream_shutdown)
+            result = await run_in_threadpool(handler, views, state if use_app_state else dashboard, params)
         except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error) as error:
             return _failure(error)
         return _json_result(model, result)
@@ -64,11 +92,30 @@ def _json_result(model: type[wire.WireModel], result: Any, status: int = 200) ->
     return JSONResponse(data, status_code=status)
 
 
-def _answer(views, params, data):
+def _benchmark(views, run_id, params):
+    if not views.integrations_enabled:
+        raise APIError(403)
+    return BenchmarkPreview(artifact=benchmark(views.queries.root, run_id, **params))
+
+
+def _feedback_history(views, run_id, params):
+    if not views.integrations_enabled:
+        raise APIError(403)
+    return {'entries': feedback_history(views.queries.root, run_id, **params)}
+
+
+def _feedback(views, _dashboard, params, data: FeedbackRequest) -> FeedbackReceipt:
+    if not views.integrations_enabled:
+        raise APIError(403)
+    event_id = record_feedback(views.queries.root, params['run_id'], label=data.label, note=data.note, task=data.task)
+    return FeedbackReceipt(event_id=event_id)
+
+
+def _answer(views, _dashboard, params, data):
     return actions.answer(views, params['run_id'], params['interaction_id'], data)
 
 
-def _restart(views, _params, data):
+def _restart(views, _dashboard, _params, data):
     return actions.restart(views, data)
 
 
@@ -82,8 +129,9 @@ def _write_endpoint(path: str, handler: Callable, body: Any, model: type[wire.Wi
             params = read_parameters(request, path, 'post')
             views = await run_in_threadpool(profile_views, dashboard, params.pop('profile'), write=True)
             payload = await read_body(request, adapter)
-            result = await run_in_threadpool(handler, views, params, payload)
-        except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error, ClientDisconnect) as error:
+            result = await run_in_threadpool(handler, views, dashboard, params, payload)
+        except (APIError, ValueError, QueryNotFound, RunConflictError, OSError, sqlite3.Error,
+                ClientDisconnect) as error:
             return _failure(error)
         return _json_result(model, result, status)
 
@@ -98,19 +146,77 @@ def _for_run(handler: Callable) -> Callable:
 
 
 for _path, _operation, _handler, _model in (
-    ('/runs', 'listRuns', lambda views, _state, params: reads.list_runs(views, params), wire.RunPage),
+
+    ('/runs/{run_id}/rsi/benchmark', 'getBenchmark', _for_run(_benchmark), BenchmarkPreview),
+    ('/assets', 'listAssets', list_assets, AssetInventory),
+    ('/assets/{kind}/{name}', 'getAssetDefinition', get_definition, DefinitionDetail),
+    ('/updates', 'getUpdates', get_updates, UpdateStatus),
+    ('/integrations', 'getIntegrations', get_integrations, IntegrationStatus),
+    ('/projects', 'listProjects', list_projects, ProjectList),
+    ('/runs', 'listRuns', lambda views, _dashboard, params: reads.list_runs(views, params), wire.RunPage),
+
     ('/runs/{run_id}', 'getRun', _for_run(reads.get_run), wire.RunDetail),
+
+    ('/runs/{run_id}/tasks/{task_name}', 'getRunTask', _for_run(get_task), wire.RunTask),
+    ('/runs/{run_id}/tasks/{task_name}/evidence', 'getEvidencePreview', _for_run(evidence_preview),
+     wire.EvidencePreview),
     ('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', _for_run(reads.trajectory_tree), wire.TrajectoryTreePage),
     ('/runs/{run_id}/trajectory/events', 'listTrajectoryEvents', _for_run(reads.trajectory_events),
      wire.TrajectoryEventPage),
     ('/insights', 'getInsights', lambda views, _state, params: reads.insights(views, params), wire.HealthInsights),
-    ('/system', 'getSystem', lambda views, state, _params: reads.system(views, state.dashboard), wire.SystemPanel),
-    ('/release-notice', 'getReleaseNotice',
-     lambda _views, state, _params: state.release_notice.read(), wire.ReleaseNotice),
+    ('/system', 'getSystem', lambda views, dashboard, _params: reads.system(views, dashboard), wire.SystemPanel),
     ('/events', 'subscribeInvalidations', invalidation_stream, None),
 ):
     router.add_api_route(_PREFIX + _path, _read_endpoint(_PREFIX + _path, _handler, _model), methods=['GET'],
                          operation_id=_operation)
+
+router.add_api_route('/api/v1/profiles', _read_endpoint('/api/v1/profiles', list_profiles, wire.ProfileList),
+                     methods=['GET'], operation_id='listProfiles')
+_notice_path = _PREFIX + '/release-notice'
+router.add_api_route(
+    _notice_path, _read_endpoint(_notice_path, lambda _views, state, _params: state.release_notice.read(),
+                                ReleaseNotice, use_app_state=True),
+    methods=['GET'], operation_id='getReleaseNotice',
+)
+
+_action_options = _PREFIX + '/runs/{run_id}/actions'
+_project_editor = _PREFIX + '/projects/editor'
+router.add_api_route(_project_editor, _read_endpoint(_project_editor, get_project_editor, ProjectEditor, operator=True),
+                     methods=['GET'], operation_id='getProjectEditor')
+router.add_api_route(
+    _project_editor, _write_endpoint(_project_editor, edit_project, ProjectEdit, ProjectEditReceipt, 200),
+    methods=['POST'], operation_id='editProject',
+)
+_project_resources = _PREFIX + '/projects/resources'
+router.add_api_route(
+    _project_resources,
+    _write_endpoint(_project_resources, resolve_project_resources, ProjectResourceRequest, ProjectResources, 200),
+    methods=['POST'], operation_id='projectResources',
+)
+_asset_upgrade = _PREFIX + '/assets/workflow/{name}/upgrade'
+router.add_api_route(_asset_upgrade, _read_endpoint(_asset_upgrade, preview_upgrade, AssetPlan, operator=True),
+                     methods=['GET'], operation_id='previewAssetUpgrade')
+router.add_api_route(
+    _asset_upgrade, _write_endpoint(_asset_upgrade, apply_upgrade, AssetPlanRequest, AssetPlanReceipt, 200),
+    methods=['POST'], operation_id='applyAssetUpgrade',
+)
+_update_check = _PREFIX + '/updates/check'
+_feedback_path = _PREFIX + '/runs/{run_id}/rsi/feedback'
+router.add_api_route(
+    _feedback_path, _read_endpoint(_feedback_path, _for_run(_feedback_history), FeedbackHistory, operator=True),
+    methods=['GET'], operation_id='getFeedbackHistory',
+)
+router.add_api_route(
+    _feedback_path, _write_endpoint(_feedback_path, _feedback, FeedbackRequest, FeedbackReceipt, 200),
+    methods=['POST'], operation_id='recordFeedback',
+)
+router.add_api_route(
+    _update_check, _write_endpoint(_update_check, check_updates, UpdateCheckRequest, UpdateStatus, 200),
+    methods=['POST'], operation_id='checkUpdates',
+)
+router.add_api_route(_action_options, _read_endpoint(_action_options, _for_run(run_actions.options),
+                                                     mutations.RunActionOptions, operator=True),
+                     methods=['GET'], operation_id='getRunActions')
 
 router.add_api_route(
     _PREFIX + '/runs/{run_id}/interactions/{interaction_id}/answer',
@@ -123,3 +229,13 @@ router.add_api_route(
     _write_endpoint(_PREFIX + '/system/restart', _restart, wire.RestartRequest, wire.RestartReceipt, 202),
     methods=['POST'], operation_id='restartDaemon', status_code=202,
 )
+
+for _suffix, _name, _action, _body in (
+    ('wake', 'requestRunWake', run_actions.wake, mutations.RunRevisionRequest),
+    ('retry-ready', 'retryRunReady', run_actions.retry_ready, mutations.RunRevisionRequest),
+    ('cancel', 'cancelRun', run_actions.cancel, mutations.CancelRunRequest),
+    ('interaction-recover', 'recoverRunInteraction', run_actions.recover, mutations.RecoverInteractionRequest),
+):
+    _url = f'{_PREFIX}/runs/{{run_id}}/{_suffix}'
+    router.add_api_route(_url, _write_endpoint(_url, _action, _body, mutations.RunMutationReceipt, 200),
+                         methods=['POST'], operation_id=_name)

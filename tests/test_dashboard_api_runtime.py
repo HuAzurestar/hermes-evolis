@@ -7,34 +7,31 @@ from datetime import datetime, timezone
 from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Event, Thread
-from time import monotonic, sleep, time
-from unittest import TestCase, skipUnless
+from threading import Thread
+from time import time
+from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
+import test_dashboard_discovery as dashboard_discovery
 import test_dashboard_react as fixtures
 import test_interaction_recovery as recovery_fixtures
 
 from evolis.adapters.hermes import updates
 from evolis.connectors.multica.multica_integration import save_config
-from evolis.contracts.dashboard import ReleaseNotice, RunDetail, RunPage, openapi_json
+from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
 from evolis.core.checkout import Checkout
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard import DashboardServer
 from evolis.surfaces.dashboard.dashboard_runs import RunViews
-from evolis.surfaces.dashboard_api import release_notice
-from evolis.surfaces.dashboard_api.transport import run_dashboard
 from evolis.workflows.development.builtin_pipeline import DECLINE
 
 
 MOUNT = '/evolis'
 PROXY_TOKEN = 'operator-test-token-with-32-bytes'
-RUNNING_VERSION = '0.4.0'
-RELEASES = {channel: updates.Release(tag, 'a' * 40) for channel, tag in
-            (('stable', '0.4'), ('preview', '0.4.1'), ('test', '0.4.1.20261208000000.abc'))}
+RUNNING_VERSION, RELEASES = dashboard_discovery.RUNNING_VERSION, dashboard_discovery.RELEASES
 
 
 def post_json(url, payload, headers):
@@ -85,52 +82,7 @@ class OperatorProxy(BaseHTTPRequestHandler):
             conn.close()
 
 
-class CombinedDashboardTests(TestCase):
-    enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
-    root: Path
-    run_id: str
-    bundle: Path
-
-    def setUp(self):
-        # Reuse the disposable Profile setup, but start the real FastAPI transport.
-        fixtures.DashboardReactTests.setUp(self)
-
-    def start(self, server):
-        self.addCleanup(server.server_close)
-        thread = Thread(target=run_dashboard, args=(server,), daemon=True)
-        thread.start()
-        self.addCleanup(self.stop, server, thread)
-        self.server = server
-        deadline = monotonic() + 8
-        while monotonic() < deadline and thread.is_alive():
-            try:
-                if self.get('/openapi.json')[0] == 200:
-                    return server
-            except OSError:
-                sleep(.025)
-        self.fail('FastAPI Dashboard did not start')
-
-    def stop(self, server, thread):
-        if thread.is_alive():
-            server.update_check.shutdown()
-            thread.join(8)
-        self.assertFalse(thread.is_alive())
-
-    def connection(self):
-        connection = HTTPConnection(server_host := self.server.server_address[0], self.server.server_port, timeout=5)
-        self.assertEqual(server_host, '127.0.0.1')
-        self.addCleanup(connection.close)
-        return connection
-
-    def get(self, path, headers=None):
-        connection = self.connection()
-        try:
-            connection.request('GET', path, headers=headers or {})
-            reply = connection.getresponse()
-            return reply.status, reply.headers, reply.read()
-        finally:
-            connection.close()
-
+class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
     def test_contract_routes_and_legacy_share_listener(self):
         code, headers, spec = self.get('/openapi.json')
         self.assertEqual((code, spec), (200, openapi_json().encode()))
@@ -160,6 +112,40 @@ class CombinedDashboardTests(TestCase):
         self.assertNotIn(fixtures.SCRIPT.encode(), self.get('/legacy')[2])
         self.assertIn(f'/p/evolis/legacy/runs/{self.run_id}'.encode(), self.get('/p/evolis/legacy/runs')[2])
 
+    def record_task_fixture(self, content):
+        root = self.root / 'profiles' / 'evolis'
+        checkout = Checkout(SessionBinding(root), {})
+        caller = Caller('fixture', 'route')
+        self.assertTrue(checkout.submit(caller, 'A', 'claim')['accepted'])
+        staged = root / 'evolis' / 'evidence' / self.run_id / 'local-report.txt'
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(content)
+        evidence = {'report': {'kind': 'file', 'ref': staged.name},
+                    'reference': {'kind': 'url', 'ref': 'https://example.test/report'}}
+        self.assertTrue(checkout.record_evidence(caller, 'A', {'private': 'not-exported'}, evidence)['recorded'])
+        return staged
+
+    def test_task_evidence_reads_only_committed_references_in_the_selected_profile(self):
+        staged = self.record_task_fixture(b'a' * (64 * 1024 - 1) + '验'.encode() + b' tail')
+        base = f'/api/v1/profiles/evolis/runs/{self.run_id}/tasks/A'
+        status, _, body = self.get(base)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'not-exported', body)
+        self.assertNotIn(staged.name.encode(), body)
+        self.assertEqual(json.loads(body)['evidence'], [
+            {'name': 'reference', 'kind': 'url', 'source': 'recorded', 'url': 'https://example.test/report'},
+            {'name': 'report', 'kind': 'file', 'source': 'recorded', 'url': None},
+        ])
+        preview = base + '/evidence?source=recorded&name=report'
+        status, _, body = self.get(preview)
+        self.assertEqual((status, json.loads(body)), (200, {'text': 'a' * (64 * 1024 - 1), 'truncated': True}))
+        self.assertEqual(self.get(base + '/evidence')[0], 400)
+        self.assertEqual(self.get(base + '/evidence?name=report')[0], 404)
+        self.assertEqual(self.get(preview.replace('/profiles/evolis/', '/profiles/default/'))[0], 404)
+        self.assertEqual(self.get(preview, {'Origin': 'https://other.example.test'})[0], 403)
+        staged.unlink()
+        self.assertEqual(self.get(preview)[0], 404)
+
     def test_top_level_profile_resolution_errors_are_contained(self):
         fixtures.build_bundle(self.bundle)
         for error in (ValueError, OSError):
@@ -168,67 +154,6 @@ class CombinedDashboardTests(TestCase):
                     with self.subTest(path=path, error=error):
                         status, headers, body = self.get(path)
                         self.assertEqual((status, headers['Cache-Control'], body), (500, 'no-store', b''))
-
-    def read_release_notice(self):
-        status, _, data = self.get('/api/v1/profiles/evolis/release-notice')
-        self.assertEqual(status, 200)
-        return ReleaseNotice.model_validate_json(data)
-
-    def settled_release_notice(self):
-        deadline = monotonic() + 5
-        while monotonic() < deadline:
-            notice = self.read_release_notice()
-            if not notice.checking:
-                return notice
-            sleep(.025)
-        self.fail('Release check did not finish')
-
-    def test_release_notice_is_single_flight_cached_and_isolated_from_reads(self):
-        started, complete = Event(), Event()
-
-        def resolve():
-            started.set()
-            if not complete.wait(8):
-                raise updates.UpdateError('Fixture did not release the lookup')
-            return RELEASES
-
-        with (patch.object(release_notice, 'monotonic', return_value=monotonic()) as clock,
-              patch.object(updates, 'check_releases', side_effect=resolve) as lookup):
-            self.start(DashboardServer(0, data_root=self.root, running_version=RUNNING_VERSION))
-            path = '/api/v1/profiles/evolis/release-notice'
-            with closing(self.connection()) as conn:
-                conn.request('POST', path)
-                self.assertEqual(conn.getresponse().status, 405)
-            self.assertEqual(self.get(path + '?check=1')[0], 400)
-            self.assertEqual(self.get(path.replace('/evolis/', '/missing/'))[0], 404)
-            lookup.assert_not_called()
-            self.assertTrue(self.read_release_notice().checking)
-            try:
-                self.assertTrue(started.wait(5))
-                self.assertEqual(self.get('/api/v1/profiles/evolis/runs')[0], 200)
-                self.assertTrue(self.read_release_notice().checking)
-                lookup.assert_called_once_with()
-            finally:
-                complete.set()
-            self.assertEqual(self.settled_release_notice().model_dump(), {
-                'current_version': RUNNING_VERSION, 'checking': False,
-                'update': {'channel': 'preview', 'version': '0.4.1'},
-            })
-            lookup.assert_called_once_with()
-
-            lookup.side_effect = updates.UpdateError('private diagnostic')
-            clock.return_value += 900
-            self.assertTrue(self.read_release_notice().checking)
-            self.assertIsNone(self.settled_release_notice().update)
-            self.assertEqual(lookup.call_count, 2)
-            self.assertEqual(self.get('/api/v1/profiles/evolis/runs')[0], 200)
-
-            lookup.side_effect = None
-            lookup.return_value = {'stable': RELEASES['stable'], 'test': RELEASES['test']}
-            clock.return_value += 900
-            self.assertTrue(self.read_release_notice().checking)
-            self.assertIsNone(self.settled_release_notice().update)
-            self.assertEqual(lookup.call_count, 3)
 
     def test_json_mutations_require_operator_proxy_even_with_local_origin_and_csrf(self):
         recovery = recovery_fixtures.RecoveryTests()
@@ -307,6 +232,32 @@ class CombinedDashboardTests(TestCase):
                 self.assertEqual(reply.readline(), b'\n')
             self.assertIn({'resource': 'run', 'run_id': changed}, found)
         connection.close()
+
+    def test_shutdown_closes_idle_sse_before_grace_period(self):
+        connection = self.connection()
+        connection.request('GET', '/api/v1/profiles/evolis/events')
+        with connection.getresponse() as reply:
+            self.assertEqual(reply.readline(), b': connected\n')
+            self.assertEqual(reply.readline(), b'\n')
+            connection.sock.settimeout(3)
+            self.server.update_check.shutdown()
+            self.assertEqual(reply.read(), b'')
+
+    def test_sse_detects_indexed_trajectory_activity_without_reading_log(self):
+        store = TrajectoryStore(self.root / 'profiles' / 'evolis')
+        store.append(track='agent', kind='tool.started', trajectory_id='fixture', run_id=self.run_id)
+        connection = self.connection()
+        with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('SSE read the log')):
+            connection.request('GET', '/api/v1/profiles/evolis/events')
+            with connection.getresponse() as reply:
+                self.assertEqual(reply.readline(), b': connected\n')
+                self.assertEqual(reply.readline(), b'\n')
+                store.append(track='agent', kind='tool.finished', trajectory_id='fixture', run_id=self.run_id)
+                for expected in ({'resource': 'insights', 'run_id': None},
+                                 {'resource': 'trajectory', 'run_id': self.run_id}):
+                    self.assertEqual(reply.readline(), b'event: invalidate\n')
+                    self.assertEqual(json.loads(reply.readline().removeprefix(b'data: ')), expected)
+                    self.assertEqual(reply.readline(), b'\n')
 
     def test_live_run_detail_reports_only_current_delegation_facts(self):
         root = self.root / 'profiles' / 'evolis'
@@ -417,6 +368,7 @@ class CombinedDashboardTests(TestCase):
             self.assertEqual(recovered['config_errors'], [])
         connection.close()
 
+
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_installed_frontend_reads_directly_and_answers_through_the_prefix(self):
         from playwright.sync_api import expect, sync_playwright
@@ -487,10 +439,9 @@ class CombinedDashboardTests(TestCase):
         self.assertEqual((notice.value.status, notice.value.url, notice.value.request.method),
                          (200, site + '/api/v1/profiles/default/release-notice', 'GET'))
         self.assertEqual(page.url, site + '/p/default/runs')
-        expect(page.get_by_text(run, exact=True)).to_be_visible()
+        expect(page.get_by_text(run[:8], exact=True)).to_be_visible()
         header = page.get_by_role('banner')
         expect(header.get_by_role('status')).to_have_text('Evolis 0.4.1 (preview) is available; running 0.4.0.')
-        expect(header.get_by_role('button')).to_have_count(0)
         for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
                              ('System', 'Configuration checks')):
             page.get_by_role('link', name=nav, exact=True).click()

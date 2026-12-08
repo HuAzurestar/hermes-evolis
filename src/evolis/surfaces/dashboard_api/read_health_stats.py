@@ -35,9 +35,10 @@ def health_metrics(runs, events, *, ended_before):
     detections = waste = opportunities = 0
     for event in events:
         run_id = event['run_id']
+        count = event['occurrences']
         _, code = signal(event)
         if code:
-            detections += 1
+            detections += count
             friction.add(run_id)
         if code == 'F7':
             silent.add(run_id)
@@ -46,8 +47,9 @@ def health_metrics(runs, events, *, ended_before):
             revised.add(run_id)
         if (event['track'], event['kind']) in {('agent', 'llm.usage'), ('agent', 'llm.error'),
                                               ('evolis', 'task.checkout')}:
-            opportunities += 1
-            waste += revision or event['outcome'] in ('error', 'interrupted', 'denied')
+            opportunities += count
+            if revision or event['outcome'] in ('error', 'interrupted', 'denied'):
+                waste += count
     seen = len(runs)
     return HealthMetrics(runs_observed=seen, completion_rate=len(completed) / seen if seen else None,
                          friction_free_first_pass_rate=len(completed - friction - revised) / seen if seen else None,
@@ -61,20 +63,21 @@ def diagnostics(runs, events):
     refs = defaultdict(set)
     for event in events:
         error, code = signal(event)
+        count = event['occurrences']
         if error:
-            errors[error] += 1
+            errors[error] += count
         if not code:
             continue
-        codes[code] += 1
+        codes[code] += count
         run_id = event['run_id']
         run = runs[run_id]
-        task = task_label(event, run['task_states'])
+        task = task_label(event['diagnostic_task'], run['task_states'])
         subtype = next((label for label in (event['subtype'], event['error_kind'], error) if label in _SUBTYPES), code)
         key = run['repository'], run['workflow_id'], task, subtype
-        hits[key] += 1
+        hits[key] += count
         # Only link exact snapshots available to the detail endpoint. Never
         # silently replace a recorded historical revision with the latest.
-        if type(event['revision']) is int and event['revision'] == run['revision']:
+        if event['diagnostic_revision'] == run['revision']:
             refs[key].add((run_id, run['revision']))
     hotspots = [FrictionHotspot(repository=key[0], workflow=key[1], task=key[2], subtype=key[3], count=hits[key],
                                 drilldown=[RunRevisionRef(run_id=run_id, revision=revision)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { apiRoot, decodeInvalidation } from "./client.js";
-import { parseRoute } from "../route.js";
+import { parseRoute, profileRunsPath } from "../route.js";
 
 const runId = "a".repeat(32);
 describe("dashboard boundaries", () => {
@@ -13,6 +13,13 @@ describe("dashboard boundaries", () => {
     expect(parseRoute("/p/evolis/legacy/runs")).toBeNull();
     expect(parseRoute("/p/%2e%2e/next/runs")).toBeNull();
     expect(() => apiRoot("../other")).toThrow();
+  });
+  it("switches Profile without carrying a Run ID or upgrading preview mode", () => {
+    expect(profileRunsPath("/p/evolis/next", "default")).toBe(
+      "/p/default/next/runs",
+    );
+    expect(profileRunsPath("/p/evolis", "default")).toBe("/p/default/runs");
+    expect(profileRunsPath("/p/evolis", "../default")).toBeNull();
   });
   it("decodes scope-checked invalidation hints", () => {
     expect(

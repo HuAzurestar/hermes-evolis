@@ -8,9 +8,10 @@ from evolis.connectors.multica.multica_intake import binding as multica_binding
 from evolis.connectors.multica.multica_integration import load_config
 from evolis.contracts.dashboard import QueuedDelegation
 from evolis.core.config.workflow_config import load_effective
+from evolis.core.trajectory.index_activity import business_observed_at
+from evolis.core.trajectory.trajectory import TrajectoryStore
 
 from .read_common import aware_time
-from .read_trajectory import observations
 
 __all__ = ['queued_delegation']
 
@@ -51,9 +52,8 @@ def _started(views, run_id, revision, start):
     for key in ('started_at', 'observed_at', 'created_at'):
         if at := aware_time(start.get(key)):
             return at
-    return next((row['observed_at'] for row in observations(views, run_id=run_id)
-                 if row['track'] == 'evolis' and row['revision'] == revision
-                 and row['kind'] == f"run.{start['kind']}"), None)
+    store = TrajectoryStore(views.queries.root)
+    return aware_time(business_observed_at(store, run_id, f"run.{start['kind']}", revision))
 
 
 def _label(start, target):
