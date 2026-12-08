@@ -29,7 +29,7 @@ from evolis.contracts.dashboard_projects import (
     ProjectResources,
 )
 from evolis.contracts.dashboard_rsi import BenchmarkPreview, FeedbackHistory, FeedbackReceipt, FeedbackRequest
-from evolis.contracts.dashboard_updates import UpdateCheckRequest, UpdateStatus
+from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateStatus
 from evolis.core.query import QueryNotFound
 from evolis.core.run_store import RunConflictError
 from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history, record_feedback
@@ -51,17 +51,19 @@ _PREFIX = '/api/v1/profiles/{profile}'
 router = APIRouter()
 
 
-def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None, *, operator: bool = False):
+def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None, *, operator: bool = False,
+                   use_app_state: bool = False):
     async def endpoint(request: Request) -> Response:
-        dashboard = request.app.state.dashboard
+        state = request.app.state
+        dashboard = state.dashboard
         try:
             authorize(request, dashboard, write=False, operator=operator)
             params = read_parameters(request, path, 'get')
             profile = params.pop('profile', None)
             views = None if profile is None else await run_in_threadpool(profile_views, dashboard, profile, write=False)
             if model is None:
-                return await invalidation_stream(views, dashboard, request.app.state.stream_shutdown)
-            result = await run_in_threadpool(handler, views, dashboard, params)
+                return await invalidation_stream(views, dashboard, state.stream_shutdown)
+            result = await run_in_threadpool(handler, views, state if use_app_state else dashboard, params)
         except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error) as error:
             return _failure(error)
         return _json_result(model, result)
@@ -137,13 +139,14 @@ def _write_endpoint(path: str, handler: Callable, body: Any, model: type[wire.Wi
 
 
 def _for_run(handler: Callable) -> Callable:
-    def project(views, _dashboard, params):
+    def project(views, _state, params):
         return handler(views, params.pop('run_id'), params)
 
     return project
 
 
 for _path, _operation, _handler, _model in (
+
     ('/runs/{run_id}/rsi/benchmark', 'getBenchmark', _for_run(_benchmark), BenchmarkPreview),
     ('/assets', 'listAssets', list_assets, AssetInventory),
     ('/assets/{kind}/{name}', 'getAssetDefinition', get_definition, DefinitionDetail),
@@ -151,6 +154,7 @@ for _path, _operation, _handler, _model in (
     ('/integrations', 'getIntegrations', get_integrations, IntegrationStatus),
     ('/projects', 'listProjects', list_projects, ProjectList),
     ('/runs', 'listRuns', lambda views, _dashboard, params: reads.list_runs(views, params), wire.RunPage),
+
     ('/runs/{run_id}', 'getRun', _for_run(reads.get_run), wire.RunDetail),
 
     ('/runs/{run_id}/tasks/{task_name}', 'getRunTask', _for_run(get_task), wire.RunTask),
@@ -159,7 +163,7 @@ for _path, _operation, _handler, _model in (
     ('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', _for_run(reads.trajectory_tree), wire.TrajectoryTreePage),
     ('/runs/{run_id}/trajectory/events', 'listTrajectoryEvents', _for_run(reads.trajectory_events),
      wire.TrajectoryEventPage),
-    ('/insights', 'getInsights', lambda views, _dashboard, params: reads.insights(views, params), wire.HealthInsights),
+    ('/insights', 'getInsights', lambda views, _state, params: reads.insights(views, params), wire.HealthInsights),
     ('/system', 'getSystem', lambda views, dashboard, _params: reads.system(views, dashboard), wire.SystemPanel),
     ('/events', 'subscribeInvalidations', invalidation_stream, None),
 ):
@@ -168,6 +172,12 @@ for _path, _operation, _handler, _model in (
 
 router.add_api_route('/api/v1/profiles', _read_endpoint('/api/v1/profiles', list_profiles, wire.ProfileList),
                      methods=['GET'], operation_id='listProfiles')
+_notice_path = _PREFIX + '/release-notice'
+router.add_api_route(
+    _notice_path, _read_endpoint(_notice_path, lambda _views, state, _params: state.release_notice.read(),
+                                ReleaseNotice, use_app_state=True),
+    methods=['GET'], operation_id='getReleaseNotice',
+)
 
 _action_options = _PREFIX + '/runs/{run_id}/actions'
 _project_editor = _PREFIX + '/projects/editor'

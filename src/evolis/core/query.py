@@ -12,6 +12,7 @@ from .run_events import read_observations
 from .run_store import RunStore
 from .session_binding import terminal_state
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
+from .work_budget import BUDGET_PAUSE
 
 
 class QueryNotFound(LookupError):
@@ -43,13 +44,14 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
         fingerprint = alert.get('fingerprint')
         reason = alert.get('reason')
         has_idle_turns = type(turns) is int and turns > 0
-        if result['task_name'] and (has_idle_turns or reason in ('automation_budget_exhausted', HOST_APPROVAL)):
+        if result['task_name'] and (has_idle_turns or reason in (
+                'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE)):
             result['stalled_alert'] = dict(task_name=task,
                                            timestamp=result['observed_at'],
                                            **({'consecutive_idle_turns': turns} if has_idle_turns else {}),
                                            **({'fingerprint': fingerprint} if isinstance(fingerprint, str) else {}))
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
-                          'automation_budget_exhausted', HOST_APPROVAL):
+                          'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE):
                 result['stalled_alert']['reason'] = reason
     return result
 
@@ -89,6 +91,11 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     return None
 
 
+def run_is_stalled(summary: dict[str, Any]) -> bool:
+    """Use diagnostic state, not a localized badge, for activity projections."""
+    return bool(summary.get('stalled_alert') or summary.get('wait_cause'))
+
+
 def _summary(run: dict[str, Any]) -> dict[str, Any]:
     states: dict[str, str] = run['task_states']
     tasks: list[dict[str, Any]] = run['definition']['tasks']
@@ -111,7 +118,8 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
     stalled_alert = _current_stalled_alert(run, active)
     wait_cause = current_ci_blocker(run, active)
     if control_state == 'active':
-        display_status = 'Stalled' if stalled_alert or wait_cause else _ACTIVE_LABELS.get(state, state)
+        display_status = ('等待人工恢复' if (stalled_alert or {}).get('reason') == BUDGET_PAUSE else
+                          'Stalled' if stalled_alert or wait_cause else _ACTIVE_LABELS.get(state, state))
     else:
         display_status = _CONTROL_LABELS[control_state]
     clarify_status = None

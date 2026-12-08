@@ -59,7 +59,7 @@ class DashboardContractTests(unittest.TestCase):
                     self.assertEqual(stream['x-event-data-schema'], {'$ref': '#/components/schemas/Invalidation'})
         self.assertEqual(operations, {
             'listProfiles', 'listRuns', 'getRun', 'getTrajectoryTree', 'listTrajectoryEvents', 'getInsights',
-            'getRunTask', 'getEvidencePreview', 'answerInteraction', 'getSystem', 'restartDaemon', 'getRunActions',
+            'getRunTask', 'getEvidencePreview', 'answerInteraction', 'getSystem', 'restartDaemon', 'getReleaseNotice', 'getRunActions',
             'subscribeInvalidations', 'requestRunWake', 'retryRunReady', 'cancelRun', 'recoverRunInteraction',
             'listProjects', 'getUpdates', 'checkUpdates', 'getIntegrations', 'listAssets', 'getAssetDefinition',
             'recordFeedback', 'getFeedbackHistory', 'getBenchmark', 'previewAssetUpgrade', 'applyAssetUpgrade',

@@ -46,6 +46,7 @@ across page navigation and Profile switches; it does not change Profile settings
 | POST | `/projects/resources` | `projectResources` | Discover or refresh and import IDs from the project's single saved Multica workspace; requires operator proxy and CSRF |
 | POST | `/assets/workflow/{name}/upgrade` | `applyAssetUpgrade` | Apply the exact preview; stale previews return `409`. Does not install the plugin or change Workflow configuration |
 | GET | `/system` | `getSystem` | Safe Profile, version, access mode, service status, daemon restart support and buffered Hook receipt count |
+| GET | `/release-notice` | `getReleaseNotice` | Cached, read-only CLI version notification |
 | POST | `/system/restart` | `restartDaemon` | Request local daemon restart (operator only) |
 | GET | `/updates` | `getUpdates` | Cached, listener-wide release status; does not contact a provider |
 | POST | `/updates/check` | `checkUpdates` | Request a release lookup through the trusted operator proxy; never installs an update |
@@ -75,8 +76,9 @@ across page navigation and Profile switches; it does not change Profile settings
   progress. A false-running (F7) projection is `awaiting_human` if blocked on a
   human, otherwise `stalled`, never `active`. An ended session with a pending
   wake has `control_state: session_ended`, `activity: pending_wake`, and is not
-  active. `wait_cause` is a safe diagnostic (`host_approval_timeout` or
-  `ci_not_triggered`), or `null` when unknown or inapplicable. It is not an approval.
+  active. `wait_cause` is a safe diagnostic (`host_approval_timeout`,
+  `ci_not_triggered`, or `work_budget_exhausted`), or `null` when unknown or inapplicable.
+  A budget pause is awaiting human recovery, not an approval.
   For the Evolis heat-test approval preflight, `ci_not_triggered` means a
   successful Release CI lookup found zero workflow runs for the reviewed head.
   It displays as `stalled`, not as a pending approval; a later observation can
@@ -117,6 +119,13 @@ across page navigation and Profile switches; it does not change Profile settings
   operator-only `restart_required` flag. Unknown or withheld scalar status is
   `null`; use `[]` for unavailable or withheld lists. Do not expose PID, argv,
   bind addresses, socket/config paths, env values, or raw diagnostics.
+- The release notice reports `current_version`, `checking`, and a nullable
+  `update` with `channel` (`stable` or `preview`) and `version`. The highest
+  version strictly newer than the running CLI is shown; heat-test releases are
+  not checked. No notice is shown when the comparison fails or finds nothing
+  newer. The first read and later reads after a 15-minute cooldown can start
+  one bounded, asynchronous lookup per listener. The Dashboard polls only to
+  display the result. Neither the read nor the notice installs or restarts anything.
 
 ## Visual review
 

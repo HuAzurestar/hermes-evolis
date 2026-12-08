@@ -270,6 +270,8 @@ export const getFeedbackHistory = (
   );
 export const getSystem = (profile: string) =>
   read<ReadJson<operations["getSystem"]>>(profile, "/system");
+export const getReleaseNotice = (profile: string) =>
+  read<ReadJson<operations["getReleaseNotice"]>>(profile, "/release-notice");
 
 export async function restartDaemon(profile: string, csrf: string) {
   const response = await fetch(`${apiRoot(profile)}/system/restart`, {

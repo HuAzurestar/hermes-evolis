@@ -74,6 +74,7 @@ evolis run abort-wait <run-id> <task-name> --profile <name> \
 - 调用 `evolis_run` 时必须传 `workflow_name: evolis-release-promote` 和已确认的 Multica `issue_url`。Evolis 用同一个连接、工作区、项目、工单及仓库匹配已完成的热测 Run。多个热测匹配时，在同一次启动调用中再传明确的 `source_run_id`；不会自动选最新的 Run。
 - 启动时已锁定来源，`prepare-promote` 只传 `target`。晋级 `develop` 从带固定 tag 的已验热测分支切出；晋级 `main` 从带固定预览 tag 的 `develop` 切出，且须验证原热测已进入该预览。不能从热测直接跳到 `main`。
 - 在晋级工作树解决冲突、更新版本并提交，由 `verify-promote` 跑完整测试。通过后可用 `publish: true` 请求原生授权开 Draft，也可用 `pr_number` 绑定已开的 Merge PR。`land-promote` 用空参数核验人工合入，或用 `merge: true` 请求授权直合。两条路径都核对实际 CI 树、合并与固定 tag；不自动移动渠道。Multica 委托执行由 POLA-97 实现，不是本流程当前的落地方式。
+- 直合遇到瞬态传输错误时，先回查同一 PR。若已合并则走正常结果验证；若 PR 仍为开放、非 Draft 且可合并，且候选、目标、检查和原审批仍有效，才在同一次调用内最多重试一次。回查也失败、审批改变或调用退出后，使用空参数对账，不重新发起旧写入。
 
 ## Evolis 可选发布路径
 

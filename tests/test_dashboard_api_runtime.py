@@ -8,28 +8,30 @@ from http.client import HTTPConnection, IncompleteRead
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from time import monotonic, sleep, time
-from unittest import TestCase, skipUnless
+from time import time
+from unittest import skipUnless
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
+import test_dashboard_discovery as dashboard_discovery
 import test_dashboard_react as fixtures
 import test_interaction_recovery as recovery_fixtures
 
+from evolis.adapters.hermes import updates
 from evolis.connectors.multica.multica_integration import save_config
-from evolis.contracts.dashboard import ProfileList, RunDetail, RunPage, openapi_json
+from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
 from evolis.core.checkout import Checkout
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
 from evolis.surfaces.dashboard.dashboard import DashboardServer
 from evolis.surfaces.dashboard.dashboard_runs import RunViews
-from evolis.surfaces.dashboard_api.transport import run_dashboard
 from evolis.workflows.development.builtin_pipeline import DECLINE
 
 
 MOUNT = '/evolis'
 PROXY_TOKEN = 'operator-test-token-with-32-bytes'
+RUNNING_VERSION, RELEASES = dashboard_discovery.RUNNING_VERSION, dashboard_discovery.RELEASES
 
 
 def post_json(url, payload, headers):
@@ -80,52 +82,7 @@ class OperatorProxy(BaseHTTPRequestHandler):
             conn.close()
 
 
-class CombinedDashboardTests(TestCase):
-    enter_tempdir = fixtures.DashboardReactTests.enter_tempdir
-    root: Path
-    run_id: str
-    bundle: Path
-
-    def setUp(self):
-        # Reuse the disposable Profile setup, but start the real FastAPI transport.
-        fixtures.DashboardReactTests.setUp(self)
-
-    def start(self, server):
-        self.addCleanup(server.server_close)
-        thread = Thread(target=run_dashboard, args=(server,), daemon=True)
-        thread.start()
-        self.addCleanup(self.stop, server, thread)
-        self.server = server
-        deadline = monotonic() + 8
-        while monotonic() < deadline and thread.is_alive():
-            try:
-                if self.get('/openapi.json')[0] == 200:
-                    return server
-            except OSError:
-                sleep(.025)
-        self.fail('FastAPI Dashboard did not start')
-
-    def stop(self, server, thread):
-        if thread.is_alive():
-            server.update_check.shutdown()
-            thread.join(8)
-        self.assertFalse(thread.is_alive())
-
-    def connection(self):
-        connection = HTTPConnection(server_host := self.server.server_address[0], self.server.server_port, timeout=5)
-        self.assertEqual(server_host, '127.0.0.1')
-        self.addCleanup(connection.close)
-        return connection
-
-    def get(self, path, headers=None):
-        connection = self.connection()
-        try:
-            connection.request('GET', path, headers=headers or {})
-            reply = connection.getresponse()
-            return reply.status, reply.headers, reply.read()
-        finally:
-            connection.close()
-
+class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
     def test_contract_routes_and_legacy_share_listener(self):
         code, headers, spec = self.get('/openapi.json')
         self.assertEqual((code, spec), (200, openapi_json().encode()))
@@ -197,17 +154,6 @@ class CombinedDashboardTests(TestCase):
                     with self.subTest(path=path, error=error):
                         status, headers, body = self.get(path)
                         self.assertEqual((status, headers['Cache-Control'], body), (500, 'no-store', b''))
-
-    def test_profiles_indexes_only_discoverable_names_and_uses_read_boundary(self):
-        path = '/api/v1/profiles'
-        code, _, body = self.get(path + '?current=evolis')
-        self.assertEqual(code, 200)
-        self.assertEqual(ProfileList.model_validate_json(body).model_dump(), {
-            'profiles': ['default', 'evolis'], 'default_profile': 'default', 'current_profile': 'evolis',
-        })
-        self.assertEqual(self.get(path + '?current=missing')[0], 404)
-        self.assertEqual(self.get(path + '?current=default&current=evolis')[0], 400)
-        self.assertEqual(self.get(path, {'Origin': 'https://other.example.test'})[0], 403)
 
     def test_json_mutations_require_operator_proxy_even_with_local_origin_and_csrf(self):
         recovery = recovery_fixtures.RecoveryTests()
@@ -431,6 +377,7 @@ class CombinedDashboardTests(TestCase):
 
         with ExitStack() as stack:
             stack.enter_context(patch.object(dashboard_react, 'BUNDLE_ROOT', fixtures.PACKAGED_BUNDLE))
+            stack.enter_context(patch.object(updates, 'check_releases', return_value=RELEASES))
             browser = stack.enter_context(sync_playwright()).chromium.launch()
             stack.callback(browser.close)
             recovery = recovery_fixtures.RecoveryTests()
@@ -467,13 +414,13 @@ class CombinedDashboardTests(TestCase):
 
     def browser_site(self, profile_root, proxied):
         if not proxied:
-            return self.start(DashboardServer(0, data_root=profile_root)).url
+            return self.start(DashboardServer(0, data_root=profile_root, running_version=RUNNING_VERSION)).url
         proxy = ThreadingHTTPServer(('127.0.0.1', 0), OperatorProxy)
         self.addCleanup(proxy.server_close)
         origin = f'http://127.0.0.1:{proxy.server_port}'
         with patch.dict(os.environ, EVOLIS_DASHBOARD_ACTION_ORIGIN=origin,
                         EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN=PROXY_TOKEN, EVOLIS_DASHBOARD_OPERATOR_BASE_PATH=MOUNT):
-            upstream = self.start(DashboardServer(0, data_root=profile_root))
+            upstream = self.start(DashboardServer(0, data_root=profile_root, running_version=RUNNING_VERSION))
         # Each proxy is private to this test; never share an upstream across proxy instances.
         proxy.RequestHandlerClass = type('BoundOperatorProxy', (OperatorProxy,), {'upstream': upstream})
         thread = Thread(target=proxy.serve_forever, daemon=True)
@@ -484,12 +431,17 @@ class CombinedDashboardTests(TestCase):
 
     def check_browser_pages(self, expect, page, site, run):
         with (page.expect_response('**/api/v1/profiles/default/runs*') as response,
-              page.expect_response('**/api/v1/profiles/default/events') as stream):
+              page.expect_response('**/api/v1/profiles/default/events') as stream,
+              page.expect_response('**/api/v1/profiles/default/release-notice') as notice):
             page.goto(site + '/')
         self.assertEqual(response.value.status, 200)
         self.assertEqual((stream.value.status, stream.value.url), (200, site + '/api/v1/profiles/default/events'))
+        self.assertEqual((notice.value.status, notice.value.url, notice.value.request.method),
+                         (200, site + '/api/v1/profiles/default/release-notice', 'GET'))
         self.assertEqual(page.url, site + '/p/default/runs')
         expect(page.get_by_text(run[:8], exact=True)).to_be_visible()
+        header = page.get_by_role('banner')
+        expect(header.get_by_role('status')).to_have_text('Evolis 0.4.1 (preview) is available; running 0.4.0.')
         for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
                              ('System', 'Configuration checks')):
             page.get_by_role('link', name=nav, exact=True).click()

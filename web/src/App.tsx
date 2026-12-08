@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect } from "react";
 import { listProfiles, subscribe } from "./api/client.js";
+import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
 import { ThemePicker } from "./ThemePicker.js";
 
@@ -140,6 +141,7 @@ export default function App() {
               <a href={`${scope}/platform-preview`}>Platform preview</a>
             </nav>
           </details>
+          <ReleaseNotice profile={profile} />
         </div>
       </header>
       <main id="dashboard-main" className="min-w-0 p-4 sm:p-6">

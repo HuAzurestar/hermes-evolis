@@ -176,6 +176,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/release-notice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the cached CLI release notice; refresh asynchronously without installing or restarting. */
+        get: operations["getReleaseNotice"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/runs": {
         parameters: {
             query?: never;
@@ -880,6 +897,16 @@ export interface components {
             /** Run Id */
             run_id: string | null;
         };
+        /** NewRelease */
+        NewRelease: {
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "stable" | "preview";
+            /** Version */
+            version: string;
+        };
         /** PortStatus */
         PortStatus: {
             /**
@@ -1009,6 +1036,14 @@ export interface components {
             /** Interaction Id */
             interaction_id: string;
         };
+        /** ReleaseNotice */
+        ReleaseNotice: {
+            /** Checking */
+            checking: boolean;
+            /** Current Version */
+            current_version: string;
+            update: components["schemas"]["NewRelease"] | null;
+        };
         /** ReleaseStatus */
         ReleaseStatus: {
             /**
@@ -1122,7 +1157,7 @@ export interface components {
             /** Updated At */
             updated_at: string | null;
             /** Wait Cause */
-            wait_cause: ("host_approval_timeout" | "ci_not_triggered") | null;
+            wait_cause: ("host_approval_timeout" | "ci_not_triggered" | "work_budget_exhausted") | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2507,6 +2542,89 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getReleaseNotice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseNotice"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };
