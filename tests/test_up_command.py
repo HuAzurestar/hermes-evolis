@@ -6,7 +6,9 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from http import HTTPStatus
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
@@ -78,15 +80,18 @@ class UpTests(unittest.TestCase):
         default.write_bytes(b'model: private-default\n')
         (hermes_root / '.env').write_bytes(b'TOKEN=fixture-not-for-copy\n')
         self.profile = hermes_root / 'profiles' / 'p'
-        self.addCleanup(self._cli, 'daemon', 'stop', '--profile-root', self.profile)
         hermes = self._executable('hermes', 'test "$*" = "--profile default config path" || exit 42\n'
                                            'printf "%s\\n" "$HOME/h/config.yaml"')
         claude = self._executable('claude')
         pi = self._executable('pi')
-        result = self._cli('up', '--profile', 'p')
-        self._dashboard(result)
+        # The lifecycle is exercised separately with a short socket path.
+        output = StringIO()
+        with (patch.dict(os.environ, self.env, clear=True), redirect_stdout(output),
+              patch('evolis.surfaces.daemon.lifecycle.start_dashboard', return_value='http://127.0.0.1:1/') as start):
+            self.assertEqual(main(['up', '--profile', 'p']), 0)
+        start.assert_called_once_with(self.profile)
         for host, path in {'Hermes': hermes, 'Claude Code': claude, 'Pi': pi}.items():
-            self.assertIn(f'{host}: {path}\n', result.stdout)
+            self.assertIn(f'{host}: {path}\n', output.getvalue())
         self.assertEqual((self.profile / 'config.yaml').read_bytes(), b'{}\n')
         self.assertEqual(default.read_bytes(), b'model: private-default\n')
         self.assertFalse((self.profile / '.env').exists())
