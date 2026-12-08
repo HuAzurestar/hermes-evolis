@@ -952,7 +952,8 @@
               {
                 "enum": [
                   "host_approval_timeout",
-                  "ci_not_triggered"
+                  "ci_not_triggered",
+                  "work_budget_exhausted"
                 ],
                 "type": "string"
               },

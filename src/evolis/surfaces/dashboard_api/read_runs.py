@@ -15,6 +15,7 @@ from evolis.core.continuation_recovery import HOST_APPROVAL
 from evolis.core.interaction import StaleInteraction
 from evolis.core.query import QueryNotFound
 from evolis.core.run_events import read_observations
+from evolis.core.work_budget import BUDGET_PAUSE
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
 
 from .actions import approval_choice
@@ -35,7 +36,7 @@ def _activity(run, pending_wake):
     if run['state'] == 'B':
         return 'awaiting_human'
     if run.get('stalled_alert') or run.get('wait_cause') == 'ci_not_triggered':
-        return 'awaiting_human' if _wait_cause(run) == 'host_approval_timeout' else 'stalled'
+        return 'awaiting_human' if _wait_cause(run) in ('host_approval_timeout', BUDGET_PAUSE) else 'stalled'
     return 'active' if control == 'active' and run['state'] in ('P', 'R') else 'inactive'
 
 
@@ -56,7 +57,7 @@ def _wait_cause(run):
         return 'ci_not_triggered'
     if reason in ('heat_approval_not_requested', 'host_approval_timeout'):
         return 'host_approval_timeout'
-    if reason == 'ci_not_triggered':
+    if reason in ('ci_not_triggered', BUDGET_PAUSE):
         return reason
     return None
 

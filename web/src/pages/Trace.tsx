@@ -43,6 +43,7 @@ const waitLabels: Record<
   string
 > = {
   host_approval_timeout: "Host approval timed out",
+  work_budget_exhausted: "Task budget exhausted; stop and resume to reset it",
   ci_not_triggered: "CI not triggered",
 };
 

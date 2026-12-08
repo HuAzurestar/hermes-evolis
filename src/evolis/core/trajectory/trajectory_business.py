@@ -162,7 +162,8 @@ def record_revision(profile, snapshot, record=None):
         task_label = short_label(task_name) or 'Task'
         source = record.get('kind', 'decision')
         kind = {'checkout': 'task.checkout', 'task_tool_started': 'task_tool.started',
-                'task_tool_finished': 'task_tool.finished'}.get(source, f'run.{source}')
+                'task_tool_finished': 'task_tool.finished',
+                'budget_guard_triggered': 'budget_guard_triggered'}.get(source, f'run.{source}')
         if source == 'checkout':
             outcome = {'S': 'ok', 'F': 'error', 'E': 'error', 'B': 'blocked'}.get(record.get('to'))
             action = short_label(record.get('action')) or 'checkout'

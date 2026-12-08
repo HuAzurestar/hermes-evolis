@@ -481,7 +481,8 @@ class HostSignalsTests(unittest.TestCase):
         for turn in ('retry-1', 'retry-2'):
             fail(turn)
             self.fire(host, 'post_llm_call', turn_id=turn, user_message='Try again')
-            self.assertEqual(store.read(run), stalled)
+            self.assertEqual([row['kind'] for row in store.read(run)['decisions'][stalled['revision']:]],
+                             ['work_budget_sample'] * (1 if turn == 'retry-1' else 2))
             self.assertEqual(len(host.sent), 2)
             self.assertEqual(self.cleared, [])
         self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
