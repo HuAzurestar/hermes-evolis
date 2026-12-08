@@ -1,5 +1,6 @@
 """FastAPI entry point for the loopback Dashboard listener."""
 
+from asyncio import Event
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -99,6 +100,7 @@ async def _openapi() -> Response:
 def create_app(dashboard: DashboardServer) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, redirect_slashes=False)
     app.state.dashboard = dashboard
+    app.state.stream_shutdown = Event()
     app.openapi = openapi_document
     app.add_api_route(_OPENAPI_PATH, _openapi, methods=['GET'], include_in_schema=False)
     app.include_router(router)

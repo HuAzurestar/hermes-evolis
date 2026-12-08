@@ -2,6 +2,7 @@
 
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from hmac import compare_digest
 from html import escape
 from http import HTTPStatus
@@ -40,10 +41,10 @@ def _settings_path(path):
 
 @dataclass(frozen=True)
 class Event:
-    method: str
-    path: str
     query: str
     body: str
+    received_at: datetime
+    body_bytes: int
 
 
 def _text(value: str) -> str:
@@ -56,8 +57,7 @@ def _hook_body(events: deque[Event]) -> str:
     for event in events:
         rows.append(
             '<li><dl>'
-            f'<dt>Method</dt><dd>{_text(event.method)}</dd>'
-            f'<dt>Path</dt><dd>{_text(event.path)}</dd>'
+            '<dt>Method</dt><dd>POST</dd><dt>Path</dt><dd>/events</dd>'
             f'<dt>Query</dt><dd>{_text(event.query)}</dd>'
             f'<dt>Body</dt><dd>{_text(event.body)}</dd>'
             '</dl></li>'
@@ -547,7 +547,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if "\0" in body:
             self._reply(HTTPStatus.BAD_REQUEST, b"NUL bytes are not supported.\n")
             return
-        self.dashboard.events.append(Event(self.command, path, query, body))
+        self.dashboard.events.append(Event(query, body, datetime.now(timezone.utc), len(data)))
         self._reply(HTTPStatus.CREATED, b"Event recorded.\n")
 
     def _run_action(self, path, run_id, action, query, data):

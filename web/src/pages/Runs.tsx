@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { listRuns } from "../api/client.js";
-import type { operations } from "../api.js";
+import type { components, operations } from "../api.js";
 import {
   Activity,
   ReadError,
@@ -10,6 +10,7 @@ import {
   cellClass,
   fieldClass,
   linkClass,
+  safeIssueLink,
 } from "./readViews.js";
 
 type Filters = Omit<
@@ -23,6 +24,66 @@ const sorts = {
   created_desc: "Newest created",
   updated_desc: "Recently updated",
 } as const;
+
+type Run = components["schemas"]["RunSummary"];
+
+function RunHeading({ run, root }: { run: Run; root: string }) {
+  const issue = run.issue;
+  const issueHref = safeIssueLink(issue?.url);
+  const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
+  const title =
+    summaryPrefix && run.summary?.startsWith(summaryPrefix)
+      ? run.summary.slice(summaryPrefix.length)
+      : run.summary;
+  const repo = run.repository;
+  const pr = run.pr_number;
+  const prHref =
+    repo &&
+    pr &&
+    Number.isSafeInteger(pr) &&
+    pr > 0 &&
+    /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) &&
+    run.pr_url === `https://github.com/${repo}/pull/${String(pr)}`
+      ? run.pr_url
+      : null;
+  return (
+    <div className="space-y-1 wrap-anywhere">
+      <a
+        className={`${linkClass} font-semibold`}
+        href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
+      >
+        {title || issue?.identifier || "Untitled run"}
+      </a>
+      <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+        {issue &&
+          (issueHref ? (
+            <a
+              className={linkClass}
+              href={issueHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {issue.identifier}
+            </a>
+          ) : (
+            <span>{issue.identifier}</span>
+          ))}
+        {repo && <span>{repo}</span>}
+        {prHref && (
+          <a
+            className={linkClass}
+            href={prHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            PR #{pr}
+          </a>
+        )}
+        <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
+      </div>
+    </div>
+  );
+}
 
 function readFilters(): Filters {
   const params = new URLSearchParams(window.location.search);
@@ -137,42 +198,45 @@ export default function Runs({
           <table aria-label="Runs" className="w-full text-left text-sm">
             <thead>
               <tr>
-                {[
-                  "Run",
-                  "Workflow",
-                  "Activity",
-                  "Control state",
-                  "Task",
-                  "Task state",
-                  "Updated",
-                ].map((label) => (
-                  <th key={label} scope="col" className={cellClass}>
-                    {label}
-                  </th>
-                ))}
+                <th scope="col" className={cellClass}>
+                  Run
+                </th>
+                <th scope="col" className={`${cellClass} hidden lg:table-cell`}>
+                  Workflow
+                </th>
+                <th scope="col" className={cellClass}>
+                  Status
+                </th>
+                <th scope="col" className={`${cellClass} hidden sm:table-cell`}>
+                  Task
+                </th>
+                <th scope="col" className={`${cellClass} hidden md:table-cell`}>
+                  Updated
+                </th>
               </tr>
             </thead>
             <tbody>
               {runs.data.items.map((run) => (
                 <tr key={run.run_id}>
                   <th scope="row" className={`${cellClass} font-normal`}>
-                    <a
-                      className={`${linkClass} font-mono`}
-                      href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
-                    >
-                      {run.run_id}
-                    </a>
+                    <RunHeading run={run} root={root} />
                   </th>
-                  <td className={cellClass}>{run.workflow_id}</td>
-                  <td className={cellClass}>
-                    <Activity value={run.activity} />
+                  <td className={`${cellClass} hidden lg:table-cell`}>
+                    {run.workflow_id}
                   </td>
                   <td className={cellClass}>
-                    {run.control_state.replaceAll("_", " ")}
+                    <span className="inline-block rounded-full bg-slate-100 px-2 py-1 text-xs">
+                      <Activity value={run.activity} />
+                    </span>
+                    <div className="mt-1 text-xs text-slate-600">
+                      {run.control_state.replaceAll("_", " ")}
+                    </div>
                   </td>
-                  <td className={cellClass}>{run.current_task ?? "—"}</td>
-                  <td className={cellClass}>{run.state}</td>
-                  <td className={cellClass}>
+                  <td className={`${cellClass} hidden sm:table-cell`}>
+                    {run.current_task ?? "—"}{" "}
+                    <span className="text-slate-600">({run.state})</span>
+                  </td>
+                  <td className={`${cellClass} hidden md:table-cell`}>
                     <Timestamp value={run.updated_at} />
                   </td>
                 </tr>

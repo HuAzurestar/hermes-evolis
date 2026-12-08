@@ -24,11 +24,30 @@ export function Activity({ value }: { value: RunSummary["activity"] }) {
   );
 }
 
+export function safeIssueLink(value: string | null | undefined): string | null {
+  if (!value || !value.startsWith("https://") || /[\\\s]/u.test(value))
+    return null;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" &&
+      url.hostname &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /\/issues\/[^/]+\/?$/.test(url.pathname)
+      ? url.href
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 export function Timestamp({ value }: { value: string | null }) {
   return value === null ? (
     <>—</>
   ) : (
-    <time dateTime={value}>{new Date(value).toLocaleString()}</time>
+    <time dateTime={value}>{new Date(value).toLocaleString("en")}</time>
   );
 }
 

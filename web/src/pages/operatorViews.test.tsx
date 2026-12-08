@@ -4,7 +4,17 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../api.js";
 import Approvals from "./Approvals.js";
+import { OpenSession } from "./OpenSession.js";
 import System from "./System.js";
+
+it("links only stored Hermes session IDs", () => {
+  const id = "20261208_083000_a1b2c3";
+  expect(renderToStaticMarkup(<OpenSession id={id} />)).toContain(
+    `href="hermes://open/${id}"`,
+  );
+  for (const invalid of [null, "settings", "plugin/install", "unknown"])
+    expect(renderToStaticMarkup(<OpenSession id={invalid} />)).toBe("");
+});
 
 const profile = "stage";
 const root = `/p/${profile}/next`;
@@ -23,15 +33,26 @@ const run: components["schemas"]["RunDetail"] = {
   updated_at: null,
   wait_cause: null,
   workflow_id: "release",
+  summary: null,
+  status_label: null,
+  repository: null,
+  issue: null,
+  pr_number: null,
+  pr_url: null,
+  session_id: null,
 };
 const system: components["schemas"]["SystemPanel"] = {
   access_mode: "local_operator",
   config_errors: [{ component: "dashboard", code: "port_unavailable" }],
+  hook_events_buffered: 1,
+  hook_last_body_bytes: 16,
+  hook_last_received_at: "2026-01-01T00:00:00Z",
   daemon: { state: "starting", version: null },
   health: "degraded",
   ports: [{ component: "dashboard", port: 4600 }],
   profile,
   restart_required: true,
+  restart_supported: false,
   subprocesses: [{ component: "adapter", state: "running", version: "1.2.3" }],
   version: "0.4.0",
 };
@@ -177,6 +198,7 @@ describe("System", () => {
     expect(html).toContain("4600");
     expect(html).toContain("Port unavailable");
     expect(html).toContain("The daemon needs a restart");
+    expect(html).toContain("16 body bytes");
     expect(html).toContain(`/p/${profile}/legacy/system`);
     expect(html).toContain(`/p/${profile}/requests`);
     expect(html).toContain(`/p/${profile}/integrations`);
@@ -186,6 +208,7 @@ describe("System", () => {
   it("does not render operational details or links in preview even if a payload contains them", () => {
     const html = systemPage({ ...system, access_mode: "read_only_preview" });
     expect(html).toContain("Read-only preview");
+    expect(html).not.toContain("16 body bytes");
     expect(html).not.toContain("4600");
     expect(html).not.toContain("Port unavailable");
     expect(html).not.toContain(`/p/${profile}/requests`);
@@ -198,6 +221,9 @@ describe("System", () => {
       daemon: null,
       restart_required: null,
       config_errors: [],
+      hook_events_buffered: null,
+      hook_last_body_bytes: null,
+      hook_last_received_at: null,
       subprocesses: [],
       ports: [],
     });

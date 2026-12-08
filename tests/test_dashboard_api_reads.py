@@ -1,4 +1,6 @@
 """Read projection regression coverage against committed Profile data."""
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +18,7 @@ from evolis.core.session_binding import SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.surfaces.dashboard.dashboard_runs import RunViews
 from evolis.surfaces.dashboard_api import reads
+from evolis.surfaces.dashboard_api.read_common import safe_text
 
 
 class DashboardReadTests(TestCase):
@@ -24,6 +27,38 @@ class DashboardReadTests(TestCase):
     binding: SessionBinding
     setUp = legacy.DashboardRunTests.setUp
     create = legacy.DashboardRunTests.create
+
+    def test_run_identity_matches_committed_receipts_on_list_and_detail(self):
+        _, run_id = self.create(1)
+        store = self.binding.store
+        snap = store.read(run_id)
+        workspace = '12345678-1234-1234-1234-123456789000'
+        issue_id = '12345678-1234-1234-1234-123456789001'
+        issue_url = f'https://tracker.example.test/platform/demo/issues/{issue_id}'
+        save_config(self.root, dict(enabled=True, default_connection='demo', connections={
+            'demo': dict(label='Demo', server_url='https://tracker.example.test/platform', auth={'type': 'cli_profile'},
+                         workspace_policy='allowlist', allowed_workspace_ids=[workspace])}))
+        snap = store.commit(run_id, expected_revision=snap['revision'], task_states={}, summary='DEMO-12: API/UI',
+                            decision=dict(kind='task_tool_finished', status='ok', tool_name='evolis_multica_issue_bind',
+                                          multica_binding=dict(identifier='DEMO-12', issue_id=issue_id,
+                                                               workspace_id=workspace, issue_url=issue_url,
+                                                               connection='demo', repository='team/project')))
+        for number, owner in ((12, 'team'), (13, 'wrong')):
+            snap = store.commit(run_id, expected_revision=snap['revision'], task_states={}, decision=dict(
+                kind='task_tool_finished', status='ok', tool_name='evolis_development_collaborate',
+                result=dict(pr_number=number, pr_url=f'https://github.com/{owner}/project/pull/{number}')))
+        views = RunViews(self.root, profile='dev')
+        with patch('subprocess.run', side_effect=AssertionError('Dashboard GET ran a provider command')):
+            page, detail = reads.list_runs(views, {}), reads.get_run(views, run_id, {})
+        for row in (page.items[0], detail):
+            self.assertEqual((row.summary, row.repository, row.session_id), ('DEMO-12: API/UI', 'team/project', 'session-1'))
+            assert row.issue is not None
+            self.assertEqual((row.issue.identifier, row.issue.url), ('DEMO-12', issue_url))
+            self.assertEqual((row.pr_number, row.pr_url), (12, 'https://github.com/team/project/pull/12'))
+            self.assertIsNotNone(row.status_label)
+        preview = reads.get_run(RunViews(self.root, platform_preview=True), run_id, {})
+        self.assertIsNone(preview.issue)
+        self.assertIsNone(preview.session_id)
 
     def test_list_page_scope_and_latest_exact_revision(self):
         _, first = self.create(1)
@@ -42,7 +77,8 @@ class DashboardReadTests(TestCase):
         self.assertEqual(reads.get_run(views, first, {'revision': detail.revision}), detail)
         with self.assertRaises(QueryNotFound):
             reads.get_run(views, first, {'revision': detail.revision + 100})
-        self.assertNotIn('session', detail.model_dump_json())
+        self.assertEqual(detail.session_id, 'session-1')
+        self.assertNotIn('session_key', detail.model_dump())
 
     def test_interaction_and_preview_redaction(self):
         actor, run_id = self.create(1)
@@ -51,14 +87,16 @@ class DashboardReadTests(TestCase):
         snap = store.read(run_id)
         begin_interaction(store, run_id, expected_revision=snap['revision'], task_name='A',
                           claim_id=snap['control']['claims']['A']['claim_id'], turn_id='local-turn',
-                          call_id='local-call', reason='Select environment', mode='question', questions=[
-                              dict(question='Which environment?', kind='single_select', choices=['dev', 'demo']),
+                          call_id='local-call', reason='时间/软预算熔断', mode='question', questions=[
+                              dict(question='Which runtime?', kind='single_select', choices=['Claude Code/Pi', 'demo']),
                           ])
         views = RunViews(self.root, profile='dev')
         detail = reads.get_run(views, run_id, {})
         self.assertEqual(detail.activity, 'awaiting_human')
         assert detail.pending_interaction is not None
         self.assertEqual(detail.pending_interaction.kind, 'input')
+        self.assertEqual(detail.pending_interaction.reason, '时间/软预算熔断')
+        self.assertIn('Claude Code/Pi', detail.pending_interaction.model_dump()['questions'][0]['choices'])
         self.assertNotIn('local-turn', detail.model_dump_json())
         self.assertEqual(reads.list_runs(views, {'state': 'B', 'status': 'inactive'}).items[0].run_id, run_id)
         preview = RunViews(self.root, scope='/p/dev', platform_preview=True)
@@ -66,6 +104,13 @@ class DashboardReadTests(TestCase):
         dash = SimpleNamespace(running_version='0.4.0', server_port=13579)
         self.assertEqual(reads.system(views, dash).ports[0].port, 13579)
         self.assertEqual(reads.system(preview, dash).ports, [])
+
+    def test_interaction_text_still_rejects_paths_credentials_and_controls(self):
+        for text in ('Open /Users/example', 'Open ~/project', r'Open C:\work', 'Open ../project',
+                     'Open work/project/file', 'Open work/config.yaml', 'See https://example.test',
+                     'Enter API token', 'Two\nlines'):
+            with self.subTest(text=text):
+                self.assertIsNone(safe_text(text))
 
     def test_false_running_is_inactive_and_has_exact_insights_drilldown(self):
         actor, run_id = self.create(1)
@@ -145,7 +190,7 @@ class DashboardReadTests(TestCase):
         assert moved is not None
         self.assertIsNone(moved.issue_url)
 
-    def test_event_order_parent_order_redaction_and_read_only_log(self):
+    def test_event_and_tree_pages_use_index_without_opening_log(self):
         _, run_id = self.create(1)
         views = RunViews(self.root, profile='dev')
         store = TrajectoryStore(self.root)
@@ -154,24 +199,72 @@ class DashboardReadTests(TestCase):
                                   observed_at=at.isoformat(), session_id='hidden-host', turn_id='hidden-turn',
                                   summary='private /home/user/path', payload={'raw': 'never-copy'})
                      for kind in ('tool.finished', 'other_event')]
-        store.index.unlink()  # A read must not rebuild this replaceable index.
-        raw = reads.trajectory_events(views, run_id, {})
+        # Neither endpoint needs raw JSONL or blobs when the index is present.
+        with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('GET read the log')):
+            raw = reads.trajectory_events(views, run_id, {})
+            tree = reads.trajectory_tree(views, run_id, {})
+            page = reads.trajectory_events(views, run_id, {'limit': 1})
+            rest = reads.trajectory_events(views, run_id, {'cursor': page.next_cursor})
+            tree_page = reads.trajectory_tree(views, run_id, {'limit': 1})
+            tree_rest = reads.trajectory_tree(views, run_id, {'cursor': tree_page.next_cursor})
         raw_ids = [event.event_id for event in raw.items if event.event_id in event_ids]
         self.assertEqual(raw_ids, sorted(event_ids))
+        self.assertEqual(page.items + rest.items, raw.items)
+        self.assertEqual(tree_page.items + tree_rest.items, tree.items)
         for marker in ('hidden-host', 'hidden-turn', 'private', 'never-copy'):
             self.assertNotIn(marker, raw.model_dump_json())
-        tree = reads.trajectory_tree(views, run_id, {})
         prior = set()
         for node in tree.items:
             if node.parent_id:
                 self.assertIn(node.parent_id, prior)
             prior.add(node.node_id)
-        self.assertFalse(store.index.exists())
-        page = reads.trajectory_events(views, run_id, {'limit': 1})
         with self.assertRaises(ValueError):
             reads.trajectory_tree(views, run_id, {'cursor': page.next_cursor})
         with self.assertRaises(QueryNotFound):
             reads.trajectory_events(views, 'f' * 32, {})
+
+    def test_trajectory_get_does_not_rebuild_missing_index(self):
+        _, run_id = self.create(1)
+        views = RunViews(self.root, profile='dev')
+        store = TrajectoryStore(self.root)
+        store.append(track='agent', kind='tool.started', trajectory_id=run_id, run_id=run_id)
+        store.index.unlink()
+        for read in (reads.trajectory_events, reads.trajectory_tree):
+            with self.assertRaises(OSError):
+                read(views, run_id, {})
+        self.assertFalse(store.index.exists())
+
+    def test_tree_seeks_inside_group_then_resumes_root_order_after_rebuild(self):
+        _, run_id = self.create(1)
+        views = RunViews(self.root, profile='dev')
+        store = TrajectoryStore(self.root)
+
+        def event(second, *, turn=None):
+            return store.append(track='agent', kind='tool.finished', trajectory_id=run_id, run_id=run_id,
+                                observed_at=f'2020-01-01T00:00:{second:02d}Z', session_id='session', turn_id=turn)
+
+        late = event(6, turn='turn')
+        separate = event(4)
+        early = event(2, turn='turn')  # Arrives last but establishes the root's position.
+        first = reads.trajectory_tree(views, run_id, {'limit': 2})
+        root, child = first.items
+        self.assertEqual((root.parent_id, root.occurred_at.second), (None, 2))
+        self.assertEqual((child.node_id, child.parent_id), (early, root.node_id))
+
+        before = store.log.read_bytes()
+        with closing(sqlite3.connect(store.index)) as db, db:
+            db.execute('DROP TABLE tree_nodes')
+            db.execute('PRAGMA user_version = 2')
+        self.assertIn(early, {item.event_id for item in reads.trajectory_events(views, run_id, {}).items})
+        with self.assertRaises(OSError):
+            reads.trajectory_tree(views, run_id, {})
+        with closing(sqlite3.connect(store.index)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+        list(store.metadata_events(run_id=run_id))  # Replay committed log into the derived index.
+        self.assertEqual(store.log.read_bytes(), before)
+        following = reads.trajectory_tree(views, run_id, {'limit': 2, 'cursor': first.next_cursor})
+        self.assertEqual([(node.node_id, node.parent_id) for node in following.items],
+                         [(late, root.node_id), (separate, None)])
 
     def test_insights_bounds_and_visible_breakdowns(self):
         _, run_id = self.create(1)
@@ -179,16 +272,39 @@ class DashboardReadTests(TestCase):
         store = TrajectoryStore(self.root)
         since = datetime(2020, 1, 1, tzinfo=timezone.utc)
         until = datetime(2020, 1, 2, tzinfo=timezone.utc)
-        for identifier, at in ((run_id, since), (run_id, until), ('f' * 32, since)):
+        for identifier, at in ((run_id, since), (run_id, since), (run_id, until), ('f' * 32, since)):
             store.append(track='agent', kind='llm.error', outcome='error', observed_at=at.isoformat(),
                          trajectory_id=identifier, run_id=identifier, agent_runtime='hermes', model='model-a',
                          session_id='private-host', error_kind='timeout_or_hang')
-        result = reads.insights(views, {'since': since, 'until': until})
+        with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('Insights read the log')):
+            result = reads.insights(views, {'since': since, 'until': until})
         self.assertEqual(result.runs_observed, 1)
         self.assertEqual(result.waste_rate, 1)
-        self.assertEqual([(row.error_class, row.count) for row in result.error_classes], [('timeout', 1)])
+        self.assertEqual([(row.error_class, row.count) for row in result.error_classes], [('timeout', 2)])
         self.assertEqual({row.dimension for row in result.breakdowns}, {'workflow', 'model', 'agent_runtime'})
         self.assertEqual(result.friction_codes, [])
         self.assertNotIn('private-host', result.model_dump_json())
+        store.append(track='agent', kind='llm.usage', outcome='ok', observed_at=since.isoformat(),
+                     trajectory_id=run_id, run_id=run_id, agent_runtime='hermes', model='model-a')
+        updated = reads.insights(views, {'since': since, 'until': until})
+        self.assertEqual(updated.waste_rate, 2 / 3)
+        self.assertEqual([(row.error_class, row.count) for row in updated.error_classes], [('timeout', 2)])
         with self.assertRaises(ValueError):
-            reads.insights(views, {'since': until, 'until': until})
+            reads.insights(views, {'since': until, 'until': since})
+
+    def test_insights_index_preserves_exact_friction_revision(self):
+        _, run_id = self.create(1)
+        views = RunViews(self.root, profile='dev')
+        store = TrajectoryStore(self.root)
+        revision = views.queries.run_snapshot(run_id)['revision']
+        for observed_revision in (revision, revision + 1):
+            store.append(track='evolis', kind='run.stalled_alert', trajectory_id=run_id, run_id=run_id,
+                         payload={'revision': observed_revision, 'details': 'fixture' * 400})
+        store.index.unlink()
+        list(store.metadata_events(run_id=run_id))  # Raw blob-backed revisions survive index reconstruction.
+        with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('Insights read the log')):
+            result = reads.insights(views, {})
+        self.assertEqual([(row.friction_code, row.count) for row in result.friction_codes], [('F7', 2)])
+        hotspot, = result.hotspots
+        self.assertEqual(hotspot.count, 2)
+        self.assertEqual([(link.run_id, link.revision) for link in hotspot.drilldown], [(run_id, revision)])

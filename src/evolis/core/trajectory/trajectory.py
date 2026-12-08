@@ -1,6 +1,6 @@
 """Profile-level trajectory log. SQLite is a replaceable index, not a second source."""
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -14,11 +14,14 @@ from typing import Any, cast
 from uuid import uuid4
 
 from ..run_store import _writer_lock
+from .log_segments import LogSegment, compact_segments, create_segment, list_segments, records_at
+from .tree_index import create_tree_index, index_tree_event
 
 _LEGACY_SCHEMA = 'evolis.trajectory/v1'
 SCHEMA = 'evolis.trajectory/v2'
-INDEX_VERSION = 2
-DEFAULT_BLOB_THRESHOLD = 8192
+INDEX_VERSION = 3
+DEFAULT_BLOB_THRESHOLD = 2048
+DEFAULT_LOG_SEGMENT_BYTES = 64 * 1024 * 1024
 TRACKS = frozenset(('agent', 'evolis'))
 OUTCOMES = frozenset(('ok', 'error', 'denied', 'blocked', 'interrupted'))
 TOKEN_FIELDS = ('input_tokens', 'output_tokens', 'cache_read_tokens',
@@ -30,7 +33,9 @@ DIMENSIONS = ('track', 'kind', 'trajectory_id', 'run_id', 'session_id', 'turn_id
 INDEX_DIMENSIONS = (*DIMENSIONS, 'claim_id', *_CORRELATION)
 _METADATA = ('event_id', 'schema', 'observed_at', *INDEX_DIMENSIONS, 'summary', 'duration_ms', 'checkout_action')
 _STRUCTURED_METADATA = ('fingerprints', 'active_skills')
-_INDEX_FIELDS = ('offset', 'end_offset', *_METADATA, *TOKEN_FIELDS, *_STRUCTURED_METADATA)
+_DIAGNOSTIC_FIELDS = ('error_class', 'friction_code', 'subtype')
+_INDEX_FIELDS = ('offset', 'end_offset', *_METADATA, *TOKEN_FIELDS, *_STRUCTURED_METADATA,
+                 *_DIAGNOSTIC_FIELDS, 'revision')
 _HISTORY_FORMAT = 'request-history/v1'
 _HISTORY_PATHS = tuple(prefix + (key,) for prefix in (('request',), ('request', 'body'))
                        for key in ('messages', 'input'))
@@ -123,13 +128,49 @@ def _checkout_action(event, payload):
     return None
 
 
+def _recorded_revision(event: Mapping[str, Any], payload: Any) -> int | None:
+    revision = (cast(dict[str, Any], payload).get('revision')
+                if event.get('track') == 'evolis' and isinstance(payload, dict) else None)
+    if type(revision) is not int:
+        revision = event.get('revision')
+    return revision if type(revision) is int and 0 <= revision <= 2**63 - 1 else None
+
+
+def _validate_asset_labels(fingerprints: Any, active_skills: Any) -> None:
+    if fingerprints is not None and (not isinstance(fingerprints, Mapping) or
+            any(not isinstance(key, str) or not isinstance(value, str) or not value.strip()
+                for key, value in cast(Mapping[Any, Any], fingerprints).items())):
+        raise ValueError('trajectory fingerprints must map names to nonempty strings')
+    if active_skills is not None and (not isinstance(active_skills, (list, tuple)) or
+            any(not isinstance(value, str) or not value.strip() for value in cast(Sequence[Any], active_skills))):
+        raise ValueError('trajectory active skills must be a list of nonempty strings')
+
+
+def _usage_fields(value: Any) -> dict[str, int | None]:
+    if value is None:
+        return dict.fromkeys(TOKEN_FIELDS)
+    if not isinstance(value, Mapping):
+        raise ValueError('unknown trajectory token field')
+    fields = cast(Mapping[str, Any], value)
+    if set(fields) - set(TOKEN_FIELDS):
+        raise ValueError('unknown trajectory token field')
+    return {key: _count(fields.get(key)) for key in TOKEN_FIELDS}
+
+
 class TrajectoryStore:
-    def __init__(self, profile_home, *, blob_threshold=DEFAULT_BLOB_THRESHOLD):
+    def __init__(self, profile_home: str | os.PathLike[str], *, blob_threshold: int = DEFAULT_BLOB_THRESHOLD,
+                 segment_bytes: int = DEFAULT_LOG_SEGMENT_BYTES):
         self.root = Path(profile_home) / 'trajectory'
         self.log = self.root / 'events.jsonl'
         self.index = self.root / 'index.sqlite3'
         self.blobs = self.root / 'blobs'
         self.blob_threshold = blob_threshold
+        if segment_bytes <= 0:
+            raise ValueError('trajectory segment size must be positive')
+        self.segment_bytes = segment_bytes
+
+    def has_history(self) -> bool:
+        return self.log.exists() or LogSegment(0, self.log).compressed.exists() or (self.root / 'segments').exists()
 
     def _prepare(self):
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -141,19 +182,22 @@ class TrajectoryStore:
         try:
             version, = db.execute('PRAGMA user_version').fetchone()
             if version != INDEX_VERSION:
-                if version not in (0, 1):
+                if version not in (0, 1, 2):
                     raise ValueError('unsupported trajectory index version')
                 db.execute('BEGIN IMMEDIATE')
                 db.execute('DROP TABLE IF EXISTS events')
                 columns = ', '.join(f'{name} TEXT' for name in (*INDEX_DIMENSIONS, 'summary', 'checkout_action',
-                                                               *_STRUCTURED_METADATA))
-                counts = ', '.join(f'{name} INTEGER' for name in ('duration_ms', *TOKEN_FIELDS))
+                                                               *_STRUCTURED_METADATA, *_DIAGNOSTIC_FIELDS))
+                counts = ', '.join(f'{name} INTEGER' for name in ('duration_ms', *TOKEN_FIELDS, 'revision'))
                 db.execute(f'''CREATE TABLE events (
                     event_id TEXT PRIMARY KEY, offset INTEGER NOT NULL UNIQUE, end_offset INTEGER NOT NULL,
                     schema TEXT NOT NULL, observed_at TEXT NOT NULL, {columns}, {counts})''')
                 db.execute('CREATE INDEX events_by_observed_at ON events (observed_at, offset)')
                 for name in INDEX_DIMENSIONS:
                     db.execute(f'CREATE INDEX events_by_{name} ON events ({name}, observed_at, offset)')
+                # The Dashboard cursor uses event ID, not append order, to break timestamp ties.
+                db.execute('CREATE INDEX events_run_cursor ON events (run_id, observed_at, event_id)')
+                create_tree_index(db)
                 db.execute(f'PRAGMA user_version = {INDEX_VERSION}')
         except BaseException:
             db.close()
@@ -161,7 +205,7 @@ class TrajectoryStore:
         return db
 
     @staticmethod
-    def _index(db, event, offset, end):
+    def _index(db: sqlite3.Connection, event: dict[str, Any], offset: int, end: int) -> None:
         # Recover known IDs from legacy inline events without depending on blobs
         # (which can be missing or damaged independently of the metadata index).
         if event['schema'] == _LEGACY_SCHEMA:
@@ -171,28 +215,46 @@ class TrajectoryStore:
         values = (offset, end, event['event_id'], event['schema'], event['observed_at'],
                   *(event.get(key) for key in _METADATA[3:]),
                   *(usage.get(key) for key in TOKEN_FIELDS),
-                  *(_json(event[key]).decode('ascii') if key in event else None for key in _STRUCTURED_METADATA))
+                  *(_json(event[key]).decode('ascii') if key in event else None for key in _STRUCTURED_METADATA),
+                  *(event[key] if isinstance(event.get(key), str) else None for key in _DIAGNOSTIC_FIELDS),
+                  _recorded_revision(event, event.get('payload')))
         db.execute(f'INSERT INTO events ({", ".join(_INDEX_FIELDS)}) '
                    f'VALUES ({", ".join("?" for _ in _INDEX_FIELDS)})', values)
+        index_tree_event(db, event)
 
-    def _sync(self, db, stream, *, repair_tail=False):
+    def _sync(self, db: sqlite3.Connection, segments: Sequence[LogSegment], *, repair_tail: bool = False) -> int:
         # If a process stops after appending but before SQLite commit, replay only the tail.
+        if not segments:
+            raise ValueError('trajectory log is missing its active segment')
         offset = db.execute('SELECT end_offset FROM events ORDER BY offset DESC LIMIT 1').fetchone()
-        offset = offset[0] if offset else 0
-        if stream.seek(0, os.SEEK_END) < offset:
+        offset = cast(int, offset[0]) if offset else 0
+        active = segments[-1]
+        if active.start + active.raw.stat().st_size < offset:
             raise ValueError('trajectory index is ahead of the log; rebuild the index')
-        stream.seek(offset)
-        while line := stream.readline():
-            end = stream.tell()
-            if not line.endswith(b'\n'):
-                if repair_tail:
-                    stream.truncate(offset)
-                break  # A torn final append was never a committed JSONL record.
-            event = json.loads(line)
-            if event.get('schema') not in (_LEGACY_SCHEMA, SCHEMA):
-                raise ValueError('unsupported trajectory event schema')
-            self._index(db, event, offset, end)
-            offset = end
+        for current, following in zip(segments, segments[1:], strict=False):
+            if offset < following.start:
+                offset = self._replay_segment(db, current, offset, closed_at=following.start)
+        return self._replay_segment(db, active, offset, repair_tail=repair_tail)
+
+    def _replay_segment(self, db: sqlite3.Connection, segment: LogSegment, offset: int, *,
+                        repair_tail: bool = False, closed_at: int | None = None) -> int:
+        if offset < segment.start:
+            raise ValueError('trajectory log is missing a segment')
+        with segment.raw.open('r+b') if repair_tail else segment.open() as stream:
+            stream.seek(offset - segment.start)
+            while line := stream.readline():
+                if not line.endswith(b'\n'):
+                    if repair_tail:
+                        stream.truncate(offset - segment.start)
+                    break  # A torn final append was never a committed JSONL record.
+                event = json.loads(line)
+                if event.get('schema') not in (_LEGACY_SCHEMA, SCHEMA):
+                    raise ValueError('unsupported trajectory event schema')
+                end = segment.start + stream.tell()
+                self._index(db, event, offset, end)
+                offset = end
+        if closed_at is not None and offset != closed_at:
+            raise ValueError('trajectory archive length does not match its logical range')
         return offset
 
     def _write_blob(self, data):
@@ -212,7 +274,7 @@ class TrajectoryStore:
                     staged.unlink(missing_ok=True)
         return {'sha256': digest, 'bytes': len(data)}
 
-    def _write_payload(self, kind, payload, data):
+    def _write_payload(self, kind: str, payload: Any, data: bytes) -> dict[str, str | int]:
         if kind == 'llm.request' and isinstance(payload, dict):
             # _json receives already-redacted data. Replace only recognized lists
             # at exact provider request paths, not arbitrary nested user data.
@@ -231,8 +293,10 @@ class TrajectoryStore:
                 return {**manifest, 'format': _HISTORY_FORMAT}
         return self._write_blob(data)
 
-    def append(self, *, track, kind, trajectory_id, payload=None, usage=None, duration_ms=None,
-               summary=None, observed_at=None, fingerprints=None, active_skills=None, **dimensions):
+    def append(self, *, track: str, kind: str, trajectory_id: str, payload: Any = None,
+               usage: Any = None, duration_ms: Any = None, summary: Any = None, observed_at: Any = None,
+               fingerprints: Any = None, active_skills: Any = None,
+               **dimensions: Any) -> str:
         if set(dimensions) - (set(INDEX_DIMENSIONS) - {'kind', 'track', 'trajectory_id'}):
             raise ValueError('unknown trajectory dimension')
         if track not in TRACKS or not kind or not trajectory_id:
@@ -245,21 +309,12 @@ class TrajectoryStore:
             raise ValueError('unknown trajectory outcome')
         if summary is not None and not isinstance(summary, str):
             raise ValueError('trajectory summary must be text or null')
-        if fingerprints is not None and (not isinstance(fingerprints, Mapping) or
-                any(not isinstance(key, str) or not isinstance(value, str) or not value.strip()
-                    for key, value in fingerprints.items())):
-            raise ValueError('trajectory fingerprints must map names to nonempty strings')
-        if active_skills is not None and (not isinstance(active_skills, (list, tuple)) or
-                any(not isinstance(value, str) or not value.strip() for value in active_skills)):
-            raise ValueError('trajectory active skills must be a list of nonempty strings')
-        usage = {} if usage is None else usage
-        if not isinstance(usage, Mapping) or set(usage) - set(TOKEN_FIELDS):
-            raise ValueError('unknown trajectory token field')
-        safe_payload = redact(payload)
-        event = {'schema': SCHEMA, 'event_id': uuid4().hex, 'observed_at': _time(observed_at),
-                 **_correlation(safe_payload), **cast(dict, redact(tags)),
-                 'usage': {key: _count(usage.get(key)) for key in TOKEN_FIELDS},
-                 'duration_ms': _count(duration_ms)}
+        _validate_asset_labels(fingerprints, active_skills)
+        safe_payload = cast(Any, redact(payload))
+        event_id = uuid4().hex
+        event: dict[str, Any] = {'schema': SCHEMA, 'event_id': event_id, 'observed_at': _time(observed_at),
+                                 **_correlation(safe_payload), **cast(dict[str, Any], redact(tags)),
+                                 'usage': _usage_fields(usage), 'duration_ms': _count(duration_ms)}
         if summary is not None:
             event['summary'] = _redact_text(summary)
         if fingerprints is not None:
@@ -268,20 +323,44 @@ class TrajectoryStore:
             event['active_skills'] = redact(active_skills)
         if action := _checkout_action(event, safe_payload):
             event['checkout_action'] = action
-        data = _json(safe_payload)
+        self._append_record(event, safe_payload)
+        return event_id
+
+    def _append_record(self, event: dict[str, Any], payload: Any) -> None:
+        data = _json(payload)
         self._prepare()
         with _writer_lock(self.root / 'writer.lock'), closing(self._connect()) as db, db:
-            with self.log.open('a+b') as stream:
-                offset = self._sync(db, stream, repair_tail=True)
-                if len(data) > self.blob_threshold:
-                    event['payload_ref'] = self._write_payload(kind, safe_payload, data)
-                else:
-                    event['payload'] = safe_payload
-                stream.write(_json(event) + b'\n')
+            segments = list_segments(self.log)
+            if not segments:
+                self.log.touch(mode=0o600)
+                segments = [LogSegment(0, self.log)]
+            offset = self._sync(db, segments, repair_tail=True)
+            if len(data) > self.blob_threshold:
+                if (revision := _recorded_revision(event, payload)) is not None:
+                    event['revision'] = revision
+                event['payload_ref'] = self._write_payload(event['kind'], payload, data)
+            else:
+                event['payload'] = payload
+            record = _json(event) + b'\n'
+            active = segments[-1]
+            if offset > active.start and offset - active.start + len(record) > self.segment_bytes:
+                active = create_segment(self.log, offset)
+            with active.raw.open('ab') as stream:
+                stream.write(record)
                 stream.flush()
                 os.fsync(stream.fileno())
-                self._index(db, event, offset, stream.tell())
-        return event['event_id']
+            self._index(db, event, offset, offset + len(record))
+
+    def compact(self) -> tuple[int, int]:
+        """Seal the active log, then compress closed segments; never expire records."""
+        if not self.has_history():
+            return 0, 0
+        with _writer_lock(self.root / 'writer.lock'), closing(self._connect()) as db, db:
+            segments = list_segments(self.log)
+            offset = self._sync(db, segments, repair_tail=True)
+            if offset > segments[-1].start:
+                segments.append(create_segment(self.log, offset))
+            return compact_segments(segments[:-1])
 
     def _read_blob(self, ref):
         digest = ref.get('sha256') if isinstance(ref, dict) else None
@@ -312,7 +391,10 @@ class TrajectoryStore:
             parent[path[-1]] = [self._read_blob(item) for item in history['items']]
         return payload
 
-    def _select(self, columns, start, end, filters):
+    def _select(
+        self, columns: Sequence[str], start: str | None, end: str | None,
+        filters: Mapping[str, Any], *, committed: bool = False,
+    ) -> list[tuple[Any, ...]]:
         if set(filters) - (set(INDEX_DIMENSIONS) | {'event_id'}):
             raise ValueError('unknown trajectory filter')
         where = [f'{key} IS ?' for key in filters]
@@ -321,37 +403,70 @@ class TrajectoryStore:
             if value is not None:
                 where.append(f'observed_at {comparator} ?')
                 params.append(_time(value))
-        if not self.log.exists():
+        if not self.has_history():
             return []
         sql = 'SELECT ' + ', '.join(columns) + ' FROM events'
         if where:
             sql += ' WHERE ' + ' AND '.join(where)
+        sql += ' ORDER BY observed_at, offset'
+        if committed:
+            return self._committed_rows(sql, params)
         # Copy just the projection under writer.lock; release it before handing
         # rows to the caller. Published lines are immutable.
         with _writer_lock(self.root / 'writer.lock'), closing(self._connect()) as db, db:
-            with self.log.open('rb') as stream:
-                self._sync(db, stream)
-            return db.execute(sql + ' ORDER BY observed_at, offset', params).fetchall()
+            self._sync(db, list_segments(self.log))
+            return db.execute(sql, params).fetchall()
+
+    def _committed_rows(self, sql: str, params: list[Any]) -> list[tuple[Any, ...]]:
+        if not self.index.is_file():
+            raise OSError('Trajectory index unavailable')
+        with closing(sqlite3.connect(f'{self.index.absolute().as_uri()}?mode=ro', uri=True)) as db:
+            db.execute('BEGIN')
+            if db.execute('PRAGMA user_version').fetchone()[0] not in (2, INDEX_VERSION):
+                raise OSError('Trajectory index unavailable')
+            return db.execute(sql, params).fetchall()
+
+    def recent_committed_events(self, run_id: str, track: str, kind: str, task: str | None,
+                                *, limit: int) -> Iterator[dict[str, Any]]:
+        """Seek to selected committed records without repairing the log or index."""
+        if not self.has_history():
+            return
+        rows = self._committed_rows(
+            'SELECT offset, event_id FROM events WHERE run_id = ? AND track = ? AND kind = ? AND task IS ? '
+            'ORDER BY observed_at DESC, offset DESC LIMIT ?', [run_id, track, kind, task, limit],
+        )
+        if not rows:
+            return
+        by_offset = sorted(rows)
+        records = records_at(list_segments(self.log), (row[0] for row in by_offset))
+        events: dict[str, dict[str, Any]] = {}
+        for (_, event_id), raw in zip(by_offset, records, strict=True):
+            event: dict[str, Any] = json.loads(raw)
+            if event['event_id'] != event_id:
+                raise OSError('Trajectory record changed')
+            events[event_id] = event
+        for _, event_id in rows:
+            yield events[event_id]
 
     def published_events(self) -> Iterator[dict[str, Any]]:
         """Read complete log lines without creating or repairing the SQLite index."""
-        try:
-            stream = self.log.open('rb')
-        except FileNotFoundError:
-            return
-        with stream:
-            for line in stream:
-                if not line.endswith(b'\n'):
-                    break  # Concurrent writer or an abandoned partial tail.
-                yield json.loads(line)
+        for segment in list_segments(self.log):
+            with segment.open() as stream:
+                while line := stream.readline():
+                    if not line.endswith(b'\n'):
+                        return  # Concurrent writer or an abandoned partial tail.
+                    yield json.loads(line)
 
-    def metadata_events(self, *, start=None, end=None, **filters):
+    def metadata_events(
+        self, *, start: str | None = None, end: str | None = None, committed: bool = False, **filters: Any,
+    ) -> Iterator[dict[str, Any]]:
         """Read indexed envelopes (including usage/duration), without reading payloads.
 
-        Synchronization may replay unindexed JSONL records; after that only SQL
-        rows are read. Absent dimensions and summary are returned as null.
+        By default synchronize the index first. With committed=True, read only
+        the published index, without replay, migration, or a writer lock.
         """
-        for row in self._select((*_METADATA, *TOKEN_FIELDS, *_STRUCTURED_METADATA), start, end, filters):
+        columns = (*_METADATA, *TOKEN_FIELDS, *_STRUCTURED_METADATA)
+        for row in self._select(columns, start, end, filters, committed=committed):
             event: dict[str, Any] = dict(zip(_METADATA, row))
             event['usage'] = dict(zip(TOKEN_FIELDS, row[len(_METADATA):]))
             for key, value in zip(_STRUCTURED_METADATA, row[-len(_STRUCTURED_METADATA):]):
@@ -359,12 +474,14 @@ class TrajectoryStore:
                     event[key] = json.loads(value)
             yield event
 
-    def events(self, *, start=None, end=None, **filters):
+    def events(
+        self, *, start: str | None = None, end: str | None = None, **filters: Any,
+    ) -> Generator[dict[str, Any], None, None]:
         """Stream full event envelopes by UTC time (inclusive start, exclusive end)."""
-        offsets = self._select(('offset',), start, end, filters)
+        offsets = cast(list[tuple[int]], self._select(('offset',), start, end, filters))
         if not offsets:
             return
-        with self.log.open('rb') as stream:
-            for offset, in offsets:
-                stream.seek(offset)
-                yield json.loads(stream.readline())
+        with _writer_lock(self.root / 'writer.lock'):
+            segments = list_segments(self.log)
+        for record in records_at(segments, (offset for offset, in offsets)):
+            yield json.loads(record)

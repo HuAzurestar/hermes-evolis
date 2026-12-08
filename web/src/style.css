@@ -1,6 +1,36 @@
 @import "tailwindcss";
 
+/* Both explicit dark mode and system dark mode share the same palette. */
+@custom-variant dashboard-dark {
+  &:where([data-theme="dark"]) {
+    @slot;
+  }
+  @media (prefers-color-scheme: dark) {
+    &:where(:not([data-theme="light"])) {
+      @slot;
+    }
+  }
+}
+
 @layer base {
+  :root {
+    color-scheme: light;
+    @variant dashboard-dark {
+      color-scheme: dark;
+      --color-white: #172131;
+      --color-slate-50: #0f172a;
+      --color-slate-100: #26364e;
+      --color-slate-200: #3e506a;
+      --color-slate-400: #72839c;
+      --color-slate-500: #aab9cd;
+      --color-slate-600: #bcc9db;
+      --color-slate-700: #d3deee;
+      --color-slate-900: #f1f5f9;
+      --color-blue-700: #93c5fd;
+      --color-blue-800: #bfdbfe;
+      --color-emerald-700: #6ee7b7;
+    }
+  }
   body {
     @apply bg-slate-50 text-slate-900 antialiased;
   }

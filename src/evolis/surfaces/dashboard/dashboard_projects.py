@@ -99,8 +99,25 @@ def _save(path, action, fields):
                 temporary.unlink(missing_ok=True)
 
 
-def _workspace_routes(entry):
+def project_workspace_routes(entry):
     return {(link['connection'], link['workspace_id']) for link in entry.get('multica', [])}
+
+
+def load_project_editor(root, project=None):
+    path = root / PROJECTS
+    raw, registry = _snapshot(path)
+    entry = None if project is None else registry['projects'][validate_context_key(project)]
+    return _revision(path, raw), None if entry is None else json.dumps(entry, ensure_ascii=True, indent=2)
+
+
+def save_project_editor(root, action, project, revision, entry):
+    fields = {'project': project, 'revision': revision}
+    fields.update({'confirm': '1'} if action == 'delete' else {'entry': entry})
+    try:
+        _save(root / PROJECTS, action, fields)
+    except _ConfigChanged:
+        return False
+    return True
 
 
 def _discover(root, path, fields, *, save=False):
@@ -109,7 +126,7 @@ def _discover(root, path, fields, *, save=False):
         raise _ConfigChanged
     entry = registry['projects'][validate_context_key(fields['project'])]
     # Bound request latency across multiple Profile-owned connections.
-    routes = _workspace_routes(entry)
+    routes = project_workspace_routes(entry)
     if len(routes) != 1:
         raise ValueError('Select a project with one Multica workspace.')
     connection, workspace_id = next(iter(routes))
@@ -131,6 +148,15 @@ def _discover(root, path, fields, *, save=False):
         # Reuse stale-checking and atomic Profile writes after the network read.
         _save(path, 'update', {**fields, 'entry': json.dumps(entry)})
     return discovery
+
+
+def project_resources(root, project, revision, *, save):
+    try:
+        result = _discover(root, root / PROJECTS, {'project': project, 'revision': revision}, save=save)
+    except _ConfigChanged:
+        return None
+    return {'workspace_id': result['route'][1], 'agent_ids': sorted(row['id'] for row in result['agents']),
+            'runtime_ids': sorted(row['id'] for row in result['hosts']), 'imported': save}
 
 
 def _ref(value):
@@ -192,7 +218,7 @@ def _inventory(entry, project, form, discovery):
             for label, values in (('Agent ID', inventory['agent_ids']), ('Runtime ID', inventory['runtime_ids'])))
     else:
         body += '<p>尚未导入资源 ID。</p>'
-    routes = _workspace_routes(entry)
+    routes = project_workspace_routes(entry)
     if len(routes) == 1:
         connection, workspace_id = next(iter(routes))
         body += (f'<p>已绑定的工作区：{_ref(workspace_id)}（连接：{_ref(connection)}）</p>'

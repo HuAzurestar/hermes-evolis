@@ -27,7 +27,7 @@ class DashboardContractTests(unittest.TestCase):
         self.assertEqual(document['openapi'], '3.1.0')
         operations = set()
         for path, methods in document['paths'].items():
-            self.assertTrue(path.startswith('/api/v1/profiles/{profile}/'))
+            self.assertTrue(path == '/api/v1/profiles' or path.startswith('/api/v1/profiles/{profile}/'))
             for method, operation in methods.items():
                 key = operation['operationId']
                 self.assertNotIn(key, operations)
@@ -40,7 +40,9 @@ class DashboardContractTests(unittest.TestCase):
                     self.assertNotIn('requestBody', operation)
                 else:
                     self.assertEqual(method, 'post')
-                    self.assertIn(key, {'answerInteraction', 'restartDaemon'})
+                    self.assertIn(key, {'answerInteraction', 'restartDaemon', 'requestRunWake', 'retryRunReady',
+                                        'cancelRun', 'recoverRunInteraction', 'checkUpdates', 'recordFeedback',
+                                        'applyAssetUpgrade', 'editProject', 'projectResources'})
                     self.assertEqual(operation['security'], [{'DashboardCsrf': []}])
                     self.assertIn('409', operation['responses'])
                 if key == 'restartDaemon':
@@ -56,8 +58,12 @@ class DashboardContractTests(unittest.TestCase):
                     stream = operation['responses']['200']['content']['text/event-stream']
                     self.assertEqual(stream['x-event-data-schema'], {'$ref': '#/components/schemas/Invalidation'})
         self.assertEqual(operations, {
-            'listRuns', 'getRun', 'getTrajectoryTree', 'listTrajectoryEvents', 'getInsights',
-            'answerInteraction', 'getSystem', 'restartDaemon', 'subscribeInvalidations',
+            'listProfiles', 'listRuns', 'getRun', 'getTrajectoryTree', 'listTrajectoryEvents', 'getInsights',
+            'getRunTask', 'getEvidencePreview', 'answerInteraction', 'getSystem', 'restartDaemon', 'getRunActions',
+            'subscribeInvalidations', 'requestRunWake', 'retryRunReady', 'cancelRun', 'recoverRunInteraction',
+            'listProjects', 'getUpdates', 'checkUpdates', 'getIntegrations', 'listAssets', 'getAssetDefinition',
+            'recordFeedback', 'getFeedbackHistory', 'getBenchmark', 'previewAssetUpgrade', 'applyAssetUpgrade',
+            'getProjectEditor', 'editProject', 'projectResources',
         })
         for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(document)):
             prefix = '#/components/schemas/'
@@ -149,7 +155,8 @@ class DashboardContractTests(unittest.TestCase):
                       daemon=daemon,
                       subprocesses=[{'component': 'adapter', 'state': 'failed', 'version': None}],
                       ports=[{'component': 'dashboard', 'port': 8000}],
-                      config_errors=[{'component': 'daemon', 'code': 'invalid_config'}], restart_required=True)
+                      config_errors=[{'component': 'daemon', 'code': 'invalid_config'}], restart_required=True,
+                      hook_events_buffered=0)
         self.assertTrue(SystemPanel.model_validate(system).restart_required)
         for invalid in (dict(restart_required=1), dict(ports=[{'component': 'dashboard', 'port': 65536}]),
                         dict(daemon=dict(daemon, socket_path='/local/sample'))):

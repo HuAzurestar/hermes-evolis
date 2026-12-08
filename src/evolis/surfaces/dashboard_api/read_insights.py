@@ -3,10 +3,11 @@ from collections import defaultdict
 
 from evolis.contracts.dashboard import HealthBreakdown, HealthInsights
 from evolis.core.query import QueryNotFound
+from evolis.core.trajectory.index_activity import health_groups
+from evolis.core.trajectory.trajectory import TrajectoryStore
 
 from .read_common import aware_time, safe_identifier
 from .read_health_stats import diagnostics, health_metrics
-from .read_trajectory import observations
 
 __all__ = ['insights']
 
@@ -55,7 +56,8 @@ def insights(views, params):
     if since is not None and until is not None and since >= until:
         raise ValueError('Expected an increasing Insights time window')
     visible = {run['run_id']: run for run in views.queries.run_list()['runs']}
-    rows = [row for row in observations(views, since=since, until=until) if row['run_id'] in visible]
+    store = TrajectoryStore(views.queries.root)
+    rows = [row for row in health_groups(store, since=since, until=until) if row['run_id'] in visible]
     observed = {row['run_id'] for row in rows}
     runs = {run_id: {**run, 'workflow_id': safe_identifier(run['workflow_id']) or 'workflow',
                      'updated_at': aware_time(run.get('updated_at')), 'repository': _repository(views, run)}

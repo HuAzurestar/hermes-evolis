@@ -20,6 +20,7 @@ from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pendin
 from .actions import approval_choice
 from .read_common import aware_time, is_preview, page_items, safe_identifier, safe_text
 from .read_delegation import queued_delegation
+from .read_run_identity import run_identity
 
 __all__ = ['list_runs', 'get_run', 'run_summary']
 
@@ -45,6 +46,7 @@ def run_summary(run, *, pending_wake=False):
         revision=run['revision'], state=run['state'], control_state=run['control_state'],
         activity=_activity(run, pending_wake), current_task=safe_identifier(run['current_task']),
         created_at=aware_time(run.get('created_at')), updated_at=aware_time(run.get('updated_at')),
+        status_label=run.get('display_status'),
     ))
 
 
@@ -82,6 +84,23 @@ def _status(run):
     return 'completed' if run.control_state == 'completed' else 'inactive'
 
 
+def _identity(views, summary, snapshot):
+    if is_preview(views) or snapshot is None or summary.revision != snapshot['revision']:
+        return {}
+    binding = (snapshot.get('control') or {}).get('binding') or {}
+    return dict(**run_identity(views.queries.root, snapshot), session_id=safe_identifier(binding.get('session_id')))
+
+
+def _page_summary(views, summary):
+    if is_preview(views):
+        return summary
+    try:
+        snapshot = views.queries.run_snapshot(summary.run_id)
+    except QueryNotFound:
+        return summary
+    return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot))
+
+
 def list_runs(views, params):
     sort = params.get('sort', 'active_first')
     status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
@@ -96,7 +115,8 @@ def list_runs(views, params):
     runs.sort(key=attrgetter('run_id'))
     runs.sort(key=order, reverse=True)
     resource = ('runs', status, sort, state, workflow)
-    return RunPage(**page_items(views, resource, runs, params, identity=attrgetter('run_id')))
+    page = page_items(views, resource, runs, params, identity=attrgetter('run_id'))
+    return RunPage(items=[_page_summary(views, item) for item in page['items']], next_cursor=page['next_cursor'])
 
 
 def _questions(spec):
@@ -168,7 +188,7 @@ def get_run(views, run_id, params):
     visible = not is_preview(views)
     task = summary.current_task
     return RunDetail.model_validate(dict(
-        **summary.model_dump(),
+        **(summary.model_dump() | _identity(views, summary, snapshot)),
         task_states={key: value for key, value in run['task_states'].items() if safe_identifier(key)},
         pending_interaction=_interaction(snapshot, task) if visible and task and summary.state == 'B' else None,
         queued_delegation=queued_delegation(views, snapshot, summary) if visible else None,

@@ -17,7 +17,7 @@ import test_dashboard_react as fixtures
 import test_interaction_recovery as recovery_fixtures
 
 from evolis.connectors.multica.multica_integration import save_config
-from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
+from evolis.contracts.dashboard import ProfileList, RunDetail, RunPage, openapi_json
 from evolis.core.checkout import Checkout
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
@@ -155,6 +155,40 @@ class CombinedDashboardTests(TestCase):
         self.assertNotIn(fixtures.SCRIPT.encode(), self.get('/legacy')[2])
         self.assertIn(f'/p/evolis/legacy/runs/{self.run_id}'.encode(), self.get('/p/evolis/legacy/runs')[2])
 
+    def record_task_fixture(self, content):
+        root = self.root / 'profiles' / 'evolis'
+        checkout = Checkout(SessionBinding(root), {})
+        caller = Caller('fixture', 'route')
+        self.assertTrue(checkout.submit(caller, 'A', 'claim')['accepted'])
+        staged = root / 'evolis' / 'evidence' / self.run_id / 'local-report.txt'
+        staged.parent.mkdir(parents=True)
+        staged.write_bytes(content)
+        evidence = {'report': {'kind': 'file', 'ref': staged.name},
+                    'reference': {'kind': 'url', 'ref': 'https://example.test/report'}}
+        self.assertTrue(checkout.record_evidence(caller, 'A', {'private': 'not-exported'}, evidence)['recorded'])
+        return staged
+
+    def test_task_evidence_reads_only_committed_references_in_the_selected_profile(self):
+        staged = self.record_task_fixture(b'a' * (64 * 1024 - 1) + '验'.encode() + b' tail')
+        base = f'/api/v1/profiles/evolis/runs/{self.run_id}/tasks/A'
+        status, _, body = self.get(base)
+        self.assertEqual(status, 200)
+        self.assertNotIn(b'not-exported', body)
+        self.assertNotIn(staged.name.encode(), body)
+        self.assertEqual(json.loads(body)['evidence'], [
+            {'name': 'reference', 'kind': 'url', 'source': 'recorded', 'url': 'https://example.test/report'},
+            {'name': 'report', 'kind': 'file', 'source': 'recorded', 'url': None},
+        ])
+        preview = base + '/evidence?source=recorded&name=report'
+        status, _, body = self.get(preview)
+        self.assertEqual((status, json.loads(body)), (200, {'text': 'a' * (64 * 1024 - 1), 'truncated': True}))
+        self.assertEqual(self.get(base + '/evidence')[0], 400)
+        self.assertEqual(self.get(base + '/evidence?name=report')[0], 404)
+        self.assertEqual(self.get(preview.replace('/profiles/evolis/', '/profiles/default/'))[0], 404)
+        self.assertEqual(self.get(preview, {'Origin': 'https://other.example.test'})[0], 403)
+        staged.unlink()
+        self.assertEqual(self.get(preview)[0], 404)
+
     def test_top_level_profile_resolution_errors_are_contained(self):
         fixtures.build_bundle(self.bundle)
         for error in (ValueError, OSError):
@@ -163,6 +197,17 @@ class CombinedDashboardTests(TestCase):
                     with self.subTest(path=path, error=error):
                         status, headers, body = self.get(path)
                         self.assertEqual((status, headers['Cache-Control'], body), (500, 'no-store', b''))
+
+    def test_profiles_indexes_only_discoverable_names_and_uses_read_boundary(self):
+        path = '/api/v1/profiles'
+        code, _, body = self.get(path + '?current=evolis')
+        self.assertEqual(code, 200)
+        self.assertEqual(ProfileList.model_validate_json(body).model_dump(), {
+            'profiles': ['default', 'evolis'], 'default_profile': 'default', 'current_profile': 'evolis',
+        })
+        self.assertEqual(self.get(path + '?current=missing')[0], 404)
+        self.assertEqual(self.get(path + '?current=default&current=evolis')[0], 400)
+        self.assertEqual(self.get(path, {'Origin': 'https://other.example.test'})[0], 403)
 
     def test_json_mutations_require_operator_proxy_even_with_local_origin_and_csrf(self):
         recovery = recovery_fixtures.RecoveryTests()
@@ -241,6 +286,32 @@ class CombinedDashboardTests(TestCase):
                 self.assertEqual(reply.readline(), b'\n')
             self.assertIn({'resource': 'run', 'run_id': changed}, found)
         connection.close()
+
+    def test_shutdown_closes_idle_sse_before_grace_period(self):
+        connection = self.connection()
+        connection.request('GET', '/api/v1/profiles/evolis/events')
+        with connection.getresponse() as reply:
+            self.assertEqual(reply.readline(), b': connected\n')
+            self.assertEqual(reply.readline(), b'\n')
+            connection.sock.settimeout(3)
+            self.server.update_check.shutdown()
+            self.assertEqual(reply.read(), b'')
+
+    def test_sse_detects_indexed_trajectory_activity_without_reading_log(self):
+        store = TrajectoryStore(self.root / 'profiles' / 'evolis')
+        store.append(track='agent', kind='tool.started', trajectory_id='fixture', run_id=self.run_id)
+        connection = self.connection()
+        with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('SSE read the log')):
+            connection.request('GET', '/api/v1/profiles/evolis/events')
+            with connection.getresponse() as reply:
+                self.assertEqual(reply.readline(), b': connected\n')
+                self.assertEqual(reply.readline(), b'\n')
+                store.append(track='agent', kind='tool.finished', trajectory_id='fixture', run_id=self.run_id)
+                for expected in ({'resource': 'insights', 'run_id': None},
+                                 {'resource': 'trajectory', 'run_id': self.run_id}):
+                    self.assertEqual(reply.readline(), b'event: invalidate\n')
+                    self.assertEqual(json.loads(reply.readline().removeprefix(b'data: ')), expected)
+                    self.assertEqual(reply.readline(), b'\n')
 
     def test_live_run_detail_reports_only_current_delegation_facts(self):
         root = self.root / 'profiles' / 'evolis'
@@ -351,6 +422,7 @@ class CombinedDashboardTests(TestCase):
             self.assertEqual(recovered['config_errors'], [])
         connection.close()
 
+
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_installed_frontend_reads_directly_and_answers_through_the_prefix(self):
         from playwright.sync_api import expect, sync_playwright
@@ -417,7 +489,7 @@ class CombinedDashboardTests(TestCase):
         self.assertEqual(response.value.status, 200)
         self.assertEqual((stream.value.status, stream.value.url), (200, site + '/api/v1/profiles/default/events'))
         self.assertEqual(page.url, site + '/p/default/runs')
-        expect(page.get_by_text(run, exact=True)).to_be_visible()
+        expect(page.get_by_text(run[:8], exact=True)).to_be_visible()
         for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
                              ('System', 'Configuration checks')):
             page.get_by_role('link', name=nav, exact=True).click()

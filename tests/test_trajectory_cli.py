@@ -77,6 +77,16 @@ class TrajectoryCLITest(unittest.TestCase):
         self.assertEqual((code, output), (1, ''))
         self.assertIn('blob verification failed', error)
 
+    def test_compact_keeps_raw_timeline_readable(self):
+        event_id = self.add('tool.finished', payload={'result': 'fixture output ' * 240})
+        before = self.result('timeline', '--raw')
+        self.assertEqual(before['events'][0]['event_id'], event_id)
+        result = self.result('compact')
+        self.assertEqual(result['segments_compressed'], 1)
+        self.assertGreater(result['bytes_saved'], 0)
+        self.assertEqual(self.result('compact'), {'segments_compressed': 0, 'bytes_saved': 0})
+        self.assertEqual(self.result('timeline', '--raw'), before)
+
     def test_stats_filters_groups_and_cost(self):
         dimensions = {'run_id': 'run', 'provider': 'local', 'model': 'sample'}
         usage = {'input_tokens': 1_000_000, 'output_tokens': 0, 'reasoning_tokens': 7}
