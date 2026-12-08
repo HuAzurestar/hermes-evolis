@@ -4,7 +4,8 @@ import json
 import sqlite3
 import sys
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, suppress
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
@@ -77,6 +78,52 @@ def native_async_active(root, caller):
 _MAX_PAYLOAD = 256 * 1024
 _MAX_TURNS = 128
 _MAX_SIGNALS = 64
+_TRANSIENT_MODEL = ('timeout', 'server_error', 'overloaded')
+
+
+def model_disconnect(reason, retryable, retry_count, max_retries):
+    # Hermes emits the observer before incrementing the failed-attempt count.
+    return (retryable is True and reason in _TRANSIENT_MODEL and type(retry_count) is int
+            and type(max_retries) is int and 0 <= retry_count == max_retries - 1)
+
+
+def approval_block(tool, result):
+    """Only the terminal tool's native guard envelope, never command stdout."""
+    if tool != 'terminal':
+        return None
+    if isinstance(result, str) and len(result) <= _MAX_PAYLOAD:
+        try:
+            result = json.loads(result)
+        except (ValueError, RecursionError):
+            return None
+    if (not isinstance(result, dict) or result.get('status') != 'blocked'
+            or result.get('exit_code') != -1 or result.get('output') != ''
+            or not isinstance(error := result.get('error'), str)):
+        return None
+    if error.startswith(('BLOCKED: User denied this command.', 'BLOCKED: User denied this command through ',
+                         'BLOCKED: Command denied by the user.')):
+        return 'denied'
+    if error.startswith('BLOCKED: Command timed out without user response.'):
+        return 'timeout'
+    return None
+
+
+def tui_retry_ready(root, caller):
+    """Never queue retries into a busy, replaced, or peer host session."""
+    server = sys.modules.get('tui_gateway.server')
+    if server is None or not caller.session_key:
+        return False
+    with server._sessions_lock:
+        session = next((row for row in server._sessions.values()
+                        if row.get('session_key') == caller.session_key), {})
+        home = session.get('profile_home')
+        lock = session.get('history_lock')
+        if (lock is None or home is None or Path(home).resolve() != root
+                or getattr(session.get('agent'), 'session_id', None) != caller.session_id):
+            return False
+    with lock:
+        return not any(session.get(key) for key in (
+            'running', 'lazy', '_closing', '_finalized', 'queued_prompt', 'prompt_queue'))
 
 
 def execution_failure(tool, status, error_type, error_message):
@@ -155,7 +202,103 @@ class TurnToolProgress:
                     self._turns.pop(key)
 
 
-def notify_stalled(root, caller, *, active=True):
+def _main_turn(facts):
+    turn = facts.get('turn_id')
+    if (not facts.get('parent_session_id') and isinstance(turn, str)
+            and turn.strip() and turn != 'unknown' and not turn.endswith(':side_question')):
+        return turn
+    return None
+
+
+def _operation_digest(tool, args):
+    if not isinstance(tool, str) or not isinstance(args, dict):
+        return None
+    try:
+        encoded = json.dumps([tool, args], sort_keys=True, ensure_ascii=True)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return sha256(encoded.encode('ascii')).hexdigest() if len(encoded) <= _MAX_PAYLOAD else None
+
+
+class HostRecovery:
+    """Translate live Hermes receipts; the core makes the scope and persistence decisions."""
+
+    def __init__(self, ctx, service, continuation, *, caller, errors):
+        self.ctx = ctx
+        self.service = service
+        self.continuation = continuation
+        self.core = continuation.recovery
+        self.caller = caller
+        self.errors = errors
+        self.approvals = TurnToolProgress()
+        self.approved = TurnToolProgress()
+        self.model_failures = TurnToolProgress()
+        ctx.register_hook('post_approval_response', self.approval_response)
+        ctx.register_hook('api_request_error', partial(self.model, True))
+        ctx.register_hook('post_api_request', partial(self.model, False))
+        ctx.register_hook('on_session_end', self.interrupted)
+
+    def approval_response(self, **facts):
+        turn, call, choice = _main_turn(facts), facts.get('tool_call_id'), facts.get('choice')
+        if not turn or not call or call == 'unknown' or choice not in ('deny', 'timeout', 'once', 'session', 'always'):
+            return
+        with suppress(PermissionError):
+            caller = self.caller(facts.get('session_id'))
+            if caller.session_key and facts.get('session_key') in (None, caller.session_key):
+                self.approvals.record(caller, (turn, call), 'denied' if choice == 'deny' else choice)
+
+    def model(self, failed, **facts):
+        if not (turn := _main_turn(facts)):
+            return
+        with suppress(*self.errors):
+            caller = self.caller(facts.get('session_id'))
+            if failed and model_disconnect(*(facts.get(key) for key in (
+                    'reason', 'retryable', 'retry_count', 'max_retries'))):
+                self.core.suspend(self.service.bound_run(caller), caller, turn)
+                self.model_failures.record(caller, turn, 'suspended')
+            elif not failed:
+                signals = self.model_failures.take(caller, turn)
+                if signals or facts.get('interrupted'):
+                    self.core.settle(self.service.bound_run(caller), turn)
+
+    def interrupted(self, **facts):
+        if facts.get('interrupted'):
+            self.model(False, **facts)
+
+    def finish(self, caller, turn, **facts):
+        if not self.model_failures.take(caller, turn):
+            self.continuation.finish(caller, turn, approved_operations=self.approved.take(caller, turn), **facts)
+
+    def approval_receipt(self, caller, ids, result, operation):
+        turn, call = ids
+        tool, args, status = operation
+        choices = self.approvals.take(caller, (turn, call))
+        blocked = next((choice for choice in choices if choice in ('denied', 'timeout')), None)
+        if blocked := blocked or approval_block(tool, result):
+            receipt = (blocked, _operation_digest(tool, args))
+            if self.core.approval_block(self.service.bound_run(caller), caller, turn, receipt):
+                notify_stalled(self.service.profile_root, caller, approval=True)
+            return True
+        if choices and status == 'ok' and (digest := _operation_digest(tool, args)):
+            self.approved.record(caller, turn, digest)
+        return False
+
+    def wake(self, snapshot):
+        manager = getattr(self.ctx, '_manager', None)
+        if manager is None or not getattr(manager, 'has_tui_message_injector', False):
+            return False
+        root = self.service.profile_root
+        return self.core.wake(
+            snapshot, lambda caller: tui_retry_ready(root, caller) and not native_async_active(root, caller),
+            lambda text, *, session_key: manager.inject_tui_message(
+                session_key=session_key, content=text, plugin_id=self.ctx.plugin_id))
+
+    def wake_or(self, snapshot, fallback):
+        if not self.wake(snapshot):
+            fallback(snapshot)
+
+
+def notify_stalled(root, caller, *, active=True, approval=False):
     """Present a read-only notice to the calling TUI; never inject a turn."""
     try:
         from gateway.session_context import _bound_session_value
@@ -177,8 +320,11 @@ def notify_stalled(root, caller, *, active=True):
                 emit('evolis.stalled')
                 return
             from agent.credits_tracker import AgentNotice
-            emit(AgentNotice(text='Evolis paused automatic continuation after turns without progress. '
-                                 'The Task is unchanged. Check the current Run before continuing.',
+            text = ('Hermes did not approve the tool call. Evolis paused automatic continuation. '
+                    'Do not reroute the action; a fresh request can use the original Hermes approval path.'
+                    if approval else 'Evolis paused automatic continuation after turns without progress. '
+                    'The Task is unchanged. Check the current Run before continuing.')
+            emit(AgentNotice(text=text,
                              level='warn', kind='sticky', key='evolis.stalled'))
     except Exception:
         # Optional host surface. The Run already retains the authoritative alert.

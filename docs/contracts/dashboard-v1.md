@@ -39,6 +39,11 @@ is not a path; Run IDs are 32 lowercase hexadecimal characters.
   wake has `control_state: session_ended`, `activity: pending_wake`, and is not
   active. `wait_cause` is a safe diagnostic (`host_approval_timeout` or
   `ci_not_triggered`), or `null` when unknown or inapplicable. It is not an approval.
+  For the Evolis heat-test approval preflight, `ci_not_triggered` means a
+  successful Release CI lookup found zero workflow runs for the reviewed head.
+  It displays as `stalled`, not as a pending approval; a later observation can
+  supersede it. Pending or failing checks and provider read failures are not
+  evidence of zero runs.
 - `queued_delegation` is a nullable detail for Task state `Q`: safe target label,
   elapsed wait in milliseconds from the current queued delegation's start, and
   number of retries (excluding the first attempt). The optional link value is

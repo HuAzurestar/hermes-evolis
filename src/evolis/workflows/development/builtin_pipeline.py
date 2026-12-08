@@ -5,15 +5,17 @@ import re
 from typing import Any
 from urllib.parse import urlencode
 
+
 try:
     from tomllib import loads as load_toml
 except ImportError:  # Python 3.10
     from tomli import loads as load_toml
 
 from ...connectors.github import github_delivery as gh
-from . import landing
+from . import landing, release_ci
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
+
 from ...connectors.multica.multica_intake import DETAILS, binding
 from ...connectors.git.workspace import WorkspaceError, _git, bound_worktree, repository_merge_allowed
 
@@ -425,30 +427,9 @@ def _merge_permission(root, workflow, repository):
     return isinstance(slug, str) and slug.casefold() == repository.casefold() and config.get('allow_merge') is True
 
 
-def _release_ci(cwd, facts, *, verify_unlinked=None):
-    policy, number = facts['policy'], facts['pr_number']
-    repo, head, base = policy['repository'], facts['head_sha'], facts['base_sha']
-    query = urlencode({'event': 'pull_request', 'head_sha': head, 'per_page': 50})
-    checks = gh._gh(cwd, f'repos/{repo}/actions/workflows/release-ci.yml/runs?{query}')
-    gh._require(isinstance(checks, dict) and isinstance(checks.get('workflow_runs'), list),
-                'GitHub did not return the Release CI Runs.')
-    candidates = sorted((run for run in checks['workflow_runs'] if isinstance(run, dict)
-                         and type(run.get('id')) is int and run['id'] > 0
-                         and run.get('event') == 'pull_request' and run.get('head_sha') == head),
-                        key=lambda run: run['id'], reverse=True)
-    for run in candidates:
-        if any(pr.get('number') == number
-                and pr.get('head', {}).get('sha') == head
-                and pr.get('base', {}).get('sha') == base
-                and pr.get('base', {}).get('ref') == policy['base_branch']
-                for pr in run.get('pull_requests', [])):
-            return run
-    if verify_unlinked is not None:
-        for run in candidates:
-            if (run.get('pull_requests') == [] and run.get('status') == 'completed'
-                    and run.get('conclusion') == 'success' and verify_unlinked(run)):
-                return run
-    return {}
+def _release_ci(cwd, facts, *, verify_unlinked=None, require_triggered=False):
+    return release_ci.read_release_ci(lambda path: gh._gh(cwd, path), facts, verify_unlinked=verify_unlinked,
+                                     require_triggered=require_triggered)
 
 
 def _evolis_checks(cwd, facts, *, ready_after):
@@ -550,9 +531,8 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
             gh._require(reviewed.get('ready') is True
                         and all(reviewed.get(k) == facts[k] for k in ('pr_number', 'head_sha', 'base_sha', 'policy')),
                         'Dashboard approval requires Review Checkout for the exact live candidate.')
-            ci = _release_ci(cwd, facts)
-            gh._require(ci.get('status') == 'completed' and ci.get('conclusion') == 'success',
-                        'Dashboard approval requires passing Release CI for this exact PR, head, base and target.')
+            ci = _release_ci(cwd, facts, require_triggered=True)
+            release_ci.require_passing_release_ci(ci)
             return {**facts, 'ready': True}
         return {**facts, 'ready': True, 'clarify': {'questions': [_approval_form(facts)]}}
     accepted = _ready(snapshot, ACCEPT)

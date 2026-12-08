@@ -22,10 +22,10 @@ from evolis.task_tools import dispatch_task_tool
 from evolis.workspace import WorkspaceError
 import test_builtin_development as fixtures
 import test_dashboard_cancel as operator
+from test_pola206_ci import check_blocked_approval
 from test_prepare_merge_method import mock_prepare_reads, repo_settings
 
 git = fixtures.git
-
 
 
 class PipelineTests(fixtures.BundledDevelopmentTests):
@@ -275,9 +275,10 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 return get(number)
             if '/actions/' in path:
                 row = get(2)
-                return {'workflow_runs': [{'event': 'pull_request', 'head_sha': row['head']['sha'],
+                return {'workflow_runs': [] if draft_ci is None else [{'event': 'pull_request',
+                    'head_sha': row['head']['sha'], 'status': 'queued' if draft_ci == 'queued' else 'completed',
                     'pull_requests': [row if ci_exact else {**row, 'number': 1}], 'id': 200 if ci_pass else 100,
-                    'status': 'completed', 'conclusion': draft_ci}]}
+                    'conclusion': draft_ci}]}
             if path == 'user':
                 return {'login': repo.split('/')[0]}
             if query:
@@ -387,9 +388,8 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
                 self.assertIn('error', request(request_approval=1))
                 with self.assertRaisesRegex(ControlDenied, 'host Turn'):
                     self.call('acceptance', pipeline.ACCEPT, request_approval=True)
-                for draft_ci, ci_exact in [('failure', True), ('success', False)]:
-                    self.assertIn('passing Release CI', request(request_approval=True)['error'])
-                    self.assertIsNone(pending_clarify(store.read(self.run_id)))
+                for draft_ci, ci_exact in [(None, True), ('queued', True), ('failure', True), ('success', False)]:
+                    check_blocked_approval(self, request(request_approval=True), draft_ci, operations)
                 draft_ci, ci_exact = 'success', True
 
                 # Fail the atomic publication after admission: neither the receipt nor wait can leak.
