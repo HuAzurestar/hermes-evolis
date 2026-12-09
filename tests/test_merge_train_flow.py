@@ -23,6 +23,7 @@ from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.planning import Car, LineRange
 from evolis.workflows.merge_train.prepack import prepare_queue_batch
 from evolis.workflows.merge_train.queue import RunNode
+from evolis.workflows.merge_train.recovery import FailedLanding, prepare_recovery
 from evolis.workflows.release_promote import release_promotion as promotion
 from evolis.workflows.release_promote.release_policy import release_plan
 
@@ -210,6 +211,23 @@ class TrainScenario(unittest.TestCase):
         authorize.assert_not_called()
         api.assert_called_once()
         assert not api.call_args.kwargs
+
+    def test_prepare_recovery_preserves_changes_landed_after_train(self):
+        cars = self.cars()
+        candidate = self.train.prepare_ordered('develop', cars[:2]).candidate
+        assert candidate is not None
+        git(self.repo, 'switch', 'develop')
+        git(self.repo, 'merge', '--no-ff', '--no-edit', candidate.head)
+        merged = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'tag', '0.3.15', merged)
+        tip = self.commit_file(self.repo, 'later', 'keep')
+        proposal = prepare_recovery(self.vcs, FailedLanding('f' * 32, merged, '0.3.15'), {'0.3.15'})
+        assert proposal.candidate.base == tip and proposal.version == '0.3.16'
+        tree = git(self.repo, 'ls-tree', '--name-only', proposal.candidate.head).splitlines()
+        assert 'later' in tree and not any(name.startswith('car-') for name in tree)
+        assert git(self.repo, 'rev-parse', 'develop') == tip
+        self.vcs.push_branch.assert_not_called()
+        self.vcs.open_pull_request.assert_not_called()
 
     def test_conflict_with_target_ejects_only_proven_bad_car_and_records_paths(self):
         car, good, _ = self.cars()

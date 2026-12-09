@@ -27,6 +27,7 @@ acceptance: []
 
 
 def _minimal_run(profile: Path) -> str:
+    (profile / 'task').mkdir(exist_ok=True)
     (profile / 'workflow' / 'train-release-smoke.yaml').write_text(_WORKFLOW, encoding='utf-8')
     (profile / 'task' / 'train-release-smoke.yaml').write_text(_TASK, encoding='utf-8')
     binding = SessionBinding(profile)
