@@ -1,8 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useInfiniteQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
 import { OpenSession } from "./OpenSession.js";
+import { RunHeading } from "./RunHeading.js";
 import { listRuns } from "../api/client.js";
-import type { components, operations } from "../api.js";
+import type { operations } from "../api.js";
 import {
   Activity,
   ReadError,
@@ -11,7 +12,6 @@ import {
   cellClass,
   fieldClass,
   linkClass,
-  safeIssueLink,
 } from "./readViews.js";
 
 type Filters = Omit<
@@ -25,66 +25,6 @@ const sorts = {
   created_desc: "Newest created",
   updated_desc: "Recently updated",
 } as const;
-
-type Run = components["schemas"]["RunSummary"];
-
-function RunHeading({ run, root }: { run: Run; root: string }) {
-  const issue = run.issue;
-  const issueHref = safeIssueLink(issue?.url);
-  const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
-  const title =
-    summaryPrefix && run.summary?.startsWith(summaryPrefix)
-      ? run.summary.slice(summaryPrefix.length)
-      : run.summary;
-  const repo = run.repository;
-  const pr = run.pr_number;
-  const prHref =
-    repo &&
-    pr &&
-    Number.isSafeInteger(pr) &&
-    pr > 0 &&
-    /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) &&
-    run.pr_url === `https://github.com/${repo}/pull/${String(pr)}`
-      ? run.pr_url
-      : null;
-  return (
-    <div className="space-y-1 wrap-anywhere">
-      <a
-        className={`${linkClass} font-semibold`}
-        href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
-      >
-        {title || issue?.identifier || "Untitled run"}
-      </a>
-      <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
-        {issue &&
-          (issueHref ? (
-            <a
-              className={linkClass}
-              href={issueHref}
-              target="_blank"
-              rel="noopener noreferrer"
-            >
-              {issue.identifier}
-            </a>
-          ) : (
-            <span>{issue.identifier}</span>
-          ))}
-        {repo && <span>{repo}</span>}
-        {prHref && (
-          <a
-            className={linkClass}
-            href={prHref}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            PR #{pr}
-          </a>
-        )}
-        <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
-      </div>
-    </div>
-  );
-}
 
 function readFilters(): Filters {
   const params = new URLSearchParams(window.location.search);
@@ -110,14 +50,46 @@ export default function Runs({
   root: string;
 }) {
   const [filters] = useState(readFilters);
-  const [pages, setPages] = useState<(string | undefined)[]>([undefined]);
-  const cursor = pages.at(-1);
-  const params = { ...filters, ...(cursor !== undefined && { cursor }) };
-  const runs = useQuery({
-    queryKey: [profile, "runs", params],
-    queryFn: () => listRuns(profile, params),
+  const end = useRef<HTMLDivElement>(null);
+  const runs = useInfiniteQuery({
+    queryKey: [profile, "runs", "infinite", filters],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      listRuns(profile, { ...filters, cursor: pageParam }),
+    getNextPageParam: (last, _pages, _param, used) =>
+      last.next_cursor !== null && !used.includes(last.next_cursor)
+        ? last.next_cursor
+        : undefined,
   });
-  const next = runs.data?.next_cursor;
+  const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = runs;
+  const canAutoLoad = hasNextPage && !isFetching && !runs.isError;
+  useEffect(() => {
+    const target = end.current;
+    if (!target || !canAutoLoad || typeof IntersectionObserver === "undefined")
+      return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void fetchNextPage({ cancelRefetch: false });
+        }
+      },
+      { rootMargin: "240px" },
+    );
+    observer.observe(target);
+    return () => {
+      observer.disconnect();
+    };
+  }, [canAutoLoad, fetchNextPage]);
+
+  const seen = new Set<string>();
+  const items =
+    runs.data?.pages.flatMap((page) =>
+      page.items.filter((item) => {
+        if (seen.has(item.run_id)) return false;
+        seen.add(item.run_id);
+        return true;
+      }),
+    ) ?? [];
 
   return (
     <section className="space-y-4">
@@ -187,14 +159,22 @@ export default function Runs({
       {runs.isPending && <p role="status">Loading runs…</p>}
       {runs.isError && (
         <ReadError
-          message="Could not load runs."
+          message={
+            isFetchNextPageError
+              ? "Could not load more runs."
+              : "Could not load runs."
+          }
           retry={() => {
-            void runs.refetch();
+            if (isFetchNextPageError)
+              void fetchNextPage({ cancelRefetch: false });
+            else void runs.refetch();
           }}
         />
       )}
-      {runs.data?.items.length === 0 && <p>No runs match these filters.</p>}
-      {!!runs.data?.items.length && (
+      {runs.isSuccess && items.length === 0 && (
+        <p>No runs match these filters.</p>
+      )}
+      {items.length > 0 && (
         <div className="overflow-x-auto">
           <table aria-label="Runs" className="w-full text-left text-sm">
             <thead>
@@ -217,10 +197,13 @@ export default function Runs({
               </tr>
             </thead>
             <tbody>
-              {runs.data.items.map((run) => (
+              {items.map((run) => (
                 <tr key={run.run_id}>
                   <th scope="row" className={`${cellClass} font-normal`}>
-                    <RunHeading run={run} root={root} />
+                    <RunHeading
+                      run={run}
+                      href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
+                    />
                     <OpenSession {...run} />
                   </th>
                   <td className={`${cellClass} hidden lg:table-cell`}>
@@ -247,45 +230,23 @@ export default function Runs({
           </table>
         </div>
       )}
-      <nav
-        aria-label="Runs pagination"
-        className="flex flex-wrap items-center gap-3"
-      >
-        <button
-          className={buttonClass}
-          type="button"
-          disabled={pages.length === 1}
-          onClick={() => {
-            setPages((current) => current.slice(0, -1));
-          }}
-        >
-          Previous
-        </button>
-        <span>Page {pages.length}</span>
-        <button
-          className={buttonClass}
-          type="button"
-          disabled={next == null || pages.includes(next) || runs.isFetching}
-          onClick={() => {
-            if (next != null)
-              setPages((current) =>
-                current.includes(next) ? current : [...current, next],
-              );
-          }}
-        >
-          Next
-        </button>
-        <button
-          className={buttonClass}
-          type="button"
-          onClick={() => {
-            if (cursor === undefined) void runs.refetch();
-            else setPages([undefined]);
-          }}
-        >
-          {cursor === undefined ? "Refresh" : "Back to first page"}
-        </button>
-      </nav>
+      <div ref={end} className="flex flex-wrap items-center gap-3">
+        {runs.isFetchingNextPage && (
+          <span role="status">Loading more runs…</span>
+        )}
+        {hasNextPage && !isFetchNextPageError && (
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={isFetching}
+            onClick={() => {
+              void fetchNextPage({ cancelRefetch: false });
+            }}
+          >
+            Load more runs
+          </button>
+        )}
+      </div>
     </section>
   );
 }

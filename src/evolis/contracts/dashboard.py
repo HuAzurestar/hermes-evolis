@@ -28,9 +28,7 @@ __all__ = [
 ]
 
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
-Repository = Annotated[
-    str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$'),
-]
+Repository = Annotated[str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$')]
 PullUrl = Annotated[
     str, StringConstraints(pattern=r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$'),
 ]
@@ -38,7 +36,7 @@ Limit = Annotated[int, Field(ge=1, le=200)]
 Rate = Annotated[float, Field(ge=0, le=1)]
 TaskState = Literal['C', 'P', 'R', 'Q', 'B', 'E', 'F', 'S']
 RunStatus = Literal['active', 'completed', 'inactive']
-RunSort = Literal['active_first', 'created_desc', 'updated_desc']
+RunSort = Literal['active_first', 'created_desc', 'updated_desc', 'waiting_asc']
 ControlState = Literal['active', 'paused', 'logged_out', 'session_ended', 'reconnect_required',
                        'completed', 'cancelled', 'failed']
 RunActivity = Literal['active', 'awaiting_human', 'stalled', 'pending_wake', 'inactive']
@@ -69,6 +67,8 @@ class RunSummary(WireModel):
     current_task: NonEmpty | None
     created_at: AwareDatetime | None
     updated_at: AwareDatetime | None
+    answerable: bool = Field(default=False, description='Current question or approval is available in the shortlist.')
+    waiting_since: AwareDatetime | None = Field(default=None, description='Start of the current answerable wait.')
     summary: Annotated[str, StringConstraints(min_length=1, max_length=300)] | None = None
     status_label: NonEmpty | None = None
     repository: Repository | None = None

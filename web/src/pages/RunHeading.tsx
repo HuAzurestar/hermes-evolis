@@ -1,0 +1,59 @@
+import type { components } from "../api.js";
+import { linkClass, safeIssueLink } from "./readViews.js";
+
+type Run = components["schemas"]["RunSummary"];
+
+export function RunHeading({ run, href }: { run: Run; href: string }) {
+  const issue = run.issue;
+  const issueHref = safeIssueLink(issue?.url);
+  const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
+  const title =
+    summaryPrefix && run.summary?.startsWith(summaryPrefix)
+      ? run.summary.slice(summaryPrefix.length)
+      : run.summary;
+  const repo = run.repository;
+  const pr = run.pr_number;
+  const prHref =
+    repo &&
+    pr &&
+    Number.isSafeInteger(pr) &&
+    pr > 0 &&
+    /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) &&
+    run.pr_url === `https://github.com/${repo}/pull/${String(pr)}`
+      ? run.pr_url
+      : null;
+  return (
+    <div className="space-y-1 wrap-anywhere">
+      <a className={`${linkClass} font-semibold`} href={href}>
+        {title || issue?.identifier || "Untitled run"}
+      </a>
+      <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+        {issue &&
+          (issueHref ? (
+            <a
+              className={linkClass}
+              href={issueHref}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {issue.identifier}
+            </a>
+          ) : (
+            <span>{issue.identifier}</span>
+          ))}
+        {repo && <span>{repo}</span>}
+        {prHref && (
+          <a
+            className={linkClass}
+            href={prHref}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            PR #{pr}
+          </a>
+        )}
+        <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
+      </div>
+    </div>
+  );
+}

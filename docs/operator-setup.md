@@ -14,7 +14,7 @@
 
 ## 网页审批与 HTTPS 反代
 
-从旧轨迹索引升级到 `user_version=3` 时，先停止该 Profile 的轨迹写入进程并备份轨迹目录，安装候选版本后执行 `evolis trajectory compact --profile "$PROFILE"`。只有命令成功退出后才重启服务并恢复 Dashboard 流量；失败则保持维护窗口并检查日志，不要让 Dashboard 请求承担迁移。见[轨迹维护](trajectory.md)。
+从旧轨迹索引升级到 `user_version=3` 时，先停止该 Profile 的服务及其他轨迹写入进程，备份轨迹目录，再安装候选版本。由 `evolis up` 管理的本机服务可从同一版本的源码目录执行 `sh scripts/start-after-trajectory-upgrade.sh --quiesced-and-backed-up "$PROFILE"`。脚本先运行 `evolis trajectory compact --profile "$PROFILE"`，成功才启动服务；它不负责停止服务或备份。自定义服务管理器也必须在重启服务和恢复 Dashboard 流量前完成相同的 `compact` 命令。失败则保持维护窗口并检查日志，不要让 Dashboard 请求承担迁移。见[轨迹维护](trajectory.md)。
 
 待确认的 Run 会显示「待确认」或「待审批」。开通网页操作时，应由可信的 HTTPS 反代先认证拥有审批权限的操作员，删除所有客户端提供的 `X-Evolis-Operator-Proxy` 请求头，并仅在认证后注入服务端令牌。反代保留浏览器的 `Origin` 和 `Sec-Fetch-*`，将上游 `Host` 设置为 Dashboard 的回环地址。
 

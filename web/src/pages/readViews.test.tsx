@@ -15,6 +15,8 @@ const root = "/p/test/next";
 const runId = "0123456789abcdef0123456789abcdef";
 const run: Schema["RunDetail"] = {
   run_id: runId,
+  answerable: false,
+  waiting_since: null,
   revision: 3,
   workflow_id: "delivery",
   activity: "pending_wake",
@@ -77,6 +79,7 @@ it("reads Runs filters from the URL and renders observed activity separately fro
     [
       profile,
       "runs",
+      "infinite",
       {
         status: "inactive",
         state: "Q",
@@ -84,7 +87,10 @@ it("reads Runs filters from the URL and renders observed activity separately fro
         workflow_id: "delivery",
       },
     ],
-    { items: [run], next_cursor: "opaque" },
+    {
+      pages: [{ items: [run], next_cursor: "opaque" }],
+      pageParams: [undefined],
+    },
     "?status=inactive&state=Q&sort=updated_desc&workflow_id=delivery",
   );
   expect(html).toContain("Pending wake");
@@ -118,19 +124,51 @@ it("uses the issue title and short Run ID, and links only a matching pull reques
     pr_url: "https://github.com/team/project/pull/7",
   } satisfies Schema["RunSummary"];
   const page = <Runs profile={profile} root={root} />;
-  const key = [profile, "runs", {}];
-  const html = render(page, key, { items: [candidate], next_cursor: null });
+  const key = [profile, "runs", "infinite", {}];
+  const html = render(page, key, {
+    pages: [{ items: [candidate], next_cursor: null }],
+    pageParams: [undefined],
+  });
   expect(html).toContain("Migrate Dashboard");
   expect(html).toContain(`>${runId.slice(0, 8)}</code>`);
   expect(html).toContain(`href="${issueUrl}"`);
   expect(html).toContain(`href="${candidate.pr_url}"`);
   const mismatched = render(page, key, {
-    items: [
-      { ...candidate, pr_url: "https://github.com/other/project/pull/7" },
+    pages: [
+      {
+        items: [
+          { ...candidate, pr_url: "https://github.com/other/project/pull/7" },
+        ],
+        next_cursor: null,
+      },
     ],
-    next_cursor: null,
+    pageParams: [undefined],
   });
   expect(mismatched).not.toContain("github.com/other");
+});
+
+it("keeps earlier Run rows, deduplicates shifted entries and offers a manual next-page control", () => {
+  const secondId = "f".repeat(32);
+  const html = render(
+    <Runs profile={profile} root={root} />,
+    [profile, "runs", "infinite", {}],
+    {
+      pages: [
+        { items: [{ ...run, summary: "First result" }], next_cursor: "second" },
+        {
+          items: [run, { ...run, run_id: secondId, summary: "Second result" }],
+          next_cursor: "third",
+        },
+      ],
+      pageParams: [undefined, "second"],
+    },
+  );
+  expect(
+    html.match(new RegExp(`href="${root}/runs/${runId}"`, "g")),
+  ).toHaveLength(1);
+  expect(html).toContain("First result");
+  expect(html).toContain("Second result");
+  expect(html).toContain("Load more runs");
 });
 
 it("shows measured zero, missing values, independent chart categories, and a revision drilldown", () => {

@@ -5,6 +5,7 @@ import { getRun, listRuns } from "../api/client.js";
 import { dashboardMeta, profileScope } from "../route.js";
 import { OpenSession } from "./OpenSession.js";
 import { InteractionForm } from "./InteractionForm.js";
+import { RunHeading } from "./RunHeading.js";
 import { Activity, Timestamp, buttonClass, linkClass } from "./readViews.js";
 
 type PageProps = { profile: string; root: string };
@@ -21,11 +22,35 @@ const waitCauses: Record<
     "The Task budget is exhausted. Stop and resume the Run to reset it; this is not an approval request.",
 };
 
+function ApprovalRow({
+  run,
+  root,
+}: {
+  run: components["schemas"]["RunSummary"];
+  root: string;
+}) {
+  return (
+    <li className="space-y-2 rounded border border-slate-500/25 p-3">
+      <RunHeading run={run} href={`${root}/approvals?run=${run.run_id}`} />
+      <p>
+        {run.current_task ?? "No current task"} ·{" "}
+        <Activity value={run.activity} />
+      </p>
+      {run.waiting_since && (
+        <p className="text-sm">
+          Waiting since <Timestamp value={run.waiting_since} />
+        </p>
+      )}
+      <OpenSession {...run} />
+    </li>
+  );
+}
+
 function RunShortlist({ profile, root }: PageProps) {
   const [cursor, setCursor] = useState<string | null>(null);
   const params = {
     state: "B",
-    sort: "updated_desc",
+    sort: "waiting_asc",
     cursor: cursor ?? undefined,
   } as const;
   const runs = useQuery({
@@ -56,35 +81,31 @@ function RunShortlist({ profile, root }: PageProps) {
   const items = runs.data.items.filter(({ run_id }) =>
     runIdPattern.test(run_id),
   );
+  const pending = items.filter((run) => run.answerable);
+  const other = items.filter((run) => !run.answerable);
   return (
-    <section className="space-y-3" aria-label="Blocked Runs">
-      <h2 className="text-lg font-semibold">Blocked Runs</h2>
-      {items.length === 0 ? (
-        <p>
-          No blocked Runs on this page. Use the legacy Runs list for other Run
-          states.
-        </p>
+    <section className="space-y-3" aria-label="Pending approvals and input">
+      <h2 className="text-lg font-semibold">Pending approvals and input</h2>
+      {pending.length === 0 ? (
+        <p>No answerable requests on this page.</p>
       ) : (
         <ul className="space-y-2">
-          {items.map((run) => (
-            <li
-              key={run.run_id}
-              className="rounded border border-slate-500/25 p-3"
-            >
-              <a
-                className={linkClass}
-                href={`${root}/approvals?run=${run.run_id}`}
-              >
-                {run.workflow_id} · {run.run_id}
-              </a>
-              <p>
-                {run.current_task ?? "No current task"} ·{" "}
-                <Activity value={run.activity} />
-              </p>
-              <OpenSession {...run} />
-            </li>
+          {pending.map((run) => (
+            <ApprovalRow key={run.run_id} run={run} root={root} />
           ))}
         </ul>
+      )}
+      {other.length > 0 && (
+        <details className="rounded border border-slate-500/25 p-3">
+          <summary className="cursor-pointer">
+            Other blocked Runs ({other.length})
+          </summary>
+          <ul className="mt-2 space-y-2">
+            {other.map((run) => (
+              <ApprovalRow key={run.run_id} run={run} root={root} />
+            ))}
+          </ul>
+        </details>
       )}
       <div className="flex flex-wrap gap-2">
         {cursor !== null && (
@@ -116,10 +137,12 @@ function RunShortlist({ profile, root }: PageProps) {
 
 function RunApproval({
   profile,
+  root,
   runId,
   legacyRun,
 }: {
   profile: string;
+  root: string;
   runId: string;
   legacyRun: string;
 }) {
@@ -141,10 +164,9 @@ function RunApproval({
   const { pending_interaction: interaction, wait_cause: waitCause } = run.data;
   return (
     <section className="space-y-3" aria-label="Current Run interaction">
-      <h2 className="text-lg font-semibold">{run.data.workflow_id}</h2>
+      <RunHeading run={run.data} href={`${root}/runs/${runId}`} />
       <p>
-        Run {runId} · Revision {run.data.revision} ·{" "}
-        <Activity value={run.data.activity} />
+        Revision {run.data.revision} · <Activity value={run.data.activity} />
       </p>
       <OpenSession {...run.data} />
       {receipt !== null && (
@@ -218,7 +240,7 @@ export default function Approvals({ profile, root }: PageProps) {
       <div className="flex flex-wrap gap-4">
         {runId !== null && (
           <a className={linkClass} href={`${root}/approvals`}>
-            Back to blocked Runs
+            Back to pending requests
           </a>
         )}
         <a className={linkClass} href={legacyRun}>
@@ -231,7 +253,12 @@ export default function Approvals({ profile, root }: PageProps) {
       {runId === null ? (
         <RunShortlist key={profile} profile={profile} root={root} />
       ) : (
-        <RunApproval profile={profile} runId={runId} legacyRun={legacyRun} />
+        <RunApproval
+          profile={profile}
+          root={root}
+          runId={runId}
+          legacyRun={legacyRun}
+        />
       )}
     </div>
   );

@@ -1715,6 +1715,12 @@
             "title": "Activity",
             "type": "string"
           },
+          "answerable": {
+            "default": false,
+            "description": "Current question or approval is available in the shortlist.",
+            "title": "Answerable",
+            "type": "boolean"
+          },
           "control_state": {
             "enum": [
               "active",
@@ -1973,6 +1979,20 @@
             ],
             "title": "Wait Cause"
           },
+          "waiting_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start of the current answerable wait.",
+            "title": "Waiting Since"
+          },
           "workflow_id": {
             "minLength": 1,
             "title": "Workflow Id",
@@ -2126,6 +2146,12 @@
             ],
             "title": "Activity",
             "type": "string"
+          },
+          "answerable": {
+            "default": false,
+            "description": "Current question or approval is available in the shortlist.",
+            "title": "Answerable",
+            "type": "boolean"
           },
           "control_state": {
             "enum": [
@@ -2316,6 +2342,20 @@
               }
             ],
             "title": "Updated At"
+          },
+          "waiting_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Start of the current answerable wait.",
+            "title": "Waiting Since"
           },
           "workflow_id": {
             "minLength": 1,
@@ -4848,7 +4888,8 @@
               "enum": [
                 "active_first",
                 "created_desc",
-                "updated_desc"
+                "updated_desc",
+                "waiting_asc"
               ],
               "type": "string"
             }

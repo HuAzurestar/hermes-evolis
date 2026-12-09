@@ -1098,6 +1098,12 @@ export interface components {
              */
             activity: "active" | "awaiting_human" | "stalled" | "pending_wake" | "inactive";
             /**
+             * Answerable
+             * @description Current question or approval is available in the shortlist.
+             * @default false
+             */
+            answerable: boolean;
+            /**
              * Control State
              * @enum {string}
              */
@@ -1168,6 +1174,12 @@ export interface components {
             updated_at: string | null;
             /** Wait Cause */
             wait_cause: ("host_approval_timeout" | "ci_not_triggered" | "work_budget_exhausted") | null;
+            /**
+             * Waiting Since
+             * @description Start of the current answerable wait.
+             * @default null
+             */
+            waiting_since: string | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -1212,6 +1224,12 @@ export interface components {
              * @enum {string}
              */
             activity: "active" | "awaiting_human" | "stalled" | "pending_wake" | "inactive";
+            /**
+             * Answerable
+             * @description Current question or approval is available in the shortlist.
+             * @default false
+             */
+            answerable: boolean;
             /**
              * Control State
              * @enum {string}
@@ -1274,6 +1292,12 @@ export interface components {
             summary: string | null;
             /** Updated At */
             updated_at: string | null;
+            /**
+             * Waiting Since
+             * @description Start of the current answerable wait.
+             * @default null
+             */
+            waiting_since: string | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2680,7 +2704,7 @@ export interface operations {
                 /** @description Omit for all statuses. */
                 status?: "active" | "completed" | "inactive";
                 /** @description Ordering; Run ID breaks ties. */
-                sort?: "active_first" | "created_desc" | "updated_desc";
+                sort?: "active_first" | "created_desc" | "updated_desc" | "waiting_asc";
                 /** @description Exact current Task state. */
                 state?: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
                 /** @description Exact workflow identifier. */

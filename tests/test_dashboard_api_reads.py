@@ -139,6 +139,36 @@ class DashboardReadTests(TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(safe_text(text))
 
+    def test_approval_pages_order_current_waits_before_nonanswerable_blocks(self):
+        store = self.binding.store
+
+        def begin(n, mode, **spec):
+            actor, run_id = self.create(n)
+            self.checkout.submit(actor, 'A', 'claim')
+            snap = store.read(run_id)
+            begin_interaction(store, run_id, expected_revision=snap['revision'], task_name='A',
+                              claim_id=snap['control']['claims']['A']['claim_id'], turn_id='local-turn',
+                              call_id=f'wait-{n}', reason='Input needed', mode=mode, **spec)
+            return run_id
+
+        other = begin(1, 'env_secret', env_vars=[{'name': 'DEMO_KEY'}])
+        question = dict(question='Continue?', kind='single_select', choices=['Continue', 'Stop'])
+        first = begin(2, 'question', questions=[question])
+        second = begin(3, 'question', questions=[question])
+        views = RunViews(self.root, profile='dev')
+        filters = dict(state='B', sort='waiting_asc', limit=1)
+        page = reads.list_runs(views, filters)
+        self.assertEqual(page.items[0].run_id, first)
+        assert page.items[0].waiting_since is not None
+        next_page = reads.list_runs(views, filters | {'cursor': page.next_cursor})
+        self.assertEqual(next_page.items[0].run_id, second)
+        assert next_page.items[0].waiting_since is not None
+        self.assertLess(page.items[0].waiting_since, next_page.items[0].waiting_since)
+        last = reads.list_runs(views, filters | {'cursor': next_page.next_cursor})
+        self.assertEqual(last.items[0].run_id, other)
+        self.assertIsNone(last.items[0].waiting_since)
+        self.assertIsNone(last.next_cursor)
+
     def test_false_running_is_inactive_and_has_exact_insights_drilldown(self):
         actor, run_id = self.create(1)
         self.checkout.submit(actor, 'A', 'claim')
