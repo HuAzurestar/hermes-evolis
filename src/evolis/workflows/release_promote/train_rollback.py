@@ -8,8 +8,35 @@ from ...connectors.github import github_delivery as gh  # noqa: TID252 - relocat
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import REPO
+from .train_binding import guard_train_claim
+from .train_landing import complete_train_landing
 
-__all__ = ['rollback_draft']
+__all__ = ['complete_landing', 'promotion_authorizers', 'rollback_draft']
+
+
+def promotion_authorizers(root, snapshot, prepared, authorize):
+    plan, guarded = guard_train_claim(root, snapshot, prepared, authorize)
+    return plan, guarded, authorize
+
+
+def complete_landing(root, snapshot, cwd, landing, authorization):
+    authorize, approval, tag_commit = authorization
+    candidate, merged, plan = landing
+    facts = {**candidate, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged,
+             'fixed_tag': plan['version'], 'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged}
+    result = complete_train_landing(root, snapshot, cwd, facts)
+    proposal = (result.get('train_smoke') or {}).get('recovery', {}).get('proposal')
+    if not proposal:
+        return result
+
+    def scoped(**kwargs):
+        if approval(snapshot, 'merge', facts) is not None:
+            raise WorkspaceError('Rollback Draft requires the live conditional landing grant')
+        return authorize(**kwargs)
+
+    permitted = scoped if approval(snapshot, 'merge', facts) is None else None
+    rollback = rollback_draft(root, cwd, facts, proposal, (permitted, tag_commit))
+    return {**result, 'rollback': rollback}
 
 
 def _read(cwd, proposal, marker):
