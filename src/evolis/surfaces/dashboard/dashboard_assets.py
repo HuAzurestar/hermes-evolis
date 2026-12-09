@@ -4,6 +4,7 @@ from hmac import compare_digest
 from http import HTTPStatus
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import sys
 from typing import Callable
@@ -12,9 +13,11 @@ from urllib.parse import urlencode
 from ...core.assets.asset_install import ASSET_ID, AssetManager, _bytes
 from .dashboard_multica import _form, _parse
 from .dashboard_runs import link, text
-from ...adapters.hermes.lifecycle import Installation, LifecycleError, child, inspect, lifecycle
+from evolis.adapters.hermes.lifecycle import Installation, LifecycleError, child, inspect, lifecycle
 from ...adapters.hermes.lifecycle_payload import PLUGIN_RECEIPT, _plugin_files, _plugin_receipt, _version, payload_plan
 from ...core.config.profile import is_managed
+from evolis.core.config import workflow_config as config
+from evolis.connectors.multica.multica_integration import MulticaReadFailure
 from ...core.query import QueryNotFound
 from ...core.workflow import WorkflowLoadError
 from ...connectors.git.workspace import _unique_keys
@@ -151,8 +154,6 @@ def _config_revision(root, workflow):
 
 
 def configuration_snapshot(root, workflow):
-    from ...core.config import workflow_config as config
-
     if workflow not in config.WORKFLOWS:
         raise QueryNotFound('Unknown Workflow')
     revision = _config_revision(root, workflow)
@@ -167,7 +168,6 @@ class WorkflowConfigurationChanged(ValueError):
 
 
 def save_configuration(root, name, revision, encoded):
-    from ...core.config import workflow_config as config
     from .dashboard_multica import _ConfigChanged, _configuration_write
 
     if name not in config.WORKFLOWS:
@@ -189,8 +189,6 @@ def save_configuration(root, name, revision, encoded):
 
 
 def configuration(root, scope, workflow, token):
-    from ...core.config import workflow_config as config
-
     if workflow not in config.WORKFLOWS:
         return ''
     try:
@@ -277,12 +275,112 @@ def _probe(root, workflow):
         multica.test_connection(root, name)['ok'])
 
 
+def _preview_request(ctx, query):
+    views, root, version, token, page = ctx.views, ctx.root, ctx.version, ctx.token, ctx.page
+    fields = _parse(query.encode('ascii')) if query else {}
+    if fields and (fields.keys() != {'workflow'} or not ASSET_ID.fullmatch(fields['workflow'])):
+        raise ValueError('Invalid asset selection')
+    name = fields.get('workflow')
+    manager = AssetManager(root, package_version=version)
+    rows, revision = manager.preview_upgrade(name)
+    plugin_revision = ''
+    if name is None:
+        plugin_row, plugin_revision, install = _plugin_candidate(root, version)
+        if install:
+            rows.insert(0, dict(plugin_row, content_changed=True))
+    else:
+        ctx.set_back(name)
+    if not rows:
+        return page('没有需要更新的资产。')
+    rows = [dict(row, state='update available' if row['installed'] else 'available') for row in rows]
+    form = _form(views.scope + UPDATE, token, 'apply', '确认安装或更新', workflow=name or '',
+                 revision=revision, plugin_revision=plugin_revision)
+    return page('只更新此 Profile 的包内资产，不会重写 Workflow 配置、Run 或 Evidence。',
+                extra='<div class="table-scroll">' + _table(rows) + '</div>' + form)
+
+
+def _upgrade_request(ctx, action, fields):
+    root, version, page = ctx.root, ctx.version, ctx.page
+    if action != 'apply' or fields.keys() != {'workflow', 'revision', 'plugin_revision'}:
+        raise ValueError('Invalid asset action')
+    name = fields['workflow'] or None
+    if name is not None and not ASSET_ID.fullmatch(name):
+        raise ValueError('Invalid asset selection')
+    plugin_plan: Callable | None = None
+    if name is None:
+        def resolve_plugin():
+            _, revision, install = _plugin_candidate(root, version)
+            return revision, install
+
+        plugin_plan = resolve_plugin
+    else:
+        ctx.set_back(name)
+    AssetManager(root, package_version=version).apply_upgrade(
+        (fields['revision'], fields['plugin_revision'] or None), name, plugin=plugin_plan)
+    return page('已更新 Profile 资产。请重启或新开 Hermes 会话以加载新版，现有 Run 快照不变。')
+
+
+def _dispatch_asset_request(ctx, path, query, data, form_allowed):
+    if data is None:
+        if path != UPDATE:
+            raise QueryNotFound('Page not found')
+        return _preview_request(ctx, query)
+    if not form_allowed:
+        return HTTPStatus.FORBIDDEN, b'', None
+    fields = _parse(data)
+    submitted = fields.pop('token', '')
+    if not submitted.isascii() or not compare_digest(submitted, ctx.token):
+        return HTTPStatus.FORBIDDEN, b'', None
+    action = fields.pop('action', '')
+    if path == UPDATE:
+        return _upgrade_request(ctx, action, fields)
+    return _workflow_request(ctx, path, action, fields)
+
+
+def _workflow_request(ctx, path, action, fields):
+    config_route = CONFIG_ROUTE.fullmatch(path)
+    if not config_route:
+        raise QueryNotFound('Page not found')
+    name = config_route[1]
+    ctx.set_back(name)
+    if (name not in ctx.views.queries.workflow_list()['workflows']
+            and name not in AssetManager(ctx.root, package_version=ctx.version).catalog['workflow']):
+        raise QueryNotFound('Unknown Workflow')
+    if action == 'probe' and fields.keys() == {'revision'}:
+        if _config_revision(ctx.root, name) != fields['revision']:
+            raise WorkflowConfigurationChanged
+        try:
+            if _probe(ctx.root, name):
+                return ctx.page('已验证 Multica 连接；未修改配置或权限。')
+        except (MulticaReadFailure, ValueError, OSError):
+            pass
+        return ctx.page('未能验证已保存的 Multica 连接或工作区；请检查集成配置。', HTTPStatus.BAD_GATEWAY)
+    if action != 'save' or fields.keys() != {'revision', 'payload'}:
+        raise ValueError('Invalid configuration action')
+    save_configuration(ctx.root, name, fields['revision'], fields['payload'])
+    return HTTPStatus.SEE_OTHER, b'', ctx.views.scope + WORKFLOWS + '/' + name
+
+
+def _asset_error(exc, page):
+    if isinstance(exc, QueryNotFound):
+        return HTTPStatus.NOT_FOUND, b'', None
+    if isinstance(exc, (WorkflowLoadError, LifecycleError)):
+        return page('操作被阻止：文件冲突、依赖不安全或预览已过时。请重新预览并检查本机资产。', HTTPStatus.CONFLICT)
+    if isinstance(exc, WorkflowConfigurationChanged):
+        return page('Workflow 配置已变化。请刷新后重试。', HTTPStatus.CONFLICT)
+    if isinstance(exc, (ValueError, TypeError, RecursionError)):
+        return page('未保存。请检查 JSON、允许的字段和值；不要提交凭据。', HTTPStatus.BAD_REQUEST)
+    return page('操作未完成，请在本机检查 Profile。', HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
 def request(views, path, *, token, version, headers, origin, query, data):
-    root = views.queries.root
     origins, fetch = headers.get_all('Origin', []), headers.get_all('Sec-Fetch-Site', [])
     if (origins and origins != [origin]) or fetch not in ([], ['same-origin'], ['none']):
         return HTTPStatus.FORBIDDEN, b'', None
-    config_route = CONFIG_ROUTE.fullmatch(path)
+    form_allowed = origins == [origin] and fetch != ['none']
+    valid_content = headers.get_all('Content-Type') == ['application/x-www-form-urlencoded']
+    if data is not None and form_allowed and (query or not valid_content):
+        return HTTPStatus.BAD_REQUEST, b'', None
     change = path == UPDATE
     title = '资产更新预览' if change else 'Workflow 配置'
     switch = '/updates' if change else WORKFLOWS
@@ -293,85 +391,13 @@ def request(views, path, *, token, version, headers, origin, query, data):
         body = f'<p role="{indicator}">{text(message)}</p>{extra}<p>{link(back, "返回")}</p>'
         return code, views._page(title, body, switch_to=switch), None
 
-    try:
-        if data is None:
-            if not change:
-                raise QueryNotFound('Page not found')
-            fields = _parse(query.encode('ascii')) if query else {}
-            if fields and (fields.keys() != {'workflow'} or not ASSET_ID.fullmatch(fields['workflow'])):
-                raise ValueError('Invalid asset selection')
-            name = fields.get('workflow')
-            manager = AssetManager(root, package_version=version)
-            rows, revision = manager.preview_upgrade(name)
-            plugin_revision = ''
-            if name is None:
-                plugin_row, plugin_revision, install = _plugin_candidate(root, version)
-                if install:
-                    rows.insert(0, dict(plugin_row, content_changed=True))
-            else:
-                back = views.scope + WORKFLOWS + '/' + name
-            if not rows:
-                return page('没有需要更新的资产。')
-            rows = [dict(row, state='update available' if row['installed'] else 'available') for row in rows]
-            form = _form(views.scope + UPDATE, token, 'apply', '确认安装或更新', workflow=name or '',
-                         revision=revision, plugin_revision=plugin_revision)
-            return page('只更新此 Profile 的包内资产，不会重写 Workflow 配置、Run 或 Evidence。',
-                        extra='<div class="table-scroll">' + _table(rows) + '</div>' + form)
-        if origins != [origin] or fetch == ['none']:
-            return HTTPStatus.FORBIDDEN, b'', None
-        if query or headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']:
-            return HTTPStatus.BAD_REQUEST, b'', None
-        fields = _parse(data)
-        submitted = fields.pop('token', '')
-        if not submitted.isascii() or not compare_digest(submitted, token):
-            return HTTPStatus.FORBIDDEN, b'', None
-        action = fields.pop('action', '')
-        if change:
-            if action != 'apply' or fields.keys() != {'workflow', 'revision', 'plugin_revision'}:
-                raise ValueError('Invalid asset action')
-            name = fields['workflow'] or None
-            if name is not None and not ASSET_ID.fullmatch(name):
-                raise ValueError('Invalid asset selection')
-            plugin_plan: Callable | None = None
-            if name is None:
-                def resolve_plugin():
-                    _, revision, install = _plugin_candidate(root, version)
-                    return revision, install
+    def set_workflow_back(name):
+        nonlocal back
+        back = views.scope + WORKFLOWS + '/' + name
 
-                plugin_plan = resolve_plugin
-            else:
-                back = views.scope + WORKFLOWS + '/' + name
-            AssetManager(root, package_version=version).apply_upgrade(
-                (fields['revision'], fields['plugin_revision'] or None), name, plugin=plugin_plan)
-            return page('已更新 Profile 资产。请重启或新开 Hermes 会话以加载新版，现有 Run 快照不变。')
-        if not config_route:
-            raise QueryNotFound('Page not found')
-        name = config_route[1]
-        back += '/' + name
-        if name not in views.queries.workflow_list()['workflows'] and name not in AssetManager(root, package_version=version).catalog['workflow']:
-            raise QueryNotFound('Unknown Workflow')
-        if action == 'probe' and fields.keys() == {'revision'}:
-            if _config_revision(root, name) != fields['revision']:
-                return page('Workflow 配置已变化。请刷新后重试。', HTTPStatus.CONFLICT)
-            from ...connectors.multica.multica_integration import MulticaReadFailure
-            try:
-                if _probe(root, name):
-                    return page('已验证 Multica 连接；未修改配置或权限。')
-            except (MulticaReadFailure, ValueError, OSError):
-                pass
-            return page('未能验证已保存的 Multica 连接或工作区；请检查集成配置。', HTTPStatus.BAD_GATEWAY)
-        if action != 'save' or fields.keys() != {'revision', 'payload'}:
-            raise ValueError('Invalid configuration action')
-        save_configuration(root, name, fields['revision'], fields['payload'])
-        return HTTPStatus.SEE_OTHER, b'', back
-    except QueryNotFound:
-        return HTTPStatus.NOT_FOUND, b'', None
-    except (WorkflowLoadError, LifecycleError):
-        return page('操作被阻止：文件冲突、依赖不安全或预览已过时。请重新预览并检查本机资产。', HTTPStatus.CONFLICT)
-    except (ValueError, TypeError, RecursionError) as exc:
-        from .dashboard_multica import _ConfigChanged
-        if isinstance(exc, (_ConfigChanged, WorkflowConfigurationChanged)):
-            return page('Workflow 配置已变化。请刷新后重试。', HTTPStatus.CONFLICT)
-        return page('未保存。请检查 JSON、允许的字段和值；不要提交凭据。', HTTPStatus.BAD_REQUEST)
-    except (OSError, RuntimeError):
-        return page('操作未完成，请在本机检查 Profile。', HTTPStatus.INTERNAL_SERVER_ERROR)
+    ctx = SimpleNamespace(views=views, root=views.queries.root, version=version, token=token,
+                          page=page, set_back=set_workflow_back)
+    try:
+        return _dispatch_asset_request(ctx, path, query, data, form_allowed)
+    except (QueryNotFound, WorkflowLoadError, LifecycleError, ValueError, TypeError, OSError, RuntimeError) as exc:
+        return _asset_error(exc, page)

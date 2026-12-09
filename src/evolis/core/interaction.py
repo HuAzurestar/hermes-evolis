@@ -172,7 +172,8 @@ def _wait(snapshot, task, claim, turn, call, spec, **facts):
     iid = uuid4().hex
     return dict(kind='interaction_wait', interaction_id=iid, request_id=iid, interaction_spec=spec,
                 task_name=task, claim_id=claim, binding_id=binding, turn_id=turn, call_id=call,
-                stop_revision=snapshot['control'].get('stop_revision'), observed_at=datetime.now(timezone.utc).isoformat(),
+                stop_revision=snapshot['control'].get('stop_revision'),
+                observed_at=datetime.now(timezone.utc).isoformat(),
                 **{'from': 'R', 'to': 'B'}, **facts)
 
 

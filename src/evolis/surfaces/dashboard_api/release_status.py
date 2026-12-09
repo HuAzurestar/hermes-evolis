@@ -1,5 +1,7 @@
 """Expose a safe snapshot of the listener's existing release checker."""
 
+from http import HTTPStatus
+
 from evolis.contracts.dashboard_updates import ReleaseStatus, UpdateCheckRequest, UpdateInstallRequest, UpdateStatus
 
 from .access import APIError
@@ -25,7 +27,8 @@ def get_updates(views, dashboard, _params) -> UpdateStatus:
                               newer=result[channel].newer_than(version), tag=result[channel].tag,
                               commit=result[channel].commit)
                 for channel in ('stable', 'preview', 'test') if channel in result]
-    return UpdateStatus(current_version=version, include_test=include_test, state='install_failed' if failed else 'checked', releases=releases)
+    state = 'install_failed' if failed else 'checked'
+    return UpdateStatus(current_version=version, include_test=include_test, state=state, releases=releases)
 
 
 def check_updates(views, dashboard, params, payload: UpdateCheckRequest) -> UpdateStatus:
@@ -39,6 +42,6 @@ def install_update(views, dashboard, params, payload: UpdateInstallRequest) -> U
     if not views.integrations_enabled:
         raise APIError(403)
     status = dashboard.update_check.install_checked_release(payload.channel, payload.tag, payload.commit)
-    if status != 200:
+    if status != HTTPStatus.OK:
         raise APIError(int(status))
     return get_updates(views, dashboard, params)

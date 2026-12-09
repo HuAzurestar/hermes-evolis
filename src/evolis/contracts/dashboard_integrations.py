@@ -26,5 +26,6 @@ def integration_operations(operation):
     path = '/integrations/configuration'
     operation(path, 'getIntegrationConfiguration', 'Read local non-secret Multica settings. Operator proxy required.',
               IntegrationConfiguration)
-    operation(path, 'saveIntegrationConfiguration', 'Save revision-bound local Multica settings. Operator and CSRF required.',
+    operation(path, 'saveIntegrationConfiguration',
+              'Save revision-bound local Multica settings. Operator and CSRF required.',
               IntegrationConfiguration, body=IntegrationConfiguration)

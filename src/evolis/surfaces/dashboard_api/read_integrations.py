@@ -2,12 +2,15 @@
 
 from evolis.connectors.git.workspace import WorkspaceError
 from evolis.connectors.multica import multica_integration
-from evolis.surfaces.dashboard.dashboard_multica import integration_config_document, save_integration_document
 from evolis.contracts.dashboard_integrations import IntegrationConfiguration, IntegrationStatus
+from evolis.surfaces.dashboard.dashboard_multica import integration_config_document, save_integration_document
 
 from .access import APIError
 
 __all__ = ['get_integrations', 'get_configuration', 'save_configuration']
+
+
+_SETTINGS_LIMIT = 16000
 
 
 def get_integrations(views, _dashboard, _params) -> IntegrationStatus:
@@ -34,7 +37,7 @@ def get_configuration(views, _dashboard, _params):
 def save_configuration(views, _dashboard, _params, body):
     if not views.integrations_enabled:
         raise APIError(403)
-    if len(body.settings_json.encode()) > 16000:
+    if len(body.settings_json.encode()) > _SETTINGS_LIMIT:
         raise APIError(400)
     result = save_integration_document(multica_integration, views.queries.root, body.revision, body.settings_json)
     if result is None:

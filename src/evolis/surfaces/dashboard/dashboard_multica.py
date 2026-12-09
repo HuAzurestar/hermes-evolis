@@ -1,6 +1,8 @@
 """Profile-local integration settings; remote operations are read-only discovery."""
 
 from contextlib import contextmanager
+from hashlib import sha256
+import json
 from http import HTTPStatus
 import re
 from secrets import compare_digest
@@ -338,9 +340,6 @@ def _configuration_write(path):
 
 
 def integration_config_document(backend, root):
-    import json
-    from hashlib import sha256
-
     config = backend.load_config(root)
     encoded = json.dumps(config, ensure_ascii=False, indent=2, sort_keys=True)
     revision = sha256(str(root).encode() + b'\0' + encoded.encode()).hexdigest()
@@ -348,8 +347,6 @@ def integration_config_document(backend, root):
 
 
 def save_integration_document(backend, root, revision, encoded):
-    import json
-
     def unique(pairs):
         result = dict(pairs)
         if len(result) != len(pairs):

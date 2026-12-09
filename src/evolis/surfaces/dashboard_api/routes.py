@@ -37,9 +37,16 @@ from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history,
 
 from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
-from .read_assets import (apply_upgrade, get_definition, get_workflow_configuration, list_assets, preview_upgrade,
-                          save_workflow_configuration)
-from .read_integrations import get_configuration as get_integration_configuration, get_integrations
+from .read_assets import (
+    apply_upgrade,
+    get_definition,
+    get_workflow_configuration,
+    list_assets,
+    preview_upgrade,
+    save_workflow_configuration,
+)
+from .read_integrations import get_configuration as get_integration_configuration
+from .read_integrations import get_integrations
 from .read_integrations import save_configuration as save_integration_configuration
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources

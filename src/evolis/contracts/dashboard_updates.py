@@ -6,7 +6,8 @@ from pydantic import StringConstraints
 
 from .dashboard_mutations import NonEmpty, WireModel
 
-__all__ = ['NewRelease', 'ReleaseNotice', 'ReleaseStatus', 'UpdateCheckRequest', 'UpdateStatus', 'UpdateInstallRequest', 'update_operations']
+__all__ = ['NewRelease', 'ReleaseNotice', 'ReleaseStatus', 'UpdateCheckRequest', 'UpdateStatus',
+           'UpdateInstallRequest', 'update_operations']
 
 
 class NewRelease(WireModel):
@@ -53,5 +54,6 @@ def update_operations(operation):
     operation('/updates', 'getUpdates', 'Read the listener-wide cached release status.', UpdateStatus)
     operation('/updates/check', 'checkUpdates', 'Request a release lookup, never an install. Operator proxy required.',
               UpdateStatus, body=UpdateCheckRequest)
-    operation('/updates/install', 'installUpdate', 'Request installation of the exact checked release. Operator proxy required.',
+    operation('/updates/install', 'installUpdate',
+              'Request installation of the exact checked release. Operator proxy required.',
               UpdateStatus, body=UpdateInstallRequest, accepted=True)

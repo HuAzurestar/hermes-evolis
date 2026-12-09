@@ -20,7 +20,10 @@ from evolis.core.workflow import (
     read_workflow_definition,
 )
 from evolis.surfaces.dashboard.dashboard_assets import (
-    WorkflowConfigurationChanged, configuration_snapshot, save_configuration, status,
+    WorkflowConfigurationChanged,
+    configuration_snapshot,
+    save_configuration,
+    status,
 )
 
 from .access import APIError
@@ -33,7 +36,8 @@ def get_workflow_configuration(views, dashboard, params):
     _, name = _upgrade_target(views, dashboard, params)
     try:
         revision, override = configuration_snapshot(views.queries.root, name)
-        return WorkflowConfiguration(revision=revision, override_json=json.dumps(override, ensure_ascii=False, indent=2))
+        encoded = json.dumps(override, ensure_ascii=False, indent=2)
+        return WorkflowConfiguration(revision=revision, override_json=encoded)
     except (LifecycleError, OSError, ValueError, RuntimeError) as exc:
         raise APIError(503) from exc
 

@@ -126,7 +126,8 @@ def list_runs(views, params):
     runs = [item for item in runs if status is None or status == _status(item)]
 
     def order(item):
-        at = item.updated_at if sort == 'updated_desc' or sort == 'active_first' and item.activity == 'active' else item.created_at
+        active_first = sort == 'active_first' and item.activity == 'active'
+        at = item.updated_at if sort == 'updated_desc' or active_first else item.created_at
         return sort == 'active_first' and item.activity == 'active', at is not None, at
 
     runs.sort(key=attrgetter('run_id'))

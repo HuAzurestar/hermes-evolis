@@ -80,7 +80,8 @@ def asset_operations(operation, parameter):
     config = '/assets/workflow/{name}/configuration'
     operation(config, 'getWorkflowConfiguration', 'Read a revision-bound local override. Operator proxy required.',
               WorkflowConfiguration, [name])
-    operation(config, 'saveWorkflowConfiguration', 'Save an override for future Runs. Operator proxy and CSRF required.',
+    operation(config, 'saveWorkflowConfiguration',
+              'Save an override for future Runs. Operator proxy and CSRF required.',
               WorkflowConfiguration, [name], body=WorkflowConfiguration)
     operation(path, 'applyAssetUpgrade', 'Apply the exact preview. Operator proxy and CSRF required.',
               AssetPlanReceipt, [name], body=AssetPlanRequest)
