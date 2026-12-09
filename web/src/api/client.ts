@@ -20,6 +20,12 @@ function runPath(runId: string) {
   return `/runs/${runId}`;
 }
 
+export class DashboardReadError extends Error {
+  constructor(readonly status: number) {
+    super(`Dashboard API unavailable (HTTP ${String(status)}).`);
+  }
+}
+
 async function readJson<T>(path: string, query: Query = {}): Promise<T> {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
@@ -37,9 +43,7 @@ async function readJson<T>(path: string, query: Query = {}): Promise<T> {
       response.headers.get("content-type") ?? "",
     )
   ) {
-    throw new Error(
-      `Dashboard API unavailable (HTTP ${String(response.status)}).`,
-    );
+    throw new DashboardReadError(response.status);
   }
   return (await response.json()) as T;
 }

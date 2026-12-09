@@ -1,4 +1,5 @@
 import type { components } from "../api.js";
+import { DashboardReadError } from "../api/client.js";
 
 type RunSummary = components["schemas"]["RunSummary"];
 
@@ -65,6 +66,18 @@ export function ReadError({
         Retry
       </button>
     </div>
+  );
+}
+
+export function indexUnavailable(error: unknown): boolean {
+  return error instanceof DashboardReadError && error.status === 503;
+}
+
+export function IndexUnavailable() {
+  return (
+    <p role="status" className="my-3 rounded border border-amber-500/50 p-3">
+      索引暂不可用，可能正在迁移。请稍候，页面将自动刷新。
+    </p>
   );
 }
 

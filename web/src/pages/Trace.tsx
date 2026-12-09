@@ -11,7 +11,9 @@ import { BenchmarkPreview } from "./BenchmarkPreview.js";
 import { dashboardMeta } from "../route.js";
 import {
   Activity,
+  IndexUnavailable,
   ReadError,
+  indexUnavailable,
   Timestamp,
   buttonClass,
   linkClass,
@@ -210,6 +212,8 @@ function Trajectory({
     enabled: view === "tree",
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => getTree(profile, runId, pageParam),
+    refetchInterval: ({ state }) =>
+      indexUnavailable(state.error) ? 3000 : false,
     getNextPageParam: (last, _pages, _cursor, used) =>
       last.next_cursor !== null && !used.includes(last.next_cursor)
         ? last.next_cursor
@@ -220,6 +224,8 @@ function Trajectory({
     enabled: view === "events",
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => getEvents(profile, runId, pageParam),
+    refetchInterval: ({ state }) =>
+      indexUnavailable(state.error) ? 3000 : false,
     getNextPageParam: (last, _pages, _cursor, used) =>
       last.next_cursor !== null && !used.includes(last.next_cursor)
         ? last.next_cursor
@@ -239,7 +245,8 @@ function Trajectory({
   return (
     <div className="space-y-2">
       {query.isPending && <p role="status">Loading trajectory…</p>}
-      {query.isError && (
+      {indexUnavailable(query.error) && <IndexUnavailable />}
+      {query.isError && !indexUnavailable(query.error) && (
         <ReadError
           message={
             query.isFetchNextPageError

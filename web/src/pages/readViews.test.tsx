@@ -3,9 +3,11 @@ import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import type { components } from "../api.js";
+import { getInsights } from "../api/client.js";
 import Insights from "./Insights.js";
 import Runs from "./Runs.js";
 import Trace from "./Trace.js";
+import { IndexUnavailable, indexUnavailable } from "./readViews.js";
 
 type Schema = components["schemas"];
 const profile = "test";
@@ -52,6 +54,21 @@ function render(page: ReactNode, key: unknown[], data: unknown, search = "") {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it.each([503, 500, 404])("classifies indexed read HTTP %i", async (status) => {
+  vi.stubGlobal("document", { querySelector: () => null });
+  vi.stubGlobal("fetch", () => Promise.resolve(new Response(null, { status })));
+  await expect(getInsights(profile)).rejects.toSatisfy((error: unknown) => {
+    expect(indexUnavailable(error)).toBe(status === 503);
+    return true;
+  });
+});
+
+it("announces the possible index migration and automatic refresh", () => {
+  const html = renderToStaticMarkup(<IndexUnavailable />);
+  expect(html).toContain('role="status"');
+  expect(html).toContain("页面将自动刷新");
 });
 
 it("reads Runs filters from the URL and renders observed activity separately from control state", () => {
