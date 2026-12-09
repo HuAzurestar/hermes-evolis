@@ -1097,6 +1097,27 @@
         "title": "InputRequest",
         "type": "object"
       },
+      "IntegrationConfiguration": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "settings_json": {
+            "maxLength": 16000,
+            "title": "Settings Json",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "settings_json"
+        ],
+        "title": "IntegrationConfiguration",
+        "type": "object"
+      },
       "IntegrationStatus": {
         "additionalProperties": false,
         "properties": {
@@ -4636,6 +4657,326 @@
             "description": "Required local service unavailable."
           }
         }
+      }
+    },
+    "/api/v1/profiles/{profile}/integrations/configuration": {
+      "get": {
+        "description": "Read local non-secret Multica settings. Operator proxy required.",
+        "operationId": "getIntegrationConfiguration",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationConfiguration"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      },
+      "post": {
+        "description": "Save revision-bound local Multica settings. Operator and CSRF required.",
+        "operationId": "saveIntegrationConfiguration",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntegrationConfiguration"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationConfiguration"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
       }
     },
     "/api/v1/profiles/{profile}/projects": {

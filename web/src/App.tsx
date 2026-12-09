@@ -146,7 +146,7 @@ export default function App() {
         <h1>Dashboard page not found</h1>
       </main>
     );
-  const { profile, root, page, legacy } = route;
+  const { profile, root, page } = route;
   const scope = profileScope(root);
   const props = { profile, root };
   const nav = [
@@ -195,7 +195,6 @@ export default function App() {
               aria-label="Legacy Dashboard"
               className="absolute z-10 grid min-w-40 gap-2 rounded border border-slate-200 bg-white p-3 shadow-md sm:right-0"
             >
-              <a href={legacy}>Legacy page</a>
               <a href={`${scope}/projects`}>Projects</a>
               <a href={`${scope}/integrations`}>Integrations</a>
               <a href={`${scope}/updates`}>Updates</a>

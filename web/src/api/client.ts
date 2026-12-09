@@ -443,6 +443,40 @@ export async function saveWorkflowOverride(
   return (await response.json()) as WorkflowOverride;
 }
 
+type IntegrationSettings = components["schemas"]["IntegrationConfiguration"];
+export const getIntegrationSettings = (profile: string) =>
+  read<IntegrationSettings>(profile, "/integrations/configuration");
+export async function saveIntegrationSettings(
+  profile: string,
+  body: IntegrationSettings,
+  csrf: string,
+) {
+  const response = await fetch(
+    `${apiRoot(profile)}/integrations/configuration`,
+    {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Evolis-CSRF": csrf,
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  if (response.status === 409)
+    throw new Error(
+      "Settings changed. Close and reopen the editor before saving.",
+    );
+  if (!response.ok)
+    throw new Error(
+      "Save not confirmed. Check the saved settings before retrying.",
+    );
+  return (await response.json()) as IntegrationSettings;
+}
+
 export function decodeInvalidation(
   raw: unknown,
 ): components["schemas"]["Invalidation"] | null {

@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
+import { IntegrationSettings } from "./IntegrationSettings.js";
 import { getIntegrations, getSystem } from "../api/client.js";
 import { dashboardMeta, profileScope } from "../route.js";
 import { linkClass, Timestamp } from "./readViews.js";
@@ -136,6 +137,7 @@ function IntegrationStatus({
   profile: string;
   scope: string;
 }) {
+  const csrf = dashboardMeta("csrf");
   const saved = useQuery({
     queryKey: [profile, "integrations"],
     queryFn: () => getIntegrations(profile),
@@ -156,8 +158,9 @@ function IntegrationStatus({
           {saved.data.default_connection ?? "None"}
         </p>
       )}
+      {csrf && <IntegrationSettings profile={profile} csrf={csrf} />}
       <a className={linkClass} href={`${scope}/integrations`}>
-        Open legacy integrations settings
+        Open legacy connection diagnostics and discovery
       </a>
     </section>
   );

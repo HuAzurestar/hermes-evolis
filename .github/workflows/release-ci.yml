@@ -97,3 +97,4 @@ jobs:
           python -m unittest discover -s tests -p test_dashboard_layout.py -v
           python -m unittest discover -s tests -p test_dashboard_run_mutations.py -v
           python -m unittest discover -s tests -p test_dashboard_workflow_override.py -v
+          python -m unittest discover -s tests -p test_dashboard_integration_settings.py -v
