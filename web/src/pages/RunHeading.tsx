@@ -3,7 +3,7 @@ import { linkClass, safeIssueLink } from "./readViews.js";
 
 type Run = components["schemas"]["RunSummary"];
 
-export function RunHeading({ run, href }: { run: Run; href: string }) {
+export function RunHeading({ run, href }: { run: Run; href?: string }) {
   const issue = run.issue;
   const issueHref = safeIssueLink(issue?.url);
   const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
@@ -24,9 +24,15 @@ export function RunHeading({ run, href }: { run: Run; href: string }) {
       : null;
   return (
     <div className="space-y-1 wrap-anywhere">
-      <a className={`${linkClass} font-semibold`} href={href}>
-        {title || issue?.identifier || "Untitled run"}
-      </a>
+      {href ? (
+        <a className={`${linkClass} font-semibold`} href={href}>
+          {title || issue?.identifier || "Untitled run"}
+        </a>
+      ) : (
+        <h1 className="text-2xl font-semibold">
+          {title || issue?.identifier || "Run trace"}
+        </h1>
+      )}
       <div className="flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
         {issue &&
           (issueHref ? (

@@ -11,6 +11,25 @@ const activities: Record<RunSummary["activity"], string> = {
   inactive: "Inactive",
 };
 
+const taskStateLabels: Record<RunSummary["state"], string> = {
+  C: "Not available",
+  P: "Ready to claim",
+  R: "Claimed",
+  Q: "Waiting for delegated work",
+  B: "Blocked",
+  E: "Execution error",
+  F: "Failed",
+  S: "Succeeded",
+};
+
+export function TaskStateLabel({ value }: { value: RunSummary["state"] }) {
+  return (
+    <span className="inline-block rounded border border-slate-500/35 px-1.5 text-xs">
+      {taskStateLabels[value]}
+    </span>
+  );
+}
+
 export function Activity({ value }: { value: RunSummary["activity"] }) {
   return (
     <span

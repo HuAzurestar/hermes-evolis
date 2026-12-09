@@ -107,6 +107,10 @@ it("renders the exact requested revision without presenting latest trajectory as
     "?revision=3",
   );
   expect(html).toContain("Viewing committed revision 3.");
+  expect(html).toContain("Workflow steps");
+  expect(html).toContain('aria-current="step"');
+  expect(html).toContain("Waiting for delegated work");
+  expect(html).toContain("Last committed Run change");
   expect(html).toContain("CI not triggered");
   expect(html).toContain("Trajectory is available only on the latest Run.");
   expect(html).not.toContain("Narrated tree");

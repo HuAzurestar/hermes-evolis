@@ -8,6 +8,7 @@ import {
   Activity,
   ReadError,
   Timestamp,
+  TaskStateLabel,
   buttonClass,
   cellClass,
   fieldClass,
@@ -219,7 +220,7 @@ export default function Runs({
                   </td>
                   <td className={`${cellClass} hidden sm:table-cell`}>
                     {run.current_task ?? "—"}{" "}
-                    <span className="text-slate-600">({run.state})</span>
+                    <TaskStateLabel value={run.state} />
                   </td>
                   <td className={`${cellClass} hidden md:table-cell`}>
                     <Timestamp value={run.updated_at} />

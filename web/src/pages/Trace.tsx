@@ -6,6 +6,7 @@ import { getEvents, getRun, getTree } from "../api/client.js";
 import { TaskEvidence } from "./TaskEvidence.js";
 import { RunActions } from "./RunActions.js";
 import { FeedbackForm } from "./FeedbackForm.js";
+import { RunHeading } from "./RunHeading.js";
 import { OpenSession } from "./OpenSession.js";
 import { BenchmarkPreview } from "./BenchmarkPreview.js";
 import { dashboardMeta } from "../route.js";
@@ -15,6 +16,7 @@ import {
   ReadError,
   indexUnavailable,
   Timestamp,
+  TaskStateLabel,
   buttonClass,
   linkClass,
   safeIssueLink,
@@ -292,7 +294,7 @@ function RunFacts({
   const interaction = run.pending_interaction;
   return (
     <>
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 wrap-anywhere md:grid-cols-3 xl:grid-cols-2">
         <div>
           <dt>Workflow</dt>
           <dd>{run.workflow_id}</dd>
@@ -317,7 +319,9 @@ function RunFacts({
         </div>
         <div>
           <dt>Task state</dt>
-          <dd>{run.state}</dd>
+          <dd>
+            <TaskStateLabel value={run.state} />
+          </dd>
         </div>
         <div>
           <dt>Created</dt>
@@ -326,7 +330,10 @@ function RunFacts({
           </dd>
         </div>
         <div>
-          <dt>Updated</dt>
+          <dt>
+            Updated{" "}
+            <span className="block text-xs">Last committed Run change</span>
+          </dt>
           <dd>
             <Timestamp value={run.updated_at} />
           </dd>
@@ -373,16 +380,20 @@ function RunFacts({
           </p>
         )}
       <section className="space-y-1">
-        <h2 className="font-semibold">Task states</h2>
+        <h2 className="font-semibold">Workflow steps</h2>
         {Object.keys(run.task_states).length === 0 ? (
           <p>No task states recorded.</p>
         ) : (
           <dl className="space-y-1">
             {Object.entries(run.task_states).map(([task, state]) => (
-              <div key={task} className="flex gap-2">
+              <div
+                key={task}
+                className="flex flex-wrap gap-2"
+                aria-current={run.current_task === task ? "step" : undefined}
+              >
                 <dt>{task}</dt>
                 <dd className="min-w-0">
-                  {state}
+                  <TaskStateLabel value={state} />
                   {liveProfile !== undefined && (
                     <TaskEvidence
                       profile={liveProfile}
@@ -418,9 +429,11 @@ export default function Trace({ profile, runId, root }: TraceProps) {
       <a className={linkClass} href={`${root}/runs`}>
         Back to runs
       </a>
-      <h1 className="wrap-anywhere text-2xl font-semibold">
-        {run.data?.summary || run.data?.issue?.identifier || "Run trace"}
-      </h1>
+      {run.data ? (
+        <RunHeading run={run.data} />
+      ) : (
+        <h1 className="text-2xl font-semibold">Run trace</h1>
+      )}
       <details className="text-sm">
         <summary className="cursor-pointer">
           Run ID <code>{runId.slice(0, 8)}</code>
