@@ -190,7 +190,7 @@ class SQLiteTrajectoryStoreTests(unittest.TestCase):
         self.store.write_header(header())
         self.store.append_event(event())
         with self.db.connect() as conn:
-            self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (2,))
+            self.assertEqual(conn.execute('PRAGMA user_version').fetchone(), (3,))
             self.assertEqual(load_run(conn, 'run-1'), snapshot)
             self.assertEqual(conn.execute('SELECT event_type FROM audit_events').fetchall(), [('run.created',)])
             self.assertEqual(conn.execute('PRAGMA foreign_key_check').fetchall(), [])

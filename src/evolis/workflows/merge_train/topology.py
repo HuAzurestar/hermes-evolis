@@ -3,8 +3,7 @@
 import re
 from collections.abc import Sequence
 
-from evolis.ports import PRIMARY_REPO_KEY, validate_repo_key
-
+from ...ports import PRIMARY_REPO_KEY, validate_repo_key  # noqa: TID252 - relocatable Hermes payload
 from .planning import Car
 
 __all__ = ['Topology']

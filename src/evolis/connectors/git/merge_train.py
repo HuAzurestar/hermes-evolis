@@ -7,11 +7,11 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from evolis.core.config import git_child_env
-
+from ...core.config import git_child_env  # noqa: TID252 - relocatable Hermes payload
 from .workspace import run_local_git_bytes
 
-__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'finalize_version', 'package_version', 'revert']
+__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'package_version',
+           'revert']
 
 
 class MergeTrainGitError(ValueError):
@@ -22,6 +22,7 @@ class MergeTrainGitError(ValueError):
 class Assembly:
     head_sha: str
     conflicts: tuple[str, ...]
+    conflict_files: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 _GIT_CONFIG = (
@@ -45,6 +46,8 @@ _AUTHOR_NAME = 'Evolis Merge Train'
 _AUTHOR_EMAIL = 'merge-train@evolis.invalid'
 _MERGE_PARENT_COUNT = 2
 _CONFLICT_STAGES = 3
+_HUNK = re.compile(r'^@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,[0-9]+)? @@', re.MULTILINE)
+_WHOLE_FILE = (0, 2**63 - 1)
 _VERSION_LINE = re.compile(rb'(?m)^version[ \t]*=[ \t]*"[0-9][0-9a-z.+-]*"[ \t]*\r?$')
 _PROJECT_SECTION = re.compile(rb'(?ms)^\[project\][ \t]*\r?\n(?P<body>.*?)(?=^\[|\Z)')
 # The built-in union driver can silently resolve overlapping edits.
@@ -190,23 +193,24 @@ class _Worktree:
         self._read('commit', '--no-edit')
         return True
 
-    def apply(self, previous: str, marker: str, *args: str, keep_packaging_version: bool = False) -> bool:
-        """Return false only after an unmerged index was successfully aborted."""
+    def apply(self, previous: str, marker: str, *args: str,
+              keep_packaging_version: bool = False) -> tuple[str, ...]:
+        """Return conflict paths only after the unmerged operation was safely aborted."""
         result = self._run(*args)
         if result.returncode == 0:
-            return True
+            return ()
         operation = args[0]
         if self._has_state(marker):
-            unmerged = bool(self._read('ls-files', '--unmerged', '-z'))
+            index = self._read('ls-files', '--unmerged', '-z').split('\0')[:-1]
             if self._read('rev-parse', '--verify', 'HEAD') != previous:
                 raise MergeTrainGitError(f'HEAD changed during failed Git {operation}; refusing to abort.')
-            if result.returncode == 1 and unmerged and keep_packaging_version and self._keep_packaging_version():
-                return True
+            if result.returncode == 1 and index and keep_packaging_version and self._keep_packaging_version():
+                return ()
             self._read(operation, '--abort')
             if self.clean_head() != previous:
                 raise MergeTrainGitError(f'Git {operation} abort did not restore the prior HEAD.')
-            if result.returncode == 1 and unmerged:
-                return False
+            if result.returncode == 1 and index:
+                return tuple(sorted({entry.split('\t', 1)[1] for entry in index}))
         raise MergeTrainGitError(f'Git {operation} failed (exit {result.returncode}).')
 
 
@@ -224,10 +228,13 @@ def assemble(path: Path, base_sha: str, heads: tuple[str, ...], *, keep_packagin
         raise MergeTrainGitError('Detached HEAD does not match the pinned assembly base.')
     worktree.check_merge_attributes(base, *candidates)
     conflicts = []
+    conflict_files = []
     for head in candidates:
-        if not worktree.apply(tip, 'MERGE_HEAD', 'merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
-                              '--strategy=ort', '--', head, keep_packaging_version=keep_packaging_version):
+        paths = worktree.apply(tip, 'MERGE_HEAD', 'merge', '--no-ff', '--no-edit', '--no-overwrite-ignore',
+                               '--strategy=ort', '--', head, keep_packaging_version=keep_packaging_version)
+        if paths:
             conflicts.append(head)
+            conflict_files.append((head, paths))
             continue
         merged = worktree.clean_head()
         if merged == tip and worktree.is_ancestor(head, tip):
@@ -235,7 +242,7 @@ def assemble(path: Path, base_sha: str, heads: tuple[str, ...], *, keep_packagin
         if worktree.parents(merged) != (tip, head):
             raise MergeTrainGitError('Git merge did not produce the expected two-parent commit.')
         tip = merged
-    return Assembly(tip, tuple(conflicts))
+    return Assembly(tip, tuple(conflicts), tuple(conflict_files))
 
 
 def revert(path: Path, merge_sha: str) -> str:
@@ -247,12 +254,52 @@ def revert(path: Path, merge_sha: str) -> str:
     if len(parents) != _MERGE_PARENT_COUNT or not worktree.is_ancestor(target, tip):
         raise MergeTrainGitError('Expected a two-parent merge in the detached HEAD history.')
     worktree.check_merge_attributes(tip, target, parents[0])
-    if not worktree.apply(tip, 'REVERT_HEAD', 'revert', '--no-edit', '--strategy=ort', '-m', '1', '--', target):
+    if worktree.apply(tip, 'REVERT_HEAD', 'revert', '--no-edit', '--strategy=ort', '-m', '1', '--', target):
         raise MergeTrainGitError('Git revert conflicted and was aborted.')
     reverted = worktree.clean_head()
     if worktree.parents(reverted) != (tip,):
         raise MergeTrainGitError('Git revert did not produce a commit on the original tip.')
     return reverted
+
+
+def _version_only(worktree: _Worktree, before: str, after: str) -> bool:
+    normalized = []
+    for sha in (before, after):
+        result = worktree._run('cat-file', 'blob', sha)
+        if result.returncode:
+            return False
+        try:
+            first, last = _project_version_span(result.stdout)
+        except MergeTrainGitError:
+            return False
+        normalized.append(result.stdout[:first] + b'<version>' + result.stdout[last:])
+    return normalized[0] == normalized[1]
+
+
+def _file_ranges(worktree: _Worktree, base: str, head: str, record: str, path: str) -> tuple[tuple[int, int], ...]:
+    old_mode, new_mode, old_blob, new_blob, status = record.removeprefix(':').split()
+    if status != 'M' or old_mode != new_mode or old_mode not in {'100644', '100755'}:
+        return (_WHOLE_FILE,)
+    if path == 'pyproject.toml' and _version_only(worktree, old_blob, new_blob):
+        return ()
+    diff = worktree._read('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0',
+                          '--no-renames', base, head, '--', f':(top,literal){path}')
+    hunks = ((int(first), int(count) if count else 1) for first, count in _HUNK.findall(diff))
+    return tuple((first, first + max(0, count - 1)) for first, count in hunks) or (_WHOLE_FILE,)
+
+
+def changed_ranges(path: Path, head: str) -> tuple[tuple[str, int, int, str], ...]:
+    """Return first-parent source spans with old blob identities, not working-tree data."""
+    worktree = _Worktree(path)
+    head = worktree.commit(head)
+    parents = worktree.parents(head)
+    if not parents:
+        raise MergeTrainGitError('Train source needs a parent to compute its change ranges.')
+    base = worktree.commit(parents[0])
+    records = worktree._read('diff', '--raw', '-z', '--no-renames', '--no-abbrev', base, head, '--').split('\0')[:-1]
+    return tuple((name, first, last, record.split()[2])
+                 for record, name in zip(records[::2], records[1::2], strict=True)
+                 for first, last in _file_ranges(worktree, base, head, record, name))
 
 
 def _project_version_span(content: bytes) -> tuple[int, int]:
