@@ -20,6 +20,12 @@ function runPath(runId: string) {
   return `/runs/${runId}`;
 }
 
+export class DashboardReadError extends Error {
+  constructor(readonly status: number) {
+    super(`Dashboard API unavailable (HTTP ${String(status)}).`);
+  }
+}
+
 async function readJson<T>(path: string, query: Query = {}): Promise<T> {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
@@ -37,9 +43,7 @@ async function readJson<T>(path: string, query: Query = {}): Promise<T> {
       response.headers.get("content-type") ?? "",
     )
   ) {
-    throw new Error(
-      `Dashboard API unavailable (HTTP ${String(response.status)}).`,
-    );
+    throw new DashboardReadError(response.status);
   }
   return (await response.json()) as T;
 }
@@ -175,7 +179,9 @@ export const getRunActions = (profile: string, runId: string) =>
   );
 
 type RunActionBody = {
-  [K in "wake" | "retry-ready"]: components["schemas"]["RunRevisionRequest"];
+  [
+    K in "wake" | "retry-ready" | "pause" | "resume"
+  ]: components["schemas"]["RunRevisionRequest"];
 } & {
   cancel: components["schemas"]["CancelRunRequest"];
   "interaction-recover": components["schemas"]["RecoverInteractionRequest"];
@@ -384,6 +390,91 @@ export async function checkUpdates(
     )
   )
     throw new Error("Could not request a release check.");
+}
+
+export async function installUpdate(
+  profile: string,
+  payload: operations["installUpdate"]["requestBody"]["content"]["application/json"],
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}/updates/install`, {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (response.status !== 202)
+    throw new Error("No install receipt. Recheck the release before retrying.");
+}
+
+type WorkflowOverride = components["schemas"]["WorkflowConfiguration"];
+const workflowConfigPath = (name: string) =>
+  `/assets/workflow/${encodeURIComponent(name)}/configuration`;
+export const getWorkflowOverride = (profile: string, name: string) =>
+  read<WorkflowOverride>(profile, workflowConfigPath(name));
+export async function saveWorkflowOverride(
+  profile: string,
+  name: string,
+  body: WorkflowOverride,
+  csrf: string,
+) {
+  const response = await fetch(apiRoot(profile) + workflowConfigPath(name), {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 409)
+    throw new Error("The override changed. Reopen it before saving again.");
+  if (!response.ok)
+    throw new Error("Save not confirmed. Check the override before retrying.");
+  return (await response.json()) as WorkflowOverride;
+}
+
+type IntegrationSettings = components["schemas"]["IntegrationConfiguration"];
+export const getIntegrationSettings = (profile: string) =>
+  read<IntegrationSettings>(profile, "/integrations/configuration");
+export async function saveIntegrationSettings(
+  profile: string,
+  body: IntegrationSettings,
+  csrf: string,
+) {
+  const response = await fetch(
+    `${apiRoot(profile)}/integrations/configuration`,
+    {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      cache: "no-store",
+      headers: {
+        Accept: "application/json",
+        "Content-Type": "application/json",
+        "X-Evolis-CSRF": csrf,
+      },
+      body: JSON.stringify(body),
+    },
+  );
+  if (response.status === 409)
+    throw new Error(
+      "Settings changed. Close and reopen the editor before saving.",
+    );
+  if (!response.ok)
+    throw new Error(
+      "Save not confirmed. Check the saved settings before retrying.",
+    );
+  return (await response.json()) as IntegrationSettings;
 }
 
 export function decodeInvalidation(

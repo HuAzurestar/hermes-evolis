@@ -6,13 +6,17 @@ import { getEvents, getRun, getTree } from "../api/client.js";
 import { TaskEvidence } from "./TaskEvidence.js";
 import { RunActions } from "./RunActions.js";
 import { FeedbackForm } from "./FeedbackForm.js";
+import { RunHeading } from "./RunHeading.js";
 import { OpenSession } from "./OpenSession.js";
 import { BenchmarkPreview } from "./BenchmarkPreview.js";
 import { dashboardMeta } from "../route.js";
 import {
   Activity,
+  IndexUnavailable,
   ReadError,
+  indexUnavailable,
   Timestamp,
+  TaskStateLabel,
   buttonClass,
   linkClass,
   safeIssueLink,
@@ -31,20 +35,6 @@ type Row = {
   context: string | null;
 };
 
-const kindLabels = new Map([
-  ["task.checkout", "Task checkout"],
-  ["task_tool.started", "Task tool started"],
-  ["task_tool.finished", "Task tool finished"],
-  ["tool.started", "Tool started"],
-  ["tool.finished", "Tool finished"],
-  ["friction_detected", "Friction detected"],
-  ["budget_guard_triggered", "Budget guard triggered"],
-  ["human_wait_span", "Human wait"],
-  ["host_approval_event", "Host approval event"],
-  ["delivery_lifecycle", "Delivery lifecycle"],
-  ["secret_used", "Secret used"],
-  ["human_decision", "Human decision"],
-]);
 const waitLabels: Record<
   NonNullable<Schema["RunDetail"]["wait_cause"]>,
   string
@@ -78,19 +68,50 @@ function treeRows(nodes: Schema["TrajectoryNode"][]): Row[] {
 
 function eventRows(events: Schema["TrajectoryEvent"][]): Row[] {
   const seen = new Set<string>();
+  let lastGroup: string | null = null;
   return events.flatMap((event) => {
     if (seen.has(event.event_id)) return [];
     seen.add(event.event_id);
+    const group = event.turn_group ?? null;
+    const startsTurn = group !== null && group !== lastGroup;
+    lastGroup = group;
     return [
+      ...(startsTurn
+        ? [
+            {
+              id: `header-${event.event_id}`,
+              depth: 0,
+              label: "Turn",
+              occurredAt: event.occurred_at,
+              detail: null,
+              task: event.task_name,
+              context: null,
+            },
+          ]
+        : []),
       {
         id: event.event_id,
-        depth: 0,
-        label: kindLabels.get(event.kind) ?? "Trajectory event",
+        depth: group === null ? 0 : 1,
+        label: event.summary ?? "Recorded event",
         occurredAt: event.occurred_at,
-        detail: event.summary,
+        detail: event.model ?? event.tool ?? null,
         task: event.task_name,
-        context: [event.track, event.outcome]
-          .filter((value) => value !== null)
+        context: [
+          event.track,
+          event.kind,
+          event.outcome,
+          event.provider,
+          event.model,
+          event.tool,
+          event.duration_ms != null ? `${event.duration_ms} ms` : null,
+          event.input_tokens != null
+            ? `${event.input_tokens} input tokens`
+            : null,
+          event.output_tokens != null
+            ? `${event.output_tokens} output tokens`
+            : null,
+        ]
+          .filter(Boolean)
           .join(" · "),
       },
     ];
@@ -210,6 +231,8 @@ function Trajectory({
     enabled: view === "tree",
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => getTree(profile, runId, pageParam),
+    refetchInterval: ({ state }) =>
+      indexUnavailable(state.error) ? 3000 : false,
     getNextPageParam: (last, _pages, _cursor, used) =>
       last.next_cursor !== null && !used.includes(last.next_cursor)
         ? last.next_cursor
@@ -220,6 +243,8 @@ function Trajectory({
     enabled: view === "events",
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => getEvents(profile, runId, pageParam),
+    refetchInterval: ({ state }) =>
+      indexUnavailable(state.error) ? 3000 : false,
     getNextPageParam: (last, _pages, _cursor, used) =>
       last.next_cursor !== null && !used.includes(last.next_cursor)
         ? last.next_cursor
@@ -239,7 +264,8 @@ function Trajectory({
   return (
     <div className="space-y-2">
       {query.isPending && <p role="status">Loading trajectory…</p>}
-      {query.isError && (
+      {indexUnavailable(query.error) && <IndexUnavailable />}
+      {query.isError && !indexUnavailable(query.error) && (
         <ReadError
           message={
             query.isFetchNextPageError
@@ -285,7 +311,7 @@ function RunFacts({
   const interaction = run.pending_interaction;
   return (
     <>
-      <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+      <dl className="grid grid-cols-2 gap-3 wrap-anywhere md:grid-cols-3 xl:grid-cols-2">
         <div>
           <dt>Workflow</dt>
           <dd>{run.workflow_id}</dd>
@@ -310,7 +336,9 @@ function RunFacts({
         </div>
         <div>
           <dt>Task state</dt>
-          <dd>{run.state}</dd>
+          <dd>
+            <TaskStateLabel value={run.state} />
+          </dd>
         </div>
         <div>
           <dt>Created</dt>
@@ -319,7 +347,10 @@ function RunFacts({
           </dd>
         </div>
         <div>
-          <dt>Updated</dt>
+          <dt>
+            Updated{" "}
+            <span className="block text-xs">Last committed Run change</span>
+          </dt>
           <dd>
             <Timestamp value={run.updated_at} />
           </dd>
@@ -366,16 +397,20 @@ function RunFacts({
           </p>
         )}
       <section className="space-y-1">
-        <h2 className="font-semibold">Task states</h2>
+        <h2 className="font-semibold">Workflow steps</h2>
         {Object.keys(run.task_states).length === 0 ? (
           <p>No task states recorded.</p>
         ) : (
           <dl className="space-y-1">
             {Object.entries(run.task_states).map(([task, state]) => (
-              <div key={task} className="flex gap-2">
+              <div
+                key={task}
+                className="flex flex-wrap gap-2"
+                aria-current={run.current_task === task ? "step" : undefined}
+              >
                 <dt>{task}</dt>
                 <dd className="min-w-0">
-                  {state}
+                  <TaskStateLabel value={state} />
                   {liveProfile !== undefined && (
                     <TaskEvidence
                       profile={liveProfile}
@@ -411,9 +446,11 @@ export default function Trace({ profile, runId, root }: TraceProps) {
       <a className={linkClass} href={`${root}/runs`}>
         Back to runs
       </a>
-      <h1 className="wrap-anywhere text-2xl font-semibold">
-        {run.data?.summary || run.data?.issue?.identifier || "Run trace"}
-      </h1>
+      {run.data ? (
+        <RunHeading run={run.data} />
+      ) : (
+        <h1 className="text-2xl font-semibold">Run trace</h1>
+      )}
       <details className="text-sm">
         <summary className="cursor-pointer">
           Run ID <code>{runId.slice(0, 8)}</code>
@@ -447,63 +484,67 @@ export default function Trace({ profile, runId, root }: TraceProps) {
           {revision !== undefined && (
             <p>Viewing committed revision {revision}.</p>
           )}
-          <RunFacts
-            run={run.data}
-            {...(revision === undefined && {
-              approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
-              liveProfile: profile,
-            })}
-          />
-          {revision === undefined && csrf && (
-            <>
-              <RunActions profile={profile} runId={runId} csrf={csrf} />
-              <FeedbackForm
-                profile={profile}
-                runId={runId}
-                csrf={csrf}
-                tasks={Object.keys(run.data.task_states)}
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            <aside aria-label="Run details" className="min-w-0 space-y-4">
+              <RunFacts
+                run={run.data}
+                {...(revision === undefined && {
+                  approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
+                  liveProfile: profile,
+                })}
               />
-            </>
-          )}
-          {revision === undefined ? (
-            <section className="space-y-3">
-              <BenchmarkPreview
-                profile={profile}
-                runId={runId}
-                tasks={Object.keys(run.data.task_states)}
-              />
-              <h2 className="text-lg font-semibold">Trajectory</h2>
-              <div
-                role="group"
-                aria-label="Trajectory view"
-                className="flex flex-wrap gap-2"
-              >
-                <button
-                  type="button"
-                  aria-pressed={view === "tree"}
-                  className={buttonClass}
-                  onClick={() => {
-                    setView("tree");
-                  }}
+              {revision === undefined && csrf && (
+                <>
+                  <RunActions profile={profile} runId={runId} csrf={csrf} />
+                  <FeedbackForm
+                    profile={profile}
+                    runId={runId}
+                    csrf={csrf}
+                    tasks={Object.keys(run.data.task_states)}
+                  />
+                </>
+              )}
+            </aside>
+            {revision === undefined ? (
+              <section className="min-w-0 space-y-3">
+                <BenchmarkPreview
+                  profile={profile}
+                  runId={runId}
+                  tasks={Object.keys(run.data.task_states)}
+                />
+                <h2 className="text-lg font-semibold">Trajectory</h2>
+                <div
+                  role="group"
+                  aria-label="Trajectory view"
+                  className="flex flex-wrap gap-2"
                 >
-                  Narrated tree
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={view === "events"}
-                  className={buttonClass}
-                  onClick={() => {
-                    setView("events");
-                  }}
-                >
-                  Raw events (redacted)
-                </button>
-              </div>
-              <Trajectory profile={profile} runId={runId} view={view} />
-            </section>
-          ) : (
-            <p>Trajectory is available only on the latest Run.</p>
-          )}
+                  <button
+                    type="button"
+                    aria-pressed={view === "tree"}
+                    className={buttonClass}
+                    onClick={() => {
+                      setView("tree");
+                    }}
+                  >
+                    Narrated tree
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={view === "events"}
+                    className={buttonClass}
+                    onClick={() => {
+                      setView("events");
+                    }}
+                  >
+                    Raw events (redacted)
+                  </button>
+                </div>
+                <Trajectory profile={profile} runId={runId} view={view} />
+              </section>
+            ) : (
+              <p>Trajectory is available only on the latest Run.</p>
+            )}
+          </div>
         </>
       )}
     </section>

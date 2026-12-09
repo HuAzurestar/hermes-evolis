@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { checkUpdates, getUpdates } from "../api/client.js";
+import { checkUpdates, getUpdates, installUpdate } from "../api/client.js";
+import type { components } from "../api.js";
 import { dashboardMeta } from "../route.js";
 import { ReadError, buttonClass } from "./readViews.js";
 
@@ -10,7 +11,9 @@ const messages = {
   checked: "Release lookup completed.",
   unavailable: "The release lookup failed.",
   installed:
-    "An update was submitted. Restart Dashboard to load the new version.",
+    "The updater completed or queued the update. Verify the installed CLI version before restarting Dashboard.",
+  install_failed:
+    "Installation failed. Check for releases again before retrying.",
 };
 
 export function ReleaseCheck({ profile }: { profile: string }) {
@@ -29,8 +32,20 @@ export function ReleaseCheck({ profile }: { profile: string }) {
     mutationFn: () => checkUpdates(profile, includeTest, csrf),
     onSettled: () => client.invalidateQueries({ queryKey }),
   });
+  const [selection, setSelection] =
+    useState<components["schemas"]["ReleaseStatus"]>();
+  const install = useMutation({
+    retry: false,
+    mutationFn: (release: {
+      channel: "stable" | "preview" | "test";
+      tag: string;
+      commit: string;
+    }) => installUpdate(profile, { ...release, confirm: "install" }, csrf),
+    onSettled: () => client.invalidateQueries({ queryKey }),
+  });
   const disabled =
     check.isPending ||
+    install.isPending ||
     status.data?.state === "busy" ||
     status.data?.state === "installed";
   return (
@@ -48,10 +63,31 @@ export function ReleaseCheck({ profile }: { profile: string }) {
       {status.data && <p role="status">{messages[status.data.state]}</p>}
       {status.data && status.data.releases.length > 0 && (
         <ul>
-          {status.data.releases.map(({ channel, version, newer }) => (
-            <li key={channel}>
-              {channel}: {version}
-              {newer ? " (update available)" : ""}
+          {status.data.releases.map((release) => (
+            <li
+              key={release.channel}
+              className="flex flex-wrap items-center gap-2"
+            >
+              <span>
+                {release.channel}: {release.version}
+                {release.newer ? " (update available)" : ""}
+              </span>
+              {csrf &&
+                status.data.state === "checked" &&
+                release.newer &&
+                release.tag &&
+                release.commit && (
+                  <button
+                    type="button"
+                    className={buttonClass}
+                    disabled={disabled}
+                    onClick={() => {
+                      setSelection(release);
+                    }}
+                  >
+                    Review {release.channel} installation
+                  </button>
+                )}
             </li>
           ))}
         </ul>
@@ -81,6 +117,41 @@ export function ReleaseCheck({ profile }: { profile: string }) {
           </button>
         </div>
       )}
+      {csrf && selection && status.data?.state === "checked" && (
+        <div
+          role="group"
+          aria-label="Confirm CLI installation"
+          className="space-y-2 rounded border p-3"
+        >
+          <p>
+            Install {selection.channel} {selection.version} ({selection.tag})?
+            This replaces the local uv-managed CLI; Windows may close Dashboard
+            to finish. It does not change Profile settings.
+          </p>
+          <button
+            type="button"
+            className={buttonClass}
+            onClick={() => {
+              setSelection(undefined);
+            }}
+          >
+            Cancel installation
+          </button>{" "}
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={disabled}
+            onClick={() => {
+              const { channel, tag, commit } = selection;
+              setSelection(undefined);
+              if (tag && commit) install.mutate({ channel, tag, commit });
+            }}
+          >
+            Confirm CLI installation
+          </button>
+        </div>
+      )}
+      {install.isError && <p role="alert">{install.error.message}</p>}
       {check.isError && <p role="alert">{check.error.message}</p>}
     </section>
   );

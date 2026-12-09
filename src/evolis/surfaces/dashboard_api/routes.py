@@ -18,8 +18,9 @@ from evolis.contracts.dashboard_assets import (
     AssetPlanReceipt,
     AssetPlanRequest,
     DefinitionDetail,
+    WorkflowConfiguration,
 )
-from evolis.contracts.dashboard_integrations import IntegrationStatus
+from evolis.contracts.dashboard_integrations import IntegrationConfiguration, IntegrationStatus
 from evolis.contracts.dashboard_projects import (
     ProjectEdit,
     ProjectEditor,
@@ -29,19 +30,28 @@ from evolis.contracts.dashboard_projects import (
     ProjectResources,
 )
 from evolis.contracts.dashboard_rsi import BenchmarkPreview, FeedbackHistory, FeedbackReceipt, FeedbackRequest
-from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateStatus
+from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateInstallRequest, UpdateStatus
 from evolis.core.query import QueryNotFound
 from evolis.core.run_store import RunConflictError
 from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history, record_feedback
 
 from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
-from .read_assets import apply_upgrade, get_definition, list_assets, preview_upgrade
+from .read_assets import (
+    apply_upgrade,
+    get_definition,
+    get_workflow_configuration,
+    list_assets,
+    preview_upgrade,
+    save_workflow_configuration,
+)
+from .read_integrations import get_configuration as get_integration_configuration
 from .read_integrations import get_integrations
+from .read_integrations import save_configuration as save_integration_configuration
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
 from .read_tasks import evidence_preview, get_task
-from .release_status import check_updates, get_updates
+from .release_status import check_updates, get_updates, install_update
 from .stream import invalidation_stream
 from .train_routes import register_train_routes
 from .validation import read_body, read_parameters
@@ -203,7 +213,22 @@ router.add_api_route(
     _asset_upgrade, _write_endpoint(_asset_upgrade, apply_upgrade, AssetPlanRequest, AssetPlanReceipt, 200),
     methods=['POST'], operation_id='applyAssetUpgrade',
 )
+_workflow_config = _PREFIX + '/assets/workflow/{name}/configuration'
+router.add_api_route(_workflow_config, _read_endpoint(_workflow_config, get_workflow_configuration,
+                                                     WorkflowConfiguration, operator=True),
+                     methods=['GET'], operation_id='getWorkflowConfiguration')
+router.add_api_route(_workflow_config, _write_endpoint(_workflow_config, save_workflow_configuration,
+                                                       WorkflowConfiguration, WorkflowConfiguration, 200),
+                     methods=['POST'], operation_id='saveWorkflowConfiguration')
+_integration_config = _PREFIX + '/integrations/configuration'
+router.add_api_route(_integration_config, _read_endpoint(_integration_config, get_integration_configuration,
+                                                        IntegrationConfiguration, operator=True),
+                     methods=['GET'], operation_id='getIntegrationConfiguration')
+router.add_api_route(_integration_config, _write_endpoint(_integration_config, save_integration_configuration,
+                                                          IntegrationConfiguration, IntegrationConfiguration, 200),
+                     methods=['POST'], operation_id='saveIntegrationConfiguration')
 _update_check = _PREFIX + '/updates/check'
+_update_install = _PREFIX + '/updates/install'
 _feedback_path = _PREFIX + '/runs/{run_id}/rsi/feedback'
 router.add_api_route(
     _feedback_path, _read_endpoint(_feedback_path, _for_run(_feedback_history), FeedbackHistory, operator=True),
@@ -216,6 +241,10 @@ router.add_api_route(
 router.add_api_route(
     _update_check, _write_endpoint(_update_check, check_updates, UpdateCheckRequest, UpdateStatus, 200),
     methods=['POST'], operation_id='checkUpdates',
+)
+router.add_api_route(
+    _update_install, _write_endpoint(_update_install, install_update, UpdateInstallRequest, UpdateStatus, 202),
+    methods=['POST'], operation_id='installUpdate',
 )
 router.add_api_route(_action_options, _read_endpoint(_action_options, _for_run(run_actions.options),
                                                      mutations.RunActionOptions, operator=True),
@@ -234,6 +263,8 @@ router.add_api_route(
 )
 
 for _suffix, _name, _action, _body in (
+    ('pause', 'pauseRun', run_actions.pause, mutations.RunRevisionRequest),
+    ('resume', 'resumeRun', run_actions.resume, mutations.RunRevisionRequest),
     ('wake', 'requestRunWake', run_actions.wake, mutations.RunRevisionRequest),
     ('retry-ready', 'retryRunReady', run_actions.retry_ready, mutations.RunRevisionRequest),
     ('cancel', 'cancelRun', run_actions.cancel, mutations.CancelRunRequest),

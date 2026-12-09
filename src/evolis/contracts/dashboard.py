@@ -17,6 +17,7 @@ from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
 from .dashboard_rsi import rsi_operations
 from .dashboard_train import train_operations
+from .dashboard_trajectory import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
 from .dashboard_updates import update_operations
 __all__ = [
     'ActionReceipt', 'Approval', 'ApprovalAnswer', 'ConfigIssue', 'DaemonStatus', 'Error',
@@ -24,13 +25,13 @@ __all__ = [
     'HealthMetrics', 'InputAnswer', 'InputRequest', 'InteractionAnswer', 'Invalidation',
     'PendingInteraction', 'PortStatus', 'ProfileList', 'QueuedDelegation', 'RestartReceipt', 'RestartRequest',
     'RunActivity', 'RunDetail', 'RunIssue', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
-    'SystemPanel', 'TrajectoryEventPage', 'TrajectoryTreePage', 'WireModel', 'openapi_document',
+    'SystemPanel', 'TrajectoryEvent', 'TrajectoryEventPage', 'TrajectoryNode', 'TrajectoryTreePage', 'WireModel',
+    'openapi_document',
 ]
 
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
-Repository = Annotated[
-    str, StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$'),
-]
+Repository = Annotated[str,
+                       StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$')]
 PullUrl = Annotated[
     str, StringConstraints(pattern=r'^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$'),
 ]
@@ -38,7 +39,7 @@ Limit = Annotated[int, Field(ge=1, le=200)]
 Rate = Annotated[float, Field(ge=0, le=1)]
 TaskState = Literal['C', 'P', 'R', 'Q', 'B', 'E', 'F', 'S']
 RunStatus = Literal['active', 'completed', 'inactive']
-RunSort = Literal['active_first', 'created_desc', 'updated_desc']
+RunSort = Literal['active_first', 'created_desc', 'updated_desc', 'waiting_asc']
 ControlState = Literal['active', 'paused', 'logged_out', 'session_ended', 'reconnect_required',
                        'completed', 'cancelled', 'failed']
 RunActivity = Literal['active', 'awaiting_human', 'stalled', 'pending_wake', 'inactive']
@@ -69,6 +70,8 @@ class RunSummary(WireModel):
     current_task: NonEmpty | None
     created_at: AwareDatetime | None
     updated_at: AwareDatetime | None
+    answerable: bool = Field(default=False, description='Current question or approval is available in the shortlist.')
+    waiting_since: AwareDatetime | None = Field(default=None, description='Start of the current answerable wait.')
     summary: Annotated[str, StringConstraints(min_length=1, max_length=300)] | None = None
     status_label: NonEmpty | None = None
     repository: Repository | None = None
@@ -92,6 +95,9 @@ class RunSummary(WireModel):
 class RunPage(WireModel):
     items: list[RunSummary]
     next_cursor: NonEmpty | None
+    total: Count | None = None
+    active: Count | None = None
+    awaiting_human: Count | None = None
 
 
 class InputQuestion(WireModel):
@@ -201,36 +207,6 @@ class ActionReceipt(WireModel):
     run_id: RunId
     revision: Count
     interaction_id: NonEmpty
-
-
-class TrajectoryNode(WireModel):
-    node_id: NonEmpty
-    parent_id: NonEmpty | None
-    task_name: NonEmpty | None
-    label: NonEmpty
-    narration: str | None = Field(description='Redacted display text, never original prompt or tool payload.')
-    occurred_at: AwareDatetime
-
-
-class TrajectoryTreePage(WireModel):
-    items: list[TrajectoryNode]
-    next_cursor: NonEmpty | None
-
-
-class TrajectoryEvent(WireModel):
-    event_id: NonEmpty
-    node_id: NonEmpty | None
-    task_name: NonEmpty | None
-    track: NonEmpty
-    kind: NonEmpty
-    occurred_at: AwareDatetime
-    outcome: str | None
-    summary: str | None = Field(description='Redacted event summary. No original payload or payload reference.')
-
-
-class TrajectoryEventPage(WireModel):
-    items: list[TrajectoryEvent]
-    next_cursor: NonEmpty | None
 
 
 class HealthMetrics(WireModel):
@@ -373,6 +349,8 @@ def _run_mutations(operation, parameter, run_id):
     operation('/runs/{run_id}/actions', 'getRunActions',
               'Read current Run action eligibility. Operator proxy required.', RunActionOptions, [run_id])
     for path, name, description, request in (
+        ('pause', 'pauseRun', 'Pause execution without interrupting an external action.', RunRevisionRequest),
+        ('resume', 'resumeRun', 'Resume an explicitly paused Run without starting a new session.', RunRevisionRequest),
         ('wake', 'requestRunWake', 'Request a retry of the existing wake offer.', RunRevisionRequest),
         ('retry-ready', 'retryRunReady', 'Record one Ready-only retry request.', RunRevisionRequest),
         ('cancel', 'cancelRun', 'Cancel Run execution; external work is not stopped.', CancelRunRequest),

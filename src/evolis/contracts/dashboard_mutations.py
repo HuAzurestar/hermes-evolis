@@ -40,4 +40,6 @@ class RunActionOptions(RunRevisionRequest):
     cancel: bool
     wake: bool
     retry_ready: bool
+    pause: bool = False
+    resume: bool = False
     recovery: RecoverInteractionRequest | None

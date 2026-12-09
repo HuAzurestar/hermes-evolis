@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from typing import NamedTuple, cast
 
-__all__ = ['TreeEntry', 'create_tree_index', 'index_tree_event', 'tree_page']
+__all__ = ['TreeEntry', 'create_tree_index', 'index_tree_event', 'tree_page', 'turn_group_id']
 
 _EVENT_ID = re.compile(r'[a-f0-9]{32}')
 _UNCORRELATED = frozenset(('', 'unknown', '[REDACTED]'))
@@ -45,7 +45,7 @@ def create_tree_index(db: sqlite3.Connection) -> None:
     db.execute('CREATE INDEX tree_page_order ON tree_nodes (run_id, parent_id, observed_at, node_id)')
 
 
-def _parent_id(run_id: str, session: object, turn: object, task: object) -> str:
+def turn_group_id(run_id: str, session: object, turn: object, task: object) -> str:
     if not (isinstance(session, str) and isinstance(turn, str) and {session, turn}.isdisjoint(_UNCORRELATED)):
         return ''
     # The recorded task dimension determines identity. Current Run tasks determine labels only.
@@ -74,7 +74,7 @@ def index_tree_event(db: sqlite3.Connection, event: dict[str, object]) -> None:
         return
     if (observed_at := _tree_time(event.get('observed_at'))) is None:
         return
-    parent = _parent_id(run_id, event.get('session_id'), event.get('turn_id'), event.get('task'))
+    parent = turn_group_id(run_id, event.get('session_id'), event.get('turn_id'), event.get('task'))
     db.execute(_NODE, (run_id, event_id, parent, observed_at, event_id))
     if parent:
         # A delayed append can move a root earlier; children's seek order stays independent of append order.

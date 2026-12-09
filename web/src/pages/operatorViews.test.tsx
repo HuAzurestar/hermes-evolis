@@ -35,6 +35,8 @@ const root = `/p/${profile}/next`;
 const runId = "a".repeat(32);
 const run: components["schemas"]["RunDetail"] = {
   activity: "awaiting_human",
+  answerable: false,
+  waiting_since: null,
   control_state: "paused",
   created_at: null,
   current_task: "Review",
@@ -88,7 +90,7 @@ function approvalPage(
   if (detail) client.setQueryData([profile, "run", runId], detail);
   else
     client.setQueryData(
-      [profile, "runs", { state: "B", sort: "updated_desc" }],
+      [profile, "runs", { state: "B", sort: "waiting_asc" }],
       { items: [], next_cursor: null },
     );
   return render(client, <Approvals profile={profile} root={root} />);
@@ -105,17 +107,42 @@ afterEach(() => {
 });
 
 describe("Approvals", () => {
-  it("lists blocked Runs and links to their current interactions", () => {
+  it("prioritizes answerable Runs and collapses other blocked Runs", () => {
     vi.stubGlobal("window", { location: { search: "" } });
     const client = new QueryClient();
     client.setQueryData(
-      [profile, "runs", { state: "B", sort: "updated_desc" }],
-      { items: [run], next_cursor: "more" },
+      [profile, "runs", { state: "B", sort: "waiting_asc" }],
+      {
+        items: [
+          {
+            ...run,
+            summary: "DEMO-12: First review",
+            issue: { identifier: "DEMO-12", url: null },
+            repository: "team/project",
+            pr_number: 7,
+            pr_url: "https://github.com/team/project/pull/7",
+            answerable: true,
+            waiting_since: "2026-12-04T07:00:00Z",
+          },
+          { ...run, run_id: "b".repeat(32), summary: "Older blocked Run" },
+        ],
+        next_cursor: "more",
+      },
     );
     const html = render(client, <Approvals profile={profile} root={root} />);
     expect(html).toContain(`${root}/approvals?run=${runId}`);
     expect(html).toContain("Awaiting human");
     expect(html).toContain("Next page");
+    expect(html).toContain("First review");
+    expect(html).toContain("DEMO-12");
+    expect(html).toContain("team/project");
+    expect(html).toContain("PR #7");
+    expect(html).toContain(`>${runId.slice(0, 8)}</code>`);
+    expect(html).toContain("Waiting since");
+    expect(html).toMatch(
+      /<details class="[^"]+"><summary[^>]*>Other blocked Runs/,
+    );
+    expect(html.indexOf("First review")).toBeLessThan(html.indexOf("<details"));
   });
 
   it("shows the current approval and keeps decisions on the exact legacy Run", () => {
@@ -179,7 +206,7 @@ describe("Approvals", () => {
   it("rejects ambiguous Run selections and retains the legacy list link", () => {
     const html = approvalPage(`?run=${runId}&run=${runId}`);
     expect(html).toContain("Invalid Run ID");
-    expect(html).toContain("No blocked Runs on this page");
+    expect(html).toContain("No answerable requests on this page");
     expect(html).toContain(`href="/p/${profile}/legacy/runs"`);
     expect(html).not.toContain(`/legacy/runs/${runId}`);
   });

@@ -146,6 +146,34 @@ class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
         staged.unlink()
         self.assertEqual(self.get(preview)[0], 404)
 
+    def test_workflow_override_is_revision_bound_and_read_back(self):
+        site = self.browser_site(self.root / 'profiles' / 'evolis', True)
+        path = '/api/v1/profiles/default/assets/workflow/evolis-development/configuration'
+        headers = {'Origin': site.removesuffix(MOUNT), 'Cookie': 'operator=fixture',
+                   'X-Evolis-CSRF': self.server.run_action_token}
+        self.assertEqual(self.get(path)[0], 403)
+        target = urlsplit(site + path)
+
+        def get_override():
+            with closing(HTTPConnection(target.netloc, timeout=5)) as connection:
+                connection.request('GET', target.path, headers={'Cookie': 'operator=fixture'})
+                reply = connection.getresponse()
+                self.assertEqual(reply.status, 200)
+                return json.loads(reply.read())
+
+        before = get_override()
+        change = {**before, 'override_json': json.dumps({'schema': 'evolis.workflow-config/v1',
+                                                       'require_remote_preview': False})}
+        self.assertEqual(post_json(site + path, change, {**headers, 'X-Evolis-CSRF': ''})[0], 403)
+        self.assertEqual(get_override(), before)
+        status, saved = post_json(site + path, change, headers)
+        self.assertEqual(status, 200)
+        self.assertNotEqual(saved['revision'], before['revision'])
+        self.assertEqual(json.loads(saved['override_json']), json.loads(change['override_json']))
+        self.assertEqual(get_override(), saved)
+        self.assertEqual(post_json(site + path, change, headers)[0], 409)
+        self.assertEqual(get_override(), saved)
+
     def test_top_level_profile_resolution_errors_are_contained(self):
         fixtures.build_bundle(self.bundle)
         for error in (ValueError, OSError):
@@ -442,7 +470,9 @@ class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
         expect(page.get_by_text(run[:8], exact=True)).to_be_visible()
         header = page.get_by_role('banner')
         expect(header.get_by_role('status')).to_have_text('Evolis 0.4.1 (preview) is available; running 0.4.0.')
-        for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
+        expect(header.get_by_role('link', name='Legacy page', exact=True)).to_have_count(0)
+        for nav, heading in (('Insights', 'Friction hotspots'),
+                             ('Approvals & input', 'Pending approvals and input'),
                              ('System', 'Configuration checks')):
             page.get_by_role('link', name=nav, exact=True).click()
             expect(page.get_by_role('heading', name=heading, exact=True)).to_be_visible()
