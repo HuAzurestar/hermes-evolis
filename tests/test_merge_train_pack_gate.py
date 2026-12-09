@@ -47,12 +47,14 @@ class PackGateTest(unittest.TestCase):
             source = root / 'fixture'
             source.mkdir()
             (source / 'tests').mkdir()
-            (source / 'backend.py').write_text(_BACKEND, encoding='utf-8')
+
             (source / 'pyproject.toml').write_text(
                 '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]\n', encoding='utf-8',
             )
             vcs = Mock()
-            for passed, sha in ((True, 'b' * 40), (False, 'c' * 40)):
+            for passed, sha, smoke_code in ((True, 'b' * 40, 0), (False, 'c' * 40, 0), (False, 'd' * 40, 1)):
+                backend = _BACKEND.replace('def main(): return 0', f'def main(): return {smoke_code}')
+                (source / 'backend.py').write_text(backend, encoding='utf-8')
                 (source / 'tests' / 'test_gate.py').write_text(_TEST % passed, encoding='utf-8')
                 tree = Worktree(source, sha)
                 vcs.create_worktree.return_value = tree
@@ -64,6 +66,7 @@ class PackGateTest(unittest.TestCase):
                 assert observed is passed
                 report = json.loads((root / str(evidence['report'])).read_text(encoding='utf-8'))
                 assert report['head_sha'] == sha
-                assert [step['exit_code'] for step in report['steps']] == [0, 0, 0, 0 if passed else 1]
+                expected = [0, 0, 1] if smoke_code else [0, 0, 0, 0 if passed else 1]
+                assert [step['exit_code'] for step in report['steps']] == expected
                 assert not (source / 'tests' / '__pycache__').exists()
                 vcs.remove_worktree.assert_called_with(tree, repo_key='primary')

@@ -94,7 +94,7 @@ def _checks(root: Path, source: Path, evidence: Path,
         if step == 'unittest' and not _suite_ran(evidence / 'unittest.log'):
             return 'pending', outcomes
         if code != 0:
-            return ('failed' if step in {'unittest', 'doctor-run'} and code == 1 else 'pending'), outcomes
+            return ('failed' if step in {'smoke', 'unittest', 'doctor-run'} and code == 1 else 'pending'), outcomes
     return 'succeeded', outcomes
 
 
