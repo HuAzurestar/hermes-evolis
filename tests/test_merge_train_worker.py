@@ -17,6 +17,20 @@ from evolis.workflows.merge_train.queue import RunNode
 
 
 class TrainWorkerTest(IsolatedAsyncioTestCase):
+    def test_refresh_pins_completed_parent_before_admitting_child(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            fleet = Fleet(QueueStorage(Database.for_profile(root), 'develop'))
+            fleet.add(0, RunNode('parent', None))
+            car = Car('release-20261209000000-abc', 'a' * 40, fixed_tag='0.3.32.20261209000000.abc')
+            fleet.add(1, RunNode('child', car, after=('parent',), status='completed'))
+            assert fleet.read().plan.blocked['child'] == ('parent',)
+            parent = Car('release-20261209000001-abc', 'b' * 40, fixed_tag='0.3.32.20261209000001.abc')
+            with patch.object(train_worker, 'register_source', return_value=RunNode('parent', parent, status='completed')):
+                snapshot = train_worker._refresh(root, fleet)
+            assert snapshot.plan.ready == ('parent', 'child')
+            assert snapshot.state.nodes[0].pinned_car() == parent
+
     async def test_prepares_tail_once_without_reserving_head(self):
         started = Future()
         release = Event()

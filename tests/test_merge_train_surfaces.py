@@ -63,7 +63,7 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         payload = {'action': 'add', 'revision': 0, 'run_id': run_id}
         assert runtime.post_json(site + base + '/graph', payload, headers)[0] == 404
         car = Car('release-20261209000000-aaa', 'b' * 40, fixed_tag='0.3.32.20261209000000.aaa')
-        with patch('evolis.surfaces.train_control.bind_delivery', return_value=RunNode(run_id, car, status='completed')):
+        with patch('evolis.surfaces.train_control.register_source', return_value=RunNode(run_id, car, status='completed')):
             status, added = runtime.post_json(site + base + '/graph', payload, headers)
         assert status == 200 and TrainGraph.model_validate(added).nodes[0].head_sha == car.head
         assert self.cli('graph', 'show') == (0, added)

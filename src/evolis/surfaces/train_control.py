@@ -17,7 +17,7 @@ from evolis.workflows.merge_train.dispatch import reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.queue import RunNode
-from evolis.workflows.merge_train.sources import bind_delivery
+from evolis.workflows.merge_train.sources import register_source
 
 __all__ = ['TrainControl']
 
@@ -36,12 +36,12 @@ class TrainControl:
         if self.fleet.read().revision != rev:
             raise QueueChanged('Train queue changed; reload and confirm the new revision')
         if edit.action == 'add':
-            node = bind_delivery(self.root, self.target, edit.run_id, priority=edit.priority, no_pack=edit.no_pack)
+            node = register_source(self.root, self.target, edit.run_id, priority=edit.priority, no_pack=edit.no_pack)
             saved = self.fleet.add(rev, node)
         elif edit.action == 'dep':
             saved = self.fleet.add_dependency(rev, edit.run_id, edit.after)
         elif edit.action == 'replace':
-            node = bind_delivery(self.root, self.target, edit.replacement)
+            node = register_source(self.root, self.target, edit.replacement)
             saved = self.fleet.replace_ejected(rev, edit.run_id, node)
         else:
             saved = self.fleet.remove(rev, edit.run_id)
@@ -93,8 +93,9 @@ class TrainControl:
 
 
 def _node(node: RunNode) -> dict:
-    return {'run_id': node.run_id, 'branch': node.car.branch, 'head_sha': node.car.head,
-            'fixed_tag': node.car.fixed_tag, 'workflow_id': node.workflow_id, 'status': node.status,
+    car = node.car
+    return {'run_id': node.run_id, 'branch': car.branch if car else None, 'head_sha': car.head if car else None,
+            'fixed_tag': car.fixed_tag if car else None, 'workflow_id': node.workflow_id, 'status': node.status,
             'priority': node.priority, 'no_pack': node.no_pack, 'after': list(node.after)}
 
 

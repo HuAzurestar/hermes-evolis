@@ -3207,17 +3207,38 @@
             "type": "array"
           },
           "branch": {
-            "title": "Branch",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Branch"
           },
           "fixed_tag": {
-            "title": "Fixed Tag",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed Tag"
           },
           "head_sha": {
-            "pattern": "^[a-f0-9]{40}$",
-            "title": "Head Sha",
-            "type": "string"
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Sha"
           },
           "no_pack": {
             "title": "No Pack",

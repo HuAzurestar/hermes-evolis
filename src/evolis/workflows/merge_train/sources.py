@@ -15,7 +15,7 @@ from .planning import Car, LineRange
 from .queue import RunNode
 from .topology import Topology
 
-__all__ = ['bind_delivery', 'source_repository']
+__all__ = ['bind_delivery', 'register_source', 'source_repository']
 
 
 def _preview(snapshot: dict[str, Any]) -> tuple[str, str]:
@@ -49,6 +49,18 @@ def source_repository(root: Path, run_ids: tuple[str, ...]) -> Path:
     if len(repos) != 1:
         raise ValueError('Train batch must use one exact source checkout')
     return repos.pop()
+
+
+def register_source(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:
+    snapshot = RunStore(root).read(run_id)
+    states = snapshot.get('task_states')
+    if target == 'develop' and states and set(states.values()) != {'S'}:
+        if (snapshot['definition']['id'] != 'evolis-development'
+                or snapshot.get('execution_scope', {}).get('review_only') is True):
+            raise ValueError('Pending train source must be an Evolis heat-test delivery Run')
+        _repo(snapshot)
+        return RunNode(run_id, None, priority=priority, no_pack=no_pack)
+    return bind_delivery(root, target, run_id, priority=priority, no_pack=no_pack)
 
 
 def bind_delivery(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:

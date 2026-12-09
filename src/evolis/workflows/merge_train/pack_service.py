@@ -83,7 +83,7 @@ def _cached_pack(manifest, snapshot: QueueSnapshot, run_ids: tuple[str, ...],
     except QueueChanged:
         return None
     nodes = {node.run_id: node for node in snapshot.state.nodes}
-    prepared = PreparedBatch(candidate, tuple(nodes[run_id].car for run_id in run_ids), ())
+    prepared = PreparedBatch(candidate, tuple(nodes[run_id].pinned_car() for run_id in run_ids), ())
     return LocalPack(manifest['pack_id'], QueuePreparation(snapshot.revision, run_ids, run_ids, (), prepared),
                      manifest['version'])
 
@@ -95,8 +95,9 @@ def _record_manifest(database: Database, repo: Path, snapshot: QueueSnapshot, pa
         raise ValueError('Only a tested train candidate can be recorded')
     tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', candidate.head + '^{tree}', local_only=True)
     nodes = {node.run_id: node for node in snapshot.state.nodes}
-    sources = [{'run_id': run_id, 'branch': nodes[run_id].car.branch,
-                'head_sha': nodes[run_id].car.head, 'tag': nodes[run_id].car.fixed_tag} for run_id in result.accepted]
+    cars = {run_id: nodes[run_id].pinned_car() for run_id in result.accepted}
+    sources = [{'run_id': run_id, 'branch': car.branch, 'head_sha': car.head, 'tag': car.fixed_tag}
+               for run_id, car in cars.items()]
     DispatchIndex(database).record_pack(pack.pack_id, {
         'pack_id': pack.pack_id, 'queue_revision': result.revision, 'version': pack.version,
         'target': candidate.target, 'base_sha': candidate.base, 'head_sha': candidate.head, 'tree_sha': tree,

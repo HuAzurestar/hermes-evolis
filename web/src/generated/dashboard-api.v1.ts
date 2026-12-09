@@ -1733,11 +1733,11 @@ export interface components {
             /** After */
             after: string[];
             /** Branch */
-            branch: string;
+            branch: string | null;
             /** Fixed Tag */
-            fixed_tag: string;
+            fixed_tag: string | null;
             /** Head Sha */
-            head_sha: string;
+            head_sha: string | null;
             /** No Pack */
             no_pack: boolean;
             /** Priority */

@@ -19,9 +19,9 @@ Priority = Annotated[int, Field(ge=-100, le=100)]
 
 class TrainNode(WireModel):
     run_id: RunId
-    branch: str
-    head_sha: Commit
-    fixed_tag: str
+    branch: str | None
+    head_sha: Commit | None
+    fixed_tag: str | None
     workflow_id: Literal['evolis-release-promote']
     status: Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
     priority: Priority

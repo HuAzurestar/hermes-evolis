@@ -19,12 +19,17 @@ MAX_PACK_SIZE = 16
 @dataclass(frozen=True)
 class RunNode:
     run_id: str
-    car: Car
+    car: Car | None
     after: tuple[str, ...] = ()
     status: Status = 'pending'
     priority: int = 0
     no_pack: bool = False
     workflow_id: str = WORKFLOW
+
+    def pinned_car(self) -> Car:
+        if self.car is None:
+            raise ValueError('Run has no verified delivery yet')
+        return self.car
 
 
 @dataclass(frozen=True)
@@ -38,20 +43,27 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
     index = {node.run_id: node for node in nodes}
     if len(index) != len(nodes) or '' in index:
         raise ValueError('Each train node needs a unique Run ID')
-    active_branches = [n.car.branch for n in nodes if n.status in {'pending', 'completed'}]
+    active_branches = [n.car.branch for n in nodes if n.car is not None and n.status in {'pending', 'completed'}]
     if len(set(active_branches)) != len(active_branches):
         raise ValueError('Each active train node needs a unique source branch')
     for node in nodes:
         if node.workflow_id != WORKFLOW:
             raise ValueError('Train runs must bind evolis-release-promote')
-        Topology.validate(target, (node.car,))
-        if node.car.fixed_tag is None:
-            raise ValueError('Each train node needs a fixed source tag')
         if set(node.after) - index.keys() or len(set(node.after)) != len(node.after):
             raise ValueError('Invalid Run dependency')
-        if node.car.dependencies:
-            raise ValueError('Queue dependencies must reference Run IDs, not branches')
+        _validate_car(target, node)
     return index
+
+
+def _validate_car(target: str, node: RunNode) -> None:
+    if node.car is None and node.status in {'pending', 'ejected', 'replaced'} and target == 'develop':
+        return
+    car = node.pinned_car()
+    Topology.validate(target, (car,))
+    if car.fixed_tag is None:
+        raise ValueError('Each train delivery needs a fixed source tag')
+    if car.dependencies:
+        raise ValueError('Queue dependencies must reference Run IDs, not branches')
 
 
 def _topological(index: dict[str, RunNode]) -> list[RunNode]:
@@ -100,7 +112,7 @@ def _admit(ordered: list[RunNode]) -> tuple[list[RunNode], dict[str, tuple[str, 
 
 def _permits(batch: list[RunNode], node: RunNode) -> bool:
     return not node.no_pack and all(
-        not member.no_pack and risk(member.car, node.car).overlapping_ranges == 0 for member in batch
+        not member.no_pack and risk(member.pinned_car(), node.pinned_car()).overlapping_ranges == 0 for member in batch
     )
 
 

@@ -7,6 +7,7 @@ from pydantic import TypeAdapter
 
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from .planning import Car
 from .queue import DEFAULT_PACK_SIZE, QueuePlan, RunNode, plan_queue
 
 __all__ = ['Fleet', 'FleetState', 'QueueChanged', 'QueueSnapshot']
@@ -90,13 +91,15 @@ class Fleet:
         archived = replace(old, status='replaced')
         return self._commit(expected, replace(state, nodes=(*nodes, archived)), 'replace')
 
-    def complete(self, expected: int, run_id: str) -> QueueSnapshot:
+    def complete(self, expected: int, run_id: str, *, car: Car | None = None) -> QueueSnapshot:
         """The caller must match a verified completion to the pinned source."""
         state = self._read_at(expected)
         node = _node(state, run_id)
         if node.status != 'pending':
             raise ValueError('Only a pending Run can complete')
-        return self._change(expected, state, run_id, replace(node, status='completed'), 'complete')
+        if node.car is not None and car is not None and node.car != car:
+            raise ValueError('Completed delivery does not match the existing pin')
+        return self._change(expected, state, run_id, replace(node, status='completed', car=car or node.car), 'complete')
 
     def eject(self, expected: int, run_id: str) -> QueueSnapshot:
         return self.eject_batch(expected, (run_id,))

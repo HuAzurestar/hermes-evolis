@@ -33,10 +33,10 @@ def _ordered_cars(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> tuple[C
     result = []
     for run_id in selected:
         node = by_id[run_id]
-        dependencies = tuple(by_id[parent].car.branch for parent in node.after if parent in included)
+        dependencies = tuple(by_id[parent].pinned_car().branch for parent in node.after if parent in included)
         if any(by_id[parent].status != 'landed' for parent in node.after if parent not in included):
             raise ValueError('A prerequisite outside this batch has not landed')
-        result.append(replace(node.car, dependencies=dependencies))
+        result.append(replace(node.pinned_car(), dependencies=dependencies))
     return tuple(result)
 
 
