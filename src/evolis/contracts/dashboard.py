@@ -16,8 +16,8 @@ from .dashboard_assets import asset_operations
 from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
 from .dashboard_rsi import rsi_operations
+from .dashboard_train import train_operations
 from .dashboard_updates import update_operations
-
 __all__ = [
     'ActionReceipt', 'Approval', 'ApprovalAnswer', 'ConfigIssue', 'DaemonStatus', 'Error',
     'ErrorClassCount', 'FrictionCount', 'FrictionHotspot', 'HealthBreakdown', 'HealthInsights',
@@ -352,7 +352,7 @@ ERRORS = {
 
 
 def _profile_and_task_operations(operation, parameter, run_id):
-    for register in (asset_operations, project_operations):
+    for register in (asset_operations, project_operations, train_operations):
         register(operation, parameter)
     for register in (integration_operations, update_operations):
         register(operation)

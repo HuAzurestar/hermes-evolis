@@ -5,9 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from evolis.connectors.git.merge_train import revert
-from evolis.ports import PRIMARY_REPO_KEY, NodeExecutor, PullRequest, VcsPort
-
+from ...connectors.git.merge_train import revert  # noqa: TID252 - relocatable Hermes payload
+from ...ports import PRIMARY_REPO_KEY, NodeExecutor, PullRequest, VcsPort  # noqa: TID252 - relocatable Hermes payload
 from .gates import Candidate, verify
 from .journal import TrainJournal
 

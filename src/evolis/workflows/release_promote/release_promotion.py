@@ -12,9 +12,10 @@ from typing import Any
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
-from . import promotion_review
+from . import promotion_review, train_binding, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
+
 
 WORKFLOW = 'evolis-release-promote'
 PREPARE = 'evolis_prepare_promote'
@@ -100,13 +101,7 @@ def pin_preview(cwd, source):
 
 
 def check_source(cwd, plan):
-    sha = plan['source_sha']
-    same_tag = tag_commit(cwd, plan['source_tag']) == sha
-    # For stable promotion the published preview tag pins the selected commit;
-    # further preview releases need not invalidate this already selected input.
-    same_ref = (plan['base_branch'] == 'main' or
-                gh._remote(cwd, f"refs/heads/{plan['source_branch']}") == sha)
-    gh._require(same_tag and same_ref, 'Published source identity changed.')
+    train_binding.check_sources(cwd, plan, gh._remote, tag_commit)
 
 
 def prepare(cwd, repository, source, target, *, source_commit=None):
@@ -166,6 +161,7 @@ def validate_head(cwd, plan):
     gh._require(_git(cwd, 'symbolic-ref', '--short', 'HEAD') == plan['branch']
                 and not _git(cwd, 'status', '--porcelain'), 'Commit the conflict resolution on the clean promotion branch.')
     head = _git(cwd, 'rev-parse', 'HEAD^{commit}')
+    train_binding.validate_train_head(cwd, plan, head)
     gh._require(head != plan['source_sha'] and head != plan['base_sha']
                 and all(ancestor(cwd, plan[key], head) for key in ('source_sha', 'base_sha')),
                 'Candidate must contain both the pinned heat and target commits.')
@@ -462,7 +458,7 @@ def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> di
     control = snapshot['control']
     claim = control['claims'][task]['claim_id']
     binding = control['binding']['binding_id']
-    scope = {k: facts[k] for k in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
+    scope = train_binding.train_approval_scope(facts, action)
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
     retired = _retirement_scope(snapshot)
@@ -510,7 +506,8 @@ def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> di
     retirement = f' This also closes any still-open superseded Drafts: {superseded}.' if superseded else ''
     text = (f'Authorize Evolis to {label} in {scope["repository"]} by {deadline}? '
             f'Source {scope["branch"]} at {scope["head_sha"]}, target {scope["base_branch"]} '
-            f'at {scope["base_sha"]}, tested tree {scope["tree_sha"]}.{retirement} No tag or channel changes.')
+            f'at {scope["base_sha"]}, tested tree {scope["tree_sha"]}.{retirement} No tag or channel changes.'
+            + train_binding.train_approval_details(facts, action))
     choices = [APPROVE_PUBLISH, DECLINE_PUBLISH] if action == 'publish' else [APPROVE, DECLINE]
     return {**facts, 'ready': False, 'state': f'{action}_approval_required',
             'authorization': {'action': action, 'scope': scope, 'expires': expires},
@@ -555,7 +552,7 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     authorize(reserve=True, write_key='draft:' + head)
     created = gh._gh(cwd, path, body={'title': f'Promote Evolis {facts["version"]} to {base}', 'head': branch,
                                      'base': base, 'draft': True, 'maintainer_can_modify': False,
-                                     'body': f'Source release `{facts["source_tag"]}`; tested tree `{facts["tree_sha"]}`. Merge commit only.'})
+                                     'body': train_binding.train_changelog(facts)})
     number = created.get('number') if isinstance(created, dict) else None
     gh._require(type(number) is int and number > 0, 'Draft creation unconfirmed; read back the same source.')
     return number
@@ -669,7 +666,7 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     repository = _origin(snapshot, cwd)
     if tool == PREPARE:
         pinned_run = promotion_review.pinned_source(snapshot)
-        expected_args = ({'target'},) if pinned_run else ({'source_branch', 'target'}, {'source_run_id', 'target'})
+        expected_args = train_binding.prepare_arguments(pinned_run)
         gh._require(args.keys() in expected_args and isinstance(args.get('target'), str),
                     'Supply target alone for an issue-backed Run; otherwise supply source_branch or source_run_id plus target.')
         source, source_commit = args.get('source_branch'), None
@@ -677,9 +674,12 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         if source_run is not None:
             source, source_commit = from_run(store, repository, source_run)
         authorize()
-        return prepare(cwd, repository, source, args['target'], source_commit=source_commit)
-    plan = prior(snapshot, PREPARE)
-    revisions = _revisions(snapshot)
+        return train_binding.prepare_selected(cwd, args, (root, snapshot.get('run_id'), pinned_run, authorize),
+                                               lambda: prepare(cwd, repository, source, args['target'],
+                                                               source_commit=source_commit))
+    plan, authorize, raw_authorize = train_rollback.promotion_authorizers(
+        root, snapshot, prior(snapshot, PREPARE), authorize)
+    revisions = train_binding.check_revision(plan, _revisions(snapshot))
     if tool != LAND:
         for _, superseded in revisions:
             _require_unmerged(cwd, superseded)
@@ -803,5 +803,5 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     if fixed is None:
         return {**facts, 'ready': False, 'state': 'fixed_tag_pending', 'merge_sha': merged}
     gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
-    return {**facts, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged, 'fixed_tag': plan['version'],
-            'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged}
+    return train_rollback.complete_landing(root, snapshot, cwd, (facts, merged, plan),
+                                           (raw_authorize, approval, tag_commit))
