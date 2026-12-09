@@ -454,63 +454,67 @@ export default function Trace({ profile, runId, root }: TraceProps) {
           {revision !== undefined && (
             <p>Viewing committed revision {revision}.</p>
           )}
-          <RunFacts
-            run={run.data}
-            {...(revision === undefined && {
-              approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
-              liveProfile: profile,
-            })}
-          />
-          {revision === undefined && csrf && (
-            <>
-              <RunActions profile={profile} runId={runId} csrf={csrf} />
-              <FeedbackForm
-                profile={profile}
-                runId={runId}
-                csrf={csrf}
-                tasks={Object.keys(run.data.task_states)}
+          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+            <aside aria-label="Run details" className="min-w-0 space-y-4">
+              <RunFacts
+                run={run.data}
+                {...(revision === undefined && {
+                  approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
+                  liveProfile: profile,
+                })}
               />
-            </>
-          )}
-          {revision === undefined ? (
-            <section className="space-y-3">
-              <BenchmarkPreview
-                profile={profile}
-                runId={runId}
-                tasks={Object.keys(run.data.task_states)}
-              />
-              <h2 className="text-lg font-semibold">Trajectory</h2>
-              <div
-                role="group"
-                aria-label="Trajectory view"
-                className="flex flex-wrap gap-2"
-              >
-                <button
-                  type="button"
-                  aria-pressed={view === "tree"}
-                  className={buttonClass}
-                  onClick={() => {
-                    setView("tree");
-                  }}
+              {revision === undefined && csrf && (
+                <>
+                  <RunActions profile={profile} runId={runId} csrf={csrf} />
+                  <FeedbackForm
+                    profile={profile}
+                    runId={runId}
+                    csrf={csrf}
+                    tasks={Object.keys(run.data.task_states)}
+                  />
+                </>
+              )}
+            </aside>
+            {revision === undefined ? (
+              <section className="min-w-0 space-y-3">
+                <BenchmarkPreview
+                  profile={profile}
+                  runId={runId}
+                  tasks={Object.keys(run.data.task_states)}
+                />
+                <h2 className="text-lg font-semibold">Trajectory</h2>
+                <div
+                  role="group"
+                  aria-label="Trajectory view"
+                  className="flex flex-wrap gap-2"
                 >
-                  Narrated tree
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={view === "events"}
-                  className={buttonClass}
-                  onClick={() => {
-                    setView("events");
-                  }}
-                >
-                  Raw events (redacted)
-                </button>
-              </div>
-              <Trajectory profile={profile} runId={runId} view={view} />
-            </section>
-          ) : (
-            <p>Trajectory is available only on the latest Run.</p>
-          )}
+                  <button
+                    type="button"
+                    aria-pressed={view === "tree"}
+                    className={buttonClass}
+                    onClick={() => {
+                      setView("tree");
+                    }}
+                  >
+                    Narrated tree
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={view === "events"}
+                    className={buttonClass}
+                    onClick={() => {
+                      setView("events");
+                    }}
+                  >
+                    Raw events (redacted)
+                  </button>
+                </div>
+                <Trajectory profile={profile} runId={runId} view={view} />
+              </section>
+            ) : (
+              <p>Trajectory is available only on the latest Run.</p>
+            )}
+          </div>
         </>
       )}
     </section>
