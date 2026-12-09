@@ -1,5 +1,7 @@
 """Read the same Profile asset inventory as the legacy dashboard."""
 
+import json
+
 from evolis.adapters.hermes.lifecycle import LifecycleError
 from evolis.contracts.dashboard_assets import (
     AssetInventory,
@@ -8,6 +10,7 @@ from evolis.contracts.dashboard_assets import (
     AssetPlanRequest,
     DefinitionDetail,
     DefinitionNode,
+    WorkflowConfiguration,
 )
 from evolis.core.assets.asset_install import ASSET_ID, AssetManager
 from evolis.core.workflow import (
@@ -16,11 +19,35 @@ from evolis.core.workflow import (
     read_task_definition,
     read_workflow_definition,
 )
-from evolis.surfaces.dashboard.dashboard_assets import status
+from evolis.surfaces.dashboard.dashboard_assets import (
+    WorkflowConfigurationChanged, configuration_snapshot, save_configuration, status,
+)
 
 from .access import APIError
 
-__all__ = ['apply_upgrade', 'get_definition', 'list_assets', 'preview_upgrade']
+__all__ = ['apply_upgrade', 'get_definition', 'list_assets', 'preview_upgrade', 'get_workflow_configuration',
+           'save_workflow_configuration']
+
+
+def get_workflow_configuration(views, dashboard, params):
+    _, name = _upgrade_target(views, dashboard, params)
+    try:
+        revision, override = configuration_snapshot(views.queries.root, name)
+        return WorkflowConfiguration(revision=revision, override_json=json.dumps(override, ensure_ascii=False, indent=2))
+    except (LifecycleError, OSError, ValueError, RuntimeError) as exc:
+        raise APIError(503) from exc
+
+
+def save_workflow_configuration(views, dashboard, params, body):
+    _, name = _upgrade_target(views, dashboard, params)
+    try:
+        revision, _ = configuration_snapshot(views.queries.root, name)
+        if revision != body.revision:
+            raise APIError(409)
+        save_configuration(views.queries.root, name, body.revision, body.override_json)
+    except (LifecycleError, WorkflowConfigurationChanged, OSError, RuntimeError) as exc:
+        raise APIError(409) from exc
+    return get_workflow_configuration(views, dashboard, params)
 
 
 def _upgrade_target(views, dashboard, params):

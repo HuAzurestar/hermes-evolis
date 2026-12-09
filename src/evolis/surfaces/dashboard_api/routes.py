@@ -18,6 +18,7 @@ from evolis.contracts.dashboard_assets import (
     AssetPlanReceipt,
     AssetPlanRequest,
     DefinitionDetail,
+    WorkflowConfiguration,
 )
 from evolis.contracts.dashboard_integrations import IntegrationStatus
 from evolis.contracts.dashboard_projects import (
@@ -36,7 +37,8 @@ from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history,
 
 from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
-from .read_assets import apply_upgrade, get_definition, list_assets, preview_upgrade
+from .read_assets import (apply_upgrade, get_definition, get_workflow_configuration, list_assets, preview_upgrade,
+                          save_workflow_configuration)
 from .read_integrations import get_integrations
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
@@ -200,6 +202,13 @@ router.add_api_route(
     _asset_upgrade, _write_endpoint(_asset_upgrade, apply_upgrade, AssetPlanRequest, AssetPlanReceipt, 200),
     methods=['POST'], operation_id='applyAssetUpgrade',
 )
+_workflow_config = _PREFIX + '/assets/workflow/{name}/configuration'
+router.add_api_route(_workflow_config, _read_endpoint(_workflow_config, get_workflow_configuration,
+                                                     WorkflowConfiguration, operator=True),
+                     methods=['GET'], operation_id='getWorkflowConfiguration')
+router.add_api_route(_workflow_config, _write_endpoint(_workflow_config, save_workflow_configuration,
+                                                       WorkflowConfiguration, WorkflowConfiguration, 200),
+                     methods=['POST'], operation_id='saveWorkflowConfiguration')
 _update_check = _PREFIX + '/updates/check'
 _update_install = _PREFIX + '/updates/install'
 _feedback_path = _PREFIX + '/runs/{run_id}/rsi/feedback'

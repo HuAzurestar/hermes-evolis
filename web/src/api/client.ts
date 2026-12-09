@@ -411,6 +411,36 @@ export async function installUpdate(
     throw new Error("No install receipt. Recheck the release before retrying.");
 }
 
+type WorkflowOverride = components["schemas"]["WorkflowConfiguration"];
+const workflowConfigPath = (name: string) =>
+  `/assets/workflow/${encodeURIComponent(name)}/configuration`;
+export const getWorkflowOverride = (profile: string, name: string) =>
+  read<WorkflowOverride>(profile, workflowConfigPath(name));
+export async function saveWorkflowOverride(
+  profile: string,
+  name: string,
+  body: WorkflowOverride,
+  csrf: string,
+) {
+  const response = await fetch(apiRoot(profile) + workflowConfigPath(name), {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(body),
+  });
+  if (response.status === 409)
+    throw new Error("The override changed. Reopen it before saving again.");
+  if (!response.ok)
+    throw new Error("Save not confirmed. Check the override before retrying.");
+  return (await response.json()) as WorkflowOverride;
+}
+
 export function decodeInvalidation(
   raw: unknown,
 ): components["schemas"]["Invalidation"] | null {

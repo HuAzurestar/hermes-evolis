@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { getAssetDefinition, listAssets } from "../api/client.js";
 import { dashboardMeta } from "../route.js";
+import { WorkflowOverride } from "./WorkflowOverride.js";
 import { AssetUpgrade } from "./AssetUpgrade.js";
 import { linkClass, ReadError } from "./readViews.js";
 
@@ -120,6 +121,16 @@ export function AssetInventory({ profile, scope }: Props) {
                   <td className="px-2 py-1">{item.bundled ?? "—"}</td>
                   <td className="px-2 py-1">
                     {item.state}
+                    {csrf &&
+                      item.kind === "workflow" &&
+                      (item.name === "evolis-development" ||
+                        item.name === "math-paper") && (
+                        <WorkflowOverride
+                          profile={profile}
+                          name={item.name}
+                          csrf={csrf}
+                        />
+                      )}
                     {csrf &&
                       item.kind === "workflow" &&
                       item.bundled &&

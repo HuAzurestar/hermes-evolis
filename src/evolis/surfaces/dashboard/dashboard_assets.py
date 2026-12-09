@@ -150,6 +150,44 @@ def _config_revision(root, workflow):
     return sha256(str(path).encode() + (b'\0' if raw is None else b'\1' + raw)).hexdigest()
 
 
+def configuration_snapshot(root, workflow):
+    from ...core.config import workflow_config as config
+
+    if workflow not in config.WORKFLOWS:
+        raise QueryNotFound('Unknown Workflow')
+    revision = _config_revision(root, workflow)
+    override = config.load_override(root, workflow)
+    if _config_revision(root, workflow) != revision:
+        raise WorkflowConfigurationChanged
+    return revision, override or {'schema': 'evolis.workflow-config/v1'}
+
+
+class WorkflowConfigurationChanged(ValueError):
+    """The saved override changed since editing began."""
+
+
+def save_configuration(root, name, revision, encoded):
+    from ...core.config import workflow_config as config
+    from .dashboard_multica import _ConfigChanged, _configuration_write
+
+    if name not in config.WORKFLOWS:
+        raise QueryNotFound('Unknown Workflow')
+    payload = json.loads(encoded, object_pairs_hook=_unique_keys)
+    config.validate_override(payload, name)
+    config_path = _config_path(root, name)
+    lock = child(config_path.parent, config_path.stem + '.lock')
+    if lock.exists() and not lock.is_file():
+        raise LifecycleError('Configuration writer lock is not a regular file')
+    try:
+        with _configuration_write(config_path) as unchanged:
+            if _config_revision(root, name) != revision:
+                raise WorkflowConfigurationChanged
+            unchanged()
+            config.save_override(root, name, payload)
+    except _ConfigChanged as exc:
+        raise WorkflowConfigurationChanged from exc
+
+
 def configuration(root, scope, workflow, token):
     from ...core.config import workflow_config as config
 
@@ -324,22 +362,7 @@ def request(views, path, *, token, version, headers, origin, query, data):
             return page('未能验证已保存的 Multica 连接或工作区；请检查集成配置。', HTTPStatus.BAD_GATEWAY)
         if action != 'save' or fields.keys() != {'revision', 'payload'}:
             raise ValueError('Invalid configuration action')
-        from ...core.config import workflow_config as config
-        from .dashboard_multica import _ConfigChanged, _configuration_write
-
-        payload = json.loads(fields['payload'], object_pairs_hook=_unique_keys)
-        config.validate_override(payload, name)
-        # Separate Dashboard processes share this fence. The storage API
-        # validates and publishes via atomic replace before releasing it.
-        config_path = _config_path(root, name)
-        lock = child(config_path.parent, config_path.stem + '.lock')
-        if lock.exists() and not lock.is_file():
-            raise LifecycleError('Configuration writer lock is not a regular file')
-        with _configuration_write(config_path) as unchanged:
-            if _config_revision(root, name) != fields['revision']:
-                raise _ConfigChanged
-            unchanged()
-            config.save_override(root, name, payload)
+        save_configuration(root, name, fields['revision'], fields['payload'])
         return HTTPStatus.SEE_OTHER, b'', back
     except QueryNotFound:
         return HTTPStatus.NOT_FOUND, b'', None
@@ -347,7 +370,7 @@ def request(views, path, *, token, version, headers, origin, query, data):
         return page('操作被阻止：文件冲突、依赖不安全或预览已过时。请重新预览并检查本机资产。', HTTPStatus.CONFLICT)
     except (ValueError, TypeError, RecursionError) as exc:
         from .dashboard_multica import _ConfigChanged
-        if isinstance(exc, _ConfigChanged):
+        if isinstance(exc, (_ConfigChanged, WorkflowConfigurationChanged)):
             return page('Workflow 配置已变化。请刷新后重试。', HTTPStatus.CONFLICT)
         return page('未保存。请检查 JSON、允许的字段和值；不要提交凭据。', HTTPStatus.BAD_REQUEST)
     except (OSError, RuntimeError):
