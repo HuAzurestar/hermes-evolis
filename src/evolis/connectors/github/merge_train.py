@@ -10,10 +10,14 @@ from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlencode
 
-from evolis.connectors.git import workspace
-from evolis.connectors.git.workspace import GitCommandFailure, WorkspaceError, github_repository, require_github_origin
-from evolis.ports import PullRequest, Worktree, validate_repo_key
-
+from ...connectors.git import workspace  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.git.workspace import (  # noqa: TID252 - relocatable Hermes payload
+    GitCommandFailure,
+    WorkspaceError,
+    github_repository,
+    require_github_origin,
+)
+from ...ports import PullRequest, Worktree, validate_repo_key  # noqa: TID252 - relocatable Hermes payload
 from .github_delivery import cli_environment
 
 __all__ = ['DraftScope', 'GitHubTrainVcs']
@@ -147,6 +151,16 @@ class GitHubTrainVcs:
             self._remote('fetch', '--no-tags', '--no-prune', '--no-write-fetch-head', '--no-recurse-submodules',
                          '--refmap=', 'origin', sha)
         return self._commit(sha, direct=not is_tag)
+
+    def fixed_tags(self) -> frozenset[str]:
+        tags = set()
+        for row in self._remote('ls-remote', '--tags', '--refs', 'origin').splitlines():
+            sha, _, ref = row.partition('\t')
+            _oid(sha)
+            if not ref.startswith('refs/tags/'):
+                raise WorkspaceError('Invalid remote tag listing.')
+            tags.add(ref.removeprefix('refs/tags/'))
+        return frozenset(tags)
 
     def _commit(self, sha: str, *, direct: bool = True) -> str:
         actual = _oid(self._local('rev-parse', '--verify', '--end-of-options', f'{_oid(sha)}^{{commit}}'))
@@ -328,3 +342,23 @@ class GitHubTrainVcs:
         del pull_request_id, expected_head_sha  # Neither parameter can grant merge authority.
         validate_repo_key(repo_key)
         raise WorkspaceError('Train GitHub transport cannot merge; use the normal protected landing flow.')
+
+    def read_landed_rollback(self, pull_request_id: str, scope: DraftScope, *, repo_key: str) -> str:
+        """Confirm that the protected target is at the exact rollback tree; make no remote writes."""
+        validate_repo_key(repo_key)
+        if not _PR_ID.fullmatch(pull_request_id):
+            raise WorkspaceError('Expected a numeric rollback PR number.')
+        row = _object(self._api(f'{self._pulls}/{pull_request_id}'))
+        pr, branch, _base = self._parse_pr(row)
+        if (scope.repository, scope.branch, scope.target, scope.head_sha) != (
+            self._repository, branch, pr.base_branch, pr.head_sha,
+        ) or pr.id != pull_request_id or pr.state != 'closed' or row.get('merged') is not True:
+            raise WorkspaceError('The exact rollback PR has not been verified as merged.')
+        merged = _oid(row.get('merge_commit_sha'))
+        if self.resolve_ref(f'refs/heads/{scope.target}', repo_key=repo_key) != merged:
+            raise WorkspaceError('The target is not at the exact rollback merge.')
+        parent = self._local('rev-parse', '--verify', merged + '^1')
+        expected_tree = self._local('rev-parse', '--verify', _oid(scope.head_sha) + '^{tree}')
+        if parent != scope.base_sha or self._local('rev-parse', '--verify', merged + '^{tree}') != expected_tree:
+            raise WorkspaceError('The rollback merge base or tree does not match the recorded candidate.')
+        return merged

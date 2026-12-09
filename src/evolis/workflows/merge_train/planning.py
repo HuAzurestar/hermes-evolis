@@ -13,13 +13,16 @@ class LineRange:
     path: str
     first: int
     last: int
+    base_blob: str | None = None
 
     def __post_init__(self) -> None:
         if not self.path or not 0 <= self.first <= self.last:
             raise ValueError('Invalid changed line range')
 
     def overlaps(self, other: 'LineRange') -> bool:
-        return self.path == other.path and max(self.first, other.first) <= min(self.last, other.last)
+        return self.path == other.path and (
+            self.base_blob != other.base_blob or max(self.first, other.first) <= min(self.last, other.last)
+        )
 
 
 @dataclass(frozen=True)

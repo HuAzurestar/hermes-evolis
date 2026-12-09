@@ -18,6 +18,7 @@ from .client import LocalRPCClient
 from .dashboard_worker import LocalDashboard, dashboard_responds
 from .dispatch import ProductionDispatch
 from .runtime import daemon_runtime
+from .train_worker import prepack_loop
 
 __all__ = [
     'DaemonError', 'daemon_status', 'run_worker', 'socket_path', 'start_daemon', 'start_dashboard', 'stop_daemon',
@@ -251,6 +252,7 @@ async def _serve(profile_root: Path, owner: int) -> None:
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, stop.set)
     dashboard = None
+    prepack = asyncio.create_task(prepack_loop(profile_root))
     try:
         async with daemon_runtime(socket_path(profile_root), dispatch=ProductionDispatch()):
             os.pwrite(owner, _READY, 0)
@@ -258,6 +260,9 @@ async def _serve(profile_root: Path, owner: int) -> None:
                 dashboard = _dashboard_tick(profile_root, owner, dashboard)
                 await asyncio.sleep(_INTERVAL)
     finally:
+        prepack.cancel()
+        with suppress(asyncio.CancelledError):
+            await prepack
         deadline = monotonic() + 6
         while dashboard is not None and dashboard.running and monotonic() < deadline:
             dashboard.request_stop()

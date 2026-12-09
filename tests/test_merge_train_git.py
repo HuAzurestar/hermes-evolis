@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from evolis.connectors.git.merge_train import Assembly, MergeTrainGitError, assemble, revert
+from evolis.connectors.git.merge_train import Assembly, MergeTrainGitError, assemble, changed_ranges, revert
 
 
 class MergeTrainGitTests(unittest.TestCase):
@@ -68,6 +68,22 @@ class MergeTrainGitTests(unittest.TestCase):
         self.assert_clean_at(result.head_sha)
         self.assertEqual(self.git('show-ref'), refs)
         self.assertEqual(self.git('rev-parse', 'HEAD'), self.base)
+
+    def test_source_ranges_keep_old_blob_coordinates_and_ignore_only_a_version_bump(self):
+        name = 'literal[config].txt'
+        package = '[project]\nname = "fixture"\nversion = "0.3.14"\n'
+        self.commit_file(name, 'one\ntwo\nthree\nfour\n')
+        base = self.commit_file('pyproject.toml', package)
+        self.git('switch', '-c', 'first')
+        self.commit_file(name, 'one\nFIRST\nthree\nFOURTH\n')
+        self.commit_file('pyproject.toml', package.replace('0.3.14', '0.3.15'))
+        self.git('reset', '--soft', base)
+        self.git('commit', '-m', 'Squashed delivery')
+        head = self.git('rev-parse', 'HEAD')
+        old = self.git('rev-parse', f'{base}:{name}')
+        self.assertEqual(changed_ranges(self.repo, head), ((name, 2, 2, old), (name, 4, 4, old)))
+        changed = self.commit_file('pyproject.toml', package.replace('fixture', 'different'))
+        self.assertEqual({span[0] for span in changed_ranges(self.repo, changed)}, {'pyproject.toml'})
 
     def test_revert_from_later_tip_preserves_later_changes(self):
         first = self.branch('first', 'first', 'first\n')

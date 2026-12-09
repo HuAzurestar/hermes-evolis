@@ -15,7 +15,7 @@ from evolis.core.config import environment, environment_value
 from evolis.core.config.profile import DEFAULT_PROFILE, is_managed, valid_name, validate_managed_name
 from evolis.surfaces.dashboard.dashboard import DEFAULT_PORT, serve
 
-from . import benchmark_export, bootstrap, config_command, friction_export, run_commands
+from . import benchmark_export, bootstrap, config_command, friction_export, run_commands, train_commands
 from .daemon_commands import add_daemon_parsers, daemon_command
 from .dashboard_commands import DashboardHost, dashboard_command
 from .dashboard_flags import dashboard_parser
@@ -172,6 +172,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     add_hook_parser(commands)
     add_daemon_parsers(commands, _profile_options)
     add_up_parser(commands)
+    train_commands.add_train_parser(commands, _profile_options)
     dashboard = dashboard_parser(commands, default_port=DEFAULT_PORT)
     config_command.add_parser(commands, _profile_options)
     legacy_runs = config_command.storage_parser(commands, _profile_options)
@@ -188,7 +189,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
     if args.command in ('storage', 'config'):
         return _configuration_command(args, legacy_runs, parser, source_dir, argv)
-    standalone = {'up': _up_command, 'update': _update_command, 'hook': hook_command,
+    standalone = {'up': _up_command, 'update': _update_command, 'hook': hook_command, 'train': _train_command,
                   'daemon': _daemon_stdio_command, 'mcp': _daemon_stdio_command}
     if args.command in standalone:
         return standalone[args.command](args, parser, source_dir, argv)
@@ -205,6 +206,13 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
 def _up_command(args, parser, source_dir, argv):
     return up_command(args, on_missing=_missing_handler(parser, source_dir, argv))
+
+def _train_command(args, parser, source_dir, argv):
+    try:
+        execution = import_module('.train_execute', __package__)
+        return execution.train_command(args, _profile_root)
+    except ModuleNotFoundError as exc:
+        return missing_dependency(parser, exc, source_dir, argv)
 
 
 def _daemon_stdio_command(args, parser, source_dir, argv):

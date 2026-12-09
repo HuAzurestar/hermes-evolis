@@ -1,7 +1,7 @@
 """SQLite train snapshots and audit entries using the A5 transaction boundary."""
 
-from evolis.storage.database import Database
-from evolis.storage.state import append_audit, load_run, save_run
+from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
+from ...storage.state import append_audit, load_run, save_run  # noqa: TID252 - relocatable Hermes payload
 
 __all__ = ['TrainJournal']
 

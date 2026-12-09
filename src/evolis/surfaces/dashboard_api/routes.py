@@ -46,6 +46,7 @@ from .read_projects import edit_project, get_project_editor, list_projects, reso
 from .read_tasks import evidence_preview, get_task
 from .release_status import check_updates, get_updates, install_update
 from .stream import invalidation_stream
+from .train_routes import register_train_routes
 from .validation import read_body, read_parameters
 
 __all__ = ['router']
@@ -147,6 +148,8 @@ def _for_run(handler: Callable) -> Callable:
 
     return project
 
+
+register_train_routes(router, _PREFIX, _read_endpoint, _write_endpoint)
 
 for _path, _operation, _handler, _model in (
 
