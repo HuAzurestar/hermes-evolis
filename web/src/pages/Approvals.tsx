@@ -5,6 +5,7 @@ import { getRun, listRuns } from "../api/client.js";
 import { dashboardMeta, profileScope } from "../route.js";
 import { OpenSession } from "./OpenSession.js";
 import { InteractionForm } from "./InteractionForm.js";
+import { RunActions } from "./RunActions.js";
 import { RunHeading } from "./RunHeading.js";
 import { Activity, Timestamp, buttonClass, linkClass } from "./readViews.js";
 
@@ -177,6 +178,9 @@ function RunApproval({
           {waitCauses[waitCause]}
         </p>
       )}
+      {csrf && (
+        <RunActions profile={profile} runId={runId} csrf={csrf} recoveryOnly />
+      )}
       {interaction === null ? (
         <p>No pending interaction is visible for this Run.</p>
       ) : (
@@ -234,8 +238,8 @@ export default function Approvals({ profile, root }: PageProps) {
     <div className="space-y-4">
       <h1 className="text-2xl font-semibold">Approvals</h1>
       <p>
-        Review and answer pending interactions. Recovery and secret entry remain
-        on the legacy Dashboard.
+        Review and answer pending interactions, or recover an expired offer
+        without answering it. Secret entry remains on the legacy Dashboard.
       </p>
       <div className="flex flex-wrap gap-4">
         {runId !== null && (

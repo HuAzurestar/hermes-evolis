@@ -140,6 +140,33 @@ class RunMutationTests(TestCase):
             self.assertEqual(self.case.read()['decisions'][-1]['reason'], 'Browser fixture')
             page.close()
 
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_approval_recovery_requires_separate_confirmation(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE),
+              sync_playwright() as playwright, playwright.chromium.launch() as browser):
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': self.site}])
+            page.goto(f'{self.site}/p/default/approvals?run={self.case.run_id}')
+            recover = page.get_by_role('button', name='Recover expired interaction', exact=True)
+            confirm = page.get_by_role('button', name='Confirm recovery', exact=True)
+            recover.click()
+            expect(confirm).to_be_visible()
+            page.get_by_role('button', name='Keep expired offer').click()
+            expect(confirm).to_have_count(0)
+            self.assertEqual(self.case.read(), self.waiting)
+            recover.click()
+            with page.expect_response(lambda response: response.url.endswith('/interaction-recover')) as response:
+                confirm.click()
+            self.assertEqual(response.value.status, 200)
+            after = self.case.read()
+            self.assertEqual(after['revision'], self.waiting['revision'] + 1)
+            self.assertEqual(after['decisions'][-1]['kind'], 'interaction_expired_recovered')
+            self.assertNotIn('interaction_result', after['decisions'][-1])
+            expect(recover).to_have_count(0)
+
     def test_recovers_expired_interaction_without_answer_or_unrelated_retry(self):
         revision = self.waiting['revision']
         row = self.waiting['decisions'][-1]
