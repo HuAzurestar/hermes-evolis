@@ -161,12 +161,18 @@ def train_changelog(facts: dict) -> str:
             f'Changelog:\n{cars}\n\nEjected during isolated verification: {rejected}.')
 
 
-def train_approval_details(facts: dict) -> str:
-    return '\n\n' + train_changelog(facts) if 'train' in facts else ''
+def train_approval_details(facts: dict, action: str) -> str:
+    if 'train' not in facts:
+        return ''
+    rollback = (' If the fixed-tag installation smoke fails after this merge, authorize an automatic '
+                'create-only rollback Draft. This does not authorize its merge.') if action == 'merge' else ''
+    return '\n\n' + train_changelog(facts) + rollback
 
 
-def train_approval_scope(facts: dict) -> dict:
+def train_approval_scope(facts: dict, action: str) -> dict:
     scope = {key: facts[key] for key in ('repository', 'base_branch', 'base_sha', 'branch', 'head_sha', 'tree_sha')}
     if 'train' in facts:
         scope['train'] = facts['train']
+        if action == 'merge':
+            scope['rollback_on_failed_fixed_tag_smoke'] = 'create_draft_only'
     return scope

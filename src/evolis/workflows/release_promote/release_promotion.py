@@ -12,7 +12,7 @@ from typing import Any
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
-from . import promotion_review, train_binding, train_landing
+from . import promotion_review, train_binding, train_landing, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
@@ -458,7 +458,7 @@ def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> di
     control = snapshot['control']
     claim = control['claims'][task]['claim_id']
     binding = control['binding']['binding_id']
-    scope = train_binding.train_approval_scope(facts)
+    scope = train_binding.train_approval_scope(facts, action)
     if action == 'merge':
         scope['pr_number'] = facts['pr_number']
     retired = _retirement_scope(snapshot)
@@ -507,7 +507,7 @@ def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> di
     text = (f'Authorize Evolis to {label} in {scope["repository"]} by {deadline}? '
             f'Source {scope["branch"]} at {scope["head_sha"]}, target {scope["base_branch"]} '
             f'at {scope["base_sha"]}, tested tree {scope["tree_sha"]}.{retirement} No tag or channel changes.'
-            + train_binding.train_approval_details(facts))
+            + train_binding.train_approval_details(facts, action))
     choices = [APPROVE_PUBLISH, DECLINE_PUBLISH] if action == 'publish' else [APPROVE, DECLINE]
 
     return {**facts, 'ready': False, 'state': f'{action}_approval_required',
@@ -678,7 +678,7 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         return train_binding.prepare_selected(cwd, args, (root, snapshot.get('run_id'), pinned_run, authorize),
                                                lambda: prepare(cwd, repository, source, args['target'],
                                                                source_commit=source_commit))
-    plan, authorize = train_binding.guard_train_claim(root, snapshot, prior(snapshot, PREPARE), authorize)
+    plan, authorize, raw_authorize = _promotion_authorizers(root, snapshot, authorize)
     revisions = train_binding.check_revision(plan, _revisions(snapshot))
     if tool != LAND:
         for _, superseded in revisions:
@@ -803,6 +803,27 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     if fixed is None:
         return {**facts, 'ready': False, 'state': 'fixed_tag_pending', 'merge_sha': merged}
     gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
-    return train_landing.complete_train_landing(root, snapshot, cwd, {
+    return _complete_with_rollback(root, snapshot, cwd, {
         **facts, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged, 'fixed_tag': plan['version'],
-        'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged})
+        'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged}, raw_authorize)
+
+
+def _complete_with_rollback(root, snapshot, cwd, facts, authorize):
+    result = train_landing.complete_train_landing(root, snapshot, cwd, facts)
+    proposal = (result.get('train_smoke') or {}).get('recovery', {}).get('proposal')
+    if not proposal:
+        return result
+
+    def scoped(**kwargs):
+        if approval(snapshot, 'merge', facts) is not None:
+            raise WorkspaceError('Rollback Draft requires the live conditional landing grant')
+        return authorize(**kwargs)
+
+    permitted = scoped if approval(snapshot, 'merge', facts) is None else None
+    rollback = train_rollback.rollback_draft(root, cwd, facts, proposal, (permitted, tag_commit))
+    return {**result, 'rollback': rollback}
+
+
+def _promotion_authorizers(root, snapshot, authorize):
+    plan, guarded = train_binding.guard_train_claim(root, snapshot, prior(snapshot, PREPARE), authorize)
+    return plan, guarded, authorize
