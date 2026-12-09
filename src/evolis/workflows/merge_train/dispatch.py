@@ -13,7 +13,7 @@ from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable 
 from .fleet import Fleet, QueueChanged
 from .sources import source_repository
 
-__all__ = ['check_dispatch_live', 'reserve_dispatch']
+__all__ = ['check_dispatch_live', 'reserve_dispatch', 'verify_candidate']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
@@ -45,6 +45,10 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
 def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[str, ...]) -> None:
     repo = source_repository(root, accepted)
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
+    verify_candidate(vcs, repo, manifest)
+
+
+def verify_candidate(vcs: GitHubTrainVcs, repo: Path, manifest: dict[str, Any]) -> None:
     if vcs.resolve_ref(f'refs/heads/{manifest["target"]}', repo_key=PRIMARY_REPO_KEY) != manifest['base_sha']:
         raise QueueChanged('Train target advanced; prepare and verify a fresh pack')
     if manifest['version'] in vcs.fixed_tags():

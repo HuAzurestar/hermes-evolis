@@ -153,7 +153,8 @@ class TrainScenario(unittest.TestCase):
         with (patch(module + '.source_repository', return_value=self.repo),
               patch(module + '.GitHubTrainVcs', return_value=self.vcs),
               patch(module + '.LocalPackGate', return_value=self.gate)):
-            result = pack_local(self.root, fleet, 2, selected)
+            result = pack_local(self.root, fleet, 2, selected, background=True)
+            self.assertEqual(pack_local(self.root, fleet, 2, selected), result)
         tip = git(self.repo, 'rev-parse', 'develop')
         assert bases == [self.base, tip]
         prepared = result.preparation

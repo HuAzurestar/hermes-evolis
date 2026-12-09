@@ -18,6 +18,10 @@ class DispatchIndex:
     def pack(self, pack_id: str) -> dict[str, Any] | None:
         return self._read('train-pack:' + pack_id)
 
+    def latest_pack(self, key: str) -> dict[str, Any] | None:
+        pointer = self._read('train-pack-cache:' + key)
+        return self.pack(pointer['pack_id']) if pointer else None
+
     def current(self, target: str) -> dict[str, Any] | None:
         row = self._read('train-dispatch:' + target)
         return row if row and row['phase'] != 'completed' else None
@@ -32,13 +36,19 @@ class DispatchIndex:
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
             return load_run(conn, identity)
 
-    def record_pack(self, pack_id: str, manifest: dict[str, Any]) -> None:
+    def record_pack(self, pack_id: str, manifest: dict[str, Any], *, cache_key: str | None = None) -> None:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-pack:' + pack_id
             if load_run(conn, identity) is not None:
                 raise QueueChanged('Train pack already has a manifest')
             _record(conn, identity, manifest, 'pack_prepared')
+            if cache_key is not None:
+                pointer = 'train-pack-cache:' + cache_key
+                previous = load_run(conn, pointer)
+                revision = previous['revision'] + 1 if previous else 0
+                _record(conn, pointer, {'pack_id': pack_id, 'target': manifest['target']},
+                        'pack_cached', revision=revision)
 
     def dispatch(self, target: str, revision: int, manifest: dict[str, Any]) -> dict[str, Any]:
         with self.database.connect() as conn, conn:
