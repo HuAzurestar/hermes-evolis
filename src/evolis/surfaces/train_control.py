@@ -9,9 +9,11 @@ from evolis.contracts.dashboard_train import (
     GraphEdit,
     PackTrain,
     PauseTrain,
+    ReleaseDispatch,
     TrainTarget,
 )
 from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.dispatch import reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
@@ -76,6 +78,12 @@ class TrainControl:
         return {**{key: reserved[key] for key in ('target', 'pack_id', 'base_sha', 'head_sha', 'tree_sha', 'version')},
                 'revision': reserved['queue_revision'], 'status': reserved['phase'],
                 'run_ids': [source['run_id'] for source in reserved['sources']]}
+
+    def release(self, request: ReleaseDispatch) -> dict:
+        index = DispatchIndex(self.fleet.storage.database)
+        receipt = index.release_unbound(self.target, request.pack_id, request.revision)
+        return {'target': self.target, 'pack_id': request.pack_id, 'revision': receipt['queue_revision'],
+                'status': receipt['phase']}
 
     def _project(self, view: str, snapshot: QueueSnapshot) -> dict:
         state, plan = snapshot.state, snapshot.plan

@@ -15,6 +15,7 @@ from evolis.contracts.dashboard_train import (
     EjectTrain,
     PackTrain,
     Pause,
+    ReleaseDispatch,
     RemoveRun,
     ReplaceRun,
     Resume,
@@ -51,6 +52,8 @@ def _command(control, args: argparse.Namespace) -> dict:
 
 
 def _configure_or_dispatch(control, args):
+    if args.train_operation == 'release':
+        return control.release(ReleaseDispatch(revision=args.revision, pack_id=args.pack_id, confirm=args.confirm))
     if args.train_operation == 'dispatch':
         return control.dispatch(DispatchTrain(revision=args.revision, pack_id=args.pack_id))
     return control.config(ConfigTrain(revision=args.revision, max_pack_size=args.max_pack_size))

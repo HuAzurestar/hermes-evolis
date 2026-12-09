@@ -9,6 +9,8 @@ from evolis.contracts.dashboard_train import (
     PackReceipt,
     PackTrain,
     PauseTrain,
+    ReleaseDispatch,
+    ReleaseReceipt,
     TrainConfig,
     TrainGraph,
     TrainPlan,
@@ -53,6 +55,7 @@ def register_train_routes(router, prefix, read, write):
         ('eject', 'ejectTrainRun', EjectTrain, TrainPlan), ('config', 'setTrainConfig', ConfigTrain, TrainConfig),
         ('pack', 'prepareTrainPack', PackTrain, PackReceipt),
         ('dispatch', 'dispatchTrainPack', DispatchTrain, DispatchReceipt),
+        ('release', 'releaseTrainDispatch', ReleaseDispatch, ReleaseReceipt),
     ):
         path = prefix + '/train/' + leaf
         router.add_api_route(path, write(path, _write(leaf), payload, model, 200), methods=['POST'], operation_id=name)

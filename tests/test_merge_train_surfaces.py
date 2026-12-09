@@ -111,3 +111,13 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
             live.assert_called_once()
         saved = index.current('develop')
         assert saved and saved['pack_id'] == pack_id and 'promotion_run_id' not in saved
+        release = site + '/api/v1/profiles/default/train/release'
+        payload = {'revision': 1, 'pack_id': pack_id, 'confirm': 'release-unbound'}
+        assert runtime.post_json(release, payload, headers | {'X-Evolis-CSRF': ''})[0] == 403
+        assert runtime.post_json(release, payload | {'revision': 0}, headers)[0] == 409
+        assert self.cli('release', '--revision', '0', pack_id, '--confirm', 'release-unbound')[0] == 1
+        status, released = runtime.post_json(release, payload, headers)
+        assert status == 200 and released == {'target': 'develop', 'revision': 2,
+                                             'pack_id': pack_id, 'status': 'released'}
+        assert index.current('develop') is None
+        assert self.cli('queue')[1]['revision'] == 2

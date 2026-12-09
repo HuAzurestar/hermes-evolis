@@ -8,7 +8,7 @@ from .dashboard_mutations import Count, RunId, WireModel
 
 __all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain', 'GraphEdit',
            'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig',
-           'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
+           'ReleaseDispatch', 'ReleaseReceipt', 'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
 
 TrainTarget = Literal['develop', 'main']
 Commit = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{40}$')]
@@ -130,6 +130,17 @@ class DispatchTrain(RevisionInput):
     pack_id: RunId
 
 
+class ReleaseDispatch(DispatchTrain):
+    confirm: Literal['release-unbound']
+
+
+class ReleaseReceipt(WireModel):
+    target: TrainTarget
+    revision: Count
+    pack_id: RunId
+    status: Literal['released']
+
+
 class DispatchReceipt(WireModel):
     target: TrainTarget
     revision: Count
@@ -158,6 +169,7 @@ def train_operations(operation, parameter):
         ('config', 'setTrainConfig', ConfigTrain, TrainConfig),
         ('pack', 'prepareTrainPack', PackTrain, PackReceipt),
         ('dispatch', 'dispatchTrainPack', DispatchTrain, DispatchReceipt),
+        ('release', 'releaseTrainDispatch', ReleaseDispatch, ReleaseReceipt),
     ):
         operation('/train/' + path, name, 'Operator proxy, Origin, CSRF and exact queue revision required.',
                   view, target, body=payload)
