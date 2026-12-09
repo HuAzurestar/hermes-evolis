@@ -1605,9 +1605,35 @@
             "title": "Channel",
             "type": "string"
           },
+          "commit": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Commit"
+          },
           "newer": {
             "title": "Newer",
             "type": "boolean"
+          },
+          "tag": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tag"
           },
           "version": {
             "minLength": 1,
@@ -3009,6 +3035,44 @@
         "title": "UpdateCheckRequest",
         "type": "object"
       },
+      "UpdateInstallRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "enum": [
+              "stable",
+              "preview",
+              "test"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "commit": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Commit",
+            "type": "string"
+          },
+          "confirm": {
+            "const": "install",
+            "title": "Confirm",
+            "type": "string"
+          },
+          "tag": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Tag",
+            "type": "string"
+          }
+        },
+        "required": [
+          "channel",
+          "tag",
+          "commit",
+          "confirm"
+        ],
+        "title": "UpdateInstallRequest",
+        "type": "object"
+      },
       "UpdateStatus": {
         "additionalProperties": false,
         "properties": {
@@ -3034,7 +3098,8 @@
               "busy",
               "checked",
               "unavailable",
-              "installed"
+              "installed",
+              "install_failed"
             ],
             "title": "State",
             "type": "string"
@@ -8145,6 +8210,203 @@
               }
             },
             "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/updates/install": {
+      "post": {
+        "description": "Request installation of the exact checked release. Operator proxy required.",
+        "operationId": "installUpdate",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateInstallRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdateStatus"
+                }
+              }
+            },
+            "description": "Restart accepted, not completed"
           },
           "400": {
             "content": {

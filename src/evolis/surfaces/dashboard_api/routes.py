@@ -29,7 +29,7 @@ from evolis.contracts.dashboard_projects import (
     ProjectResources,
 )
 from evolis.contracts.dashboard_rsi import BenchmarkPreview, FeedbackHistory, FeedbackReceipt, FeedbackRequest
-from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateStatus
+from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateInstallRequest, UpdateStatus
 from evolis.core.query import QueryNotFound
 from evolis.core.run_store import RunConflictError
 from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history, record_feedback
@@ -41,7 +41,7 @@ from .read_integrations import get_integrations
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
 from .read_tasks import evidence_preview, get_task
-from .release_status import check_updates, get_updates
+from .release_status import check_updates, get_updates, install_update
 from .stream import invalidation_stream
 from .validation import read_body, read_parameters
 
@@ -201,6 +201,7 @@ router.add_api_route(
     methods=['POST'], operation_id='applyAssetUpgrade',
 )
 _update_check = _PREFIX + '/updates/check'
+_update_install = _PREFIX + '/updates/install'
 _feedback_path = _PREFIX + '/runs/{run_id}/rsi/feedback'
 router.add_api_route(
     _feedback_path, _read_endpoint(_feedback_path, _for_run(_feedback_history), FeedbackHistory, operator=True),
@@ -213,6 +214,10 @@ router.add_api_route(
 router.add_api_route(
     _update_check, _write_endpoint(_update_check, check_updates, UpdateCheckRequest, UpdateStatus, 200),
     methods=['POST'], operation_id='checkUpdates',
+)
+router.add_api_route(
+    _update_install, _write_endpoint(_update_install, install_update, UpdateInstallRequest, UpdateStatus, 202),
+    methods=['POST'], operation_id='installUpdate',
 )
 router.add_api_route(_action_options, _read_endpoint(_action_options, _for_run(run_actions.options),
                                                      mutations.RunActionOptions, operator=True),

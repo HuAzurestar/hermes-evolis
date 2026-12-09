@@ -390,6 +390,27 @@ export async function checkUpdates(
     throw new Error("Could not request a release check.");
 }
 
+export async function installUpdate(
+  profile: string,
+  payload: operations["installUpdate"]["requestBody"]["content"]["application/json"],
+  csrf: string,
+) {
+  const response = await fetch(`${apiRoot(profile)}/updates/install`, {
+    method: "POST",
+    credentials: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      "X-Evolis-CSRF": csrf,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (response.status !== 202)
+    throw new Error("No install receipt. Recheck the release before retrying.");
+}
+
 export function decodeInvalidation(
   raw: unknown,
 ): components["schemas"]["Invalidation"] | null {

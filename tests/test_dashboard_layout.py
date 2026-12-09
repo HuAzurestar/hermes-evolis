@@ -30,6 +30,43 @@ def capture_layout(page, name):
 
 class DashboardLayoutTests(TestCase):
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_cli_install_confirmation_uses_the_exact_checked_release(self):
+        from playwright.sync_api import expect, sync_playwright
+        from evolis.adapters.hermes.updates import Release
+
+        fixture = runtime.CombinedDashboardTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        site = fixture.browser_site(fixture.root / 'profiles' / 'evolis', True)
+        release = Release('v99.0.0', 'a' * 40)
+        service = fixture.server.update_check
+        with service.lock:
+            service.result = {'stable': release}
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE),
+              patch('evolis.adapters.hermes.updates.assert_managed_tool'),
+              patch('evolis.adapters.hermes.updates.check_releases', return_value={'stable': release}),
+              patch('evolis.adapters.hermes.updates.remote_version', return_value=release.version),
+              patch('evolis.adapters.hermes.updates.apply_release', return_value=None) as apply,
+              sync_playwright() as playwright, playwright.chromium.launch() as browser):
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': site}])
+            page.goto(site + '/p/default/system')
+            review = page.get_by_role('button', name='Review stable installation')
+            review.click()
+            expect(page.get_by_text(f'Install stable 99.0.0 ({release.tag})?', exact=False)).to_be_visible()
+            page.get_by_role('button', name='Cancel installation').click()
+            apply.assert_not_called()
+            review.click()
+            with page.expect_response(lambda response: response.url.endswith('/updates/install')) as install:
+                page.get_by_role('button', name='Confirm CLI installation').click()
+            self.assertEqual(install.value.status, 202)
+            self.assertEqual(install.value.request.post_data_json, dict(channel='stable', tag=release.tag,
+                                                                       commit=release.commit, confirm='install'))
+            expect(page.get_by_text('The updater completed or queued the update.', exact=False)).to_be_visible()
+            apply.assert_called_once_with(release)
+
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_same_profile_navigation_keeps_document_and_live_stream(self):
         from playwright.sync_api import expect, sync_playwright
 
