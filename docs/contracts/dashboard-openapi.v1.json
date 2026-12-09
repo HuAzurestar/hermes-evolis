@@ -2658,15 +2658,54 @@
       "TrajectoryEvent": {
         "additionalProperties": false,
         "properties": {
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Duration Ms"
+          },
           "event_id": {
             "minLength": 1,
             "title": "Event Id",
             "type": "string"
           },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Tokens"
+          },
           "kind": {
             "minLength": 1,
             "title": "Kind",
             "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model"
           },
           "node_id": {
             "anyOf": [
@@ -2696,6 +2735,32 @@
             ],
             "title": "Outcome"
           },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Output Tokens"
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Provider"
+          },
           "summary": {
             "anyOf": [
               {
@@ -2720,10 +2785,36 @@
             ],
             "title": "Task Name"
           },
+          "tool": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Tool"
+          },
           "track": {
             "minLength": 1,
             "title": "Track",
             "type": "string"
+          },
+          "turn_group": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Turn Group"
           }
         },
         "required": [

@@ -5,8 +5,9 @@ from operator import attrgetter
 from evolis.contracts.dashboard import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
 from evolis.core.trajectory.index_activity import run_observations, run_tree
 from evolis.core.trajectory.trajectory import OUTCOMES, TrajectoryStore
+from evolis.core.trajectory.tree_index import turn_group_id
 
-from .read_common import aware_time, page_window, read_cursor, safe_identifier
+from .read_common import aware_time, page_window, read_cursor, safe_identifier, safe_text
 
 __all__ = ['trajectory_events', 'trajectory_tree', 'task_label']
 
@@ -18,6 +19,8 @@ _LABELS = {
     'tool.started': 'Tool called', 'tool.finished': 'Tool returned',
     'subagent.started': 'Subagent started', 'subagent.finished': 'Subagent ended',
     'child.span': 'Child execution', 'friction_detected': 'Friction detected',
+    'host_approval_event': 'Host tool approval', 'human_decision': 'Human decision',
+    'human_wait_span': 'Waiting for human input',
 }
 
 
@@ -42,6 +45,10 @@ def _label(kind):
     return _LABELS.get(_kind(kind), 'Recorded event')
 
 
+def _count(value):
+    return value if type(value) is int and 0 <= value <= 2**53 - 1 else None
+
+
 def trajectory_events(views, run_id, params):
     resource = f'trajectory/events/{run_id}'
     limit = params.get('limit', 50)
@@ -49,6 +56,10 @@ def trajectory_events(views, run_id, params):
     events = [TrajectoryEvent(event_id=row['event_id'], node_id=row['event_id'], task_name=task,
                               track=row['track'], kind=_kind(row['kind']), occurred_at=at,
                               outcome=row['outcome'] if row['outcome'] in OUTCOMES else None,
+                              turn_group=turn_group_id(run_id, row['session_id'], row['turn_id'], row['task']) or None,
+                              provider=safe_text(row['provider']), model=safe_text(row['model']),
+                              tool=safe_identifier(row['tool']), duration_ms=_count(row['duration_ms']),
+                              input_tokens=_count(row['input_tokens']), output_tokens=_count(row['output_tokens']),
                               summary=_label(row['kind']))
               for row, task, at in rows]
     return TrajectoryEventPage(**page_window(views, resource, events, limit, identity=attrgetter('event_id')))

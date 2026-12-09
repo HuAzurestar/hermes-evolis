@@ -16,6 +16,7 @@ from .dashboard_assets import asset_operations
 from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
 from .dashboard_rsi import rsi_operations
+from .dashboard_trajectory import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
 from .dashboard_updates import update_operations
 
 __all__ = [
@@ -24,7 +25,8 @@ __all__ = [
     'HealthMetrics', 'InputAnswer', 'InputRequest', 'InteractionAnswer', 'Invalidation',
     'PendingInteraction', 'PortStatus', 'ProfileList', 'QueuedDelegation', 'RestartReceipt', 'RestartRequest',
     'RunActivity', 'RunDetail', 'RunIssue', 'RunPage', 'RunRevisionRef', 'RunSummary', 'SubprocessStatus',
-    'SystemPanel', 'TrajectoryEventPage', 'TrajectoryTreePage', 'WireModel', 'openapi_document',
+    'SystemPanel', 'TrajectoryEvent', 'TrajectoryEventPage', 'TrajectoryNode', 'TrajectoryTreePage', 'WireModel',
+    'openapi_document',
 ]
 
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
@@ -201,36 +203,6 @@ class ActionReceipt(WireModel):
     run_id: RunId
     revision: Count
     interaction_id: NonEmpty
-
-
-class TrajectoryNode(WireModel):
-    node_id: NonEmpty
-    parent_id: NonEmpty | None
-    task_name: NonEmpty | None
-    label: NonEmpty
-    narration: str | None = Field(description='Redacted display text, never original prompt or tool payload.')
-    occurred_at: AwareDatetime
-
-
-class TrajectoryTreePage(WireModel):
-    items: list[TrajectoryNode]
-    next_cursor: NonEmpty | None
-
-
-class TrajectoryEvent(WireModel):
-    event_id: NonEmpty
-    node_id: NonEmpty | None
-    task_name: NonEmpty | None
-    track: NonEmpty
-    kind: NonEmpty
-    occurred_at: AwareDatetime
-    outcome: str | None
-    summary: str | None = Field(description='Redacted event summary. No original payload or payload reference.')
-
-
-class TrajectoryEventPage(WireModel):
-    items: list[TrajectoryEvent]
-    next_cursor: NonEmpty | None
 
 
 class HealthMetrics(WireModel):

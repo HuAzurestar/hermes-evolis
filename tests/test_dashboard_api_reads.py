@@ -254,8 +254,10 @@ class DashboardReadTests(TestCase):
         at = datetime(2020, 1, 1, tzinfo=timezone.utc)
         event_ids = [store.append(track='agent', kind=kind, trajectory_id=run_id, run_id=run_id,
                                   observed_at=at.isoformat(), session_id='hidden-host', turn_id='hidden-turn',
-                                  summary='private /home/user/path', payload={'raw': 'never-copy'})
-                     for kind in ('tool.finished', 'other_event')]
+                                  summary='private /home/user/path', payload={'raw': 'never-copy'},
+                                  provider='test-provider', model='test-model', tool='test.tool', duration_ms=0,
+                                  usage={'input_tokens': 4, 'output_tokens': 0})
+                     for kind in ('tool.finished', 'host_approval_event')]
         # Neither endpoint needs raw JSONL or blobs when the index is present.
         with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('GET read the log')):
             raw = reads.trajectory_events(views, run_id, {})
@@ -266,6 +268,13 @@ class DashboardReadTests(TestCase):
             tree_rest = reads.trajectory_tree(views, run_id, {'cursor': tree_page.next_cursor})
         raw_ids = [event.event_id for event in raw.items if event.event_id in event_ids]
         self.assertEqual(raw_ids, sorted(event_ids))
+        recorded = [event for event in raw.items if event.event_id in event_ids]
+        self.assertEqual(len({event.turn_group for event in recorded}), 1)
+        self.assertIn(recorded[0].turn_group, {node.node_id for node in tree.items if node.label == 'Turn'})
+        approval = next(event for event in recorded if event.kind == 'host_approval_event')
+        self.assertEqual(approval.summary, 'Host tool approval')
+        self.assertEqual((approval.provider, approval.model, approval.tool), ('test-provider', 'test-model', 'test.tool'))
+        self.assertEqual((approval.duration_ms, approval.input_tokens, approval.output_tokens), (0, 4, 0))
         self.assertEqual(page.items + rest.items, raw.items)
         self.assertEqual(tree_page.items + tree_rest.items, tree.items)
         for marker in ('hidden-host', 'hidden-turn', 'private', 'never-copy'):

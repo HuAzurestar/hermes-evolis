@@ -1397,10 +1397,25 @@ export interface components {
         };
         /** TrajectoryEvent */
         TrajectoryEvent: {
+            /**
+             * Duration Ms
+             * @default null
+             */
+            duration_ms: number | null;
             /** Event Id */
             event_id: string;
+            /**
+             * Input Tokens
+             * @default null
+             */
+            input_tokens: number | null;
             /** Kind */
             kind: string;
+            /**
+             * Model
+             * @default null
+             */
+            model: string | null;
             /** Node Id */
             node_id: string | null;
             /**
@@ -1411,14 +1426,34 @@ export interface components {
             /** Outcome */
             outcome: string | null;
             /**
+             * Output Tokens
+             * @default null
+             */
+            output_tokens: number | null;
+            /**
+             * Provider
+             * @default null
+             */
+            provider: string | null;
+            /**
              * Summary
              * @description Redacted event summary. No original payload or payload reference.
              */
             summary: string | null;
             /** Task Name */
             task_name: string | null;
+            /**
+             * Tool
+             * @default null
+             */
+            tool: string | null;
             /** Track */
             track: string;
+            /**
+             * Turn Group
+             * @default null
+             */
+            turn_group: string | null;
         };
         /** TrajectoryEventPage */
         TrajectoryEventPage: {

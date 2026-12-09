@@ -35,20 +35,6 @@ type Row = {
   context: string | null;
 };
 
-const kindLabels = new Map([
-  ["task.checkout", "Task checkout"],
-  ["task_tool.started", "Task tool started"],
-  ["task_tool.finished", "Task tool finished"],
-  ["tool.started", "Tool started"],
-  ["tool.finished", "Tool finished"],
-  ["friction_detected", "Friction detected"],
-  ["budget_guard_triggered", "Budget guard triggered"],
-  ["human_wait_span", "Human wait"],
-  ["host_approval_event", "Host approval event"],
-  ["delivery_lifecycle", "Delivery lifecycle"],
-  ["secret_used", "Secret used"],
-  ["human_decision", "Human decision"],
-]);
 const waitLabels: Record<
   NonNullable<Schema["RunDetail"]["wait_cause"]>,
   string
@@ -82,19 +68,50 @@ function treeRows(nodes: Schema["TrajectoryNode"][]): Row[] {
 
 function eventRows(events: Schema["TrajectoryEvent"][]): Row[] {
   const seen = new Set<string>();
+  let lastGroup: string | null = null;
   return events.flatMap((event) => {
     if (seen.has(event.event_id)) return [];
     seen.add(event.event_id);
+    const group = event.turn_group ?? null;
+    const startsTurn = group !== null && group !== lastGroup;
+    lastGroup = group;
     return [
+      ...(startsTurn
+        ? [
+            {
+              id: `header-${event.event_id}`,
+              depth: 0,
+              label: "Turn",
+              occurredAt: event.occurred_at,
+              detail: null,
+              task: event.task_name,
+              context: null,
+            },
+          ]
+        : []),
       {
         id: event.event_id,
-        depth: 0,
-        label: kindLabels.get(event.kind) ?? "Trajectory event",
+        depth: group === null ? 0 : 1,
+        label: event.summary ?? "Recorded event",
         occurredAt: event.occurred_at,
-        detail: event.summary,
+        detail: event.model ?? event.tool ?? null,
         task: event.task_name,
-        context: [event.track, event.outcome]
-          .filter((value) => value !== null)
+        context: [
+          event.track,
+          event.kind,
+          event.outcome,
+          event.provider,
+          event.model,
+          event.tool,
+          event.duration_ms != null ? `${event.duration_ms} ms` : null,
+          event.input_tokens != null
+            ? `${event.input_tokens} input tokens`
+            : null,
+          event.output_tokens != null
+            ? `${event.output_tokens} output tokens`
+            : null,
+        ]
+          .filter(Boolean)
           .join(" · "),
       },
     ];
