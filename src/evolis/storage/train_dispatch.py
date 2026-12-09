@@ -24,7 +24,7 @@ class DispatchIndex:
 
     def current(self, target: str) -> dict[str, Any] | None:
         row = self._read('train-dispatch:' + target)
-        return row if row and row['phase'] != 'completed' else None
+        return row if row and row['phase'] not in {'completed', 'released'} else None
 
     def outcome(self, pack_id: str) -> dict[str, Any] | None:
         return self._read('train-outcome:' + pack_id)
@@ -55,7 +55,7 @@ class DispatchIndex:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
-            if active is not None and active['phase'] != 'completed':
+            if active is not None and active['phase'] not in {'completed', 'released'}:
                 if active['pack_id'] == manifest['pack_id'] and active['queue_revision'] == revision:
                     return active
                 raise QueueChanged('A different promotion dispatch is still reserved for this target')
@@ -68,6 +68,22 @@ class DispatchIndex:
             snapshot = {**manifest, 'queue_revision': revision, 'phase': 'pending_promotion'}
             sequence = active['revision'] + 1 if active else 0
             return _record(conn, identity, snapshot, 'dispatch_reserved', revision=sequence)
+
+    def release_unbound(self, target: str, pack_id: str, revision: int) -> dict[str, Any]:
+        """Retire only an exact reservation that no promotion Run has claimed."""
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            identity = 'train-dispatch:' + target
+            active = load_run(conn, identity)
+            if (not active or active['pack_id'] != pack_id or active['phase'] != 'pending_promotion'
+                    or active.get('promotion_run_id')):
+                raise QueueChanged('Only the exact unbound reservation can be released')
+            updated = conn.execute('UPDATE train_queue SET revision = revision + 1 WHERE target = ? AND revision = ?',
+                                   (target, revision))
+            if updated.rowcount != 1:
+                raise QueueChanged('Train queue changed before dispatch release')
+            return _record(conn, identity, {**active, 'phase': 'released', 'queue_revision': revision + 1},
+                           'dispatch_released', revision=active['revision'] + 1)
 
     def bind(self, target: str, pack_id: str, promotion_run_id: str) -> dict[str, Any]:
         with self.database.connect() as conn, conn:

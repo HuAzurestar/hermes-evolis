@@ -86,6 +86,23 @@ class TrainLandingTests(TestCase):
         self.reconcile('passed')
         assert self.fleet.eject_batch(4, self.car_ids[2:], background=True).plan.ready == ()
 
+    def test_only_exact_unbound_reservation_can_be_released(self):
+        with self.assertRaisesRegex(QueueChanged, 'unbound reservation'):
+            self.index.release_unbound('develop', self.pack_id, 3)
+        self.reconcile('passed')
+        next_id = 'f' * 32
+        self.index.record_pack(next_id, {'pack_id': next_id, 'target': 'develop', 'queue_revision': 4})
+        next_pack = self.index.pack(next_id)
+        assert next_pack is not None
+        self.index.dispatch('develop', 4, next_pack)
+        with self.assertRaisesRegex(QueueChanged, 'queue changed'):
+            self.index.release_unbound('develop', next_id, 3)
+        receipt = self.index.release_unbound('develop', next_id, 4)
+        assert receipt['phase'] == 'released' and self.index.current('develop') is None
+        assert self.fleet.read().revision == 5
+        with self.assertRaisesRegex(QueueChanged, 'No current dispatch'):
+            self.index.bind('develop', next_id, self.owner['run_id'])
+
     def test_smoke_failure_atomically_fuses_queue_without_marking_cars_landed(self):
         result = self.reconcile('failed')
         assert not result['ready'] and result['state'] == 'train_post_smoke_failed'

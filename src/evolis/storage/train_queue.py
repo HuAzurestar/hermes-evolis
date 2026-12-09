@@ -45,7 +45,7 @@ class QueueStorage:
                 dispatch = load_run(conn, 'train-dispatch:' + self.target)
                 if dispatch and event == 'resume' and dispatch['phase'] == 'post_smoke_failed':
                     raise QueueChanged('Review the failed landing before resuming this train')
-                if dispatch and event != 'resume' and dispatch['phase'] != 'completed':
+                if dispatch and event != 'resume' and dispatch['phase'] not in {'completed', 'released'}:
                     raise QueueChanged('A reserved dispatch takes precedence over speculative ejection or admission')
             revision = current + 1
             conn.execute(

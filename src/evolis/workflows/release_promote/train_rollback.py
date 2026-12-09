@@ -7,9 +7,9 @@ from ...connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocat
 from ...connectors.github import github_delivery as gh  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
+from . import train_landing
 from .release_policy import REPO
 from .train_binding import guard_train_claim
-from .train_landing import complete_train_landing
 
 __all__ = ['complete_landing', 'promotion_authorizers', 'rollback_draft']
 
@@ -24,7 +24,7 @@ def complete_landing(root, snapshot, cwd, landing, authorization):
     candidate, merged, plan = landing
     facts = {**candidate, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged,
              'fixed_tag': plan['version'], 'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged}
-    result = complete_train_landing(root, snapshot, cwd, facts)
+    result = train_landing.complete_train_landing(root, snapshot, cwd, facts)
     proposal = (result.get('train_smoke') or {}).get('recovery', {}).get('proposal')
     if not proposal:
         return result
