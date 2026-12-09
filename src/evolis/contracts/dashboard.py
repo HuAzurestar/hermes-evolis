@@ -348,6 +348,8 @@ def _run_mutations(operation, parameter, run_id):
     operation('/runs/{run_id}/actions', 'getRunActions',
               'Read current Run action eligibility. Operator proxy required.', RunActionOptions, [run_id])
     for path, name, description, request in (
+        ('pause', 'pauseRun', 'Pause execution without interrupting an external action.', RunRevisionRequest),
+        ('resume', 'resumeRun', 'Resume an explicitly paused Run without starting a new session.', RunRevisionRequest),
         ('wake', 'requestRunWake', 'Request a retry of the existing wake offer.', RunRevisionRequest),
         ('retry-ready', 'retryRunReady', 'Record one Ready-only retry request.', RunRevisionRequest),
         ('cancel', 'cancelRun', 'Cancel Run execution; external work is not stopped.', CancelRunRequest),

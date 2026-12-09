@@ -179,7 +179,9 @@ export const getRunActions = (profile: string, runId: string) =>
   );
 
 type RunActionBody = {
-  [K in "wake" | "retry-ready"]: components["schemas"]["RunRevisionRequest"];
+  [
+    K in "wake" | "retry-ready" | "pause" | "resume"
+  ]: components["schemas"]["RunRevisionRequest"];
 } & {
   cancel: components["schemas"]["CancelRunRequest"];
   "interaction-recover": components["schemas"]["RecoverInteractionRequest"];

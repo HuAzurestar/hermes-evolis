@@ -397,7 +397,7 @@ class RunStore:
             return {'run_id': run_id, 'revision': snapshot['revision'], 'changed': changed,
                     'control_state': 'cancelled', 'execution_allowed': False}
 
-    def set_execution(self, run_id, *, allowed):
+    def set_execution(self, run_id, *, allowed, expected_revision=None):
         """Apply an explicit local operator decision, without adjudicating any Task."""
         if type(allowed) is not bool:
             raise ValueError('Execution permission must be boolean.')
@@ -410,8 +410,8 @@ class RunStore:
                 raise ValueError(f'Cannot {action} a cancelled Run.')
             control = snapshot.get('control') or {}
             stop_revision = control.get('stop_revision')
-            # Keep the historical fence for old continuations, but do not
-            # mistake a later logout for the previous explicit stop.
+            if expected_revision is not None and (snapshot['revision'] != expected_revision or terminal_state(snapshot)):
+                raise RunConflictError('Run changed or is already terminal.')
             decisions = snapshot['decisions']
             stopped = (type(stop_revision) is int and 0 < stop_revision <= len(decisions)
                        and decisions[stop_revision - 1]['kind'] == 'run_stop'
@@ -425,7 +425,7 @@ class RunStore:
             changed = not unchanged
             if changed:
                 control['execution_allowed'] = allowed
-                decision = {'kind': f'run_{action}', 'source': 'local_cli',
+                decision = {'kind': f'run_{action}', 'source': 'local_cli' if expected_revision is None else 'dashboard',
                             'observed_at': datetime.now(timezone.utc).isoformat(),
                             'execution_allowed': allowed,
                             'binding_id': (control.get('binding') or {}).get('binding_id')}

@@ -19,7 +19,7 @@ from evolis.surfaces.dashboard.dashboard_ready import submit_retry
 from evolis.surfaces.dashboard.dashboard_wake import request_retry, schedule_detached_retry
 from evolis.workflows.development.landing import ready_wait
 
-__all__ = ['cancel', 'options', 'recover', 'retry_ready', 'wake']
+__all__ = ['cancel', 'options', 'recover', 'retry_ready', 'wake', 'pause', 'resume']
 
 
 def options(views, run_id, _params) -> RunActionOptions:
@@ -37,7 +37,34 @@ def options(views, run_id, _params) -> RunActionOptions:
         recovery = RecoverInteractionRequest(expected_revision=revision, claim_id=pending[0]['claim_id'],
                                              interaction_id=pending[0]['interaction_id'])
     return RunActionOptions(expected_revision=revision, cancel=True, wake=wake_eligible,
-                            retry_ready=bool(waiting and not request), recovery=recovery)
+                            retry_ready=bool(waiting and not request), recovery=recovery,
+                            pause=_can_set_execution(snapshot, False), resume=_can_set_execution(snapshot, True))
+
+
+def _can_set_execution(snapshot, allowed):
+    control = snapshot.get('control') or {}
+    if not control.get('binding') or terminal_state(snapshot):
+        return False
+    if not allowed:
+        return control.get('execution_allowed') is True
+    fence = control.get('stop_revision')
+    rows = snapshot['decisions']
+    return (control.get('execution_allowed') is False and type(fence) is int and 0 < fence <= len(rows)
+            and rows[fence - 1]['kind'] == 'run_stop' and not any(row['kind'] == 'run_resume' for row in rows[fence:]))
+
+
+def _set_execution(views, run_id, revision, allowed):
+    if not _can_set_execution(views.queries.run_snapshot(run_id), allowed):
+        raise RunConflictError('Execution control is not available for this Run.')
+    return _receipt(run_id, views.queries.store.set_execution(run_id, allowed=allowed, expected_revision=revision))
+
+
+def pause(views, _dashboard, params, payload):
+    return _set_execution(views, params['run_id'], payload.expected_revision, False)
+
+
+def resume(views, _dashboard, params, payload):
+    return _set_execution(views, params['run_id'], payload.expected_revision, True)
 
 
 def _fields(run_id, payload):

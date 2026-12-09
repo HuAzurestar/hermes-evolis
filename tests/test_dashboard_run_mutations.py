@@ -167,6 +167,37 @@ class RunMutationTests(TestCase):
             self.assertNotIn('interaction_result', after['decisions'][-1])
             expect(recover).to_have_count(0)
 
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_browser_pauses_and_resumes_without_answering(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE),
+              sync_playwright() as playwright, playwright.chromium.launch() as browser):
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': self.site}])
+            page.goto(f'{self.site}/p/default/runs/{self.case.run_id}')
+            pause = page.get_by_role('button', name='Pause Run', exact=True)
+            pause.click()
+            page.get_by_role('button', name='Keep current state').click()
+            self.assertEqual(self.case.read(), self.waiting)
+            pause.click()
+            page.get_by_role('button', name='Confirm pause', exact=True).click()
+            resume = page.get_by_role('button', name='Resume Run', exact=True)
+            expect(resume).to_be_visible()
+            paused = self.case.read()
+            self.assertFalse(paused['control']['execution_allowed'])
+            self.assertEqual(paused['decisions'][-1]['kind'], 'run_stop')
+            self.assertEqual(self.post('resume', {'expected_revision': self.waiting['revision']})[0], 409)
+            self.assertEqual(self.case.read(), paused)
+            resume.click()
+            page.get_by_role('button', name='Confirm resume', exact=True).click()
+            expect(pause).to_be_visible()
+            resumed = self.case.read()
+            self.assertTrue(resumed['control']['execution_allowed'])
+            self.assertEqual(resumed['decisions'][-1]['kind'], 'run_resume')
+            self.assertEqual(resumed['task_states'], self.waiting['task_states'])
+
     def test_recovers_expired_interaction_without_answer_or_unrelated_retry(self):
         revision = self.waiting['revision']
         row = self.waiting['decisions'][-1]

@@ -10,7 +10,13 @@ interface Props {
   recoveryOnly?: boolean;
 }
 
-type Action = "wake" | "retry-ready" | "cancel" | "interaction-recover";
+type Action =
+  | "wake"
+  | "retry-ready"
+  | "cancel"
+  | "interaction-recover"
+  | "pause"
+  | "resume";
 
 export function RunActions({
   profile,
@@ -19,6 +25,10 @@ export function RunActions({
   recoveryOnly = false,
 }: Props) {
   const client = useQueryClient();
+  const [execution, setExecution] = useState<{
+    action: "pause" | "resume";
+    revision: number;
+  } | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<number | null>(null);
   const [confirmRecovery, setConfirmRecovery] = useState<number | null>(null);
   const [reason, setReason] = useState("");
@@ -52,6 +62,22 @@ export function RunActions({
           if (!recovery || confirmRecovery !== expected_revision)
             throw new Error("This interaction is no longer recoverable.");
           return submitRunAction(profile, runId, action, recovery, csrf);
+        case "pause":
+        case "resume":
+          if (
+            execution?.action !== action ||
+            execution.revision !== expected_revision
+          )
+            throw new Error(
+              "Confirm execution control for the current revision.",
+            );
+          return submitRunAction(
+            profile,
+            runId,
+            action,
+            { expected_revision },
+            csrf,
+          );
         default:
           return submitRunAction(
             profile,
@@ -65,6 +91,7 @@ export function RunActions({
     onSettled: async () => {
       setConfirmCancel(null);
       setConfirmRecovery(null);
+      setExecution(null);
       await Promise.all([
         client.invalidateQueries({ queryKey: [profile, "run", runId] }),
         client.invalidateQueries({ queryKey: [profile, "runs"] }),
@@ -84,6 +111,8 @@ export function RunActions({
     !options.isError
   )
     return null;
+  const executionOffer =
+    execution?.revision === values?.expected_revision ? execution : null;
   const controls: { action: Action; label: string }[] = [];
   if (!recoveryOnly && values?.wake)
     controls.push({ action: "wake", label: "Retry wake" });
@@ -105,6 +134,53 @@ export function RunActions({
             void options.refetch();
           }}
         />
+      )}
+      {!recoveryOnly &&
+        values &&
+        (values.pause || values.resume) &&
+        !executionOffer && (
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              setExecution({
+                action: values.pause ? "pause" : "resume",
+                revision: values.expected_revision,
+              });
+            }}
+          >
+            {values.pause ? "Pause Run" : "Resume Run"}
+          </button>
+        )}
+      {executionOffer && (
+        <div className="space-y-2">
+          <p>
+            {executionOffer.action === "pause"
+              ? "Pause blocks new Run work. It does not interrupt work already dispatched."
+              : "Resume permits work on the saved session. It does not open a session or answer an approval."}
+          </p>
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              setExecution(null);
+            }}
+          >
+            Keep current state
+          </button>{" "}
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              mutation.mutate(executionOffer.action);
+            }}
+          >
+            Confirm {executionOffer.action}
+          </button>
+        </div>
       )}
       <div className="flex flex-wrap gap-2">
         {values?.recovery && !recovering && (

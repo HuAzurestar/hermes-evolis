@@ -245,6 +245,8 @@ router.add_api_route(
 )
 
 for _suffix, _name, _action, _body in (
+    ('pause', 'pauseRun', run_actions.pause, mutations.RunRevisionRequest),
+    ('resume', 'resumeRun', run_actions.resume, mutations.RunRevisionRequest),
     ('wake', 'requestRunWake', run_actions.wake, mutations.RunRevisionRequest),
     ('retry-ready', 'retryRunReady', run_actions.retry_ready, mutations.RunRevisionRequest),
     ('cancel', 'cancelRun', run_actions.cancel, mutations.CancelRunRequest),
