@@ -29,8 +29,9 @@ def release_cancelled(root: Path, fleet: Fleet, revision: int, pack_id: str) -> 
     snapshot = RunStore(root).read(owner)
     if snapshot['definition']['id'] != 'evolis-release-promote' or terminal_state(snapshot) != 'cancelled':
         raise QueueChanged('Cancel the owning promotion Run before releasing this dispatch')
+    ready_key = 'ready:' + active['head_sha']
     if any(event.get('kind') == 'delivery_write_intent' and event.get('tool_name') == 'evolis_land_promote'
-           for event in snapshot['decisions']):
+           and event.get('write_key') != ready_key for event in snapshot['decisions']):
         raise QueueChanged('Landing may have started; read back the original promotion before recovery')
     # Cancellation is terminal; the dispatch transaction still compares owner, pack, phase and queue revision.
     return index.release_pending(target, pack_id, revision, owner=owner)

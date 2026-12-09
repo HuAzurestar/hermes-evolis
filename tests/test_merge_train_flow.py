@@ -26,6 +26,7 @@ from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.merge_train.recovery import FailedLanding, prepare_recovery
 from evolis.workflows.release_promote import release_promotion as promotion
 from evolis.workflows.release_promote.release_policy import release_plan
+from evolis.workflows.release_promote.train_binding import train_changelog
 
 __all__: list[str] = []
 
@@ -234,15 +235,22 @@ class TrainScenario(unittest.TestCase):
         car, good, _ = self.cars()
         car = self.add_shared_edit(car, 'car')
         git(self.repo, 'switch', 'develop')
-        self.commit_file(self.repo, 'shared', 'target')
+        self.commit_file(self.repo, 'shared_file.txt', 'target')
         git(self.repo, 'switch', '--detach', self.base)
         prepared = self.train.prepare_ordered('develop', (car, good))
         assert prepared.accepted == (good,)
         assert prepared.ejected == (car,)
+        reason = 'Isolated merge conflict: shared_file.txt'
+        assert dict(prepared.ejection_reasons) == {car.branch: reason}
+        changelog = train_changelog({'tree_sha': 'd' * 40, 'train': {
+            'pack_id': 'e' * 32, 'sources': [], 'ejected': ['f' * 32],
+            'ejection_reasons': {'f' * 32: dict(prepared.ejection_reasons)[car.branch]},
+        }})
+        assert reason in changelog and car.head not in changelog
         with self.db.connect() as conn:
             row = load_run(conn, self.journal.run_id)
         assert row is not None
-        assert row['details']['probes'][0]['conflict_files'] == {car.head: ['shared']}
+        assert row['details']['probes'][0]['conflict_files'] == {car.head: ['shared_file.txt']}
 
     def test_conflict_between_cars_pauses_without_guessing_blame(self):
         cars = self.cars()
@@ -255,7 +263,7 @@ class TrainScenario(unittest.TestCase):
 
     def add_shared_edit(self, car: Car, content: str) -> Car:
         git(self.repo, 'switch', car.branch)
-        head = self.commit_file(self.repo, 'shared', content)
+        head = self.commit_file(self.repo, 'shared_file.txt', content)
         assert car.fixed_tag is not None
         git(self.repo, 'tag', '--force', car.fixed_tag, head)
         git(self.repo, 'switch', '--detach', self.base)

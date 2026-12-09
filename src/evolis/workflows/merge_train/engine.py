@@ -156,9 +156,10 @@ def _failure_reason(bad: Car, evidence: list[dict[str, object]]) -> str:
         record = min(candidates, key=lambda row: row[0])[1]
         if record['status'] == 'merge_conflict':
             files = record.get('conflict_files')
-            if isinstance(files, dict):
-                safe = sorted(path for path in files if isinstance(path, str)
-                              and re.fullmatch(r'[A-Za-z0-9./-]{1,100}', path))[:5]
+            paths = files.get(bad.head) if isinstance(files, dict) else None
+            if isinstance(paths, (tuple, list)):
+                safe = sorted(path for path in paths if isinstance(path, str)
+                              and re.fullmatch(r'[A-Za-z0-9._/-]{1,100}', path))[:5]
                 if safe:
                     return 'Isolated merge conflict: ' + ', '.join(safe)
             return 'Isolated merge conflict (paths in train evidence)'

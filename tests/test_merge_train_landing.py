@@ -115,17 +115,22 @@ class TrainLandingTests(TestCase):
         with self.assertRaisesRegex(QueueChanged, 'before resuming'):
             self.fleet.set_pause(4, paused=False)
 
-    def test_cancelled_owner_can_release_only_before_any_native_landing_write(self):
+    def test_cancelled_owner_can_release_after_ready_but_not_after_merge_intent(self):
         owner = {'definition': {'id': 'evolis-release-promote'}, 'task_states': {'land': 'B'},
                  'control': {}, 'decisions': []}
         with patch('evolis.workflows.merge_train.dispatch.RunStore.read', return_value=owner) as read:
             with self.assertRaisesRegex(QueueChanged, 'Cancel the owning promotion'):
                 release_cancelled(self.root, self.fleet, 3, self.pack_id)
             owner['control'] = {'cancelled': True}
-            owner['decisions'] = [{'kind': 'delivery_write_intent', 'tool_name': 'evolis_land_promote'}]
-            with self.assertRaisesRegex(QueueChanged, 'Landing may have started'):
-                release_cancelled(self.root, self.fleet, 3, self.pack_id)
-            owner['decisions'] = []
+            intent = {'kind': 'delivery_write_intent', 'tool_name': 'evolis_land_promote'}
+            head = '2' * 40
+            ready = {**intent, 'write_key': 'ready:' + head}
+            for blocked in (intent, {**intent, 'write_key': 'merge:' + head},
+                            {**intent, 'write_key': 'merge-retry:' + head}):
+                owner['decisions'] = [ready, blocked]
+                with self.assertRaisesRegex(QueueChanged, 'Landing may have started'):
+                    release_cancelled(self.root, self.fleet, 3, self.pack_id)
+            owner['decisions'] = [ready]
             with self.assertRaisesRegex(QueueChanged, 'queue changed'):
                 release_cancelled(self.root, self.fleet, 2, self.pack_id)
             receipt = release_cancelled(self.root, self.fleet, 3, self.pack_id)
