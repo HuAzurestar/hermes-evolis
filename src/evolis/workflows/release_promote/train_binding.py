@@ -1,18 +1,17 @@
 """Consume a tested train dispatch in a claimed native promotion run."""
 
 import re
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.workspace import WorkspaceError, run_git
-from evolis.connectors.multica.multica_intake import binding
-from evolis.core.run_store import RunStore
-from evolis.storage.database import Database
-from evolis.storage.train_dispatch import DispatchIndex
-from evolis.storage.train_queue import QueueChanged, QueueStorage
-from evolis.workflows.merge_train.fleet import Fleet
-
+from ...connectors.git.workspace import WorkspaceError, run_git  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.multica.multica_intake import binding  # noqa: TID252 - relocatable Hermes payload
+from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
+from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ..merge_train import dispatch  # noqa: TID252 - relocatable Hermes payload
+from ..merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import REPO
 
 __all__ = ['check_revision', 'check_sources', 'guard_train_claim', 'prepare_arguments', 'prepare_selected',
@@ -68,7 +67,6 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
     if anchor not in source_ids:
         raise WorkspaceError('The issue-bound source Run is not in this dispatched train')
     try:
-        dispatch = import_module('evolis.workflows.merge_train.dispatch')
         dispatch.check_dispatch_live(root, manifest, source_ids)
         authorize()
         index.bind(_TARGET, pack_id, run_id)

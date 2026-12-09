@@ -3,11 +3,14 @@
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.merge_train import changed_ranges
-from evolis.connectors.git.workspace import EVOLIS_REPO, github_origin, require_github_origin
-from evolis.core.run_store import RunStore
-from evolis.workflows.release_promote.release_promotion import LAND, WORKFLOW, from_run, pin_heat, pin_preview
-
+from ...connectors.git.merge_train import changed_ranges  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.git.workspace import (  # noqa: TID252 - relocatable Hermes payload
+    EVOLIS_REPO,
+    github_origin,
+    require_github_origin,
+)
+from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
+from ..release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
 from .planning import Car, LineRange
 from .queue import RunNode
 from .topology import Topology
@@ -23,9 +26,9 @@ def _preview(snapshot: dict[str, Any]) -> tuple[str, str]:
     call_id = checkout.get('metadata', {}).get('call_id')
     result = next((d.get('result', {}) for d in decisions if call_id and d.get('call_id') == call_id and
                    d.get('kind') == 'task_tool_finished' and d.get('task_name') == 'land-promote' and
-                   d.get('tool_name') == LAND and d.get('status') == 'ok' and
+                   d.get('tool_name') == release_promotion.LAND and d.get('status') == 'ok' and
                    d.get('claim_id') == checkout.get('claim_id')), {})
-    if (snapshot['definition']['id'] != WORKFLOW or result.get('ready') is not True or
+    if (snapshot['definition']['id'] != release_promotion.WORKFLOW or result.get('ready') is not True or
             result.get('base_branch') != 'develop' or result.get('repository') != EVOLIS_REPO):
         raise ValueError('Stable train source needs a completed develop promotion Run')
     return result['merge_sha'], result['fixed_tag']
@@ -56,14 +59,14 @@ def bind_delivery(root: Path, target: str, run_id: str, *, priority: int = 0, no
         raise ValueError('Train source needs a completed release Run')
     repo = _repo(snapshot)
     if target == 'develop':
-        branch, pinned = from_run(store, EVOLIS_REPO, run_id)
-        head, tag = pin_heat(repo, branch)
+        branch, pinned = release_promotion.from_run(store, EVOLIS_REPO, run_id)
+        head, tag = release_promotion.pin_heat(repo, branch)
         if head != pinned:
             raise ValueError('Heat branch moved after the Run landed')
         changes = tuple(LineRange(*span) for span in changed_ranges(repo, head))
     elif target == 'main':
         branch, changes = 'develop', ()
-        head, tag = pin_preview(repo, branch)
+        head, tag = release_promotion.pin_preview(repo, branch)
         if head is None or (head, tag) != _preview(snapshot):
             raise ValueError('Develop tip does not match the Run fixed-tag receipt')
     else:

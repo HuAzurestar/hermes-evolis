@@ -1,19 +1,18 @@
 """Read back the fixed tag, smoke its exact installed tree and close the train slot."""
 
 import re
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.workspace import WorkspaceError, run_git
-from evolis.connectors.github.merge_train import GitHubTrainVcs
-from evolis.ports import PRIMARY_REPO_KEY, NodeContext, NodeDefinition
-from evolis.storage.database import Database
-from evolis.storage.train_dispatch import DispatchIndex
-from evolis.storage.train_queue import QueueChanged, QueueStorage
-from evolis.workflows.merge_train.fleet import Fleet
-from evolis.workflows.merge_train.local_pack_gate import LocalPackGate
-
+from ...connectors.git.workspace import WorkspaceError, run_git  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
+from ...ports import PRIMARY_REPO_KEY, NodeContext, NodeDefinition  # noqa: TID252 - relocatable Hermes payload
+from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ..merge_train import recovery  # noqa: TID252 - relocatable Hermes payload
+from ..merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
+from ..merge_train.local_pack_gate import LocalPackGate  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import REPO
 
 __all__ = ['complete_train_landing']
@@ -23,7 +22,6 @@ _REPORT = re.compile(r'probe-[a-f0-9]{32}/report\.json')
 
 def _recovery_offer(root: Path, cwd: Path, facts: dict[str, Any]) -> dict[str, Any]:
     """Generate a local candidate only. This result grants no remote write authority."""
-    recovery = import_module('evolis.workflows.merge_train.recovery')
     execution = root / 'evolis' / 'train' / 'packs'
     failed = recovery.FailedLanding(facts['train']['pack_id'], facts['merge_sha'], facts['fixed_tag'])
     try:

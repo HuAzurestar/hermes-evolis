@@ -10,10 +10,14 @@ from http.client import HTTPException, HTTPSConnection
 from pathlib import Path
 from urllib.parse import urlencode
 
-from evolis.connectors.git import workspace
-from evolis.connectors.git.workspace import GitCommandFailure, WorkspaceError, github_repository, require_github_origin
-from evolis.ports import PullRequest, Worktree, validate_repo_key
-
+from ...connectors.git import workspace  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.git.workspace import (  # noqa: TID252 - relocatable Hermes payload
+    GitCommandFailure,
+    WorkspaceError,
+    github_repository,
+    require_github_origin,
+)
+from ...ports import PullRequest, Worktree, validate_repo_key  # noqa: TID252 - relocatable Hermes payload
 from .github_delivery import cli_environment
 
 __all__ = ['DraftScope', 'GitHubTrainVcs']

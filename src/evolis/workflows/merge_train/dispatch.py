@@ -4,13 +4,12 @@ import re
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.workspace import run_git
-from evolis.connectors.github.merge_train import GitHubTrainVcs
-from evolis.ports import PRIMARY_REPO_KEY
-from evolis.storage.database import Database
-from evolis.storage.train_dispatch import DispatchIndex
-from evolis.workflows.release_promote.release_policy import REPO
-
+from ...connectors.git.workspace import run_git  # noqa: TID252 - relocatable Hermes payload
+from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
+from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
+from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
+from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from .fleet import Fleet, QueueChanged
 from .sources import source_repository
 

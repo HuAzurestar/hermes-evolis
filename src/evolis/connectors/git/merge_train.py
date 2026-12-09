@@ -7,8 +7,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from evolis.core.config import git_child_env
-
+from ...core.config import git_child_env  # noqa: TID252 - relocatable Hermes payload
 from .workspace import run_local_git_bytes
 
 __all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'package_version',

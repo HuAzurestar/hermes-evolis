@@ -5,9 +5,8 @@ from typing import Any
 
 from pydantic import TypeAdapter
 
-from evolis.storage.train_dispatch import DispatchIndex
-from evolis.storage.train_queue import QueueChanged, QueueStorage
-
+from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from .queue import DEFAULT_PACK_SIZE, QueuePlan, RunNode, plan_queue
 
 __all__ = ['Fleet', 'FleetState', 'QueueChanged', 'QueueSnapshot']

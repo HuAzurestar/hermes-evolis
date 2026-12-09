@@ -13,8 +13,14 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 
-from evolis.core.config.environment import selected_environment
-from evolis.ports import PRIMARY_REPO_KEY, NodeContext, NodeDefinition, NodeResult, VcsPort
+from ...core.config.environment import selected_environment  # noqa: TID252 - relocatable Hermes payload
+from ...ports import (  # noqa: TID252 - relocatable Hermes payload
+    PRIMARY_REPO_KEY,
+    NodeContext,
+    NodeDefinition,
+    NodeResult,
+    VcsPort,
+)
 
 __all__ = ['LocalPackGate']
 

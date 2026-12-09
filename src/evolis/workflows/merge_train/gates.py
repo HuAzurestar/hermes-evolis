@@ -3,7 +3,12 @@
 import re
 from dataclasses import dataclass
 
-from evolis.ports import PRIMARY_REPO_KEY, NodeContext, NodeDefinition, NodeExecutor
+from ...ports import (  # noqa: TID252 - relocatable Hermes payload
+    PRIMARY_REPO_KEY,
+    NodeContext,
+    NodeDefinition,
+    NodeExecutor,
+)
 
 __all__ = ['Candidate', 'GateUnavailable', 'verify']
 

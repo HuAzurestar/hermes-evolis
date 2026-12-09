@@ -4,10 +4,13 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from uuid import uuid4
 
-from evolis.connectors.git.merge_train import finalize_version, package_version, revert
-from evolis.ports import PRIMARY_REPO_KEY, VcsPort
-from evolis.workflows.release_promote.release_promotion import select_version
-
+from ...connectors.git.merge_train import (  # noqa: TID252 - relocatable Hermes payload
+    finalize_version,
+    package_version,
+    revert,
+)
+from ...ports import PRIMARY_REPO_KEY, VcsPort  # noqa: TID252 - relocatable Hermes payload
+from ..release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
 from .delivery import Proposal
 from .gates import Candidate
 
@@ -33,7 +36,7 @@ def prepare_recovery(vcs: VcsPort, landing: FailedLanding, tags: Collection[str]
     try:
         if tree.base_sha != base:
             raise ValueError('Rollback worktree did not preserve the pinned target')
-        version = select_version(package_version(tree.path, base), target, tags)
+        version = release_promotion.select_version(package_version(tree.path, base), target, tags)
         revert(tree.path, landing.merge_sha)
         head = finalize_version(tree.path, version)
     finally:
