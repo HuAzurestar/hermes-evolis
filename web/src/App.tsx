@@ -4,7 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { listProfiles, subscribe } from "./api/client.js";
 import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
@@ -77,15 +77,76 @@ function ProfilePicker({ profile, root }: { profile: string; root: string }) {
   );
 }
 
+function currentLocation() {
+  return window.location.pathname + window.location.search;
+}
+
+function useDashboardLocation() {
+  const [location, setLocation] = useState(currentLocation);
+  useEffect(() => {
+    const onPop = () => {
+      setLocation(currentLocation());
+    };
+    const onClick = (event: MouseEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey ||
+        !(event.target instanceof Element)
+      )
+        return;
+      const anchor = event.target.closest("a[href]");
+      if (
+        !(anchor instanceof HTMLAnchorElement) ||
+        anchor.target ||
+        anchor.hasAttribute("download")
+      )
+        return;
+      const url = new URL(anchor.href);
+      const source = parseRoute(window.location.pathname);
+      const destination = parseRoute(url.pathname);
+      if (
+        url.origin !== window.location.origin ||
+        url.hash ||
+        !source ||
+        !destination ||
+        source.root !== destination.root
+      )
+        return;
+      event.preventDefault();
+      const next = url.pathname + url.search;
+      if (next !== currentLocation()) {
+        window.history.pushState(null, "", next);
+        setLocation(next);
+        window.scrollTo(0, 0);
+        document
+          .getElementById("dashboard-main")
+          ?.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    document.addEventListener("click", onClick);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      document.removeEventListener("click", onClick);
+    };
+  }, []);
+  return location;
+}
+
 export default function App() {
-  const route = parseRoute(window.location.pathname);
+  const location = useDashboardLocation();
+  const route = parseRoute(location.split("?", 1)[0]);
   if (!route)
     return (
       <main>
         <h1>Dashboard page not found</h1>
       </main>
     );
-  const { profile, root, page, legacy } = route;
+  const { profile, root, page } = route;
   const scope = profileScope(root);
   const props = { profile, root };
   const nav = [
@@ -134,7 +195,6 @@ export default function App() {
               aria-label="Legacy Dashboard"
               className="absolute z-10 grid min-w-40 gap-2 rounded border border-slate-200 bg-white p-3 shadow-md sm:right-0"
             >
-              <a href={legacy}>Legacy page</a>
               <a href={`${scope}/projects`}>Projects</a>
               <a href={`${scope}/integrations`}>Integrations</a>
               <a href={`${scope}/updates`}>Updates</a>
@@ -144,8 +204,11 @@ export default function App() {
           <ReleaseNotice profile={profile} />
         </div>
       </header>
-      <main id="dashboard-main" className="min-w-0 p-4 sm:p-6">
-        <Suspense fallback={<p role="status">Loading Dashboard…</p>}>
+      <main id="dashboard-main" tabIndex={-1} className="min-w-0 p-4 sm:p-6">
+        <Suspense
+          key={location}
+          fallback={<p role="status">Loading Dashboard…</p>}
+        >
           {page === "runs" ? (
             <Runs {...props} />
           ) : page === "trace" ? (

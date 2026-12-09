@@ -7,7 +7,7 @@ from pydantic import StringConstraints
 from .dashboard_mutations import NonEmpty, WireModel
 
 __all__ = ['AssetInventory', 'AssetPlan', 'AssetPlanRequest', 'AssetPlanReceipt',
-           'DefinitionDetail', 'DefinitionKind', 'DefinitionNode', 'asset_operations']
+           'DefinitionDetail', 'DefinitionKind', 'DefinitionNode', 'WorkflowConfiguration', 'asset_operations']
 
 DefinitionKind = Literal['workflow', 'task']
 
@@ -62,6 +62,11 @@ class AssetPlanReceipt(WireModel):
     revision: PlanRevision
 
 
+class WorkflowConfiguration(WireModel):
+    revision: PlanRevision
+    override_json: Annotated[str, StringConstraints(max_length=16000)]
+
+
 def asset_operations(operation, parameter):
     operation('/assets', 'listAssets', 'Read local asset inventory without installing or repairing anything.',
               AssetInventory)
@@ -72,5 +77,11 @@ def asset_operations(operation, parameter):
     name = parameter('name', NonEmpty, location='path', description='Bundled Workflow name.')
     operation(path, 'previewAssetUpgrade', 'Preview local Workflow install or upgrade. Operator proxy required.',
               AssetPlan, [name])
+    config = '/assets/workflow/{name}/configuration'
+    operation(config, 'getWorkflowConfiguration', 'Read a revision-bound local override. Operator proxy required.',
+              WorkflowConfiguration, [name])
+    operation(config, 'saveWorkflowConfiguration',
+              'Save an override for future Runs. Operator proxy and CSRF required.',
+              WorkflowConfiguration, [name], body=WorkflowConfiguration)
     operation(path, 'applyAssetUpgrade', 'Apply the exact preview. Operator proxy and CSRF required.',
               AssetPlanReceipt, [name], body=AssetPlanRequest)

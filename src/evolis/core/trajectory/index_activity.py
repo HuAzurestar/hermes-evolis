@@ -26,7 +26,8 @@ _MAX_HEALTH_WINDOWS = 8
 _MAX_HEALTH_GROUPS = 8192
 
 _RUN_ROWS = '''
-    SELECT event_id, observed_at, track, kind, task, outcome
+    SELECT event_id, observed_at, track, kind, task, outcome, provider, model, tool, duration_ms,
+           input_tokens, output_tokens, session_id, turn_id
     FROM events
     WHERE run_id = ? AND (observed_at, event_id) > (?, ?)
         AND track IN ('agent', 'evolis') AND length(event_id) = 32 AND event_id NOT GLOB '*[^a-f0-9]*'

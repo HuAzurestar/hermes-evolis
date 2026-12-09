@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getInsights } from "../api/client.js";
-import { ReadError, cellClass, linkClass } from "./readViews.js";
+import {
+  IndexUnavailable,
+  ReadError,
+  cellClass,
+  indexUnavailable,
+  linkClass,
+} from "./readViews.js";
 
 type Schema = components["schemas"];
 type Metrics = Schema["HealthMetrics"];
@@ -104,13 +110,16 @@ export default function Insights({
   const insights = useQuery({
     queryKey: [profile, "insights"],
     queryFn: () => getInsights(profile),
+    refetchInterval: ({ state }) =>
+      indexUnavailable(state.error) ? 3000 : false,
   });
   const data = insights.data;
   return (
     <section className="space-y-6">
       <h1 className="text-2xl font-semibold">Insights</h1>
       {insights.isPending && <p role="status">Loading insights…</p>}
-      {insights.isError && (
+      {indexUnavailable(insights.error) && <IndexUnavailable />}
+      {insights.isError && !indexUnavailable(insights.error) && (
         <ReadError
           message="Could not load insights."
           retry={() => {

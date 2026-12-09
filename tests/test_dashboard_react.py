@@ -264,11 +264,15 @@ class DashboardReactTests(unittest.TestCase):
                 page.get_by_role('button', name='Raw events (redacted)').click()
                 expect(page.get_by_text('Redacted fixture event', exact=False)).to_be_visible()
                 for nav, heading, text in [('Insights', 'Insights', 'Friction hotspots'),
-                                            ('Approvals & input', 'Approvals', 'Blocked Runs'),
+                                            ('Approvals & input', 'Approvals', 'Pending approvals and input'),
                                             ('System', 'System', 'Configuration checks')]:
                     page.get_by_role('link', name=nav, exact=True).click()
                     expect(page.get_by_role('heading', name=heading, exact=True)).to_be_visible()
                     expect(page.get_by_role('heading', name=text, exact=True)).to_be_visible()
+                page.get_by_role('link', name='Approvals & input', exact=True).click()
+                other = page.locator('details').filter(has_text='Other blocked Runs (1)')
+                expect(other.locator('summary')).to_have_text('Other blocked Runs (1)')
+                expect(other).to_have_js_property('open', False)
                 self.assertEqual(errors, [])
                 self.assertEqual(writes, [])
             finally:

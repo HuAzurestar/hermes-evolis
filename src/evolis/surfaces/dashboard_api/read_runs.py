@@ -103,6 +103,21 @@ def _page_summary(views, summary, session):
     return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot, session))
 
 
+def _with_wait_start(views, summary):
+    if is_preview(views) or summary.activity != 'awaiting_human' or summary.state != 'B':
+        return summary
+    try:
+        snapshot = views.queries.run_snapshot(summary.run_id)
+    except QueryNotFound:
+        return summary
+    if snapshot['revision'] != summary.revision:
+        return summary
+    pending = pending_clarify(snapshot)
+    if not pending or not _interaction(snapshot, summary.current_task, pending=pending):
+        return summary
+    return summary.model_copy(update={'answerable': True, 'waiting_since': aware_time(pending[0].get('observed_at'))})
+
+
 def list_runs(views, params):
     sort = params.get('sort', 'active_first')
     status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
@@ -111,16 +126,23 @@ def list_runs(views, params):
     runs = [item for item in runs if status is None or status == _status(item)]
 
     def order(item):
-        at = item.updated_at if sort == 'updated_desc' else item.created_at
+        active_first = sort == 'active_first' and item.activity == 'active'
+        at = item.updated_at if sort == 'updated_desc' or active_first else item.created_at
         return sort == 'active_first' and item.activity == 'active', at is not None, at
 
     runs.sort(key=attrgetter('run_id'))
-    runs.sort(key=order, reverse=True)
+    if sort == 'waiting_asc':
+        runs = [_with_wait_start(views, item) for item in runs]
+        runs.sort(key=lambda item: (not item.answerable, item.waiting_since is None, item.waiting_since))
+    else:
+        runs.sort(key=order, reverse=True)
     resource = ('runs', status, sort, state, workflow)
     page = page_items(views, resource, runs, params, identity=attrgetter('run_id'))
     session = session_context(views) if page['items'] and not is_preview(views) else None
     return RunPage(items=[_page_summary(views, item, session) for item in page['items']],
-                   next_cursor=page['next_cursor'])
+                   next_cursor=page['next_cursor'], total=len(runs),
+                   active=sum(item.activity == 'active' for item in runs),
+                   awaiting_human=sum(item.activity == 'awaiting_human' for item in runs))
 
 
 def _questions(spec):
@@ -159,8 +181,8 @@ def _approval_reason(spec, candidate):
     return f'{action} · Candidate {head}' + (f' · Target {branch}' if branch else '')
 
 
-def _interaction(snapshot, task):
-    if not (pending := pending_clarify(snapshot)):
+def _interaction(snapshot, task, *, pending=None):
+    if not (pending := pending or pending_clarify(snapshot)):
         return None
     wait, candidate = pending
     if wait['kind'] != 'interaction_wait' or wait['task_name'] != task or approval_expired(candidate):

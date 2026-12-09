@@ -47,6 +47,10 @@ class ReleaseCheck:
     def start_install(self, channel, tag, commit, token):
         if not token.isascii() or not compare_digest(token, self.token):
             return HTTPStatus.FORBIDDEN
+        return self.install_checked_release(channel, tag, commit)
+
+    def install_checked_release(self, channel, tag, commit):
+        """Admit an exact release after the transport has authorized the operator."""
         with self.lock:
             release = self.result.get(channel) if isinstance(self.result, dict) else None
             if (self.pending or self.finished or release is None or (release.tag, release.commit) != (tag, commit)

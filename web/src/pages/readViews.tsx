@@ -1,4 +1,5 @@
 import type { components } from "../api.js";
+import { DashboardReadError } from "../api/client.js";
 
 type RunSummary = components["schemas"]["RunSummary"];
 
@@ -9,6 +10,25 @@ const activities: Record<RunSummary["activity"], string> = {
   pending_wake: "Pending wake",
   inactive: "Inactive",
 };
+
+const taskStateLabels: Record<RunSummary["state"], string> = {
+  C: "Not available",
+  P: "Ready to claim",
+  R: "Claimed",
+  Q: "Waiting for delegated work",
+  B: "Blocked",
+  E: "Execution error",
+  F: "Failed",
+  S: "Succeeded",
+};
+
+export function TaskStateLabel({ value }: { value: RunSummary["state"] }) {
+  return (
+    <span className="inline-block rounded border border-slate-500/35 px-1.5 text-xs">
+      {taskStateLabels[value]}
+    </span>
+  );
+}
 
 export function Activity({ value }: { value: RunSummary["activity"] }) {
   return (
@@ -65,6 +85,18 @@ export function ReadError({
         Retry
       </button>
     </div>
+  );
+}
+
+export function indexUnavailable(error: unknown): boolean {
+  return error instanceof DashboardReadError && error.status === 503;
+}
+
+export function IndexUnavailable() {
+  return (
+    <p role="status" className="my-3 rounded border border-amber-500/50 p-3">
+      索引暂不可用，可能正在迁移。请稍候，页面将自动刷新。
+    </p>
   );
 }
 

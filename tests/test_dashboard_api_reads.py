@@ -139,6 +139,37 @@ class DashboardReadTests(TestCase):
             with self.subTest(text=text):
                 self.assertIsNone(safe_text(text))
 
+    def test_approval_pages_order_current_waits_before_nonanswerable_blocks(self):
+        store = self.binding.store
+
+        def begin(n, mode, **spec):
+            actor, run_id = self.create(n)
+            self.checkout.submit(actor, 'A', 'claim')
+            snap = store.read(run_id)
+            begin_interaction(store, run_id, expected_revision=snap['revision'], task_name='A',
+                              claim_id=snap['control']['claims']['A']['claim_id'], turn_id='local-turn',
+                              call_id=f'wait-{n}', reason='Input needed', mode=mode, **spec)
+            return run_id
+
+        other = begin(1, 'env_secret', env_vars=[{'name': 'DEMO_KEY'}])
+        question = dict(question='Continue?', kind='single_select', choices=['Continue', 'Stop'])
+        first = begin(2, 'question', questions=[question])
+        second = begin(3, 'question', questions=[question])
+        views = RunViews(self.root, profile='dev')
+        filters = dict(state='B', sort='waiting_asc', limit=1)
+        page = reads.list_runs(views, filters)
+        self.assertEqual((page.total, page.active, page.awaiting_human), (3, 0, 3))
+        self.assertEqual(page.items[0].run_id, first)
+        assert page.items[0].waiting_since is not None
+        next_page = reads.list_runs(views, filters | {'cursor': page.next_cursor})
+        self.assertEqual(next_page.items[0].run_id, second)
+        assert next_page.items[0].waiting_since is not None
+        self.assertLess(page.items[0].waiting_since, next_page.items[0].waiting_since)
+        last = reads.list_runs(views, filters | {'cursor': next_page.next_cursor})
+        self.assertEqual(last.items[0].run_id, other)
+        self.assertIsNone(last.items[0].waiting_since)
+        self.assertIsNone(last.next_cursor)
+
     def test_false_running_is_inactive_and_has_exact_insights_drilldown(self):
         actor, run_id = self.create(1)
         self.checkout.submit(actor, 'A', 'claim')
@@ -224,8 +255,10 @@ class DashboardReadTests(TestCase):
         at = datetime(2020, 1, 1, tzinfo=timezone.utc)
         event_ids = [store.append(track='agent', kind=kind, trajectory_id=run_id, run_id=run_id,
                                   observed_at=at.isoformat(), session_id='hidden-host', turn_id='hidden-turn',
-                                  summary='private /home/user/path', payload={'raw': 'never-copy'})
-                     for kind in ('tool.finished', 'other_event')]
+                                  summary='private /home/user/path', payload={'raw': 'never-copy'},
+                                  provider='test-provider', model='test-model', tool='test.tool', duration_ms=0,
+                                  usage={'input_tokens': 4, 'output_tokens': 0})
+                     for kind in ('tool.finished', 'host_approval_event')]
         # Neither endpoint needs raw JSONL or blobs when the index is present.
         with patch.object(TrajectoryStore, 'published_events', side_effect=AssertionError('GET read the log')):
             raw = reads.trajectory_events(views, run_id, {})
@@ -236,6 +269,13 @@ class DashboardReadTests(TestCase):
             tree_rest = reads.trajectory_tree(views, run_id, {'cursor': tree_page.next_cursor})
         raw_ids = [event.event_id for event in raw.items if event.event_id in event_ids]
         self.assertEqual(raw_ids, sorted(event_ids))
+        recorded = [event for event in raw.items if event.event_id in event_ids]
+        self.assertEqual(len({event.turn_group for event in recorded}), 1)
+        self.assertIn(recorded[0].turn_group, {node.node_id for node in tree.items if node.label == 'Turn'})
+        approval = next(event for event in recorded if event.kind == 'host_approval_event')
+        self.assertEqual(approval.summary, 'Host tool approval')
+        self.assertEqual((approval.provider, approval.model, approval.tool), ('test-provider', 'test-model', 'test.tool'))
+        self.assertEqual((approval.duration_ms, approval.input_tokens, approval.output_tokens), (0, 4, 0))
         self.assertEqual(page.items + rest.items, raw.items)
         self.assertEqual(tree_page.items + tree_rest.items, tree.items)
         for marker in ('hidden-host', 'hidden-turn', 'private', 'never-copy'):

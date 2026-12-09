@@ -1,6 +1,8 @@
 """Profile-local integration settings; remote operations are read-only discovery."""
 
 from contextlib import contextmanager
+from hashlib import sha256
+import json
 from http import HTTPStatus
 import re
 from secrets import compare_digest
@@ -335,6 +337,29 @@ def _configuration_write(path):
                 raise _ConfigChanged
 
         yield unchanged
+
+
+def integration_config_document(backend, root):
+    config = backend.load_config(root)
+    encoded = json.dumps(config, ensure_ascii=False, indent=2, sort_keys=True)
+    revision = sha256(str(root).encode() + b'\0' + encoded.encode()).hexdigest()
+    return revision, encoded
+
+
+def save_integration_document(backend, root, revision, encoded):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError('Duplicate JSON keys')
+        return result
+
+    candidate = json.loads(encoded, object_pairs_hook=unique)
+    with _configuration_write(root / backend.CONFIG) as unchanged:
+        if integration_config_document(backend, root)[0] != revision:
+            return None
+        unchanged()
+        backend.save_config(root, candidate)
+        return integration_config_document(backend, root)
 
 
 def _save(backend, root, action, fields):

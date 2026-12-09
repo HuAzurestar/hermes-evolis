@@ -44,7 +44,9 @@ class DashboardContractTests(unittest.TestCase):
                                         'cancelRun', 'recoverRunInteraction', 'checkUpdates', 'recordFeedback',
                                         'applyAssetUpgrade', 'editProject', 'projectResources', 'editTrainGraph',
                                         'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack',
-                                        'dispatchTrainPack', 'releaseTrainDispatch', 'reconcileTrainRollback'})
+                                        'dispatchTrainPack', 'releaseTrainDispatch', 'reconcileTrainRollback',
+                                        'saveWorkflowConfiguration', 'saveIntegrationConfiguration',
+                                        'installUpdate', 'pauseRun', 'resumeRun'})
                     self.assertEqual(operation['security'], [{'DashboardCsrf': []}])
                     self.assertIn('409', operation['responses'])
                 if key == 'restartDaemon':
@@ -68,7 +70,9 @@ class DashboardContractTests(unittest.TestCase):
             'getProjectEditor', 'editProject', 'projectResources',
             'getTrainGraph', 'getTrainQueue', 'getTrainPlan', 'getTrainConfig',
             'editTrainGraph', 'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack', 'dispatchTrainPack',
-            'releaseTrainDispatch', 'reconcileTrainRollback',
+            'releaseTrainDispatch', 'reconcileTrainRollback', 'installUpdate', 'pauseRun', 'resumeRun',
+            'getWorkflowConfiguration', 'saveWorkflowConfiguration',
+            'getIntegrationConfiguration', 'saveIntegrationConfiguration',
         })
         for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(document)):
             prefix = '#/components/schemas/'

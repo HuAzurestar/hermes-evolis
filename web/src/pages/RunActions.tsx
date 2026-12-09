@@ -7,13 +7,30 @@ interface Props {
   profile: string;
   runId: string;
   csrf: string;
+  recoveryOnly?: boolean;
 }
 
-type Action = "wake" | "retry-ready" | "cancel" | "interaction-recover";
+type Action =
+  | "wake"
+  | "retry-ready"
+  | "cancel"
+  | "interaction-recover"
+  | "pause"
+  | "resume";
 
-export function RunActions({ profile, runId, csrf }: Props) {
+export function RunActions({
+  profile,
+  runId,
+  csrf,
+  recoveryOnly = false,
+}: Props) {
   const client = useQueryClient();
+  const [execution, setExecution] = useState<{
+    action: "pause" | "resume";
+    revision: number;
+  } | null>(null);
   const [confirmCancel, setConfirmCancel] = useState<number | null>(null);
+  const [confirmRecovery, setConfirmRecovery] = useState<number | null>(null);
   const [reason, setReason] = useState("");
   const [pruneWorktree, setPruneWorktree] = useState(false);
   const options = useQuery({
@@ -42,9 +59,25 @@ export function RunActions({ profile, runId, csrf }: Props) {
             csrf,
           );
         case "interaction-recover":
-          if (!recovery)
+          if (!recovery || confirmRecovery !== expected_revision)
             throw new Error("This interaction is no longer recoverable.");
           return submitRunAction(profile, runId, action, recovery, csrf);
+        case "pause":
+        case "resume":
+          if (
+            execution?.action !== action ||
+            execution.revision !== expected_revision
+          )
+            throw new Error(
+              "Confirm execution control for the current revision.",
+            );
+          return submitRunAction(
+            profile,
+            runId,
+            action,
+            { expected_revision },
+            csrf,
+          );
         default:
           return submitRunAction(
             profile,
@@ -57,6 +90,8 @@ export function RunActions({ profile, runId, csrf }: Props) {
     },
     onSettled: async () => {
       setConfirmCancel(null);
+      setConfirmRecovery(null);
+      setExecution(null);
       await Promise.all([
         client.invalidateQueries({ queryKey: [profile, "run", runId] }),
         client.invalidateQueries({ queryKey: [profile, "runs"] }),
@@ -66,14 +101,27 @@ export function RunActions({ profile, runId, csrf }: Props) {
   const values = options.data;
   const confirming =
     confirmCancel !== null && confirmCancel === values?.expected_revision;
+  const recovering =
+    confirmRecovery !== null && confirmRecovery === values?.expected_revision;
+  if (
+    recoveryOnly &&
+    !values?.recovery &&
+    !mutation.data &&
+    !mutation.isError &&
+    !options.isError
+  )
+    return null;
+  const executionOffer =
+    execution?.revision === values?.expected_revision ? execution : null;
   const controls: { action: Action; label: string }[] = [];
-  if (values?.wake) controls.push({ action: "wake", label: "Retry wake" });
-  if (values?.retry_ready)
+  if (!recoveryOnly && values?.wake)
+    controls.push({ action: "wake", label: "Retry wake" });
+  if (!recoveryOnly && values?.retry_ready)
     controls.push({ action: "retry-ready", label: "Request Ready retry" });
-  if (values?.recovery)
+  if (values?.recovery && recovering)
     controls.push({
       action: "interaction-recover",
-      label: "Recover expired interaction (no answer)",
+      label: "Confirm recovery",
     });
   if (values?.cancel && confirming)
     controls.push({ action: "cancel", label: "Confirm cancellation" });
@@ -87,8 +135,67 @@ export function RunActions({ profile, runId, csrf }: Props) {
           }}
         />
       )}
+      {!recoveryOnly &&
+        values &&
+        (values.pause || values.resume) &&
+        !executionOffer && (
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              setExecution({
+                action: values.pause ? "pause" : "resume",
+                revision: values.expected_revision,
+              });
+            }}
+          >
+            {values.pause ? "Pause Run" : "Resume Run"}
+          </button>
+        )}
+      {executionOffer && (
+        <div className="space-y-2">
+          <p>
+            {executionOffer.action === "pause"
+              ? "Pause blocks new Run work. It does not interrupt work already dispatched."
+              : "Resume permits work on the saved session. It does not open a session or answer an approval."}
+          </p>
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              setExecution(null);
+            }}
+          >
+            Keep current state
+          </button>{" "}
+          <button
+            className={buttonClass}
+            type="button"
+            disabled={mutation.isPending}
+            onClick={() => {
+              mutation.mutate(executionOffer.action);
+            }}
+          >
+            Confirm {executionOffer.action}
+          </button>
+        </div>
+      )}
       <div className="flex flex-wrap gap-2">
-        {values?.cancel && !confirming && (
+        {values?.recovery && !recovering && (
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={mutation.isPending}
+            onClick={() => {
+              setConfirmRecovery(values.expected_revision);
+            }}
+          >
+            Recover expired interaction
+          </button>
+        )}
+        {!recoveryOnly && values?.cancel && !confirming && (
           <button
             type="button"
             className={buttonClass}
@@ -116,6 +223,24 @@ export function RunActions({ profile, runId, csrf }: Props) {
           </button>
         ))}
       </div>
+      {recovering && (
+        <div className="space-y-2">
+          <p>
+            Recovery retires this expired offer without approving or declining
+            it. Resume the Run to request a fresh offer.
+          </p>
+          <button
+            type="button"
+            className={buttonClass}
+            disabled={mutation.isPending}
+            onClick={() => {
+              setConfirmRecovery(null);
+            }}
+          >
+            Keep expired offer
+          </button>
+        </div>
+      )}
       {confirming && (
         <div className="space-y-2">
           <p>

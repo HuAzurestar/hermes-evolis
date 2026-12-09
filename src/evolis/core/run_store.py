@@ -12,7 +12,7 @@ import re
 import tempfile
 import time
 import unicodedata
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
@@ -21,7 +21,6 @@ from ..connectors.git.workspace import create_workspace, discard_workspace
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
 SUMMARY_LIMIT = 160
-
 
 def normalize_summary(value, *, truncate=False):
     """Keep display metadata short and single-line, independent of Task text."""
@@ -35,7 +34,6 @@ def normalize_summary(value, *, truncate=False):
     if truncate:
         return None
     raise ValueError(f'Summary must be non-empty plain text of at most {SUMMARY_LIMIT} characters.')
-
 
 class RunConflictError(ValueError):
     """A decision was based on an older committed Run revision."""
@@ -66,7 +64,6 @@ def _writer_lock(path: Path):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         yield
 
-
 def _replace(source, destination):
     # A normal Windows reader can briefly prevent replacement while its handle
     # is open. If the sharing violation persists, fail without changing state.
@@ -79,7 +76,6 @@ def _replace(source, destination):
             if getattr(exc, 'winerror', None) not in (5, 32) or time.monotonic() >= deadline:
                 raise
             time.sleep(0.02)
-
 
 def _publish(path: Path, snapshot: Any) -> None:
     data = (json.dumps(snapshot, ensure_ascii=False, allow_nan=False, indent=2) + '\n').encode('utf-8')
@@ -112,7 +108,27 @@ def _validate_states(nodes, states):
         if (status == 'C') != locked:
             raise ValueError(f'task {task_id!r} state {status!r} conflicts with its dependencies')
 
-
+def _check_execution_revision(snapshot: dict[str, Any], expected_revision: int | None,
+                              terminal: str | None, action: str) -> None:
+    if expected_revision is not None and (snapshot['revision'] != expected_revision or terminal):
+        raise RunConflictError('Run changed or is already terminal.')
+    if terminal == 'cancelled':
+        raise ValueError(f'Cannot {action} a cancelled Run.')
+def _apply_provider_resume_fence(snapshot: dict[str, Any], control: dict[str, Any], stop_revision: Any) -> None:
+    if waiting := control.get('await'):
+        binding = control['binding']
+        for row in reversed(snapshot['decisions']):
+            if (row['kind'] == 'external_operation_started'
+                    and row.get('operation_id') == waiting.get('operation_id')
+                    and row.get('binding_id') == binding['binding_id']
+                    and row.get('session_id') == binding['session_id']
+                    and snapshot['task_states'].get(row.get('task_name')) == 'Q'):
+                claim: Any = control.get('claims', {}).get(row['task_name']) or {}
+                if (claim.get('binding_id') == binding['binding_id']
+                        and claim.get('claim_id') == row.get('claim_id')):
+                    # Authorize a provider read, never a redispatch.
+                    waiting['provider_resume_fence'] = stop_revision
+                break
 class RunStore:
     """Create, read and atomically update Runs beneath an explicit Profile root."""
 
@@ -272,7 +288,7 @@ class RunStore:
         return {'run_id': snapshot['run_id'], 'revision': snapshot['revision'],
                 'operation_id': operation_id, 'outcome': 'unknown'}
 
-    def abort_wait(self, run_id, task_name, operation_id, *, expected_revision, reason):
+    def abort_wait(self, run_id, task_name, operation_id, *, expected_revision: int, reason):
         """Revoke the exact local Q reservation; never adjudicate or cancel remote work."""
         from .session_binding import terminal_state
 
@@ -397,7 +413,7 @@ class RunStore:
             return {'run_id': run_id, 'revision': snapshot['revision'], 'changed': changed,
                     'control_state': 'cancelled', 'execution_allowed': False}
 
-    def set_execution(self, run_id, *, allowed):
+    def set_execution(self, run_id, *, allowed, expected_revision: int | None = None) -> dict[str, Any]:
         """Apply an explicit local operator decision, without adjudicating any Task."""
         if type(allowed) is not bool:
             raise ValueError('Execution permission must be boolean.')
@@ -405,13 +421,10 @@ class RunStore:
 
         action = 'resume' if allowed else 'stop'
         for _ in range(8):
-            snapshot = self.read(run_id)
-            if terminal_state(snapshot) == 'cancelled':
-                raise ValueError(f'Cannot {action} a cancelled Run.')
-            control = snapshot.get('control') or {}
+            snapshot = cast("dict[str, Any]", self.read(run_id))
+            _check_execution_revision(snapshot, expected_revision, terminal_state(snapshot), action)
+            control: Any = snapshot.get('control') or {}
             stop_revision = control.get('stop_revision')
-            # Keep the historical fence for old continuations, but do not
-            # mistake a later logout for the previous explicit stop.
             decisions = snapshot['decisions']
             stopped = (type(stop_revision) is int and 0 < stop_revision <= len(decisions)
                        and decisions[stop_revision - 1]['kind'] == 'run_stop'
@@ -421,40 +434,26 @@ class RunStore:
                 raise ValueError('No saved main Session binding to resume.')
             if allowed and not stopped and control.get('execution_allowed') is not True:
                 raise ValueError('Run was not explicitly stopped; resume cannot grant new control.')
-            unchanged = control.get('execution_allowed') is True if allowed else stopped
-            changed = not unchanged
-            if changed:
+            if changed := not (control.get('execution_allowed') is True if allowed else stopped):
                 control['execution_allowed'] = allowed
-                decision = {'kind': f'run_{action}', 'source': 'local_cli',
+                binding: Any = control.get('binding') or {}
+                decision: dict[str, Any] = {'kind': f'run_{action}',
+                            'source': 'local_cli' if expected_revision is None else 'dashboard',
                             'observed_at': datetime.now(timezone.utc).isoformat(),
                             'execution_allowed': allowed,
-                            'binding_id': (control.get('binding') or {}).get('binding_id')}
+                            'binding_id': binding.get('binding_id')}
                 if not allowed:
                     control['stop_revision'] = snapshot['revision'] + 1
-                    # No live TUI transport is available to this offline CLI.
                     decision['host_interrupt'] = 'unknown'
-                elif waiting := control.get('await'):
-                    binding = control['binding']
-                    for row in reversed(decisions):
-                        if (row['kind'] == 'external_operation_started'
-                                and row.get('operation_id') == waiting.get('operation_id')
-                                and row.get('binding_id') == binding['binding_id']
-                                and row.get('session_id') == binding['session_id']
-                                and snapshot['task_states'].get(row.get('task_name')) == 'Q'):
-                            claim = control.get('claims', {}).get(row['task_name']) or {}
-                            if (claim.get('binding_id') == binding['binding_id']
-                                    and claim.get('claim_id') == row.get('claim_id')):
-                                # Authorize another read of this provider operation, not
-                                # a redispatch or reuse of a pre-stop delivery token.
-                                waiting['provider_resume_fence'] = stop_revision
-                            break
+                else:
+                    _apply_provider_resume_fence(snapshot, control, stop_revision)
                 try:
                     snapshot = self.commit(run_id, expected_revision=snapshot['revision'],
                                            task_states={}, decision=decision, control=control)
                 except RunConflictError:
                     continue
-            result = {'run_id': run_id, 'revision': snapshot['revision'],
-                      'execution_allowed': allowed, 'changed': changed}
+            result: dict[str, Any] = {'run_id': run_id, 'revision': snapshot['revision'],
+                                      'execution_allowed': allowed, 'changed': changed}
             if not allowed:
                 result['host_interrupt'] = 'unknown'
             else:
