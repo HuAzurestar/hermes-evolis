@@ -104,6 +104,11 @@ def guard_train_claim(root: Path, snapshot: dict, plan: dict, authorize):
     train = plan.get('train')
     if train is None:
         return plan, authorize
+    index = DispatchIndex(Database.for_profile(root))
+    if outcome := index.outcome(train['pack_id']):
+        if outcome.get('promotion_run_id') != snapshot['run_id']:
+            raise WorkspaceError('The posted train receipt belongs to another promotion')
+        return plan, _deny_finished
 
     def check_owner():
         _, row = _current(root, train['pack_id'])
@@ -116,6 +121,10 @@ def guard_train_claim(root: Path, snapshot: dict, plan: dict, authorize):
 
     check_owner()
     return plan, check
+
+
+def _deny_finished(**_kwargs):
+    raise WorkspaceError('The train already has a recorded landing outcome; only readback is allowed')
 
 
 def check_revision(plan, revisions):

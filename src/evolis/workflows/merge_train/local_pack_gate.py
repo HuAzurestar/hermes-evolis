@@ -60,16 +60,23 @@ def _suite_ran(log: Path) -> bool:
         return _SUITE_COUNT.search(stream.read(_LOG_TAIL_BYTES)) is not None
 
 
-def _checks(root: Path, source: Path, evidence: Path) -> tuple[_Verdict, list[dict[str, object]]]:
+def _checks(root: Path, source: Path, evidence: Path,
+            fixed_tag: str | None) -> tuple[_Verdict, list[dict[str, object]]]:
     env = _test_environment(root)
     venv = root / 'venv'
     python = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
     outcomes: list[dict[str, object]] = []
-    for step, binary, options in (
-        ('venv', Path(sys.executable), ('-I', '-m', 'venv', str(venv))),
-        ('install', python, ('-I', '-m', 'pip', '--isolated', 'install', '.[quality]')),
+    local_checks = (
         ('smoke', python, ('-I', '-c', _CLI_SMOKE, '--help')),
         ('unittest', python, ('-m', 'unittest', 'discover', '-s', 'tests', '-v')),
+    )
+    landed_checks = (('doctor-run', python, ('-I', '-m', 'evolis.surfaces.train_release_probe', fixed_tag)),) if (
+        fixed_tag is not None
+    ) else local_checks
+    for step, binary, options in (
+        ('venv', Path(sys.executable), ('-I', '-m', 'venv', str(venv))),
+        ('install', python, ('-I', '-m', 'pip', '--isolated', 'install', '.' if fixed_tag else '.[quality]')),
+        *landed_checks,
     ):
         outcome: dict[str, object] = {'step': step, 'command': [str(binary), *options], 'exit_code': None}
         outcomes.append(outcome)
@@ -81,7 +88,7 @@ def _checks(root: Path, source: Path, evidence: Path) -> tuple[_Verdict, list[di
         if step == 'unittest' and not _suite_ran(evidence / 'unittest.log'):
             return 'pending', outcomes
         if code != 0:
-            return ('failed' if step == 'unittest' and code == 1 else 'pending'), outcomes
+            return ('failed' if step in {'unittest', 'doctor-run'} and code == 1 else 'pending'), outcomes
     return 'succeeded', outcomes
 
 
@@ -94,7 +101,11 @@ class LocalPackGate:
 
     def execute(self, node: NodeDefinition, context: NodeContext) -> NodeResult:
         facts = dict(context.inputs)
-        if node.id != 'merge_train.pre_merge' or not isinstance(head := facts.get('head_sha'), str):
+        if not isinstance(head := facts.get('head_sha'), str):
+            return NodeResult('pending', facts)
+        fixed_tag = facts.get('fixed_tag')
+        if not (node.id == 'merge_train.pre_merge' and fixed_tag is None or
+                node.id == 'merge_train.post_merge' and isinstance(fixed_tag, str)):
             return NodeResult('pending', facts)
         probe = self.evidence / ('probe-' + uuid4().hex)
         probe.mkdir(mode=0o700)
@@ -108,7 +119,7 @@ class LocalPackGate:
                 shutil.copytree(tree.path, source, symlinks=True, ignore=shutil.ignore_patterns('.git'))
             finally:
                 self.vcs.remove_worktree(tree, repo_key=PRIMARY_REPO_KEY)
-            status, outcomes = _checks(root, source, probe)
+            status, outcomes = _checks(root, source, probe, fixed_tag if isinstance(fixed_tag, str) else None)
         (probe / 'report.json').write_text(json.dumps({**facts, 'status': status, 'steps': outcomes}) + '\n',
                                           encoding='utf-8')
         return NodeResult(status, {**facts, 'report': str(probe.name + '/report.json')})

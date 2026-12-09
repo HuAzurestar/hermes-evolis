@@ -1,9 +1,11 @@
 """Manual train graph mutations and durable snapshots shared by all surfaces."""
 
 from dataclasses import dataclass, replace
+from typing import Any
 
 from pydantic import TypeAdapter
 
+from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueChanged, QueueStorage
 
 from .queue import DEFAULT_PACK_SIZE, QueuePlan, RunNode, plan_queue
@@ -118,6 +120,23 @@ class Fleet:
     def configure(self, expected: int, max_pack_size: int) -> QueueSnapshot:
         state = self._read_at(expected)
         return self._commit(expected, replace(state, max_pack_size=max_pack_size), 'config')
+
+    def finish_dispatch(self, dispatch: dict[str, Any], smoke: dict[str, Any]) -> dict[str, Any]:
+        """Apply a terminal landing to exactly the cars still pinned at the queue head."""
+        current = self.read()
+        expected = tuple(row['run_id'] for row in dispatch['sources'])
+        if (dispatch['target'] != self.storage.target or current.revision != dispatch['queue_revision']
+                or not expected or current.plan.ready[:len(expected)] != expected):
+            raise QueueChanged('Train changed before the landed cars could be reconciled')
+        state = current.state
+        if smoke['status'] == 'passed':
+            accepted = set(expected)
+            nodes = tuple(replace(node, status='landed') if node.run_id in accepted else node for node in state.nodes)
+            state = replace(state, nodes=nodes)
+        else:
+            state = replace(state, paused=True, pause_reason='The landed train failed the fixed-tag installation smoke')
+        self._plan(state)
+        return DispatchIndex(self.storage.database).finish(dispatch, _STATE.dump_json(state).decode(), smoke)
 
     def _change(self, expected: int, state: FleetState, run_id: str, node: RunNode, event: str) -> QueueSnapshot:
         nodes = tuple(node if entry.run_id == run_id else entry for entry in state.nodes)

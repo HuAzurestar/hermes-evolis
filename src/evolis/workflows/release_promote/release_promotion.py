@@ -12,7 +12,7 @@ from typing import Any
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
-from . import promotion_review, train_binding
+from . import promotion_review, train_binding, train_landing
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
@@ -803,5 +803,6 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     if fixed is None:
         return {**facts, 'ready': False, 'state': 'fixed_tag_pending', 'merge_sha': merged}
     gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
-    return {**facts, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged, 'fixed_tag': plan['version'],
-            'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged}
+    return train_landing.complete_train_landing(root, snapshot, cwd, {
+        **facts, 'ready': True, 'state': 'landing_verified', 'merge_sha': merged, 'fixed_tag': plan['version'],
+        'channel_points_to_merge': tag_commit(cwd, plan['alias']) == merged})

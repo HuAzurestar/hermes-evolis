@@ -4,7 +4,7 @@ import sqlite3
 from contextlib import closing
 
 from .database import Database
-from .state import append_audit
+from .state import append_audit, load_run
 
 __all__ = ['QueueChanged', 'QueueStorage']
 
@@ -41,6 +41,10 @@ class QueueStorage:
             current = row[0] if row else 0
             if current != expected:
                 raise QueueChanged('Train queue changed; reload and confirm the new revision')
+            if event == 'resume':
+                dispatch = load_run(conn, 'train-dispatch:' + self.target)
+                if dispatch and dispatch['phase'] == 'post_smoke_failed':
+                    raise QueueChanged('Review the failed landing before resuming this train')
             revision = current + 1
             conn.execute(
                 'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '

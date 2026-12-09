@@ -19,7 +19,11 @@ class DispatchIndex:
         return self._read('train-pack:' + pack_id)
 
     def current(self, target: str) -> dict[str, Any] | None:
-        return self._read('train-dispatch:' + target)
+        row = self._read('train-dispatch:' + target)
+        return row if row and row['phase'] != 'completed' else None
+
+    def outcome(self, pack_id: str) -> dict[str, Any] | None:
+        return self._read('train-outcome:' + pack_id)
 
     def _read(self, identity: str) -> dict[str, Any] | None:
         path = self.database.path
@@ -41,7 +45,7 @@ class DispatchIndex:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
-            if active is not None:
+            if active is not None and active['phase'] != 'completed':
                 if active['pack_id'] == manifest['pack_id'] and active['queue_revision'] == revision:
                     return active
                 raise QueueChanged('A different promotion dispatch is still reserved for this target')
@@ -52,14 +56,15 @@ class DispatchIndex:
             if pinned != manifest or manifest['target'] != target:
                 raise QueueChanged('Train pack manifest changed before dispatch reservation')
             snapshot = {**manifest, 'queue_revision': revision, 'phase': 'pending_promotion'}
-            return _record(conn, identity, snapshot, 'dispatch_reserved')
+            sequence = active['revision'] + 1 if active else 0
+            return _record(conn, identity, snapshot, 'dispatch_reserved', revision=sequence)
 
     def bind(self, target: str, pack_id: str, promotion_run_id: str) -> dict[str, Any]:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
-            if not active or active['pack_id'] != pack_id:
+            if not active or active['pack_id'] != pack_id or active['phase'] != 'pending_promotion':
                 raise QueueChanged('No current dispatch reservation for this pack')
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (target,)).fetchone()
             if row is None or row[0] != active['queue_revision']:
@@ -75,9 +80,36 @@ class DispatchIndex:
                          details={'pack_id': pack_id, 'promotion_run_id': promotion_run_id})
             return bound
 
+    def finish(self, active: dict[str, Any], queue_state: str, smoke: dict[str, Any]) -> dict[str, Any]:
+        """Commit exact terminal smoke evidence and the corresponding queue update together."""
+        target, pack_id = active['target'], active['pack_id']
+        if smoke.get('status') not in {'passed', 'failed'} or smoke.get('fixed_tag') != active['version']:
+            raise ValueError('Missing terminal smoke for the fixed train tag')
+        phase = 'completed' if smoke['status'] == 'passed' else 'post_smoke_failed'
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            outcome_id = 'train-outcome:' + pack_id
+            if previous := load_run(conn, outcome_id):
+                if previous['smoke'] == smoke and previous['promotion_run_id'] == active['promotion_run_id']:
+                    return previous
+                raise QueueChanged('A different landing outcome is already committed for the pack')
+            identity = 'train-dispatch:' + target
+            if active['phase'] != 'pending_promotion' or load_run(conn, identity) != active:
+                raise QueueChanged('Train reservation changed before landing completion')
+            changed = conn.execute(
+                'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
+                (queue_state, target, active['queue_revision']),
+            )
+            if changed.rowcount != 1:
+                raise QueueChanged('Train queue changed before landing completion')
+            result = {**active, 'phase': phase, 'smoke': smoke, 'queue_revision': active['queue_revision'] + 1}
+            _record(conn, identity, result, phase, revision=active['revision'] + 1)
+            return _record(conn, outcome_id, result, 'landing_outcome')
 
-def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str) -> dict[str, Any]:
-    snapshot = {**manifest, 'run_id': identity, 'revision': 0}
+
+def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str,
+            *, revision: int = 0) -> dict[str, Any]:
+    snapshot = {**manifest, 'run_id': identity, 'revision': revision}
     if not save_run(conn, snapshot):
         raise QueueChanged('Train dispatch state was not committed')
     append_audit(conn, 'merge_train.' + event, actor='merge-train', run_id=identity,
