@@ -51,8 +51,8 @@ def prepare_queue_batch(fleet: Fleet, train: Train, revision: int,
     branch_to_run = {car.branch: run_id for car, run_id in zip(cars, selected, strict=True)}
     accepted = tuple(branch_to_run[car.branch] for car in result.accepted) if not result.blocked else ()
     ejected = tuple(branch_to_run[car.branch] for car in result.ejected) if not result.blocked else ()
-    if ejected and not background:
-        revision = fleet.eject_batch(revision, ejected).revision
+    if ejected:
+        revision = fleet.eject_batch(revision, ejected, background=background).revision
     elif fleet.read().revision != revision:
         raise QueueChanged('Train queue changed during preparation; discard this result')
     return QueuePreparation(revision, selected, accepted, ejected, result)

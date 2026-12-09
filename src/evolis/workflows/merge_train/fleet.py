@@ -101,13 +101,13 @@ class Fleet:
     def eject(self, expected: int, run_id: str) -> QueueSnapshot:
         return self.eject_batch(expected, (run_id,))
 
-    def eject_batch(self, expected: int, run_ids: tuple[str, ...]) -> QueueSnapshot:
+    def eject_batch(self, expected: int, run_ids: tuple[str, ...], *, background: bool = False) -> QueueSnapshot:
         state = self._read_at(expected)
         if not run_ids or any(_node(state, run_id).status not in {'pending', 'completed'} for run_id in run_ids):
             raise ValueError('Only a pending or completed Run can be ejected')
         rejected = set(run_ids)
         nodes = tuple(replace(node, status='ejected') if node.run_id in rejected else node for node in state.nodes)
-        return self._commit(expected, replace(state, nodes=nodes), 'eject')
+        return self._commit(expected, replace(state, nodes=nodes), 'background_eject' if background else 'eject')
 
     def set_pause(self, expected: int, *, paused: bool, reason: str = '') -> QueueSnapshot:
         state = self._read_at(expected)

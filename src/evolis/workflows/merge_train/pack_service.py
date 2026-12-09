@@ -67,7 +67,7 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
         candidate = preparation.result.candidate
         version = package_version(repo, candidate.head) if candidate else None
         saved = LocalPack(pack_id, preparation, version)
-        if candidate is not None and not (background and preparation.ejected):
+        if candidate is not None:
             _record_manifest(database, repo, snapshot, saved, key)
         return saved
     raise RuntimeError('Train preparation exhausted its local retry')

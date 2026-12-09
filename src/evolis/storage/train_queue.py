@@ -41,10 +41,12 @@ class QueueStorage:
             current = row[0] if row else 0
             if current != expected:
                 raise QueueChanged('Train queue changed; reload and confirm the new revision')
-            if event == 'resume':
+            if event in {'resume', 'background_eject'}:
                 dispatch = load_run(conn, 'train-dispatch:' + self.target)
-                if dispatch and dispatch['phase'] == 'post_smoke_failed':
+                if dispatch and event == 'resume' and dispatch['phase'] == 'post_smoke_failed':
                     raise QueueChanged('Review the failed landing before resuming this train')
+                if dispatch and event == 'background_eject' and dispatch['phase'] != 'completed':
+                    raise QueueChanged('A reserved dispatch takes precedence over speculative ejection')
             revision = current + 1
             conn.execute(
                 'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '

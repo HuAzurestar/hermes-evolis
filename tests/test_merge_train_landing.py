@@ -79,6 +79,13 @@ class TrainLandingTests(TestCase):
         assert self.index.current('develop') is not None
         assert self.index.outcome(self.pack_id) is None
 
+    def test_tail_ejection_does_not_invalidate_a_reserved_head(self):
+        with self.assertRaisesRegex(QueueChanged, 'reserved dispatch takes precedence'):
+            self.fleet.eject_batch(3, self.car_ids[2:], background=True)
+        assert self.fleet.read().revision == 3
+        self.reconcile('passed')
+        assert self.fleet.eject_batch(4, self.car_ids[2:], background=True).plan.ready == ()
+
     def test_smoke_failure_atomically_fuses_queue_without_marking_cars_landed(self):
         result = self.reconcile('failed')
         assert not result['ready'] and result['state'] == 'train_post_smoke_failed'
