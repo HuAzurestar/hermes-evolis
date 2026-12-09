@@ -1,8 +1,9 @@
 """Merge train preparation; the normal promotion gates own protected landing."""
 
 import hashlib
+import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from evolis.connectors.git.merge_train import Assembly, assemble
@@ -27,6 +28,7 @@ class PreparedBatch:
     ejected: tuple[Car, ...]
     blocked: bool = False
     blocked_reason: str | None = None
+    ejection_reasons: tuple[tuple[str, str], ...] = ()  # branch, operator-facing reason
 
 
 class Train:
@@ -92,7 +94,7 @@ class Train:
         }, previous=0)
         if stale:
             raise StaleTrainBase('The train base moved during verification')
-        return PreparedBatch(prepared.candidate, prepared.accepted, ejected, prepared.blocked, prepared.blocked_reason)
+        return replace(prepared, ejected=ejected)
 
     def _check_sources(self, cars: tuple[Car, ...]) -> None:
         for car in cars:
@@ -141,4 +143,23 @@ class Train:
             return PreparedBatch(None, cars, (), blocked=True, blocked_reason='No uniquely isolated failing Run')
         rejected = dependent_branches(cars, {bad.branch})
         remainder = tuple(car for car in cars if car.branch not in rejected)
-        return PreparedBatch(probes[remainder][1] if remainder else None, remainder, ())
+        reasons = tuple((car.branch, _failure_reason(bad, evidence) if car == bad
+                         else 'Depends on ejected source ' + bad.branch) for car in cars if car.branch in rejected)
+        return PreparedBatch(probes[remainder][1] if remainder else None, remainder, (), ejection_reasons=reasons)
+
+
+def _failure_reason(bad: Car, evidence: list[dict[str, object]]) -> str:
+    candidates = [(len(heads), record) for record in evidence
+                  if isinstance(heads := record.get('sources'), list) and bad.head in heads
+                  and record.get('status') in ('failed', 'merge_conflict')]
+    if candidates:
+        record = min(candidates, key=lambda row: row[0])[1]
+        if record['status'] == 'merge_conflict':
+            files = record.get('conflict_files')
+            if isinstance(files, dict):
+                safe = sorted(path for path in files if isinstance(path, str)
+                              and re.fullmatch(r'[A-Za-z0-9./-]{1,100}', path))[:5]
+                if safe:
+                    return 'Isolated merge conflict: ' + ', '.join(safe)
+            return 'Isolated merge conflict (paths in train evidence)'
+    return 'Isolated local gate failure (details in train evidence)'

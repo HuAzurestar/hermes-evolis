@@ -26,6 +26,9 @@ class DispatchIndex:
         row = self._read('train-dispatch:' + target)
         return row if row and row['phase'] not in {'completed', 'released'} else None
 
+    def last_dispatch(self, target: str) -> dict[str, Any] | None:
+        return self._read('train-dispatch:' + target)
+
     def outcome(self, pack_id: str) -> dict[str, Any] | None:
         return self._read('train-outcome:' + pack_id)
 

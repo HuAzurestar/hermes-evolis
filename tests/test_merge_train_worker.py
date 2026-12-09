@@ -9,6 +9,7 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import patch
 
 from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
 from evolis.surfaces.daemon import train_worker
 from evolis.workflows.merge_train.fleet import Fleet
@@ -17,6 +18,28 @@ from evolis.workflows.merge_train.queue import RunNode
 
 
 class TrainWorkerTest(IsolatedAsyncioTestCase):
+    def test_moved_target_rebuilds_locally_without_replacing_live_reservation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            db = Database.for_profile(root)
+            fleet = Fleet(QueueStorage(db, 'develop'))
+            index = DispatchIndex(db)
+            car = Car('release-20261209000000-abc', 'a' * 40, fixed_tag='0.3.32.20261209000000.abc')
+            fleet.add(0, RunNode('first', car, status='completed'))
+            pack_id = 'c' * 32
+            index.record_pack(pack_id, {'pack_id': pack_id, 'target': 'develop', 'queue_revision': 1,
+                                        'base_sha': 'b' * 40, 'sources': [{'run_id': 'first'}]})
+            pack = index.pack(pack_id)
+            assert pack is not None
+            original = index.dispatch('develop', 1, pack)
+            with patch.object(train_worker, 'live_train_base', side_effect=['b' * 40, 'd' * 40, 'd' * 40]):
+                assert train_worker._job(root, fleet, fleet.read()) == ((), '')
+                assert train_worker._job(root, fleet, fleet.read()) == (('first',), 'd' * 40)
+                assert index.current('develop') == original
+                index.release_unbound('develop', pack_id, 1)
+                assert train_worker._job(root, fleet, fleet.read()) == (('first',), 'd' * 40)
+                assert index.current('develop') is None
+
     def test_refresh_pins_completed_parent_before_admitting_child(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

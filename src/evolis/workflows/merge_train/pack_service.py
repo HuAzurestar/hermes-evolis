@@ -96,10 +96,12 @@ def _record_manifest(database: Database, repo: Path, snapshot: QueueSnapshot, pa
     tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', candidate.head + '^{tree}', local_only=True)
     nodes = {node.run_id: node for node in snapshot.state.nodes}
     cars = {run_id: nodes[run_id].pinned_car() for run_id in result.accepted}
+    reasons = dict(result.result.ejection_reasons)
     sources = [{'run_id': run_id, 'branch': car.branch, 'head_sha': car.head, 'tag': car.fixed_tag}
                for run_id, car in cars.items()]
     DispatchIndex(database).record_pack(pack.pack_id, {
         'pack_id': pack.pack_id, 'queue_revision': result.revision, 'version': pack.version,
         'target': candidate.target, 'base_sha': candidate.base, 'head_sha': candidate.head, 'tree_sha': tree,
         'sources': sources, 'ejected': list(result.ejected),
+        'ejection_reasons': {run_id: reasons[nodes[run_id].pinned_car().branch] for run_id in result.ejected},
     }, cache_key=None if result.ejected else key)

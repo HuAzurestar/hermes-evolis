@@ -15,7 +15,7 @@ from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable 
 from .fleet import Fleet, QueueChanged
 from .sources import source_repository
 
-__all__ = ['check_dispatch_live', 'release_cancelled', 'reserve_dispatch', 'verify_candidate']
+__all__ = ['check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch', 'verify_candidate']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
@@ -64,6 +64,12 @@ def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[st
     repo = source_repository(root, accepted)
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
     verify_candidate(vcs, repo, manifest)
+
+
+def live_train_base(root: Path, source_ids: tuple[str, ...]) -> str:
+    repo = source_repository(root, source_ids)
+    vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
+    return vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY)
 
 
 def verify_candidate(vcs: GitHubTrainVcs, repo: Path, manifest: dict[str, Any]) -> None:

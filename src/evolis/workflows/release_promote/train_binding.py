@@ -80,6 +80,7 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
             'source_sha': first['head_sha'], 'source_tag': first['tag'], 'base_branch': _TARGET,
             'base_sha': manifest['base_sha'], 'version': manifest['version'], 'alias': 'preview', 'conflicts': [],
             'train': {'pack_id': pack_id, 'sources': train_sources, 'ejected': manifest['ejected'],
+                      'ejection_reasons': manifest.get('ejection_reasons', {}),
                       'head_sha': manifest['head_sha'], 'tree_sha': manifest['tree_sha']}}
 
 
@@ -127,7 +128,8 @@ def _deny_finished(**_kwargs):
 
 def check_revision(plan, revisions):
     if revisions and 'train' in plan:
-        raise WorkspaceError('A revised train needs a newly prepared and dispatched pack')
+        raise WorkspaceError('A revised train needs a newly prepared and dispatched pack. Cancel the unpublished '
+                             'promotion and use train release --confirm release-cancelled at the current revision.')
     return revisions
 
 
@@ -156,9 +158,11 @@ def train_changelog(facts: dict) -> str:
         return f'Source release `{facts["source_tag"]}`; tested tree `{facts["tree_sha"]}`. Merge commit only.'
     cars = '\n'.join(f'- {row["issue"] or row["run_id"]}: `{row["tag"]}` — {row["summary"]}'
                      for row in train['sources'])
-    rejected = ', '.join(train['ejected']) or 'none'
+    reasons = train.get('ejection_reasons', {})
+    rejected = '\n'.join(f'- {run_id}: {reasons.get(run_id, "see train evidence")}'
+                         for run_id in train['ejected']) or 'none'
     return (f'Train `{train["pack_id"]}`; tested tree `{facts["tree_sha"]}`. Merge commit only.\n\n'
-            f'Changelog:\n{cars}\n\nEjected during isolated verification: {rejected}.')
+            f'Changelog:\n{cars}\n\nEjected during isolated verification:\n{rejected}')
 
 
 def train_approval_details(facts: dict, action: str) -> str:

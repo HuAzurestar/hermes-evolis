@@ -9,6 +9,7 @@ from threading import Event, Thread
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
+from evolis.workflows.merge_train.dispatch import live_train_base
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.sources import register_source
@@ -39,6 +40,20 @@ def _pack(root: Path, fleet: Fleet, revision: int, batch: tuple[str, ...], done:
         done.set()
 
 
+def _job(root: Path, fleet: Fleet, snapshot: QueueSnapshot) -> tuple[tuple[str, ...], str]:
+    if not snapshot.state.paused:
+        row = DispatchIndex(fleet.storage.database).last_dispatch('develop')
+        if row and row['phase'] in {'pending_promotion', 'released'} and not row.get('rollback'):
+            selected = tuple(car['run_id'] for car in row.get('sources', ()))
+            if selected and selected == snapshot.plan.ready[:len(selected)] and (
+                selected in snapshot.plan.batches or len(selected) == 1
+            ):
+                base = live_train_base(root, selected)
+                if base != row['base_sha'] or row['phase'] == 'released':
+                    return selected, base
+    return _selection(snapshot), ''
+
+
 def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
     snapshot = fleet.read()
     if snapshot.state.paused or DispatchIndex(fleet.storage.database).current('develop'):
@@ -59,19 +74,20 @@ def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
 
 async def prepack_loop(root: Path) -> None:
     fleet = Fleet(QueueStorage(Database.for_profile(root), 'develop'))
-    last: tuple[int, tuple[str, ...]] | None = None
+    last: tuple[int, tuple[str, ...], str] | None = None
     done = Event()
     done.set()
     while True:
         if done.is_set():
             try:
                 view = await asyncio.to_thread(_refresh, root, fleet)
-                batch = _selection(view)
-            except (OSError, ValueError, sqlite3.Error):
+                batch, base = await asyncio.to_thread(_job, root, fleet, view)
+            except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 _LOG.warning('Could not read the speculative train queue')
             else:
-                if batch and (view.revision, batch) != last:
-                    last = view.revision, batch
+                if batch and (view.revision, batch, base) != last:
+                    last = view.revision, batch, base
                     done.clear()
-                    Thread(target=_pack, args=(root, fleet, *last, done), daemon=True, name='train-prepack').start()
+                    Thread(target=_pack, args=(root, fleet, view.revision, batch, done),
+                           daemon=True, name='train-prepack').start()
         await asyncio.sleep(_INTERVAL)
