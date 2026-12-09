@@ -45,10 +45,13 @@ class TrainLandingTests(TestCase):
     def reconcile(self, status):
         receipt = {key: self.facts[key] for key in ('merge_sha', 'fixed_tag', 'tree_sha')}
         receipt.update(status=status, stats_ref='probe-fixture/report.json')
-        with patch('evolis.workflows.release_promote.train_landing._smoke', return_value=receipt) as probe:
+        module = 'evolis.workflows.release_promote.train_landing'
+        with (patch(module + '._smoke', return_value=receipt) as probe,
+              patch(module + '._recovery_offer', return_value={'state': 'local_revert_prepared'}) as recovery):
             result = complete_train_landing(self.root, self.owner, self.root, self.facts)
             assert complete_train_landing(self.root, self.owner, self.root, self.facts) == result
             probe.assert_called_once()
+            assert recovery.call_count == (1 if status == 'failed' else 0)
         return result
 
     def test_success_marks_only_landed_cars_and_releases_slot(self):
@@ -79,6 +82,7 @@ class TrainLandingTests(TestCase):
     def test_smoke_failure_atomically_fuses_queue_without_marking_cars_landed(self):
         result = self.reconcile('failed')
         assert not result['ready'] and result['state'] == 'train_post_smoke_failed'
+        assert result['train_smoke']['recovery']['state'] == 'local_revert_prepared'
         view = self.fleet.read()
         assert view.state.paused and view.plan.ready == self.car_ids
         current = self.index.current('develop')

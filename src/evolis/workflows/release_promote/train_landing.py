@@ -1,6 +1,7 @@
 """Read back the fixed tag, smoke its exact installed tree and close the train slot."""
 
 import re
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,22 @@ from .release_policy import REPO
 __all__ = ['complete_train_landing']
 
 _REPORT = re.compile(r'probe-[a-f0-9]{32}/report\.json')
+
+
+def _recovery_offer(root: Path, cwd: Path, facts: dict[str, Any]) -> dict[str, Any]:
+    """Generate a local candidate only. This result grants no remote write authority."""
+    recovery = import_module('evolis.workflows.merge_train.recovery')
+    execution = root / 'evolis' / 'train' / 'packs'
+    failed = recovery.FailedLanding(facts['train']['pack_id'], facts['merge_sha'], facts['fixed_tag'])
+    try:
+        vcs = GitHubTrainVcs(cwd, execution / 'worktrees', REPO)
+        proposal = recovery.prepare_recovery(vcs, failed, vcs.fixed_tags())
+    except (OSError, ValueError):
+        return {'state': 'local_revert_unavailable'}
+    return {'state': 'local_revert_prepared', 'proposal': {
+        'branch': proposal.branch, 'base_sha': proposal.candidate.base,
+        'head_sha': proposal.candidate.head, 'version': proposal.version,
+    }}
 
 
 def _output(facts: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
@@ -76,6 +93,8 @@ def complete_train_landing(root: Path, snapshot: dict, cwd: Path, facts: dict[st
     smoke = _smoke(root, cwd, facts)
     if smoke is None:
         return {**facts, 'ready': False, 'state': 'train_post_smoke_unavailable'}
+    if smoke['status'] == 'failed':
+        smoke['recovery'] = _recovery_offer(root, cwd, facts)
     try:
         saved = Fleet(QueueStorage(database, target)).finish_dispatch(active, smoke)
     except QueueChanged as exc:
