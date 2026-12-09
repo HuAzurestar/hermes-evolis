@@ -2069,6 +2069,32 @@
       "RunPage": {
         "additionalProperties": false,
         "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Active"
+          },
+          "awaiting_human": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Awaiting Human"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RunSummary"
@@ -2087,6 +2113,19 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "total": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Total"
           }
         },
         "required": [

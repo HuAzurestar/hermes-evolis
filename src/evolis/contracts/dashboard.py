@@ -94,6 +94,9 @@ class RunSummary(WireModel):
 class RunPage(WireModel):
     items: list[RunSummary]
     next_cursor: NonEmpty | None
+    total: Count | None = None
+    active: Count | None = None
+    awaiting_human: Count | None = None
 
 
 class InputQuestion(WireModel):

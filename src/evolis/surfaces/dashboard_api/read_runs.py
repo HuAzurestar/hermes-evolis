@@ -139,7 +139,9 @@ def list_runs(views, params):
     page = page_items(views, resource, runs, params, identity=attrgetter('run_id'))
     session = session_context(views) if page['items'] and not is_preview(views) else None
     return RunPage(items=[_page_summary(views, item, session) for item in page['items']],
-                   next_cursor=page['next_cursor'])
+                   next_cursor=page['next_cursor'], total=len(runs),
+                   active=sum(item.activity == 'active' for item in runs),
+                   awaiting_human=sum(item.activity == 'awaiting_human' for item in runs))
 
 
 def _questions(spec):

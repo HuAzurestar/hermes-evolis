@@ -30,6 +30,32 @@ def capture_layout(page, name):
 
 class DashboardLayoutTests(TestCase):
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_same_profile_navigation_keeps_document_and_live_stream(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        fixture = runtime.CombinedDashboardTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        site = fixture.start(DashboardServer(0, data_root=fixture.root)).url
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE),
+              sync_playwright() as playwright, playwright.chromium.launch() as browser):
+            page = browser.new_page()
+            page.set_default_timeout(5000)
+            streams = []
+            page.on('request', lambda request: streams.append(request.url) if request.resource_type == 'eventsource' else None)
+            page.goto(site + '/p/evolis/runs')
+            nav = page.get_by_role('navigation', name='Dashboard', exact=True)
+            expect(page.get_by_role('heading', name='Runs', exact=True)).to_be_visible()
+            page.evaluate('window.navigationFixture = true')
+            nav.get_by_role('link', name='Insights', exact=True).click()
+            expect(page.get_by_role('heading', name='Insights', exact=True)).to_be_visible()
+            self.assertEqual(page.url, site + '/p/evolis/insights')
+            page.go_back()
+            expect(page.get_by_role('heading', name='Runs', exact=True)).to_be_visible()
+            self.assertTrue(page.evaluate('window.navigationFixture === true'))
+            self.assertEqual(len(streams), 1)
+
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_session_link_and_copy_on_run_and_approval_views(self):
         from playwright.sync_api import expect, sync_playwright
 

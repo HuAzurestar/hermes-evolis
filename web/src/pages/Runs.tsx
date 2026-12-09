@@ -82,6 +82,7 @@ export default function Runs({
     };
   }, [canAutoLoad, fetchNextPage]);
 
+  const totals = runs.data?.pages[0];
   const seen = new Set<string>();
   const items =
     runs.data?.pages.flatMap((page) =>
@@ -157,6 +158,27 @@ export default function Runs({
           Clear
         </a>
       </form>
+      <nav
+        aria-label="Quick Run filters"
+        className="flex flex-wrap gap-3 text-sm"
+      >
+        <a className={linkClass} href={`${root}/runs?status=active`}>
+          Active Runs
+        </a>
+        <a className={linkClass} href={`${root}/approvals`}>
+          Pending approvals
+        </a>
+      </nav>
+      {totals?.total != null && (
+        <p className="text-sm" role="status">
+          {items.length.toLocaleString()} of {totals.total.toLocaleString()}{" "}
+          matching Runs
+          {totals.active != null &&
+            ` · ${totals.active.toLocaleString()} active`}
+          {totals.awaiting_human != null &&
+            ` · ${totals.awaiting_human.toLocaleString()} awaiting human input`}
+        </p>
+      )}
       {runs.isPending && <p role="status">Loading runs…</p>}
       {runs.isError && (
         <ReadError

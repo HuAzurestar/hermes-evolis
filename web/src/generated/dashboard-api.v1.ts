@@ -1199,10 +1199,25 @@ export interface components {
         };
         /** RunPage */
         RunPage: {
+            /**
+             * Active
+             * @default null
+             */
+            active: number | null;
+            /**
+             * Awaiting Human
+             * @default null
+             */
+            awaiting_human: number | null;
             /** Items */
             items: components["schemas"]["RunSummary"][];
             /** Next Cursor */
             next_cursor: string | null;
+            /**
+             * Total
+             * @default null
+             */
+            total: number | null;
         };
         /** RunRevisionRef */
         RunRevisionRef: {

@@ -158,6 +158,7 @@ class DashboardReadTests(TestCase):
         views = RunViews(self.root, profile='dev')
         filters = dict(state='B', sort='waiting_asc', limit=1)
         page = reads.list_runs(views, filters)
+        self.assertEqual((page.total, page.active, page.awaiting_human), (3, 0, 3))
         self.assertEqual(page.items[0].run_id, first)
         assert page.items[0].waiting_since is not None
         next_page = reads.list_runs(views, filters | {'cursor': page.next_cursor})
