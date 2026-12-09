@@ -470,7 +470,9 @@ class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
         expect(page.get_by_text(run[:8], exact=True)).to_be_visible()
         header = page.get_by_role('banner')
         expect(header.get_by_role('status')).to_have_text('Evolis 0.4.1 (preview) is available; running 0.4.0.')
-        for nav, heading in (('Insights', 'Friction hotspots'), ('Approvals & input', 'Blocked Runs'),
+        expect(header.get_by_role('link', name='Legacy page', exact=True)).to_have_count(0)
+        for nav, heading in (('Insights', 'Friction hotspots'),
+                             ('Approvals & input', 'Pending approvals and input'),
                              ('System', 'Configuration checks')):
             page.get_by_role('link', name=nav, exact=True).click()
             expect(page.get_by_role('heading', name=heading, exact=True)).to_be_visible()
