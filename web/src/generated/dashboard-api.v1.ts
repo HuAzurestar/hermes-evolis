@@ -1346,9 +1346,9 @@ export interface components {
         ReleaseDispatch: {
             /**
              * Confirm
-             * @constant
+             * @enum {string}
              */
-            confirm: "release-unbound";
+            confirm: "release-unbound" | "release-cancelled";
             /** Pack Id */
             pack_id: string;
             /** Revision */

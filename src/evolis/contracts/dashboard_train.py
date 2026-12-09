@@ -131,7 +131,7 @@ class DispatchTrain(RevisionInput):
 
 
 class ReleaseDispatch(DispatchTrain):
-    confirm: Literal['release-unbound']
+    confirm: Literal['release-unbound', 'release-cancelled']
 
 
 class ReleaseReceipt(WireModel):

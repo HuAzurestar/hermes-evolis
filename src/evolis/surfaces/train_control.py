@@ -15,7 +15,7 @@ from evolis.contracts.dashboard_train import (
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
-from evolis.workflows.merge_train.dispatch import reserve_dispatch
+from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.queue import RunNode
@@ -80,8 +80,11 @@ class TrainControl:
                 'run_ids': [source['run_id'] for source in reserved['sources']]}
 
     def release(self, request: ReleaseDispatch) -> dict:
-        index = DispatchIndex(self.fleet.storage.database)
-        receipt = index.release_unbound(self.target, request.pack_id, request.revision)
+        if request.confirm == 'release-cancelled':
+            receipt = release_cancelled(self.root, self.fleet, request.revision, request.pack_id)
+        else:
+            index = DispatchIndex(self.fleet.storage.database)
+            receipt = index.release_unbound(self.target, request.pack_id, request.revision)
         return {'target': self.target, 'pack_id': request.pack_id, 'revision': receipt['queue_revision'],
                 'status': receipt['phase']}
 

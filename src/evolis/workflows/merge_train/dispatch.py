@@ -6,6 +6,8 @@ from typing import Any
 
 from ...connectors.git.workspace import run_git  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
+from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
+from ...core.session_binding import terminal_state  # noqa: TID252 - relocatable Hermes payload
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
@@ -13,9 +15,25 @@ from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable 
 from .fleet import Fleet, QueueChanged
 from .sources import source_repository
 
-__all__ = ['check_dispatch_live', 'reserve_dispatch', 'verify_candidate']
+__all__ = ['check_dispatch_live', 'release_cancelled', 'reserve_dispatch', 'verify_candidate']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
+
+
+def release_cancelled(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:
+    target = fleet.storage.target
+    index = DispatchIndex(fleet.storage.database)
+    active = index.current(target)
+    if not active or active['pack_id'] != pack_id or not (owner := active.get('promotion_run_id')):
+        raise QueueChanged('No bound promotion owns this dispatch')
+    snapshot = RunStore(root).read(owner)
+    if snapshot['definition']['id'] != 'evolis-release-promote' or terminal_state(snapshot) != 'cancelled':
+        raise QueueChanged('Cancel the owning promotion Run before releasing this dispatch')
+    if any(event.get('kind') == 'delivery_write_intent' and event.get('tool_name') == 'evolis_land_promote'
+           for event in snapshot['decisions']):
+        raise QueueChanged('Landing may have started; read back the original promotion before recovery')
+    # Cancellation is terminal; the dispatch transaction still compares owner, pack, phase and queue revision.
+    return index.release_pending(target, pack_id, revision, owner=owner)
 
 
 def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:

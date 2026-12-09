@@ -8,6 +8,7 @@ from unittest.mock import patch
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueChanged, QueueStorage
+from evolis.workflows.merge_train.dispatch import release_cancelled
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.planning import Car
 from evolis.workflows.merge_train.queue import RunNode
@@ -113,3 +114,21 @@ class TrainLandingTests(TestCase):
         assert current and current['phase'] == 'post_smoke_failed'
         with self.assertRaisesRegex(QueueChanged, 'before resuming'):
             self.fleet.set_pause(4, paused=False)
+
+    def test_cancelled_owner_can_release_only_before_any_native_landing_write(self):
+        owner = {'definition': {'id': 'evolis-release-promote'}, 'task_states': {'land': 'B'},
+                 'control': {}, 'decisions': []}
+        with patch('evolis.workflows.merge_train.dispatch.RunStore.read', return_value=owner) as read:
+            with self.assertRaisesRegex(QueueChanged, 'Cancel the owning promotion'):
+                release_cancelled(self.root, self.fleet, 3, self.pack_id)
+            owner['control'] = {'cancelled': True}
+            owner['decisions'] = [{'kind': 'delivery_write_intent', 'tool_name': 'evolis_land_promote'}]
+            with self.assertRaisesRegex(QueueChanged, 'Landing may have started'):
+                release_cancelled(self.root, self.fleet, 3, self.pack_id)
+            owner['decisions'] = []
+            with self.assertRaisesRegex(QueueChanged, 'queue changed'):
+                release_cancelled(self.root, self.fleet, 2, self.pack_id)
+            receipt = release_cancelled(self.root, self.fleet, 3, self.pack_id)
+        read.assert_called_with(self.owner['run_id'])
+        assert receipt['phase'] == 'released' and self.index.current('develop') is None
+        assert self.fleet.read().revision == 4

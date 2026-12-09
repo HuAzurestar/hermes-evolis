@@ -71,13 +71,18 @@ class DispatchIndex:
 
     def release_unbound(self, target: str, pack_id: str, revision: int) -> dict[str, Any]:
         """Retire only an exact reservation that no promotion Run has claimed."""
+        return self.release_pending(target, pack_id, revision, owner=None)
+
+    def release_pending(self, target: str, pack_id: str, revision: int, *, owner: str | None) -> dict[str, Any]:
+        """Compare the exact owner, which the workflow must verify before calling."""
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if (not active or active['pack_id'] != pack_id or active['phase'] != 'pending_promotion'
-                    or active.get('promotion_run_id')):
-                raise QueueChanged('Only the exact unbound reservation can be released')
+                    or active.get('promotion_run_id') != owner):
+                raise QueueChanged('Only the exact unbound reservation or verified cancelled owner can be released')
+
             updated = conn.execute('UPDATE train_queue SET revision = revision + 1 WHERE target = ? AND revision = ?',
                                    (target, revision))
             if updated.rowcount != 1:
