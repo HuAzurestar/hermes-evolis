@@ -140,6 +140,18 @@ class Fleet:
         self._plan(state)
         return DispatchIndex(self.storage.database).finish(dispatch, _STATE.dump_json(state).decode(), smoke)
 
+    def recover_dispatch(self, active: dict[str, Any], revision: int, rollback: dict[str, str]) -> dict[str, Any]:
+        state = self._read_at(revision)
+        if not state.paused or active['target'] != self.storage.target:
+            raise QueueChanged('Rollback reconciliation requires the exact paused train')
+        failed = {source['run_id'] for source in active['sources']}
+        nodes = tuple(replace(node, status='ejected') if node.run_id in failed and node.status == 'completed'
+                      else node for node in state.nodes)
+        updated = replace(state, nodes=nodes, pause_reason='Rollback verified; explicitly resume when ready')
+        self._plan(updated)
+        return DispatchIndex(self.storage.database).recover(active, revision, _STATE.dump_json(updated).decode(),
+                                                            rollback)
+
     def _change(self, expected: int, state: FleetState, run_id: str, node: RunNode, event: str) -> QueueSnapshot:
         nodes = tuple(node if entry.run_id == run_id else entry for entry in state.nodes)
         return self._commit(expected, replace(state, nodes=nodes), event)

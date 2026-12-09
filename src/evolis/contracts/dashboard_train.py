@@ -8,7 +8,8 @@ from .dashboard_mutations import Count, RunId, WireModel
 
 __all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain', 'GraphEdit',
            'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig',
-           'ReleaseDispatch', 'ReleaseReceipt', 'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
+           'ReconcileRollback', 'ReleaseDispatch', 'ReleaseReceipt', 'RollbackReceipt',
+           'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
 
 TrainTarget = Literal['develop', 'main']
 Commit = Annotated[str, StringConstraints(pattern=r'^[a-f0-9]{40}$')]
@@ -141,6 +142,16 @@ class ReleaseReceipt(WireModel):
     status: Literal['released']
 
 
+class ReconcileRollback(DispatchTrain):
+    confirm: Literal['verify-merged-rollback']
+    pull_request: Annotated[str, StringConstraints(pattern=r'^[1-9][0-9]{0,18}$')]
+
+
+class RollbackReceipt(ReleaseReceipt):
+    merge_sha: Commit
+    paused: Literal[True]
+
+
 class DispatchReceipt(WireModel):
     target: TrainTarget
     revision: Count
@@ -170,6 +181,7 @@ def train_operations(operation, parameter):
         ('pack', 'prepareTrainPack', PackTrain, PackReceipt),
         ('dispatch', 'dispatchTrainPack', DispatchTrain, DispatchReceipt),
         ('release', 'releaseTrainDispatch', ReleaseDispatch, ReleaseReceipt),
+        ('rollback', 'reconcileTrainRollback', ReconcileRollback, RollbackReceipt),
     ):
         operation('/train/' + path, name, 'Operator proxy, Origin, CSRF and exact queue revision required.',
                   view, target, body=payload)

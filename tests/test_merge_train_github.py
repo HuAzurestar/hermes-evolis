@@ -247,6 +247,19 @@ class GitHubTrainTests(unittest.TestCase):
         )
         self.assertEqual(self.api.call_count, len(calls))
 
+    def test_rollback_readback_requires_matching_merge_and_tree(self):
+        self.git(self.repo, 'push', str(self.origin), f'{self.head}:{TARGET}')
+        row = self._row() | {'state': 'closed', 'draft': False, 'merged': True, 'merge_commit_sha': self.head}
+        self.api.side_effect = [reply(row | {'merged': False}), reply(row), reply(row)]
+        with self.assertRaisesRegex(workspace.WorkspaceError, 'verified as merged'):
+            self.vcs.read_landed_rollback('7', self.approval, **KEY)
+        wrong_base = DraftScope(REPO, BRANCH, 'develop', self.head, self.head)
+        with self.assertRaisesRegex(workspace.WorkspaceError, 'base or tree'):
+            self.vcs.read_landed_rollback('7', wrong_base, **KEY)
+        self.assertEqual(self.vcs.read_landed_rollback('7', self.approval, **KEY), self.head)
+        self.assertEqual([call.args[0] for call in self.api.call_args_list], ['GET'] * 3)
+        self.authorize.assert_not_called()
+
     def test_missing_and_untrusted_pr_reads(self):
         fork = self._row()
         fork['head']['repo']['full_name'] = 'fork/train'

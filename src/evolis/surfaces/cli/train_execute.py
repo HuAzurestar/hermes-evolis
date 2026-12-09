@@ -15,6 +15,7 @@ from evolis.contracts.dashboard_train import (
     EjectTrain,
     PackTrain,
     Pause,
+    ReconcileRollback,
     ReleaseDispatch,
     RemoveRun,
     ReplaceRun,
@@ -52,6 +53,9 @@ def _command(control, args: argparse.Namespace) -> dict:
 
 
 def _configure_or_dispatch(control, args):
+    if args.train_operation == 'rollback':
+        return control.rollback(ReconcileRollback(revision=args.revision, pack_id=args.pack_id,
+                                                  pull_request=args.pull_request, confirm=args.confirm))
     if args.train_operation == 'release':
         return control.release(ReleaseDispatch(revision=args.revision, pack_id=args.pack_id, confirm=args.confirm))
     if args.train_operation == 'dispatch':

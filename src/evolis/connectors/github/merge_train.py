@@ -342,3 +342,23 @@ class GitHubTrainVcs:
         del pull_request_id, expected_head_sha  # Neither parameter can grant merge authority.
         validate_repo_key(repo_key)
         raise WorkspaceError('Train GitHub transport cannot merge; use the normal protected landing flow.')
+
+    def read_landed_rollback(self, pull_request_id: str, scope: DraftScope, *, repo_key: str) -> str:
+        """Confirm that the protected target is at the exact rollback tree; make no remote writes."""
+        validate_repo_key(repo_key)
+        if not _PR_ID.fullmatch(pull_request_id):
+            raise WorkspaceError('Expected a numeric rollback PR number.')
+        row = _object(self._api(f'{self._pulls}/{pull_request_id}'))
+        pr, branch, _base = self._parse_pr(row)
+        if (scope.repository, scope.branch, scope.target, scope.head_sha) != (
+            self._repository, branch, pr.base_branch, pr.head_sha,
+        ) or pr.id != pull_request_id or pr.state != 'closed' or row.get('merged') is not True:
+            raise WorkspaceError('The exact rollback PR has not been verified as merged.')
+        merged = _oid(row.get('merge_commit_sha'))
+        if self.resolve_ref(f'refs/heads/{scope.target}', repo_key=repo_key) != merged:
+            raise WorkspaceError('The target is not at the exact rollback merge.')
+        parent = self._local('rev-parse', '--verify', merged + '^1')
+        expected_tree = self._local('rev-parse', '--verify', _oid(scope.head_sha) + '^{tree}')
+        if parent != scope.base_sha or self._local('rev-parse', '--verify', merged + '^{tree}') != expected_tree:
+            raise WorkspaceError('The rollback merge base or tree does not match the recorded candidate.')
+        return merged

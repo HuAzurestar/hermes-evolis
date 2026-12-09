@@ -621,6 +621,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
+        post: operations["reconcileTrainRollback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/updates": {
         parameters: {
             query?: never;
@@ -1333,6 +1350,20 @@ export interface components {
             /** Wait Duration Ms */
             wait_duration_ms: number;
         };
+        /** ReconcileRollback */
+        ReconcileRollback: {
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: "verify-merged-rollback";
+            /** Pack Id */
+            pack_id: string;
+            /** Pull Request */
+            pull_request: string;
+            /** Revision */
+            revision: number;
+        };
         /** RecoverInteractionRequest */
         RecoverInteractionRequest: {
             /** Claim Id */
@@ -1447,6 +1478,30 @@ export interface components {
             action: "resume";
             /** Revision */
             revision: number;
+        };
+        /** RollbackReceipt */
+        RollbackReceipt: {
+            /** Merge Sha */
+            merge_sha: string;
+            /** Pack Id */
+            pack_id: string;
+            /**
+             * Paused
+             * @constant
+             */
+            paused: true;
+            /** Revision */
+            revision: number;
+            /**
+             * Status
+             * @constant
+             */
+            status: "released";
+            /**
+             * Target
+             * @enum {string}
+             */
+            target: "develop" | "main";
         };
         /** RunActionOptions */
         RunActionOptions: {
@@ -6014,6 +6069,132 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReleaseReceipt"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    reconcileTrainRollback: {
+        parameters: {
+            query?: {
+                /** @description Promotion target. */
+                target?: "develop" | "main";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReconcileRollback"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RollbackReceipt"];
                 };
             };
             /** @description Invalid input, query or cursor. */

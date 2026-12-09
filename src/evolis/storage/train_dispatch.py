@@ -137,6 +137,24 @@ class DispatchIndex:
             _record(conn, identity, result, phase, revision=active['revision'] + 1)
             return _record(conn, outcome_id, result, 'landing_outcome')
 
+    def recover(self, active: dict[str, Any], revision: int, queue_state: str,
+                rollback: dict[str, str]) -> dict[str, Any]:
+        target = active['target']
+        identity = 'train-dispatch:' + target
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            if active['phase'] != 'post_smoke_failed' or load_run(conn, identity) != active:
+                raise QueueChanged('Failed dispatch changed before rollback reconciliation')
+            changed = conn.execute(
+                'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
+                (queue_state, target, revision),
+            )
+            if changed.rowcount != 1:
+                raise QueueChanged('Train queue changed before rollback reconciliation')
+            receipt = {**active, 'phase': 'released', 'rollback': rollback, 'queue_revision': revision + 1}
+            _record(conn, identity, receipt, 'rollback_reconciled', revision=active['revision'] + 1)
+            return _record(conn, 'train-recovery:' + active['pack_id'], receipt, 'rollback_outcome')
+
 
 def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str,
             *, revision: int = 0) -> dict[str, Any]:

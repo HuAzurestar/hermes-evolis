@@ -9,6 +9,7 @@ from evolis.contracts.dashboard_train import (
     GraphEdit,
     PackTrain,
     PauseTrain,
+    ReconcileRollback,
     ReleaseDispatch,
     TrainTarget,
 )
@@ -19,6 +20,7 @@ from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dis
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.queue import RunNode
+from evolis.workflows.merge_train.recovery import reconcile_rollback
 from evolis.workflows.merge_train.sources import register_source
 
 __all__ = ['TrainControl']
@@ -87,6 +89,11 @@ class TrainControl:
             receipt = index.release_unbound(self.target, request.pack_id, request.revision)
         return {'target': self.target, 'pack_id': request.pack_id, 'revision': receipt['queue_revision'],
                 'status': receipt['phase']}
+
+    def rollback(self, request: ReconcileRollback) -> dict:
+        receipt = reconcile_rollback(self.root, self.fleet, request.revision, (request.pack_id, request.pull_request))
+        return {'target': self.target, 'pack_id': request.pack_id, 'revision': receipt['queue_revision'],
+                'status': receipt['phase'], 'merge_sha': receipt['rollback']['merge_sha'], 'paused': True}
 
     def _project(self, view: str, snapshot: QueueSnapshot) -> dict:
         state, plan = snapshot.state, snapshot.plan

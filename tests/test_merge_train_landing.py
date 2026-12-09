@@ -132,3 +132,19 @@ class TrainLandingTests(TestCase):
         read.assert_called_with(self.owner['run_id'])
         assert receipt['phase'] == 'released' and self.index.current('develop') is None
         assert self.fleet.read().revision == 4
+
+    def test_verified_rollback_ejects_failed_cars_and_requires_explicit_resume(self):
+        self.reconcile('failed')
+        active = self.index.current('develop')
+        assert active is not None
+        failed = self.index.outcome(self.pack_id)
+        rollback = {'pull_request': '42', 'merge_sha': '5' * 40}
+        with self.assertRaises(QueueChanged):
+            self.fleet.recover_dispatch(active, 3, rollback)
+        recovered = self.fleet.recover_dispatch(active, 4, rollback)
+        assert recovered['queue_revision'] == 5 and recovered['rollback'] == rollback
+        assert self.index.current('develop') is None and self.index.outcome(self.pack_id) == failed
+        view = self.fleet.read()
+        assert view.state.paused and view.plan.ready == ()
+        assert tuple(node.status for node in view.state.nodes) == ('ejected', 'ejected', 'completed')
+        assert not self.fleet.set_pause(5, paused=False).state.paused
