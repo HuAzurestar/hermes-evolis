@@ -2,9 +2,11 @@
 
 from datetime import datetime, timedelta, timezone
 import unittest
+from unittest.mock import patch
 
 from evolis.core.query import Queries
-from evolis.core.work_budget import BUDGET_EVENT, BUDGET_PAUSE, sample_budget
+from evolis.core.run_store import RunConflictError
+from evolis.core.work_budget import BUDGET_EVENT, BUDGET_PAUSE, BUDGET_RESET, reset_budget, sample_budget
 from evolis.surfaces.dashboard.dashboard_runs import RunViews, matching_runs, order_runs
 from evolis.surfaces.dashboard_api import reads
 import test_continuation_host_signals as host_fixture
@@ -103,3 +105,45 @@ class WorkBudgetTests(unittest.TestCase):
         page = views.render('/runs/' + run_id)
         self.assertIn(b'Task budget exhausted', page)
         self.assertNotIn('R · 执行中'.encode(), page)
+
+    def test_reset_cas_preserves_control_clears_alert_and_restarts_window(self):
+        fixture = host_fixture.HostSignalsTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        host, _ = fixture.host()
+        read = fixture.start_continuation(host)
+        current = read()
+        queries = Queries(fixture.root)
+        control = current['control']
+        scope = dict(task_name='A', claim_id=control['claims']['A']['claim_id'],
+                     binding_id=control['binding']['binding_id'], stop_revision=control.get('stop_revision'))
+        run_id = current['run_id']
+        hard = dict(scope, kind=BUDGET_EVENT, severity='hard', timestamp=self.now.isoformat())
+        warning = dict(scope, kind='stalled_alert', stalled_alert={'reason': BUDGET_PAUSE})
+        before = queries.store.commit(run_id, expected_revision=current['revision'], task_states={},
+                                      decision=hard, followup=warning)
+        self.assertEqual(queries.run_show(run_id)['execution_reason'], BUDGET_PAUSE)
+        with self.assertRaises(RunConflictError):
+            reset_budget(queries.store, run_id, expected_revision=current['revision'])
+        with patch('evolis.run_store._publish', side_effect=OSError('disk failure')):
+            with self.assertRaises(OSError):
+                reset_budget(queries.store, run_id, expected_revision=before['revision'])
+        self.assertEqual(read(), before)
+        reply = reset_budget(queries.store, run_id, expected_revision=before['revision'])
+        after = read()
+        self.assertEqual(reply['revision'], after['revision'])
+        self.assertEqual(after['control'], before['control'])
+        self.assertEqual(after['task_states'], before['task_states'])
+        self.assertEqual([row['kind'] for row in after['decisions'][-2:]], [BUDGET_RESET, 'stalled_alert_cleared'])
+        shown = queries.run_show(run_id)
+        self.assertEqual((shown['execution_state'], shown['execution_reason']), ('paused_ghost', 'no_execution_lease'))
+        self.assertNotIn('stalled_alert', shown)
+        self.assertEqual([row['kind'] for row in queries.events(run_id)['events'][-2:]],
+                         [BUDGET_RESET, 'stalled_alert_cleared'])
+        now = datetime.fromisoformat(after['decisions'][-2]['observed_at'])
+        paused, sample = sample_budget(after, scope, turn='fresh', now=now, terminal_errors=1)
+        self.assertFalse(paused)
+        assert sample is not None
+        self.assertEqual(sample['terminal_errors'], 1)
+        with self.assertRaisesRegex(ValueError, 'No triggered work budget'):
+            reset_budget(queries.store, run_id, expected_revision=after['revision'])

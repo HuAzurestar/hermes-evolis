@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import time
+from typing import Any
 from uuid import uuid4
 
 from ..workflows.math_paper import builtin_math_paper
@@ -11,6 +12,7 @@ from ..workflows.release_promote import release_promotion
 from .continuation import clarify_wake_offer
 from .secrets.env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
+from .continuation_alerts import stalled_clear, stalled_receipt
 from .session_binding import active_block, require_current_turn
 
 
@@ -275,6 +277,20 @@ def _answers(questions, answers):
     return {'responses': rows, 'outcome': 'submitted'}
 
 
+def _resolution_followup(snapshot: dict[str, Any], wait: dict[str, Any], result: dict[str, Any],
+                         wake: Any) -> dict[str, Any] | None:
+    decisions: list[dict[str, Any]] = snapshot['decisions']
+    if stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait)) is None:
+        return wake
+    clear = stalled_clear(wait, source=result['source'], observed_at=datetime.now(timezone.utc).isoformat())
+    if wake is None:
+        return clear
+    # RunStore can atomically append only two records. Keep the wake directly
+    # after its result; make the clear part of that same authoritative result.
+    result['stalled_alert_cleared'] = clear
+    return wake
+
+
 def resolve_interaction(store, run_id, *, expected_revision, claim_id, interaction_id, source, answers):
     snapshot = _snapshot(store, run_id, expected_revision)
     if source not in ('hermes', 'evolis_dashboard'):
@@ -342,4 +358,5 @@ def resolve_interaction(store, run_id, *, expected_revision, claim_id, interacti
     if source == 'evolis_dashboard' and wake is None:
         raise StaleInteraction('Interaction has no authorized wake target.')
     return _commit(store, run_id, expected_revision, decision=result, task_states={task: 'R'},
-                   followup=wake, publication=publication)
+                   followup=_resolution_followup(snapshot, wait, result, wake),  # pyright: ignore[reportUnknownArgumentType]
+                   publication=publication)

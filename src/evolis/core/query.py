@@ -1,5 +1,6 @@
 """Versioned JSON-compatible read models shared by CLI and local Web consumers."""
 
+from collections.abc import Callable
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -7,12 +8,14 @@ from typing import Any, cast
 
 from ..connectors.multica.multica_intake import binding as multica_binding
 from .ci_blocker import current_ci_blocker
+from .continuation_alerts import STALLED_EVENTS, stalled_event, stalled_receipt
 from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
+from .continuation_state import ExecutionObservation, GatewayObservationPort, StateReconciler, gateway_observation
 from .run_events import read_observations
 from .run_store import RunStore
 from .session_binding import terminal_state
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
-from .work_budget import BUDGET_PAUSE
+from .work_budget import BUDGET_PAUSE, BUDGET_RESET
 
 
 class QueryNotFound(LookupError):
@@ -27,7 +30,8 @@ _CONTROL_LABELS = {'cancelled': '已废弃', 'completed': '已通过', 'failed':
                    'paused': '已暂停', 'session_ended': '会话已结束（待恢复/接管）',
                    'reconnect_required': '待重新连接'}
 _ACTIVE_LABELS = {'P': '待认领', 'R': '执行中', 'Q': '等待委派', 'B': '等待输入', 'E': '执行异常'}
-_STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
+_EXECUTION_LABELS = {'paused_ghost': '执行暂停（无活跃租约）', 'stale_degraded': '宿主状态失效或降级',
+                     'needs_human': '等待宿主审批'}
 
 
 def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
@@ -66,24 +70,10 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     scope: dict[str, Any] = dict(claim_id=claim.get('claim_id'), binding_id=binding.get('binding_id'),
                                  stop_revision=control.get('stop_revision'))
     decisions: list[dict[str, Any]] = run['decisions']
-    for revision in range(len(decisions), 0, -1):
-        row = decisions[revision - 1]
-        kind = row.get('kind')
-        if kind in _STALLED_EVENTS:
-            projected = _stalled_record(row, revision)
-            if any(key in row and row[key] != value for key, value in scope.items()):
-                continue  # A late clear for an older scope cannot hide a new alert.
-            if kind == 'stalled_alert_cleared' and projected['task_name'] in (None, task):
-                break
-            if projected['task_name'] == task:
-                if alert := projected.get('stalled_alert'):
-                    return {**alert, 'revision': revision}
-                break
-        # Do not revive an old warning when the same step becomes active again.
-        elif kind in ('logout', 'run_takeover', 'run_stop') or (row.get('task_name') == task and (
-                (kind == 'checkout' and row.get('action') == 'claim')
-                or (row.get('from') is not None and row.get('to') is not None and row['from'] != row['to']))):
-            break
+    if current := stalled_receipt(decisions, task, scope):
+        revision, row = current
+        if alert := _stalled_record(row, revision).get('stalled_alert'):
+            return {**alert, 'revision': revision}
     if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
         # Project the existing suspension, rather than committing an alert that would revoke manual retry.
         return dict(task_name=task, reason='model_retry_exhausted', timestamp=suspended.get('observed_at'),
@@ -96,13 +86,14 @@ def run_is_stalled(summary: dict[str, Any]) -> bool:
     return bool(summary.get('stalled_alert') or summary.get('wait_cause'))
 
 
-def _summary(run: dict[str, Any]) -> dict[str, Any]:
+def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> dict[str, Any]:
     states: dict[str, str] = run['task_states']
     tasks: list[dict[str, Any]] = run['definition']['tasks']
     active = next((node['id'] for node in tasks if states[node['id']] not in ('C', 'S')), None)
     control: dict[str, Any] = run.get('control') or {}
     binding: dict[str, Any] = control.get('binding') or {}
     state = states[active] if active is not None else 'S'
+    execution = StateReconciler.project(run, observation)
     control_state = terminal_state(run)
     if control_state is None:
         if not binding:
@@ -118,8 +109,10 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
     stalled_alert = _current_stalled_alert(run, active)
     wait_cause = current_ci_blocker(run, active)
     if control_state == 'active':
-        display_status = ('等待人工恢复' if (stalled_alert or {}).get('reason') == BUDGET_PAUSE else
-                          'Stalled' if stalled_alert or wait_cause else _ACTIVE_LABELS.get(state, state))
+        display_status = ('等待人工恢复' if execution.reason == BUDGET_PAUSE else
+                          'Stalled' if stalled_alert or wait_cause else
+                          _EXECUTION_LABELS.get(execution.state, _ACTIVE_LABELS['R']) if state == 'R' else
+                          _ACTIVE_LABELS.get(state, state))
     else:
         display_status = _CONTROL_LABELS[control_state]
     clarify_status = None
@@ -131,7 +124,8 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
                 revision=run['revision'], state=state,
                 created_at=run.get('created_at'), current_task=active, task_states=states,
                 session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
-                execution_allowed=control.get('execution_allowed'),
+                execution_allowed=control.get('execution_allowed'), execution_state=execution.state,
+                execution_reason=execution.reason,
                 **({'waiting_operation_id': cast('dict[str, Any]', control.get('await') or {}).get('operation_id')}
                    if state == 'Q' else {}),
                 **({'clarify_status': clarify_status} if clarify_status else {}),
@@ -140,22 +134,30 @@ def _summary(run: dict[str, Any]) -> dict[str, Any]:
                 **({'summary': run['summary']} if 'summary' in run else {}))
 
 
+_PRIVATE_DECISION_FIELDS = frozenset((
+    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared'))
+_BUDGET_RESET_FIELDS = ('kind', 'task_name', 'source', 'observed_at')
+
+
 def _decisions(run: dict[str, Any], task_name: str | None = None) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = run['decisions']
     decisions: list[dict[str, Any]] = []
     for revision, record in enumerate(records, 1):
-        if record.get('kind') in _STALLED_EVENTS:
+        if record.get('kind') in STALLED_EVENTS:
             decision = _stalled_record(record, revision)
+        elif record.get('kind') == BUDGET_RESET:
+            decision = {key: record[key] for key in _BUDGET_RESET_FIELDS if key in record} | {'revision': revision}
         else:
-            decision = {**{k: v for k, v in record.items() if k not in ('retry_form', 'dashboard_response', 'interaction_result')},
-                        'revision': revision}
+            decision = {**{k: v for k, v in record.items() if k not in _PRIVATE_DECISION_FIELDS}, 'revision': revision}
+            if clear := stalled_event(record):
+                decision['stalled_alert_cleared'] = _stalled_record(clear, revision)
         if task_name is None or decision.get('task_name') == task_name:
             decisions.append(decision)
     return decisions
 
 
 _RUN_EVENT_KINDS = frozenset(('checkout', 'route_refresh', 'logout', 'session_ended', 'run_stop', 'run_resume',
-                              'run_takeover', 'run_unblock', 'run_cancel'))
+                              'run_takeover', 'run_unblock', 'run_cancel', BUDGET_RESET))
 _TOOL_EVENT_KINDS = frozenset(('task_tool_started', 'task_tool_finished'))
 _TOOL_EVENT_FIELDS = ('call_id', 'turn_id', 'tool_name', 'status', 'late_after_stop', 'late_after_takeover')
 _CLARIFY_EVENTS = frozenset(('clarify_wait', 'clarify_resolved', 'clarify_result'))
@@ -165,9 +167,20 @@ _CLARIFY_EVENT_FIELDS = ('call_id', 'turn_id', 'request_id', 'from', 'to', 'outc
 class Queries:
     """Read a Profile without host configuration, locks or any writer calls."""
 
-    def __init__(self, profile_root: str | Path):
+    def __init__(self, profile_root: str | Path, *,
+                 state_observer: Callable[[dict[str, Any]], ExecutionObservation | None] | None = None,
+                 gateway: GatewayObservationPort | None = None):
+        """Use trusted read-only observations when supplied; offline by default."""
         self.root = Path(profile_root).expanduser().resolve()
         self.store = RunStore(self.root)
+        self.state_observer = state_observer
+        self.gateway = gateway
+
+    def _summary(self, run: dict[str, Any]) -> dict[str, Any]:
+        observation = self.state_observer(run) if self.state_observer is not None else None
+        if observation is None and self.gateway is not None:
+            observation = gateway_observation(run, self.gateway)
+        return _summary(run, observation)
 
     def workflow_list(self):
         return _view('workflow_list', workflows=list_workflow_ids(self.root))
@@ -182,7 +195,7 @@ class Queries:
                      capability_check='not_performed')
 
     def run_list(self):
-        return _view('run_list', runs=[{**_summary(run), 'updated_at': run['updated_at']}
+        return _view('run_list', runs=[{**self._summary(run), 'updated_at': run['updated_at']}
                                        for run in cast('list[dict[str, Any]]',
                                                        self.store.list_runs(include_updated_at=True))])
 
@@ -203,11 +216,10 @@ class Queries:
     def run_show(self, run_id):
         return self._run_view(self.run_snapshot(run_id))
 
-    @staticmethod
-    def _run_view(run: dict[str, Any]) -> dict[str, Any]:
+    def _run_view(self, run: dict[str, Any]) -> dict[str, Any]:
         workspace: dict[str, Any] = run.get('workspace') or {}
         issue = multica_binding(run)
-        return _view('run', **_summary(run), definition=run['definition'], decisions=_decisions(run),
+        return _view('run', **self._summary(run), definition=run['definition'], decisions=_decisions(run),
                      base_sha=workspace.get('base_sha'), **({'multica_issue': issue} if issue else {}))
 
     @staticmethod
@@ -267,9 +279,12 @@ class Queries:
         if initial := run.get('initial_binding'):
             events.append({'source': 'evolis', 'kind': 'bind', 'revision': 0, 'task_name': None,
                            'observed_at': None, **initial})
-        for decision in _decisions(run):
+        decisions = _decisions(run)
+        clears: list[dict[str, Any]] = [row['stalled_alert_cleared'] for row in decisions
+                                       if 'stalled_alert_cleared' in row]
+        for decision in decisions + clears:
             kind = decision.get('kind')
-            if kind in _RUN_EVENT_KINDS or kind in _STALLED_EVENTS:
+            if kind in _RUN_EVENT_KINDS or kind in STALLED_EVENTS:
                 details = decision
             elif kind in _TOOL_EVENT_KINDS:
                 # A committed tool fact is not a host Hook or a Checkout verdict.

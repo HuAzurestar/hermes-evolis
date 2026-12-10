@@ -12,9 +12,12 @@ from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
+from ..connectors.git import workspace as git  # noqa: TID252 - relocatable Hermes payload
 from ..connectors.multica.multica_intake import binding as multica_binding
+from .ci_blocker import current_ci_blocker
 from .config.snapshot import ConfigStore
 from .config.workflow_config import load_effective
+from .continuation_alerts import stalled_receipt
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
 from .session_entry import EntryPlan, EntryPlanner, EntryServices, bind_entry, plan_entry
@@ -22,12 +25,13 @@ from .workflow import CapabilityRegistry, list_workflow_ids
 from .workflow_registry import WorkflowRegistry
 
 __all__ = ['Caller', 'ControlDenied', 'KEEP_BLOCKED', 'LEGACY_RESUME_BLOCKED', 'RESUME_BLOCKED',
-           'SessionBinding', 'active_block', 'blocked_form', 'is_local_route', 'local_route_profile',
+           'SessionBinding', 'active_block', 'binding_epoch', 'blocked_form', 'is_local_route', 'local_route_profile',
            'ordinary_block', 'require_controller', 'require_current_turn', 'require_execution', 'run_view',
            'terminal_state']
 
 
 _LOCAL_DM_ROUTE = re.compile(r'agent:([^:\s]+):local:dm:[^:\s]+')
+_SESSION_ID_LIMIT = 256
 
 
 def local_route_profile(session_key: str) -> str | None:
@@ -134,7 +138,6 @@ def active_block(snapshot, task_name, claim_id, binding_id):
 def _review_target(snapshot, task_name, issue):
     from ..workflows.development import development_delivery as dev
     from ..connectors.github import github_delivery as gh
-    from ..connectors.git.workspace import WorkspaceError
 
     workflow = snapshot['definition']['id']
     if task_name != 'review' or issue is None or workflow not in ('multica-github-delivery', dev.WORKFLOW):
@@ -145,7 +148,7 @@ def _review_target(snapshot, task_name, issue):
     try:
         result = dev._published(snapshot) if workflow == dev.WORKFLOW else gh._receipt(snapshot, gh.DRAFT, accepted=True)
         pr, head = result['pr_url'], result['head_sha']
-    except (WorkspaceError, KeyError, TypeError):
+    except (git.WorkspaceError, KeyError, TypeError):
         return None
     if (isinstance(pr, str) and re.fullmatch(r'https://github\.com/[\w.-]+/[\w.-]+/pull/[1-9][0-9]*', pr)
             and isinstance(head, str) and re.fullmatch('[a-f0-9]{40}', head)):
@@ -153,13 +156,16 @@ def _review_target(snapshot, task_name, issue):
     return None
 
 
-def blocked_form(snapshot, wait):
-    """Only a scoped approval, never an ordinary Checkout, requires a form."""
+def _pending_claim_approval(snapshot: dict[str, Any], task: str, claim: str | None) -> Any:
     from ..workflows.development.builtin_pipeline import pending_approval
     from ..workflows.math_paper.math_landing import pending_approval as paper_approval
 
-    if approval := (pending_approval(snapshot, wait['task_name'], wait.get('claim_id'))
-                    or paper_approval(snapshot, wait['task_name'], wait.get('claim_id'))):
+    return cast(Any, pending_approval(snapshot, task, claim) or paper_approval(snapshot, task, claim))
+
+
+def blocked_form(snapshot: Any, wait: Any) -> Any:
+    """Only a scoped approval, never an ordinary Checkout, requires a form."""
+    if approval := _pending_claim_approval(snapshot, wait['task_name'], wait.get('claim_id')):
         return approval[1]
     if target := _review_target(snapshot, wait['task_name'], multica_binding(snapshot)):
         pr, head, workflow = target
@@ -200,12 +206,233 @@ def _blocker_view(snapshot, task_name, claim, binding_id):
     return result
 
 
+def binding_epoch(snapshot: dict[str, Any]) -> int:
+    """Return the current or last binding generation, including legacy Run journals."""
+    control: dict[str, Any] = snapshot.get('control') or {}
+    binding: dict[str, Any] = control.get('binding') or {}
+    if type(epoch := binding.get('binding_epoch')) is int and epoch > 0:
+        return epoch
+    rows: list[dict[str, Any]] = snapshot['decisions']
+    takeovers = sum(row['kind'] == 'run_takeover' for row in rows)
+    return (1 if snapshot.get('initial_binding') or binding or takeovers else 0) + takeovers
+
+
+def _latest_handoff(snapshot: dict[str, Any]) -> dict[str, Any]:
+    control: dict[str, Any] = snapshot.get('control') or {}
+    binding: dict[str, Any] = control.get('binding') or {}
+    binding_id = binding.get('binding_id')
+    if not binding_id:
+        return {}
+    rows: list[dict[str, Any]] = snapshot['decisions']
+    for revision in range(len(rows), 0, -1):
+        row = rows[revision - 1]
+        if row['kind'] == 'run_takeover':
+            if row.get('binding_id') == binding_id and (context := row.get('handoff_context')) is not None:
+                return {'revision': revision, **context}
+            break
+    return {}
+
+
+def _handoff_view(snapshot: dict[str, Any]) -> dict[str, Any]:
+    context = _latest_handoff(snapshot)
+    return {'binding_epoch': binding_epoch(snapshot), 'handoff_context': context} if context else {}
+
+
+def _handoff_git(snapshot: dict[str, Any]) -> dict[str, Any] | None:
+    if not (workspace := snapshot.get('workspace')):
+        return None
+    try:
+        path = git.bound_worktree(workspace, None)  # pyright: ignore[reportUnknownMemberType]
+        keys = git.run_git(path, 'config', '--null', '--name-only', '--list', local_only=True).split('\0')
+        # `status` can call an external clean/process filter while comparing dirty paths.
+        drivers = {key.rsplit('.', 1)[0] for key in keys if key.startswith('filter.')
+                   and key.rsplit('.', 1)[-1] in ('clean', 'process', 'required')}
+        if any('=' in driver or '\ufffd' in driver or not driver.isprintable() for driver in drivers):
+            return {'status': 'unavailable'}
+        config = tuple(flag for driver in sorted(drivers) for override in ('clean=', 'process=', 'required=false')
+                       for flag in ('-c', f'{driver}.{override}'))
+        rows = git.run_git(path, 'status', '--branch', '--porcelain=v2', '--untracked-files=normal',
+                           '--ignore-submodules=all', '-z', local_only=True, config=config).split('\0')
+    except (git.WorkspaceError, KeyError, OSError, TypeError, ValueError):
+        return {'status': 'unavailable'}
+    head = next((row.removeprefix('# branch.oid ') for row in rows if row.startswith('# branch.oid ')), '')
+    branch = next((row.removeprefix('# branch.head ') for row in rows if row.startswith('# branch.head ')), '')
+    if not re.fullmatch(r'(?:[a-f0-9]{40}|[a-f0-9]{64})', head):
+        return {'status': 'unavailable'}
+    dirty = any(row and not row.startswith('# ') for row in rows)
+    result: dict[str, Any] = {'head_sha': head, 'status': 'dirty' if dirty else 'clean'}
+    if branch == '(detached)' or re.fullmatch(r'[A-Za-z0-9_./-]{1,255}', branch):
+        result['branch'] = None if branch == '(detached)' else branch
+    return result
+
+
+def _handoff_pr(snapshot: dict[str, Any]) -> dict[str, str] | None:
+    # Only verified publisher output, never model-written Checkout metadata.
+    publishers = {'evolis_github_draft', 'evolis_development_publish', 'evolis_development_update_pr',
+                  'evolis_development_collaborate', 'evolis_review_promote'}
+    url_pattern = r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*'
+    rows: list[dict[str, Any]] = snapshot['decisions']
+    for row in reversed(rows):
+        if (row['kind'] != 'task_tool_finished' or row.get('tool_name') not in publishers
+                or row.get('status') != 'ok' or row.get('late_after_stop') or row.get('late_after_takeover')):
+            continue
+        raw = row.get('result')
+        if not isinstance(raw, dict):
+            continue
+        facts = cast('dict[str, Any]', raw)
+        url, head = facts.get('pr_url'), facts.get('head_sha')
+        if (isinstance(url, str) and re.fullmatch(url_pattern, url)
+                and isinstance(head, str) and re.fullmatch(r'[a-f0-9]{40}', head)):
+            return {'url': url, 'head_sha': head, 'source': 'committed_receipt'}
+    return None
+
+
+def _handoff_stalled(snapshot: dict[str, Any], task: str, scope: dict[str, Any]) -> dict[str, Any] | None:
+    from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
+
+    if snapshot['task_states'][task] not in ('P', 'R'):
+        return None
+    decisions: list[dict[str, Any]] = snapshot['decisions']
+    if receipt := stalled_receipt(decisions, task, scope):
+        revision, event = receipt
+        alert: dict[str, Any] = event.get('stalled_alert') or {}
+        turns, reason = alert.get('consecutive_idle_turns'), alert.get('reason')
+        result: dict[str, Any] = {}
+        if type(turns) is int and turns > 0:
+            result['consecutive_idle_turns'] = turns
+        if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
+                      'automation_budget_exhausted', 'work_budget_exhausted', HOST_APPROVAL):
+            result['reason'] = reason
+        if result:
+            return {'revision': revision, **result}
+    if suspended := exhausted_model_retry(snapshot, {'task_name': task, **scope}):
+        return {'reason': 'model_retry_exhausted', 'revision': decisions.index(suspended) + 1}
+    if cause := current_ci_blocker(snapshot, task):
+        return {'reason': cause}
+    return None
+
+
+def _handoff_approval(snapshot: dict[str, Any], task: str, state: str,
+                      claim: dict[str, Any], binding: dict[str, Any]) -> str | None:
+    if (claim_id := claim.get('claim_id')) and claim.get('binding_id') == binding.get('binding_id'):
+        if state == 'B' and (wait := cast(Any, active_block(snapshot, task, claim_id, binding['binding_id']))):
+            if wait['kind'] in ('clarify_wait', 'interaction_wait'):
+                return 'native_wait_not_transferred'
+            if blocked_form(snapshot, wait):
+                return 'native_approval_not_transferred'
+        if state == 'R' and _pending_claim_approval(snapshot, task, claim_id):
+            return 'fresh_native_approval_required'
+    elif state == 'B':
+        prior = _latest_handoff(snapshot)
+        if prior.get('task') == {'name': task, 'state': state}:
+            return prior.get('pending_approval')
+    return None
+
+
+def _handoff_context(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Allowlisted facts at the source revision, never authority or arbitrary journal data."""
+    states: dict[str, str] = snapshot['task_states']
+    nodes: list[dict[str, Any]] = snapshot['definition']['tasks']
+    task = next((node['id'] for node in nodes if states[node['id']] not in ('C', 'S')), None)
+    control: dict[str, Any] = snapshot['control']
+    binding: dict[str, Any] = control.get('binding') or {}
+    claims: dict[str, dict[str, Any]] = control['claims']
+    result: dict[str, Any] = {'source_revision': snapshot['revision'], 'workflow_name': snapshot['definition']['id']}
+    if task is not None:
+        claim = claims.get(task) or {}
+        state = states[task]
+        result['task'] = {'name': task, 'state': state}
+        if approval := _handoff_approval(snapshot, task, state, claim, binding):
+            result['pending_approval'] = approval
+        if stalled := _handoff_stalled(snapshot, task, {'binding_id': binding.get('binding_id'),
+                                                       'claim_id': claim.get('claim_id'),
+                                                       'stop_revision': control.get('stop_revision')}):
+            result['stalled'] = stalled
+        awaiting: dict[str, Any] = control.get('await') or {}
+        operation_id = awaiting.get('operation_id')
+        if state == 'Q' and isinstance(operation_id, str) and re.fullmatch(r'[A-Za-z0-9_-]{1,64}', operation_id):
+            readback = cast('dict[str, Any]', RunStore.operation_receipt(  # pyright: ignore[reportUnknownMemberType]
+                snapshot, operation_id))
+            result['await_readback'] = {'operation_id': operation_id, 'outcome': readback['outcome'],
+                                        'redispatch_allowed': False}
+    if git := _handoff_git(snapshot):
+        result['git'] = git
+    if pr := _handoff_pr(snapshot):
+        result['pr'] = pr
+    return result
+
+
+def _takeover_scope(snapshot: dict[str, Any], session_id: str) -> tuple[dict[str, Any], dict[str, int] | None]:
+    state = cast(str | None, terminal_state(snapshot))
+    if state == 'cancelled':
+        raise ControlDenied('A cancelled Run cannot be taken over.')
+    control: dict[str, Any] = snapshot.get('control') or {}
+    old: dict[str, Any] = control.get('binding') or {}
+    rows: list[dict[str, Any]] = snapshot['decisions']
+    last = rows[-1] if rows else {}
+    released = (last.get('recoverable_claims') if not old and last.get('kind') == 'logout'
+                and control.get('execution_allowed') is False else None)
+    if released is None and (control.get('execution_allowed') is not True or not old.get('binding_id')):
+        raise ControlDenied('Run is stopped or unbound; takeover does not grant execution permission.')
+    if state:
+        raise ControlDenied('A terminal Run cannot be taken over.')
+    if old.get('session_id') == session_id:
+        raise ControlDenied('Use reconnect for the current main Session.')
+    awaiting: dict[str, Any] = control.get('await') or {}
+    waiting = awaiting.get('operation_id')
+    if waiting and any(row['kind'] == 'external_operation_started' and row.get('operation_id') == waiting
+                       and snapshot['task_states'].get(row.get('task_name')) == 'Q' for row in rows):
+        raise ControlDenied('A waiting provider operation cannot transfer to another Session; '
+                            'reconnect the original Session.')
+    return old, released
+
+
+def _previous_binding(snapshot: dict[str, Any], old: dict[str, Any]) -> tuple[str | None, str | None]:
+    if old:
+        return old.get('binding_id'), old.get('session_id')
+    rows: list[dict[str, Any]] = snapshot['decisions']
+    if not rows:
+        return None, None
+    binding_id = rows[-1].get('binding_id')
+    initial: dict[str, Any] = snapshot.get('initial_binding') or {}
+    matching = next((row for row in reversed(rows) if row['kind'] == 'run_takeover'
+                     and row.get('binding_id') == binding_id), initial)
+    return binding_id, matching.get('session_id') if matching.get('binding_id') == binding_id else None
+
+
+def _transfer_control(snapshot: dict[str, Any], old: dict[str, Any], binding: dict[str, Any],
+                      released: dict[str, int] | None) -> dict[str, Any]:
+    control: dict[str, Any] = snapshot['control']
+    states: dict[str, str] = snapshot['task_states']
+    claims: dict[str, dict[str, Any]] = control['claims']
+    new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding['binding_id']}
+                  for task, state in states.items() if state == 'R'}
+    # Transfer ordinary blockers, not native forms tied to the old claim.
+    ordinary = dict(released or {})
+    for task, claim in claims.items():
+        if states[task] == 'B' and claim.get('binding_id') == old['binding_id']:
+            wait = cast(Any, active_block(snapshot, task, claim['claim_id'], old['binding_id']))
+            if wait and ordinary_block(snapshot, wait):
+                ordinary[task] = snapshot['decisions'].index(wait) + 1
+    for task, revision in ordinary.items():
+        new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding['binding_id'],
+                            'inherited_block_revision': revision}
+    updated = {**control, 'claims': new_claims, 'delegations': {}, 'binding': binding}
+    if released is not None:
+        updated['execution_allowed'] = True
+    updated.pop('session_ended', None)
+    if waiting := updated.get('await'):
+        updated['await'] = {'operation_id': waiting['operation_id']}
+    return updated
+
+
 def _guide_version(task_name: str, title: str, guide: str, tools: list[str]) -> str:
     return sha256(json.dumps([task_name, title, guide, tools], ensure_ascii=True).encode('ascii')).hexdigest()
 
 
 def _view(snapshot: Any) -> dict[str, Any]:
-    view: dict[str, Any] = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id']}
+    view: dict[str, Any] = {'run_id': snapshot['run_id'], 'workflow_name': snapshot['definition']['id'],
+                           **_handoff_view(snapshot)}
     if issue := multica_binding(snapshot):
         view['multica_issue'] = issue
     scope: dict[str, Any] = snapshot.get('execution_scope') or {}
@@ -412,7 +639,8 @@ class SessionBinding:
         summary = normalize_summary(args['summary']) if 'summary' in args else None
         binding_id = uuid4().hex
         control = {'binding': {'session_id': caller.session_id, 'session_key': caller.session_key,
-                               'binding_id': binding_id}, 'execution_allowed': True, 'claims': {}}
+                               'binding_id': binding_id, 'binding_epoch': 1},
+                   'execution_allowed': True, 'claims': {}}
         planner = self._plan_entry if self._entry_planner is None else self._entry_planner
         plan = bind_entry(planner(args, summary, expected_issue=expected_issue), self.registry)
         if plan.development_issue:
@@ -476,66 +704,62 @@ class SessionBinding:
                                          'repository': scope['repository'], **mode}, registry,
                                 expected_issue=scope['issue'], human_issue=True)
 
-    def takeover(self, run_id, session_id, *, expected_revision):
+    def takeover(self, run_id: str, session_id: str, *, expected_revision: int) -> dict[str, Any]:
         """Operator-only takeover; the target Hermes session supplies its route on reconnect."""
+        return self._takeover(run_id, session_id, expected_revision=expected_revision,
+                              handoff=False, source='local_cli')
+
+    def handoff(self, run_id: str, session_id: str, *, expected_revision: int,
+                source: str = 'local_cli') -> dict[str, Any]:
+        """Commit a local operator handoff, with no host delivery or provider side effects.
+
+        The caller admits and validates the target Session in its own host trust boundary.
+        The target reconnects via its host-authenticated identity; the context is data only.
+        The durable receipt does not assert that a Session received or acted on it.
+        """
+        if source not in ('local_cli', 'dashboard'):
+            raise ValueError('Invalid handoff source.')
+        return self._takeover(run_id, session_id, expected_revision=expected_revision, handoff=True, source=source)
+
+    def _takeover(self, run_id: str, session_id: Any, *, expected_revision: int,
+                  handoff: bool, source: str) -> dict[str, Any]:
         if not isinstance(session_id, str) or not session_id.strip() or session_id == 'unknown':
             raise ValueError('A target Hermes Session ID is required.')
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError('expected_revision must be a non-negative integer.')
+        if handoff and (len(session_id) > _SESSION_ID_LIMIT or not session_id.isprintable()
+                        or session_id != session_id.strip()):
+            raise ValueError('Invalid target Hermes Session ID.')
         with self.store.binding_lock():
-            snapshot = self.store.read(run_id)
+            snapshot = cast('dict[str, Any]', self.store.read(run_id))  # pyright: ignore[reportUnknownMemberType]
             if snapshot['revision'] != expected_revision:
                 raise RunConflictError('Run changed; inspect its latest revision before taking over.')
-            if terminal_state(snapshot) == 'cancelled':
-                raise ControlDenied('A cancelled Run cannot be taken over.')
-            control = snapshot.get('control') or {}
-            old = control.get('binding') or {}
-            last = snapshot['decisions'][-1] if snapshot['decisions'] else {}
-            released = (last.get('recoverable_claims') if not old and last.get('kind') == 'logout'
-                        and control.get('execution_allowed') is False else None)
-            if released is None and (control.get('execution_allowed') is not True or not old.get('binding_id')):
-                raise ControlDenied('Run is stopped or unbound; takeover does not grant execution permission.')
-            if terminal_state(snapshot):
-                raise ControlDenied('A terminal Run cannot be taken over.')
-            if old.get('session_id') == session_id:
-                raise ControlDenied('Use reconnect for the current main Session.')
-            waiting = (control.get('await') or {}).get('operation_id')
-            if waiting and any(row['kind'] == 'external_operation_started'
-                               and row.get('operation_id') == waiting
-                               and snapshot['task_states'].get(row.get('task_name')) == 'Q'
-                               for row in snapshot['decisions']):
-                raise ControlDenied('A waiting provider operation cannot transfer to another Session; reconnect the original Session.')
+            old, released = _takeover_scope(snapshot, session_id)
             if self._owned(Caller(session_id, '')):
                 raise ControlDenied('The target Session already controls another Run.')
+            previous_epoch = binding_epoch(snapshot)
+            epoch = previous_epoch + 1
+            previous_binding_id, previous_session_id = _previous_binding(snapshot, old)
+            context = _handoff_context(snapshot) if handoff else None
             binding_id = uuid4().hex
-            new_claims = {task: {'claim_id': uuid4().hex, 'binding_id': binding_id}
-                          for task, state in snapshot['task_states'].items() if state == 'R'}
-            # Transfer ordinary blockers, not native forms tied to the old claim.
-            for task, claim in control['claims'].items():
-                if snapshot['task_states'][task] == 'B' and claim.get('binding_id') == old['binding_id']:
-                    wait = active_block(snapshot, task, claim['claim_id'], old['binding_id'])
-                    if wait and ordinary_block(snapshot, wait):
-                        new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
-                                            'inherited_block_revision': snapshot['decisions'].index(wait) + 1}
-            if released is not None:
-                for task, revision in released.items():
-                    new_claims[task] = {'claim_id': uuid4().hex, 'binding_id': binding_id,
-                                        'inherited_block_revision': revision}
-            control = {**control, 'claims': new_claims, 'delegations': {},
-                       'binding': {'session_id': session_id, 'session_key': '', 'binding_id': binding_id}}
-            if released is not None:
-                control['execution_allowed'] = True
-            control.pop('session_ended', None)
-            if waiting := control.get('await'):
-                control['await'] = {'operation_id': waiting['operation_id']}
-            updated = self.store.commit(run_id, expected_revision=expected_revision, task_states={},
-                                        control=control, decision={
-                'kind': 'run_takeover', 'source': 'local_cli',
+            control = _transfer_control(snapshot, old, {'session_id': session_id, 'session_key': '',
+                                                         'binding_id': binding_id, 'binding_epoch': epoch}, released)
+            decision = {
+                'kind': 'run_takeover', 'source': source,
                 'observed_at': datetime.now(timezone.utc).isoformat(),
-                'previous_binding_id': old.get('binding_id', last.get('binding_id')), 'binding_id': binding_id,
-                'session_id': session_id,
-            })
+                'previous_session_id': previous_session_id, 'session_id': session_id,
+                'previous_binding_id': previous_binding_id, 'binding_id': binding_id,
+                'previous_binding_epoch': previous_epoch, 'binding_epoch': epoch,
+                **({'action': 'handoff', 'handoff_context': context} if context is not None else {}),
+            }
+            updated = cast('dict[str, Any]', self.store.commit(  # pyright: ignore[reportUnknownMemberType]
+                run_id, expected_revision=expected_revision, task_states={}, control=control, decision=decision))
             self._logged_out.pop(session_id, None)
-            return {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
-                    'session_connection': 'reconnect_required'}
+            receipt: dict[str, Any] = {'run_id': run_id, 'revision': updated['revision'], 'session_id': session_id,
+                                       'session_connection': 'reconnect_required'}
+            if handoff:
+                receipt.update(_handoff_view(updated), delivery_status='not_attempted')
+            return receipt
 
     def operation(self, caller, operation_id):
         return self.store.operation_receipt(self.bound_run(caller), operation_id)

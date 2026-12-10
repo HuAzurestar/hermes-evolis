@@ -13,6 +13,7 @@ from uuid import uuid4
 from .checkout import has_success_payload
 from .config.environment import generic_child_env
 from .ci_blocker import current_ci_blocker
+from .continuation_alerts import stalled_event, stalled_receipt
 from .continuation_budget import continuation_budget_exhausted
 from .continuation_guidance import BRIDGE_GUIDE, continuation_exit_guidance, external_review_guidance
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
@@ -23,7 +24,7 @@ from ..connectors.github.github_delivery import smoke_merge_enabled
 from ..workflows.development.landing import ready_blocker
 from .run_events import continuation_revoked, read_observations, record_delivery
 from .run_store import RunConflictError, _writer_lock
-from .work_budget import BUDGET_RECORDS, apply_budget, budget_guidance
+from .work_budget import BUDGET_RECORDS, apply_budget, budget_guidance, hard_budget_receipt
 from .session_binding import (
     Caller, ControlDenied, local_route_profile, require_controller, require_execution, run_view, terminal_state,
 )
@@ -182,8 +183,7 @@ def _pending_clarify(snapshot, observed):
             break
     else:
         return None, None
-    # Only the newest intent counts, even after it has been consumed. The
-    # followup and the immediately preceding adjudication publish as one CAS.
+    # The newest intent and its immediately preceding adjudication publish as one CAS.
     did = offer.get('delivery_id')
     result = decisions[index - 1]
     if (not isinstance(did, str) or not re.fullmatch(r'[0-9a-f]{32}', did)
@@ -278,7 +278,8 @@ def _automation_exhausted(snapshot: dict[str, Any], candidate: dict[str, Any]) -
 
 
 def _retry_allowed(snapshot: dict[str, Any], candidate: dict[str, Any]) -> bool:
-    return not (current_ci_blocker(snapshot, candidate['task_name']) or _automation_exhausted(snapshot, candidate))
+    return not (current_ci_blocker(snapshot, candidate['task_name']) or _automation_exhausted(snapshot, candidate)
+                or hard_budget_receipt(snapshot, candidate))
 
 
 def _finish_authorized(state: FinishState) -> bool:
@@ -357,7 +358,7 @@ class Continuation:
         if pending_clarify_wake(snapshot, observed):
             return None  # The durable supervisor owns the next turn.
         candidate = cast('dict[str, Any] | None', _candidate(snapshot, caller, observed)[0])
-        alert = next((d for d in reversed(decisions) if d['kind'] in ('stalled_alert', 'stalled_alert_cleared')), None)
+        alert = next((event for row in reversed(decisions) if (event := stalled_event(row)) is not None), None)
         available = candidate if candidate and candidate['action'] not in _WAIT_ACTIONS else None
         if (signals.on_recovered and alert and alert['kind'] == 'stalled_alert'
                 and alert.get('binding_id') == binding_id
@@ -365,7 +366,8 @@ class Continuation:
             signals.on_recovered()
         if not available or current_ci_blocker(snapshot, available['task_name']):
             return None
-        return finish_state((snapshot, available), observed, signals, alert or {})
+        current = stalled_receipt(decisions, available['task_name'], available)
+        return finish_state((snapshot, available), observed, signals, current[1] if current else {})
 
     def _report_stall(self, state: FinishState, motion: Motion, *, exhausted: bool) -> dict[str, Any] | None:
         if state.active_alert and (not exhausted or state.alert['stalled_alert'].get('reason') == _BUDGET_EXHAUSTED):
@@ -455,7 +457,7 @@ class Continuation:
         snapshot = self._restore_external_route(snapshot, caller, token, observed)
         candidate, draft = cast('tuple[dict[str, Any] | None, dict[str, Any] | None]',
                                 _candidate(snapshot, caller, observed))
-        if candidate is None:
+        if candidate is None or (candidate['action'] not in _WAIT_ACTIONS and hard_budget_receipt(snapshot, candidate)):
             raise ControlDenied('No eligible continuation.')
         offer = _delivery_offer(snapshot, candidate, draft)
         if viewer_retry and candidate['action'] not in _WAIT_ACTIONS:
@@ -544,15 +546,13 @@ class Continuation:
             return control, offer, result
 
         if detached_local(snapshot['control']):
-            # Restore only the confirmed original local Session. A competing
-            # stop, logout, or takeover invalidates the route refresh CAS.
+            # Competing stop, logout, or takeover invalidates this route refresh CAS.
             control, _, _ = validate(snapshot)
             control['binding']['session_key'] = caller.session_key
             control.pop('session_ended')
             store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                          decision={'kind': 'route_refresh', 'source': 'clarify_wake'}, control=control)
-        # Serialize admission with Run writers and retain the normal per-token
-        # mutex; no concurrent stop or claim change can interleave with the receipt.
+        # Serialize admission with Run writers and retain the per-token mutex.
         with _writer_lock(store._path(run_id).with_name('writer.lock')):
             current = store.read(run_id)
             control, offer, result = validate(current)

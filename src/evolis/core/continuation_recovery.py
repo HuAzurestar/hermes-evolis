@@ -50,7 +50,7 @@ def _invalidates_offer(row: dict[str, Any], offer: dict[str, Any]) -> bool:
     kind, task = row['kind'], offer['task_name']
     return (kind in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
                      'run_stop', 'run_resume', 'run_cancel', 'human_reply_resumed', 'run_unblock')
-            or (kind == 'stalled_alert' and same_scope(row, offer['candidate']))
+            or (kind in ('stalled_alert', 'budget_reset') and same_scope(row, offer['candidate']))
             or (row.get('task_name') == task and row.get('from') is not None
                 and row.get('to') is not None and row['from'] != row['to'])
             or (kind == 'checkout' and row.get('action') == 'revise' and task in row.get('task_states', {})))

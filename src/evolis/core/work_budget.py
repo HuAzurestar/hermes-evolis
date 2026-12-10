@@ -2,20 +2,25 @@
 
 from dataclasses import replace
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, cast
 
+from .continuation_alerts import stalled_clear, stalled_receipt
 from .continuation_motion import FinishState
 from .continuation_recovery import same_scope
+from .run_store import RunConflictError, RunStore
+from .session_binding import terminal_state  # pyright: ignore[reportUnknownVariableType]
 
-__all__ = ['BUDGET_EVENT', 'BUDGET_PAUSE', 'BUDGET_RECORDS', 'apply_budget', 'budget_guidance', 'sample_budget']
+__all__ = ['BUDGET_EVENT', 'BUDGET_PAUSE', 'BUDGET_RECORDS', 'BUDGET_RESET', 'apply_budget', 'budget_guidance',
+           'hard_budget_receipt', 'reset_budget', 'sample_budget']
 
 BUDGET_EVENT = 'budget_guard_triggered'
 BUDGET_PAUSE = 'work_budget_exhausted'
 _SAMPLE = 'work_budget_sample'
-BUDGET_RECORDS = frozenset((_SAMPLE, BUDGET_EVENT))
+BUDGET_RESET = 'budget_reset'
+BUDGET_RECORDS = frozenset((_SAMPLE, BUDGET_EVENT, BUDGET_RESET))
 _RESET = frozenset(('logout', 'run_takeover', 'run_stop', 'run_resume', 'run_unblock', 'session_ended'))
-_BOOKKEEPING = frozenset((_SAMPLE, BUDGET_EVENT, 'continuation_offer', 'continuation_suspended',
-                          'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared'))
+_BOOKKEEPING = BUDGET_RECORDS | frozenset(('continuation_offer', 'continuation_suspended',
+                                       'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared'))
 _LIMITS = {'terminal_errors': 10, 'events': 120, 'revisions': 3, 'seconds': 1800}
 
 
@@ -38,6 +43,10 @@ def _window(decisions: list[dict[str, Any]], scope: dict[str, Any]) -> tuple[lis
         kind = row['kind']
         if kind in _RESET:
             break
+        if kind == BUDGET_RESET and same_scope(row, scope):
+            if collecting:
+                window.append(row)  # Start the elapsed-time window at the explicit reset.
+            break
         if kind == 'checkout' and row.get('action') == 'revise' and row.get('task_name') == scope['task_name']:
             revisions += 1
         if not collecting or row.get('task_name') != scope['task_name']:
@@ -50,6 +59,56 @@ def _window(decisions: list[dict[str, Any]], scope: dict[str, Any]) -> tuple[lis
         if row.get('from') in ('B', 'Q') or row.get('action') == 'claim':
             collecting = False
     return window, revisions
+
+
+def hard_budget_receipt(snapshot: dict[str, Any], scope: dict[str, Any]) -> dict[str, Any] | None:
+    """Return the current hard guard, independent of the presentation alert."""
+    if not scope.get('claim_id'):
+        return None
+    window, _ = _window(snapshot['decisions'], scope)
+    return next((row for row in window if row['kind'] == BUDGET_EVENT and row.get('severity') == 'hard'), None)
+
+
+def _reset_scope(snapshot: dict[str, Any]) -> dict[str, Any]:
+    control: dict[str, Any] = snapshot.get('control') or {}
+    binding: dict[str, Any] = control.get('binding') or {}
+    states: dict[str, str] = snapshot['task_states']
+    tasks: list[dict[str, Any]] = snapshot['definition']['tasks']
+    task = next((node['id'] for node in tasks if states[node['id']] not in ('C', 'S')), None)
+    claims: dict[str, dict[str, Any]] = control.get('claims') or {}
+    claim = (claims.get(task) or {}) if isinstance(task, str) else {}
+    if (terminal_state(snapshot) or not isinstance(task, str) or states[task] != 'R'
+            or control.get('execution_allowed') is not True
+            or not binding.get('binding_id') or not claim.get('claim_id')
+            or claim.get('binding_id') != binding.get('binding_id')):
+        raise ValueError('Budget reset requires an execution-enabled Run and its current Running claim.')
+    return dict(task_name=task, claim_id=claim['claim_id'], binding_id=binding['binding_id'],
+                stop_revision=control.get('stop_revision'))
+
+
+def reset_budget(store: RunStore, run_id: str, *, expected_revision: int) -> dict[str, Any]:
+    """Trusted operator action: reset a triggered budget without granting execution or waking the host."""
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ValueError('expected_revision must be a non-negative integer')
+    snapshot = cast('dict[str, Any]', store.read(run_id))  # pyright: ignore[reportUnknownMemberType]
+    if snapshot['revision'] != expected_revision:
+        raise RunConflictError('Run changed; inspect the current work budget before resetting it.')
+    scope = _reset_scope(snapshot)
+    task: str = scope['task_name']
+    decisions: list[dict[str, Any]] = snapshot['decisions']
+    window, _ = _window(decisions, scope)
+    if not any(row['kind'] == BUDGET_EVENT for row in window):
+        raise ValueError('No triggered work budget for the current claim.')
+    now = datetime.now(timezone.utc).isoformat()
+    current = stalled_receipt(decisions, task, scope)
+    alert: dict[str, Any] = (current[1].get('stalled_alert') or {}) if current else {}
+    clear = stalled_clear(scope, source='operator', observed_at=now) if alert.get('reason') == BUDGET_PAUSE else None
+    store_port: Any = store
+    committed: dict[str, Any] = store_port.commit(
+        run_id, expected_revision=expected_revision, task_states={}, followup=clear,
+        decision=dict(scope, kind=BUDGET_RESET, source='operator', observed_at=now))
+    return dict(run_id=run_id, revision=committed['revision'], task_name=task, changed=True,
+                execution_allowed=True, session_connection='unverified')
 
 
 def sample_budget(snapshot: dict[str, Any], scope: dict[str, Any], *, turn: str, now: datetime,
