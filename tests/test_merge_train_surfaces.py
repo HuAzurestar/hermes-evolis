@@ -23,10 +23,10 @@ __all__: list[str] = []
 class TrainSurfaceTests(discovery.DashboardHTTPCase):
     browser_site = runtime.CombinedDashboardTests.browser_site
 
-    def cli(self, *command):
+    def cli(self, *command, root=None):
         output = StringIO()
         with redirect_stdout(output):
-            code = main(['train', *command, '--profile-root', str(self.root), '--output', 'json'])
+            code = main(['train', *command, '--profile-root', str(root or self.root), '--output', 'json'])
         return code, json.loads(output.getvalue())
 
     def test_revision_and_authorization_across_real_listener_and_cli(self):
@@ -74,6 +74,34 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         assert self.cli('plan', '--dry-run')[1]['blocked'][0]['reason'] == 'ejected'
         spec = json.loads(self.get('/openapi.json')[2])['paths']['/api/v1/profiles/{profile}/train/graph']
         assert set(spec) == {'get', 'post'} and spec['post']['security'] == [{'DashboardCsrf': []}]
+
+    def test_planning_and_attaching_a_dag_node_do_not_create_or_queue_runs(self):
+        site = self.browser_site(self.root, True)
+        base = '/api/v1/profiles/evolis/train'
+        profile = self.root / 'profiles' / 'evolis'
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        parent, child = 'b' * 32, 'c' * 32
+        status, parent_plan = runtime.post_json(site + base + '/graph', {
+            'action': 'plan', 'revision': 0, 'run_id': parent, 'no_pack': True,
+        }, headers)
+        assert status == 200 and parent_plan['dag']['startable'] == [parent]
+        assert parent_plan['dag']['nodes'][0]['source_run_id'] is None
+        assert not (profile / 'evolis' / 'runs' / parent).exists()
+        assert self.cli('graph', 'plan', '--revision', '1', child, root=profile)[0] == 0
+        _, attached_edge = self.cli('graph', 'dep', '--revision', '2', child, parent, root=profile)
+        assert attached_edge['dag']['startable'] == [parent]
+        with patch('evolis.surfaces.train_control.register_source', return_value=RunNode(self.run_id, None)):
+            status, attached = runtime.post_json(site + base + '/graph', {
+                'action': 'attach', 'revision': 3, 'run_id': parent, 'replacement': self.run_id,
+            }, headers)
+        assert status == 200 and self.cli('graph', 'show', root=profile) == (0, attached)
+        assert attached['dag']['startable'] == []
+        source, successor = attached['dag']['nodes']
+        assert source['lifecycle'] == 'running' and source['no_pack']
+        assert source['downstream'] == [child] and successor['after'] == [self.run_id]
+        status, _, body = self.get(base + '/plan')
+        assert status == 200 and json.loads(body)['assembly'] == {'batches': []}
 
     def test_pack_checks_revision_and_batch_before_resolving_git_sources(self):
         site = self.browser_site(self.root, True)
