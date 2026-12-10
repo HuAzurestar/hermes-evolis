@@ -1,0 +1,251 @@
+"""Profile lease, durable requests, and transport-specific wake state."""
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+from contextlib import closing, contextmanager
+from pathlib import Path
+from time import monotonic, time
+from uuid import uuid4
+
+from ...core import run_events  # noqa: TID252 - relocatable Hermes payload
+from ...core.session_binding import is_local_route, terminal_state  # noqa: TID252 - relocatable Hermes payload
+
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
+
+__all__ = ['LEASE_SECONDS', 'WAKE_MAX_SECONDS', 'WAKE_RETRY_SECONDS', 'WakeLease', 'WakeState', 'wake_request_scope']
+
+LOG = logging.getLogger(__name__)
+LEASE_SECONDS = 8
+_PROCESS_WAKE_ID = uuid4().hex
+WAKE_RETRY_SECONDS = 120
+WAKE_MAX_SECONDS = 3600
+
+
+class WakeLease:
+    """Keep one kernel fence during delivery, with an expiring owner between ticks.
+
+    A stale heartbeat never overrides a kernel lock held by a live dispatcher.
+    In particular, a stalled provider call cannot cause overlapping sends.
+    """
+
+    def __init__(self, root):
+        self.path = Path(root) / 'evolis' / 'wake.lease'
+
+    @property
+    def owner(self):
+        return f'{os.getpid()}:{_PROCESS_WAKE_ID}'
+
+    @contextmanager
+    def tick(self, *, handoff=None):
+        # Hermes production supervisors currently run on POSIX. On an
+        # unsupported host, fail closed instead of running without exclusion.
+        if fcntl is None:
+            yield False
+            return
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'r+', encoding='ascii') as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            try:
+                state = json.loads(lease.read(1024))
+                live = 0 <= monotonic() - state['heartbeat'] < LEASE_SECONDS
+            except (ValueError, KeyError, TypeError):
+                state, live = {}, False
+            if live and state.get('owner') != self.owner:
+                yield False
+                return
+
+            def heartbeat(owner, pid):
+                lease.seek(0)
+                json.dump({'owner': owner, 'pid': pid, 'heartbeat': monotonic()}, lease)
+                lease.truncate()
+                lease.flush()
+
+            heartbeat(self.owner, os.getpid())
+            if not live:
+                LOG.info('Profile wake lease acquired (pid=%s)', os.getpid())
+            try:
+                yield True
+            finally:
+                peer = handoff() if handoff else None
+                heartbeat(*(peer or (self.owner, os.getpid())))
+
+
+class WakeState:
+    """A separate Profile database: no Run revision is spent on transport state."""
+
+    def __init__(self, root, *, clock=time):
+        self.path = Path(root) / 'evolis' / 'wake.sqlite3'
+        self.clock = clock
+        self.needs_peer = False
+
+    @contextmanager
+    def connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('CREATE TABLE IF NOT EXISTS wake_requests (run_id TEXT, delivery_id TEXT, '
+                       'transport_scope TEXT, revision INTEGER NOT NULL, '
+                       'PRIMARY KEY (run_id, delivery_id, transport_scope))')
+            db.execute('CREATE TABLE IF NOT EXISTS wake_attempts (run_id TEXT, delivery_id TEXT, '
+                       'transport_scope TEXT, facts TEXT NOT NULL, '
+                       'PRIMARY KEY (run_id, delivery_id, transport_scope))')
+            db.execute('CREATE TABLE IF NOT EXISTS wake_peers (owner TEXT PRIMARY KEY, pid INTEGER NOT NULL, '
+                       'seen REAL NOT NULL, last_grant REAL NOT NULL)')
+            yield db
+
+    def participate(self, owner):
+        """Advertise a live host without touching the Run store or scanning."""
+        now = monotonic()
+        with self.connect() as db:
+            db.execute('DELETE FROM wake_peers WHERE seen < ? OR seen > ?', (now - LEASE_SECONDS, now))
+            db.execute('INSERT INTO wake_peers VALUES (?, ?, ?, 0) '
+                       'ON CONFLICT (owner) DO UPDATE SET seen=excluded.seen', (owner, os.getpid(), now))
+
+    def grant(self, owner):
+        with self.connect() as db:
+            db.execute('UPDATE wake_peers SET last_grant=? WHERE owner=?', (monotonic(), owner))
+
+    def handoff(self, owner):
+        """Find the least recently scheduled live peer after native refusal."""
+        if not self.needs_peer:
+            return None
+        now = monotonic()
+        with self.connect() as db:
+            return db.execute('SELECT owner, pid FROM wake_peers WHERE owner != ? AND seen BETWEEN ? AND ? '
+                              'ORDER BY last_grant, owner LIMIT 1', (owner, now - LEASE_SECONDS, now)).fetchone()
+
+    def enqueue(self, snapshot, delivery_id, transport_scope):
+        with self.connect() as db:
+            db.execute('INSERT INTO wake_requests VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+                       (snapshot['run_id'], delivery_id, transport_scope, snapshot['revision']))
+
+    def requests(self):
+        if not self.path.is_file():
+            return []
+        with self.connect() as db:
+            return db.execute('SELECT run_id, delivery_id, transport_scope FROM wake_requests '
+                              'ORDER BY rowid').fetchall()
+
+    def acknowledge(self, run_id, delivery_id, scope):
+        with self.connect() as db:
+            db.execute('DELETE FROM wake_requests WHERE run_id=? AND delivery_id=? AND transport_scope=?',
+                       (run_id, delivery_id, scope))
+
+    def drain(self, store, handlers, stopped):
+        """Try durable requests in order; the caller holds the lease."""
+        for run_id, delivery_id, scope in self.requests():
+            if stopped.is_set():
+                return
+            try:
+                snapshot = store.read(run_id)
+            except FileNotFoundError:
+                self.acknowledge(run_id, delivery_id, scope)
+                continue
+            current = scope == wake_request_scope(snapshot) and not terminal_state(snapshot)
+            if not current or not any(handler(snapshot, delivery_id) for handler in handlers.values()):
+                self.acknowledge(run_id, delivery_id, scope)
+
+    def attempt(self, run_id, delivery_id, scope):
+        if not self.path.is_file():
+            return {}
+        with self.connect() as db:
+            row = db.execute('SELECT facts FROM wake_attempts WHERE run_id=? AND delivery_id=? AND transport_scope=?',
+                             (run_id, delivery_id, scope)).fetchone()
+        facts = json.loads(row[0]) if row else {}
+        if scope != 'cli_resume' and facts.get('status') == 'refused':
+            self.needs_peer = True
+        return facts
+
+    def record(self, run_id, delivery_id, scope, facts):
+        with self.connect() as db:
+            db.execute('INSERT INTO wake_attempts VALUES (?, ?, ?, ?) '
+                       'ON CONFLICT (run_id, delivery_id, transport_scope) DO UPDATE SET facts=excluded.facts',
+                       (run_id, delivery_id, scope, json.dumps(facts)))
+        if scope != 'cli_resume' and facts.get('status') == 'refused':
+            self.needs_peer = True
+
+    def clear_stale(self, now):
+        with self.connect() as db:
+            return db.execute("DELETE FROM wake_attempts WHERE json_extract(facts, '$.next_retry_at') <= ?",
+                              (now,)).rowcount
+
+    def attempts(self, run_id):
+        if not self.path.is_file():
+            return []
+        with self.connect() as db:
+            rows = db.execute('SELECT facts FROM wake_attempts WHERE run_id=? ORDER BY rowid', (run_id,)).fetchall()
+        return sorted((json.loads(row[0]) for row in rows), key=lambda row: row['at'])
+
+
+    def retry_clarify(self, retry, snapshot, scope, delivery_id=None):
+        """Run legacy offer/consumption fences inside the lease, with scoped state."""
+        target = retry._target(snapshot)
+        if not target or (delivery_id is not None and target[0]['delivery_id'] != delivery_id):
+            return False
+        offer, _binding, _offline = target
+        did = offer['delivery_id']
+        rid = snapshot['run_id']
+        now = self.clock()
+        previous = self.attempt(rid, did, scope)
+        if now < previous.get('next_retry_at', 0) <= now + WAKE_MAX_SECONDS:
+            return True
+        delay = min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous.get('backoff_seconds', 0) * 2))
+        status, channel, reason, native_reason = retry._deliver_wake(snapshot, target, f'[Evolis continuation:{did}]')
+        observed = run_events.read_observations(retry.store, snapshot)
+        if any(row.get('delivery_id') == did and row['kind'] == 'delivery_consumed' for row in observed):
+            status, reason = 'scheduled', None
+        if status == 'skipped':
+            return True
+        now = self.clock()
+        delay = WAKE_RETRY_SECONDS if status == 'scheduled' else delay
+        facts = dict(kind='clarify_wake_attempt', attempt_id=uuid4().hex, delivery_id=did,
+                     task_name=offer['candidate']['task_name'], status=status, channel=channel, reason=reason,
+                     native_reason=native_reason, at=now, backoff_seconds=delay, next_retry_at=now + delay,
+                     transport_scope=scope)
+        self.record(rid, did, scope, facts)
+        if status == 'scheduled' and channel == 'native':
+            run_events.record_delivery(retry.store, snapshot, offer, 'delivery_accepted', offer['origin_turn_id'])
+        return True
+
+
+def wake_request_scope(snapshot):
+    """Derive a transport family from the committed route, not HTTP input."""
+    control = snapshot.get('control') or {}
+    binding = control.get('binding') or {}
+    if (control.get('session_ended') or {}).get('local_wake') is True and not binding.get('session_key'):
+        return 'cli_resume'
+    return 'tui' if is_local_route(binding.get('session_key') or '') else 'gateway'
+
+
+def _main():
+    parser = argparse.ArgumentParser(description='Inspect or maintain Profile wake state')
+    parser.add_argument('action', choices=('status', 'clear-stale'))
+    parser.add_argument('--profile-root', type=Path, required=True)
+    args = parser.parse_args()
+    root = args.profile_root.expanduser().resolve()
+    if not (root / 'evolis').is_dir():
+        parser.error('Expected an existing Evolis Profile')
+    if args.action == 'clear-stale':
+        sys.stdout.write(json.dumps({'cleared': WakeState(root).clear_stale(time())}) + '\n')
+        return
+    try:
+        state = json.loads(WakeLease(root).path.read_text(encoding='ascii'))
+        age = monotonic() - state['heartbeat']
+        report = {'pid': state['pid'], 'heartbeat_age_seconds': age, 'live': 0 <= age < LEASE_SECONDS}
+    except (OSError, ValueError, TypeError, KeyError):
+        report = {'live': False, 'reason': 'heartbeat_unavailable'}
+    sys.stdout.write(json.dumps(report) + '\n')
+
+
+if __name__ == '__main__':
+    _main()

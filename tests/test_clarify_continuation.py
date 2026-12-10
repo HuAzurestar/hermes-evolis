@@ -366,7 +366,7 @@ class ClarifyContinuationTests(unittest.TestCase):
         consent.return_value = True
         supervisor.sweep()
         self.deliver.assert_called_once_with(message, session_key=self.caller.session_key)
-        self.assertEqual(self.read()['decisions'][-1]['kind'], ATTEMPT)
+        self.assertEqual(supervisor.wake_state.attempts(self.run_id)[-1]['kind'], ATTEMPT)
         with patch.object(plugin, '_host_caller', return_value=(self.caller.session_id, self.caller.session_key)):
             guidance = hooks['pre_llm_call'](session_id=self.caller.session_id, turn_id='plugin-wake', user_message=message)
         self.assertIn('resolved the original Clarify wait', guidance['context'])

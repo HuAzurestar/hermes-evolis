@@ -1,68 +1,64 @@
-"""Dashboard read model and host-side delivery of a committed clarify wake.
+"""Dashboard read model and durable registration of a committed wake.
 
 The clarify/continuation engine owns the offer and its consumption. HTTP must
 check operator authority (including its normal POST/CSRF protection) before
-calling a trusted, profile-scoped WakeRetry. Never construct a host or an
+registering a profile-scoped wake request. Never construct a host or an
 Offer from HTTP inputs. A wake does not approve, submit, or reopen a form.
 """
 
 import math
 import shlex
 from html import escape
-from threading import Thread
 from time import time
 
-from ...adapters.hermes.clarify_wake import ATTEMPT as ATTEMPT, RESERVED as RESERVED, WakeRetry, wake_diagnostics
-from ...core.continuation import detached_local
+from ...adapters.hermes.clarify_wake import ATTEMPT as ATTEMPT, RESERVED as RESERVED, wake_diagnostics
+from ...adapters.hermes.clarify_wake import WakeRetry
+from ...adapters.hermes.wake_state import WakeState, wake_request_scope
+from ...core.continuation import pending_clarify_wake
 from ...core.run_events import read_observations
 from ...core.run_store import RunConflictError
 
+__all__ = ['ATTEMPT', 'RESERVED', 'WakeRetry', 'detached_retry', 'request_retry', 'schedule_detached_retry',
+           'wake_diagnostics', 'wake_panel']
+
 
 def detached_retry(profile_root, run_id, expected_revision):
-    """Dashboard process can wake a detached local session without a live TUI."""
-    from ...core.continuation import pending_clarify_wake
-    from ...core.session_binding import SessionBinding
-
-    binding = SessionBinding(profile_root)
-
-    def pending(snapshot, observed):
-        if detached_local(snapshot.get('control') or {}):
-            return pending_clarify_wake(snapshot, observed)
-        return None  # A separate process cannot decide native refusal.
-
-    return WakeRetry(binding, pending=pending, deliver=None, available=lambda: True).retry(
-        run_id, expected_revision=expected_revision)
+    """Compatibility entry point: register, never deliver."""
+    from ...core.run_store import RunStore
+    snapshot = RunStore(profile_root).read(run_id)
+    if snapshot['revision'] == expected_revision:
+        schedule_detached_retry(profile_root, snapshot)
 
 
 def schedule_detached_retry(profile_root, committed):
-    """Share the legacy delivery path; a successful answer is not a wake receipt."""
-    if detached_local(committed['control']):
-        Thread(target=detached_retry, args=(profile_root, committed['run_id'], committed['revision']),
-               daemon=True, name='evolis-dashboard-wake').start()
+    """Shared POST adapter: the committed answer is recoverable even if enqueue fails."""
+    if offer := pending_clarify_wake(committed, ()):
+        WakeState(profile_root).enqueue(committed, offer['delivery_id'], wake_request_scope(committed))
 
 
 def request_retry(store, run_id, fields):
-    """Fence a browser retry to the existing wake, without bypassing backoff."""
-    from ...core.continuation import pending_clarify_wake
-
+    """Fence to the current offer; transport cooldown is enforced by its owner."""
     snapshot = store.read(run_id)
     if fields != {'run_id': [run_id], 'revision': [str(snapshot['revision'])]}:
         raise RunConflictError('The wake request is stale.')
     observed = read_observations(store, snapshot)
     offer = pending_clarify_wake(snapshot, observed)
-    if not wake_diagnostics(snapshot, observed, offer=offer)['retry_eligible'] or offer is None:
+    if offer is None or not wake_diagnostics(snapshot, observed, offer=offer)['pending']:
         raise RunConflictError('No retry is eligible in this revision.')
-    return store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
-                        decision={'kind': 'clarify_wake_requested', 'source': 'evolis_dashboard',
-                                  'task_name': offer['task_name'], 'delivery_id': offer['delivery_id']})
+    schedule_detached_retry(store._profile, snapshot)
+    return snapshot
 
 
 def wake_panel(store, snapshot, profile, token):
-    from ...core.continuation import pending_clarify_wake
-
     observed = read_observations(store, snapshot)
     offer = pending_clarify_wake(snapshot, observed)
-    view = wake_diagnostics(snapshot, observed, offer=offer)
+    # Preserve historical display, but never derive current transport cooldown
+    # from legacy Run decisions or an attempt on an unrelated host.
+    history = [{**row, 'next_retry_at': None} if row['kind'] in (ATTEMPT, RESERVED, 'external_wake_attempt') else row
+               for row in snapshot['decisions']]
+    attempts = WakeState(store._profile).attempts(snapshot['run_id'])
+    projected = {**snapshot, 'decisions': history + [{**row, 'next_retry_at': None} for row in attempts]}
+    view = wake_diagnostics(projected, observed, offer=offer)
     if not view['current_pending'] and not view['attempts']:
         return ''
     session = (snapshot.get('control', {}).get('binding') or {}).get('session_id')

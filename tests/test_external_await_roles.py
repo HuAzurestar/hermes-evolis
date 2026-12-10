@@ -370,16 +370,16 @@ class RoleAwaitTests(unittest.TestCase):
             worker.sweep()
         self.assertEqual(deliver.call_count, 1)
         for delay in [120, 240, 480, 960, 1920, WAKE_MAX_SECONDS, WAKE_MAX_SECONDS]:
+            self.assertEqual(worker.wake_state.attempts(rid)[0]['backoff_seconds'], delay)
             now[0] += delay - 1
             worker.sweep()
             before = deliver.call_count
             now[0] += 1
             worker.sweep()
             self.assertEqual(deliver.call_count, before + 1)
-        attempts = [d for d in service.store.read(rid)['decisions'] if d['kind'] == 'external_wake_attempt']
-        self.assertEqual([r['backoff_seconds'] for r in attempts], [120, 240, 480, 960, 1920, WAKE_MAX_SECONDS])
-        self.assertEqual(attempts[-1]['session_id'], caller.session_id)
-        self.assertEqual(attempts[-1]['reason'], 'native_refused')
+        attempt, = worker.wake_state.attempts(rid)  # Only the latest deadline is stored per transport.
+        self.assertEqual((attempt['backoff_seconds'], attempt['session_id'], attempt['reason']),
+                         (WAKE_MAX_SECONDS, caller.session_id, 'native_refused'))
         resume.assert_not_called()
 
     def test_restart_honors_persisted_refusal_deadline(self):
@@ -392,7 +392,7 @@ class RoleAwaitTests(unittest.TestCase):
         with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'failed'}):
             worker.sweep()
         first = service.store.read(rid)
-        self.assertEqual(first['decisions'][-1]['next_retry_at'], 220.0)
+        self.assertEqual(worker.wake_state.attempts(rid)[0]['next_retry_at'], 220.0)
         restarted = ExternalAwait(SessionBinding(service.profile_root), deliver, lambda: True,
                                   clock=lambda: now[0], transport_scope=lambda: 'gateway')
         for timestamp in (101.0, 219.0):
@@ -403,10 +403,10 @@ class RoleAwaitTests(unittest.TestCase):
         now[0] = 220.0
         restarted.sweep()
         self.assertEqual(deliver.call_count, 2)
-        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 460.0)
+        self.assertEqual((restarted.wake_state.attempts(rid)[0]['next_retry_at'], service.store.read(rid)['revision']),
+                         (460.0, first['revision']))
         alternate = Mock(return_value=True)
-        ExternalAwait(service, alternate, lambda: True, clock=lambda: now[0],
-                      transport_scope=lambda: 'tui').sweep()
+        ExternalAwait(service, alternate, lambda: True, clock=lambda: now[0], transport_scope=lambda: 'tui').sweep()
         alternate.assert_called_once()
 
     def test_same_type_tui_hosts_do_not_share_refusal(self):
@@ -421,7 +421,7 @@ class RoleAwaitTests(unittest.TestCase):
         self.dispatch_fixture(service, caller, 'lean', first)
         with patch('evolis.math_workflow.observe_role_await', return_value={'status': 'done'}):
             first.sweep()
-        self.assertEqual(service.store.read(rid)['decisions'][-1]['next_retry_at'], 220)
+        self.assertEqual(first.wake_state.attempts(rid)[0]['next_retry_at'], 220)
         ExternalAwait(service, accept, lambda: True, clock=lambda: 101,
                       transport_scope=lambda: scope).sweep()
         accept.assert_called_once()

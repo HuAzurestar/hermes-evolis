@@ -1,6 +1,9 @@
 import json
+import multiprocessing
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -11,9 +14,99 @@ from legacy_block_fixture import HistoricalClarify
 from evolis.clarify import question_contract, retry_form
 from evolis.continuation import detached_local
 from evolis.dashboard_wake import ATTEMPT, RESERVED, WakeRetry, wake_diagnostics
-from evolis.external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS
+from evolis.adapters.hermes.wake_state import LEASE_SECONDS, WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, WakeLease, WakeState
 from evolis.run_events import read_observations, record_delivery
 from evolis.session_binding import Caller, ControlDenied, SessionBinding, is_local_route
+
+
+def _hold_profile_lease(root, ready):
+    with WakeLease(root).tick() as held:
+        ready.send(held)
+        if held:
+            sleep(25)
+
+
+def _handoff_peer(root, channel):
+    lease = WakeLease(root)
+    state = WakeState(root)
+    state.participate(lease.owner)
+    channel.send(lease.owner)
+    if channel.poll(5) and channel.recv() == 'try':
+        with lease.tick() as held:
+            channel.send((held, state.attempt('run', 'delivery', 'tui')))
+
+
+class ProfileWakeStateTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == 'posix', 'Profile lease uses POSIX flock')
+    def test_refusal_hands_the_lease_to_a_peer_without_sharing_cooldown(self):
+        ctx = multiprocessing.get_context('spawn')
+        parent, peer = ctx.Pipe()
+        with TemporaryDirectory() as root, parent, peer:
+            lease = WakeLease(root)
+            state = WakeState(root)
+            child = ctx.Process(target=_handoff_peer, args=(root, peer))
+            child.start()
+            try:
+                self.assertTrue(parent.poll(4))
+                self.assertNotEqual(lease.owner, parent.recv())
+                with lease.tick(handoff=lambda: state.handoff(lease.owner)) as held:
+                    self.assertTrue(held)
+                    state.record('run', 'delivery', 'gateway', {'status': 'refused', 'next_retry_at': 200})
+                with lease.tick() as held:
+                    self.assertFalse(held)
+                parent.send('try')
+                self.assertTrue(parent.poll(4))
+                self.assertEqual(parent.recv(), (True, {}))
+            finally:
+                child.join(2)
+                if child.is_alive():
+                    child.kill()
+                    child.join(2)
+                child.close()
+
+    @unittest.skipUnless(os.name == 'posix', 'Profile lease uses POSIX flock')
+    def test_three_processes_and_hard_owner_exit(self):
+        ctx = multiprocessing.get_context('spawn')
+        with TemporaryDirectory() as root:
+            def start():
+                receive, send = ctx.Pipe(duplex=False)
+                self.addCleanup(receive.close)
+                self.addCleanup(send.close)
+                child = ctx.Process(target=_hold_profile_lease, args=(root, send))
+                child.start()
+                def stop():
+                    if child.is_alive():
+                        child.kill()
+                    child.join(3)
+                    child.close()
+                self.addCleanup(stop)
+                self.assertTrue(receive.poll(4))
+                return child, receive.recv()
+
+            owner, held = start()
+            self.assertTrue(held)
+            self.assertFalse(start()[1])
+            self.assertFalse(start()[1])
+            killed_at = monotonic()
+            owner.kill()
+            owner.join(3)
+            self.assertFalse(owner.is_alive())
+            sleep(LEASE_SECONDS)
+            self.assertTrue(start()[1])
+            self.assertLess(monotonic() - killed_at, 30)
+
+    def test_request_is_idempotent_and_backoff_is_scoped(self):
+        with TemporaryDirectory() as root:
+            state = WakeState(root)
+            run = {'run_id': 'run', 'revision': 7}
+            state.enqueue(run, 'delivery', 'gateway')
+            state.enqueue({**run, 'revision': 8}, 'delivery', 'gateway')
+            self.assertEqual(WakeState(root).requests(), [('run', 'delivery', 'gateway')])
+            for scope, deadline in [('gateway', 200), ('tui', 100)]:
+                state.record('run', 'delivery', scope, {'next_retry_at': deadline})
+            self.assertEqual(state.clear_stale(150), 1)
+            self.assertEqual(state.attempt('run', 'delivery', 'gateway'), {'next_retry_at': 200})
+            self.assertEqual(state.attempt('run', 'delivery', 'tui'), {})
 
 
 class DashboardWakeTests(unittest.TestCase):
@@ -141,17 +234,30 @@ class DashboardWakeTests(unittest.TestCase):
         self.resume.assert_called_once_with(self.binding.profile_root, self.caller.session_id, self.message)
         self.deliver.assert_not_called()
 
-    def test_dashboard_detached_retry_reads_profile_yaml_without_legacy_env(self):
+    def test_dashboard_only_registers_detached_retry_and_owner_reads_profile_yaml(self):
+        from evolis.adapters.hermes.external_await import ExternalAwait
         from evolis.dashboard_wake import detached_retry
         self.fixture('agent:evolis:local:dm:private-route')
         self.binding.finalize_session(self.caller.session_id, reason='ws_orphan_reap')
         root = self.binding.profile_root
         (root / 'evolis.yaml').write_text('allow_local_cli_wake: true\n', encoding='utf-8')
         with (patch.dict('os.environ', {}, clear=True),
-              patch('evolis.core.continuation.pending_clarify_wake', side_effect=self.pending),
+              patch('evolis.dashboard_wake.pending_clarify_wake', side_effect=self.pending),
               patch('evolis.external_wake_cli.resume_local_session',
                     return_value={'status': 'failed', 'reason': 'cli_io_error'}) as resume):
-            detached_retry(root, self.run_id, self.read()['revision'])
+            before = self.read()
+            detached_retry(root, self.run_id, before['revision'])
+            detached_retry(root, self.run_id, before['revision'])
+            self.assertEqual(self.read(), before)
+            resume.assert_not_called()
+            self.binding.config.reload()
+            owner = ExternalAwait(self.binding, self.deliver, self.available)
+            self.assertEqual(owner.wake_state.requests(), [(self.run_id, self.offer['delivery_id'], 'cli_resume')])
+            retry = WakeRetry(self.binding, pending=self.pending, deliver=self.deliver, available=self.available,
+                              resume=owner.resume)
+            owner.register_wake_handler('clarify', lambda snapshot, did: owner.retry_clarify(retry, snapshot, did))
+            owner.sweep()
+            self.assertEqual(self.read(), before)
         resume.assert_called_once_with(root, self.caller.session_id, self.message, enabled=True, legacy_override=False)
 
     def test_invalid_routes_never_get_local_wake_or_cli_fallback(self):
