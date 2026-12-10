@@ -132,12 +132,39 @@ class DashboardReadTests(TestCase):
         self.assertEqual(reads.system(views, dash).ports[0].port, 13579)
         self.assertEqual(reads.system(preview, dash).ports, [])
 
+    def test_interaction_with_repository_relative_paths_remains_answerable(self):
+        actor, run_id = self.create(1)
+        self.checkout.submit(actor, 'A', 'claim')
+        store = self.binding.store
+        snap = store.read(run_id)
+        question = 'Update `src/evolis/contracts/dashboard_train.py`?'
+        choices = ['docs/contracts/dashboard-openapi.v1.json', 'web/src/generated/dashboard-api.v1.ts']
+        begin_interaction(store, run_id, expected_revision=snap['revision'], task_name='A',
+                          claim_id=snap['control']['claims']['A']['claim_id'], turn_id='local-turn',
+                          call_id='local-call', reason='Confirm contract files', mode='question',
+                          questions=[dict(question=question, kind='single_select', choices=choices)])
+        views = RunViews(self.root, profile='dev')
+        detail = reads.get_run(views, run_id, {}).model_dump()
+        self.assertIsNotNone(detail['pending_interaction'])
+        self.assertTrue(detail['answerable'])
+        self.assertIsNotNone(detail['waiting_since'])
+        prompt, = detail['pending_interaction']['questions']
+        self.assertEqual((prompt['question'], prompt['choices']), (question, choices))
+        shortlisted, = reads.list_runs(views, {'sort': 'waiting_asc'}).items
+        self.assertTrue(shortlisted.answerable)
+        preview = reads.get_run(RunViews(self.root, scope='/p/dev', platform_preview=True), run_id, {})
+        self.assertIsNone(preview.pending_interaction)
+        self.assertFalse(preview.answerable)
+
     def test_interaction_text_still_rejects_paths_credentials_and_controls(self):
-        for text in ('Open /Users/example', 'Open ~/project', r'Open C:\work', 'Open ../project',
-                     'Open work/project/file', 'Open work/config.yaml', 'See https://example.test',
-                     'Enter API token', 'Two\nlines'):
+        for text in ('Open /Users/example', 'Read (/home/example/file)', 'See /var/log/app', 'Open ~/project',
+                     'Open ~someone/project', r'Open C:\work', 'Open C:/work', 'Open ../project',
+                     'Open file:///tmp/log', 'See https://example.test', 'Enter API token', 'Two\nlines'):
             with self.subTest(text=text):
                 self.assertIsNone(safe_text(text))
+        for text in ('Open work/project/file', 'Open work/config.yaml', './src/evolis/contracts/dashboard.py'):
+            with self.subTest(text=text):
+                self.assertEqual(safe_text(text), text)
 
     def test_approval_pages_order_current_waits_before_nonanswerable_blocks(self):
         store = self.binding.store

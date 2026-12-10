@@ -46,7 +46,8 @@ class DashboardContractTests(unittest.TestCase):
                                         'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack',
                                         'dispatchTrainPack', 'releaseTrainDispatch', 'reconcileTrainRollback',
                                         'saveWorkflowConfiguration', 'saveIntegrationConfiguration',
-                                        'installUpdate', 'pauseRun', 'resumeRun'})
+                                        'installUpdate', 'pauseRun', 'resumeRun', 'testMulticaConnection',
+                                        'discoverMulticaWorkspaces', 'discoverMulticaAgents'})
                     self.assertEqual(operation['security'], [{'DashboardCsrf': []}])
                     self.assertIn('409', operation['responses'])
                 if key == 'restartDaemon':
@@ -73,6 +74,8 @@ class DashboardContractTests(unittest.TestCase):
             'releaseTrainDispatch', 'reconcileTrainRollback', 'installUpdate', 'pauseRun', 'resumeRun',
             'getWorkflowConfiguration', 'saveWorkflowConfiguration',
             'getIntegrationConfiguration', 'saveIntegrationConfiguration',
+            'getRunSummary', 'getRunMilestones', 'getRunBlobPreview', 'openRunBlob', 'getExtensions',
+            'getIntegrationProviders', 'testMulticaConnection', 'discoverMulticaWorkspaces', 'discoverMulticaAgents',
         })
         for ref in re.findall(r'"\$ref": "([^"]+)"', json.dumps(document)):
             prefix = '#/components/schemas/'

@@ -10,21 +10,23 @@ from evolis.contracts.dashboard import (
     RunPage,
     RunSummary,
 )
+from evolis.contracts.dashboard_rollups import RunLite, RunLitePage, TurnLease
 from evolis.core.continuation import pending_clarify_wake
 from evolis.core.continuation_recovery import HOST_APPROVAL
 from evolis.core.interaction import StaleInteraction
-from evolis.core.query import QueryNotFound, run_is_stalled
+from evolis.core.query import Queries, QueryNotFound, run_is_stalled
 from evolis.core.run_events import read_observations
 from evolis.core.work_budget import BUDGET_PAUSE
+from evolis.storage.rollups import indexed, read_index
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
 
 from .actions import approval_choice
-from .read_common import aware_time, is_preview, page_items, safe_identifier, safe_text
+from .read_common import aware_time, is_preview, page_items, page_window, read_cursor, safe_identifier, safe_text
 from .read_delegation import queued_delegation
 from .read_run_identity import run_identity
 from .read_session import session_context, session_fields
 
-__all__ = ['list_runs', 'get_run', 'run_summary']
+__all__ = ['list_runs', 'get_run', 'run_summary', 'project_indexed_run']
 
 _MAX_EPOCH = 253402300800
 
@@ -65,8 +67,8 @@ def _wait_cause(run):
     return None
 
 
-def _has_wake(views, snapshot):
-    return bool(pending_clarify_wake(snapshot, read_observations(views.queries.store, snapshot)))
+def _has_wake(queries, snapshot):
+    return bool(pending_clarify_wake(snapshot, read_observations(queries.store, snapshot)))
 
 
 def _listed_summary(views, run):
@@ -76,7 +78,7 @@ def _listed_summary(views, run):
             snap = views.queries.run_snapshot(run['run_id'])
         except QueryNotFound:
             snap = None
-        pending = bool(snap and snap['revision'] == run['revision'] and _has_wake(views, snap))
+        pending = bool(snap and snap['revision'] == run['revision'] and _has_wake(views.queries, snap))
     return run_summary(run, pending_wake=pending)
 
 
@@ -119,6 +121,8 @@ def _with_wait_start(views, summary):
 
 
 def list_runs(views, params):
+    if params.get('view') == 'lite':
+        return _list_lite(views, params)
     sort = params.get('sort', 'active_first')
     status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
     runs = [_listed_summary(views, item) for item in views.queries.run_list()['runs']
@@ -143,6 +147,134 @@ def list_runs(views, params):
                    next_cursor=page['next_cursor'], total=len(runs),
                    active=sum(item.activity == 'active' for item in runs),
                    awaiting_human=sum(item.activity == 'awaiting_human' for item in runs))
+
+
+def _iso(at):
+    return at.isoformat(timespec='microseconds') if at is not None else None
+
+
+def _turn_expiration(snapshot, summary):
+    control = snapshot.get('control') or {}
+    lease = control.get('turn_lease')
+    binding = control.get('binding') or {}
+    if (summary.control_state != 'active' or not isinstance(lease, dict) or not binding.get('binding_id')
+            or lease.get('binding_id') != binding['binding_id']
+            or lease.get('stop_revision') != control.get('stop_revision')):
+        return None
+    return aware_time(lease.get('expires_at')) or _epoch(lease.get('expires_at'))
+
+
+def _ended_at(snapshot, summary):
+    control = summary.control_state
+    kind = 'run_cancel' if control == 'cancelled' else None
+    state = {'completed': 'S', 'failed': 'F'}.get(control)
+    if not (kind or state):
+        return None
+    # The last canonical state transition, not file mtime or a late audit receipt.
+    for row in reversed(snapshot['decisions']):
+        if (kind and row.get('kind') == kind) or (state and row.get('to') == state and row.get('from') != state):
+            return aware_time(row.get('observed_at'))
+    return None
+
+
+def project_indexed_run(root, run_id, mtime):
+    queries = Queries(root)
+    try:
+        run = queries.run_show(run_id)
+        snapshot = queries.run_snapshot(run_id)
+    except QueryNotFound as exc:
+        raise FileNotFoundError('Run no longer exists') from exc
+    if run['revision'] != snapshot['revision']:
+        raise OSError('Run changed while indexing')
+    run['updated_at'] = snapshot.get('updated_at') or datetime.fromtimestamp(mtime, timezone.utc)
+    pending_wake = run['control_state'] == 'session_ended' and _has_wake(queries, snapshot)
+    summary = run_summary(run, pending_wake=pending_wake)
+    pending = pending_clarify(snapshot) if summary.activity == 'awaiting_human' and summary.state == 'B' else None
+    interaction = _interaction(snapshot, summary.current_task, pending=pending) if pending else None
+    scope = snapshot.get('execution_scope') or {}
+    repository = safe_identifier(scope.get('repository') or (scope.get('workflow_config') or {}).get('repository'),
+                                 pattern=r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}')
+    return dict(run_id=run_id, revision=summary.revision, workflow=summary.workflow_id,
+                version=safe_identifier(snapshot.get('evolis_version')) or '',
+                repository=repository or '', state=summary.state, control_state=summary.control_state,
+                activity=summary.activity, current_task=summary.current_task, created_at=_iso(summary.created_at),
+                updated_at=_iso(summary.updated_at), status_label=summary.status_label, answerable=bool(interaction),
+                waiting_since=_iso(aware_time(pending[0].get('observed_at'))) if pending and interaction else None,
+                answer_deadline=_iso(interaction.expires_at) if isinstance(interaction, Approval) else None,
+                lease_expires=_iso(_turn_expiration(snapshot, summary)), ended_at=_iso(_ended_at(snapshot, summary)))
+
+
+def _lite_item(row, *, preview, now):
+    expires = aware_time(row['lease_expires'])
+    deadline = row['answer_deadline']
+    answerable = bool(not preview and row['answerable'] and (deadline is None or deadline > _iso(now)))
+    return RunLite(run_id=row['run_id'], workflow_id=row['workflow'], revision=row['revision'], state=row['state'],
+                   control_state=row['control_state'], activity=row['activity'], current_task=row['current_task'],
+                   created_at=aware_time(row['created_at']), updated_at=aware_time(row['updated_at']),
+                   status_label=row['status_label'], answerable=answerable,
+                   waiting_since=aware_time(row['waiting_since']) if answerable else None,
+                   turn_lease=TurnLease(expires_at=expires) if expires and expires > now else None)
+
+
+_LITE_FILTER = """WITH filtered AS (
+    SELECT * FROM runs_lite WHERE (:state IS NULL OR state=:state) AND (:workflow IS NULL OR workflow=:workflow)
+    AND (:status IS NULL OR :status=CASE WHEN activity='active' THEN 'active'
+         WHEN control_state='completed' THEN 'completed' ELSE 'inactive' END)
+) """
+_LITE_WINDOW = """, matched AS (
+    SELECT *, CASE
+        WHEN :sort='active_first' AND activity='active' THEN 1
+        WHEN :sort='waiting_asc' AND NOT :preview AND answerable
+             AND (answer_deadline IS NULL OR answer_deadline>:now) THEN 1 ELSE 0 END AS sort_rank
+    FROM filtered
+), ordered AS (
+    SELECT *, CASE WHEN :sort='waiting_asc' THEN
+             CASE WHEN sort_rank=1 THEN COALESCE(waiting_since, '~') ELSE '~' END END AS asc_at,
+           CASE WHEN :sort!='waiting_asc' THEN COALESCE(CASE
+             WHEN :sort='updated_desc' OR (:sort='active_first' AND sort_rank=1)
+             THEN updated_at ELSE created_at END, '') END AS desc_at
+    FROM matched
+), cursor AS (
+    SELECT sort_rank, asc_at, desc_at FROM ordered WHERE run_id=:anchor
+)
+SELECT ordered.* FROM ordered LEFT JOIN cursor ON :anchor IS NOT NULL
+WHERE :anchor IS NULL OR ordered.sort_rank<cursor.sort_rank OR (ordered.sort_rank=cursor.sort_rank AND (
+    ordered.desc_at<cursor.desc_at OR ordered.asc_at>cursor.asc_at OR
+    (ordered.desc_at IS cursor.desc_at AND ordered.asc_at IS cursor.asc_at AND run_id>:anchor)))
+ORDER BY ordered.sort_rank DESC, ordered.asc_at ASC, ordered.desc_at DESC, run_id LIMIT :limit"""
+
+
+_LITE_ANCHOR = 'SELECT 1 FROM filtered WHERE run_id=:anchor'
+_LITE_COUNTS = """SELECT COUNT(*), COUNT(CASE WHEN activity='active' THEN 1 END),
+                  COUNT(CASE WHEN activity='awaiting_human' THEN 1 END) FROM filtered"""
+
+
+def _list_lite(views, params):
+    root = views.queries.root
+    indexed(root, project_indexed_run, safe_identifier)
+    sort = params.get('sort', 'active_first')
+    status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
+    resource = ('runs-lite', status, sort, state, workflow)
+    anchor = read_cursor(views, resource, params)
+    limit = params.get('limit', 50)
+    now = datetime.now(timezone.utc)
+    preview = is_preview(views)
+    args = dict(limit=limit + 1, now=_iso(now), preview=preview, state=state, workflow=workflow,
+                anchor=anchor, status=status, sort=sort)
+    with read_index(root) as db:
+        if db is None:
+            if anchor is not None:
+                raise ValueError('Cursor no longer identifies an item')
+            return RunLitePage(items=[], next_cursor=None, total=0, active=0, awaiting_human=0, complete=False)
+        if anchor is not None and not db.execute(_LITE_FILTER + _LITE_ANCHOR, args).fetchone():
+            raise ValueError('Cursor no longer identifies an item')
+        rows = db.execute(_LITE_FILTER + _LITE_WINDOW, args).fetchall()
+        total, active, awaiting = db.execute(_LITE_FILTER + _LITE_COUNTS, args).fetchone()
+        complete = db.execute("SELECT 1 FROM metadata WHERE key='runs_complete' AND value='1'").fetchone() is not None
+    page = page_window(views, resource, rows, limit, identity=lambda row: row['run_id'])
+    return RunLitePage(items=[_lite_item(row, preview=preview, now=now) for row in page['items']],
+                       next_cursor=page['next_cursor'], total=total, active=active,
+                       awaiting_human=awaiting, complete=complete)
 
 
 def _questions(spec):
@@ -214,10 +346,15 @@ def get_run(views, run_id, params):
     visible = not is_preview(views)
     task = summary.current_task
     session = session_context(views) if visible else None
+    pending = pending_clarify(snapshot) if visible and task and summary.state == 'B' else None
+    interaction = _interaction(snapshot, task, pending=pending) if pending else None
     return RunDetail.model_validate(dict(
-        **(summary.model_dump() | _identity(views, summary, snapshot, session)),
+        **(summary.model_dump() | _identity(views, summary, snapshot, session) | {
+            'answerable': interaction is not None,
+            'waiting_since': aware_time(pending[0].get('observed_at')) if pending and interaction else None,
+        }),
         task_states={key: value for key, value in run['task_states'].items() if safe_identifier(key)},
-        pending_interaction=_interaction(snapshot, task) if visible and task and summary.state == 'B' else None,
+        pending_interaction=interaction,
         queued_delegation=queued_delegation(views, snapshot, summary) if visible else None,
         wait_cause=_wait_cause(run) if visible else None,
     ))

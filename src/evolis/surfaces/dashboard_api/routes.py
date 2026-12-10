@@ -2,6 +2,7 @@
 
 import sqlite3
 from collections.abc import Callable
+from http import HTTPStatus
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -20,7 +21,18 @@ from evolis.contracts.dashboard_assets import (
     DefinitionDetail,
     WorkflowConfiguration,
 )
-from evolis.contracts.dashboard_integrations import IntegrationConfiguration, IntegrationStatus
+from evolis.contracts.dashboard_disclosure import BLOB_CONTENT_PATH, BlobPreview, MilestonePage, RunDisclosureSummary
+from evolis.contracts.dashboard_extensions import ExtensionInventory
+from evolis.contracts.dashboard_integrations import (
+    IntegrationConfiguration,
+    IntegrationProviders,
+    IntegrationStatus,
+    MulticaAgents,
+    MulticaConnectionRequest,
+    MulticaConnectionTest,
+    MulticaWorkspaceRequest,
+    MulticaWorkspaces,
+)
 from evolis.contracts.dashboard_projects import (
     ProjectEdit,
     ProjectEditor,
@@ -28,6 +40,14 @@ from evolis.contracts.dashboard_projects import (
     ProjectList,
     ProjectResourceRequest,
     ProjectResources,
+)
+from evolis.contracts.dashboard_rollups import (
+    DAILY_MEDIA,
+    HOTSPOT_MEDIA,
+    RUN_LITE_MEDIA,
+    DailyInsights,
+    HotspotRuns,
+    RunLitePage,
 )
 from evolis.contracts.dashboard_rsi import BenchmarkPreview, FeedbackHistory, FeedbackReceipt, FeedbackRequest
 from evolis.contracts.dashboard_updates import ReleaseNotice, UpdateCheckRequest, UpdateInstallRequest, UpdateStatus
@@ -37,6 +57,7 @@ from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history,
 
 from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
+from .blobs import download
 from .read_assets import (
     apply_upgrade,
     get_definition,
@@ -45,8 +66,16 @@ from .read_assets import (
     preview_upgrade,
     save_workflow_configuration,
 )
+from .read_disclosure import get_blob_preview, get_run_milestones, get_run_summary
+from .read_extensions import get_extensions
+from .read_integrations import (
+    check_multica_connection,
+    discover_multica_agents,
+    discover_multica_workspaces,
+    get_integration_providers,
+    get_integrations,
+)
 from .read_integrations import get_configuration as get_integration_configuration
-from .read_integrations import get_integrations
 from .read_integrations import save_configuration as save_integration_configuration
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
@@ -60,6 +89,10 @@ __all__ = ['router']
 
 _PREFIX = '/api/v1/profiles/{profile}'
 router = APIRouter()
+_VARIANTS = {
+    wire.RunPage: ((RunLitePage, RUN_LITE_MEDIA),),
+    wire.HealthInsights: ((DailyInsights, DAILY_MEDIA), (HotspotRuns, HOTSPOT_MEDIA)),
+}
 
 
 def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | None, *, operator: bool = False,
@@ -77,9 +110,19 @@ def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | N
             result = await run_in_threadpool(handler, views, state if use_app_state else dashboard, params)
         except (APIError, ValueError, QueryNotFound, OSError, sqlite3.Error) as error:
             return _failure(error)
-        return _json_result(model, result)
+        return _read_result(model, result)
 
     return endpoint
+
+
+def _read_result(model, result):
+    for variant, media in _VARIANTS.get(model, ()):
+        if isinstance(result, variant):
+            response = _json_result(variant, result)
+            if response.status_code == HTTPStatus.OK:
+                response.headers['Content-Type'] = media
+            return response
+    return _json_result(model, result)
 
 
 def _failure(error: Exception) -> JSONResponse:
@@ -165,10 +208,14 @@ for _path, _operation, _handler, _model in (
     ('/assets/{kind}/{name}', 'getAssetDefinition', get_definition, DefinitionDetail),
     ('/updates', 'getUpdates', get_updates, UpdateStatus),
     ('/integrations', 'getIntegrations', get_integrations, IntegrationStatus),
+    ('/integrations/providers', 'getIntegrationProviders', get_integration_providers, IntegrationProviders),
     ('/projects', 'listProjects', list_projects, ProjectList),
     ('/runs', 'listRuns', lambda views, _dashboard, params: reads.list_runs(views, params), wire.RunPage),
 
     ('/runs/{run_id}', 'getRun', _for_run(reads.get_run), wire.RunDetail),
+    ('/runs/{run_id}/summary', 'getRunSummary', _for_run(get_run_summary), RunDisclosureSummary),
+    ('/runs/{run_id}/milestones', 'getRunMilestones', _for_run(get_run_milestones), MilestonePage),
+    ('/runs/{run_id}/blobs/{blob_id}/preview', 'getRunBlobPreview', _for_run(get_blob_preview), BlobPreview),
 
     ('/runs/{run_id}/tasks/{task_name}', 'getRunTask', _for_run(get_task), wire.RunTask),
     ('/runs/{run_id}/tasks/{task_name}/evidence', 'getEvidencePreview', _for_run(evidence_preview),
@@ -176,12 +223,27 @@ for _path, _operation, _handler, _model in (
     ('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', _for_run(reads.trajectory_tree), wire.TrajectoryTreePage),
     ('/runs/{run_id}/trajectory/events', 'listTrajectoryEvents', _for_run(reads.trajectory_events),
      wire.TrajectoryEventPage),
-    ('/insights', 'getInsights', lambda views, _state, params: reads.insights(views, params), wire.HealthInsights),
+    ('/insights', 'getInsights', lambda views, board, params: reads.insights(views, params, pricing=board.pricing),
+     wire.HealthInsights),
     ('/system', 'getSystem', lambda views, dashboard, _params: reads.system(views, dashboard), wire.SystemPanel),
     ('/events', 'subscribeInvalidations', invalidation_stream, None),
 ):
     router.add_api_route(_PREFIX + _path, _read_endpoint(_PREFIX + _path, _handler, _model), methods=['GET'],
                          operation_id=_operation)
+
+router.add_api_route(BLOB_CONTENT_PATH, download, methods=['GET'], operation_id='openRunBlob')
+_extensions = _PREFIX + '/extensions'
+router.add_api_route(_extensions, _read_endpoint(_extensions, get_extensions, ExtensionInventory, operator=True),
+                     methods=['GET'], operation_id='getExtensions')
+for _suffix, _diagnostic, _input, _output, _name in (
+    ('test', check_multica_connection, MulticaConnectionRequest, MulticaConnectionTest, 'testMulticaConnection'),
+    ('workspaces', discover_multica_workspaces, MulticaConnectionRequest, MulticaWorkspaces,
+     'discoverMulticaWorkspaces'),
+    ('agents', discover_multica_agents, MulticaWorkspaceRequest, MulticaAgents, 'discoverMulticaAgents'),
+):
+    _diagnostic_path = _PREFIX + '/integrations/multica/' + _suffix
+    router.add_api_route(_diagnostic_path, _write_endpoint(_diagnostic_path, _diagnostic, _input, _output, 200),
+                         methods=['POST'], operation_id=_name)
 
 router.add_api_route('/api/v1/profiles', _read_endpoint('/api/v1/profiles', list_profiles, wire.ProfileList),
                      methods=['GET'], operation_id='listProfiles')
