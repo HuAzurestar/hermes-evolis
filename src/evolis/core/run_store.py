@@ -14,10 +14,9 @@ import time
 import unicodedata
 from typing import Any, cast
 from uuid import uuid4
-
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
 from ..connectors.git.workspace import create_workspace, discard_workspace
-
+from ..storage.rollups import installed_version, notify_run_published  # noqa: TID252 - relocatable Hermes payload
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
 SUMMARY_LIMIT = 160
@@ -179,7 +178,7 @@ class RunStore:
         snapshot = {
             'schema': _SCHEMA,
             'run_id': run_id,
-            'revision': 0,
+            'revision': 0, 'evolis_version': installed_version() or '',
             # Normalize the resolved dataclasses and tuples to the on-disk form.
             'definition': json.loads(json.dumps(asdict(definition))),
             'task_states': {node.id: 'C' if node.rely else 'P' for node in definition.tasks},
@@ -218,8 +217,8 @@ class RunStore:
             raise
         from .trajectory.trajectory_business import record_revision
         record_revision(self._profile, snapshot)
+        notify_run_published(self._profile)
         return snapshot
-
     def read(self, run_id: str, *, include_updated_at=False) -> dict:
         """Read one committed revision; never load live YAML, providers, or temp files."""
         path = self._path(run_id)
@@ -524,4 +523,5 @@ class RunStore:
                 view = (snapshot if index == len(records) else {**snapshot, 'revision': expected_revision + index,
                                                                  'task_states': previous_states})
                 record_revision(self._profile, view, record)
+            notify_run_published(self._profile)
         return snapshot

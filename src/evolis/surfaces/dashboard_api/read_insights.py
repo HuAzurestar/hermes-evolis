@@ -1,15 +1,23 @@
 """Profile-scoped Insights from committed Runs and their trajectory observations."""
-from collections import defaultdict
+from collections import Counter, defaultdict
+from datetime import date, datetime, time, timedelta, timezone
 
-from evolis.contracts.dashboard import HealthBreakdown, HealthInsights
+from evolis.contracts.dashboard import HealthBreakdown, HealthInsights, RunRevisionRef
+from evolis.contracts.dashboard_rollups import DailyBucket, DailyInsights, Hotspot, HotspotRuns, RollupMetrics
 from evolis.core.query import QueryNotFound
 from evolis.core.trajectory.index_activity import health_groups
 from evolis.core.trajectory.trajectory import TrajectoryStore
+from evolis.core.trajectory.trajectory_stats import BILLABLE
+from evolis.storage.rollups import dimensions, indexed, metric_values, read_index
 
-from .read_common import aware_time, safe_identifier
+from .read_common import aware_time, page_window, read_cursor, safe_identifier
 from .read_health_stats import diagnostics, health_metrics
+from .read_runs import project_indexed_run
 
 __all__ = ['insights']
+
+_MAX_WINDOW_DAYS = 90
+_ROLLUP_FILTERS = frozenset(('window', 'range', 'dim', 'workflow_id', 'evolis_version'))
 
 
 def _group_events(runs, events):
@@ -51,7 +59,15 @@ def _in_window(value, since, until):
     return at is not None and (since is None or since <= at) and (until is None or at < until)
 
 
-def insights(views, params):
+def insights(views, params, *, pricing=None):
+    if params.get('view') == 'hotspot':
+        return _hotspot_runs(views, params)
+    if params.get('view') == 'rollups' or _ROLLUP_FILTERS.intersection(params):
+        return _daily_insights(views, params, pricing)
+    return _legacy_insights(views, params)
+
+
+def _legacy_insights(views, params):
     since, until = params.get('since'), params.get('until')
     if since is not None and until is not None and since >= until:
         raise ValueError('Expected an increasing Insights time window')
@@ -67,3 +83,128 @@ def insights(views, params):
         **health_metrics(runs, rows, ended_before=until).model_dump(),
         breakdowns=_breakdowns(runs, rows, until), **diagnostics(runs, rows),
     ))
+
+
+def _window(params):
+    window = params.get('window', params.get('range', '7d'))
+    if window not in ('7d', '30d', '90d'):
+        raise ValueError('Unsupported rollup range')
+    until = datetime.now(timezone.utc).date() + timedelta(days=1)
+    since = None
+    for key in ('since', 'until'):
+        if (at := params.get(key)) is not None:
+            utc = aware_time(at)
+            if not utc or utc.time() != time.min:
+                raise ValueError('Daily rollups require UTC midnight bounds')
+            if key == 'since':
+                since = utc.date()
+            else:
+                until = utc.date()
+    since = since or (until - timedelta(days=int(window[:-1])))
+    if not 1 <= (until - since).days <= _MAX_WINDOW_DAYS:
+        raise ValueError('Expected an increasing rollup window of at most 90 days')
+    return since, until
+
+
+def _complete(db):
+    return db.execute("SELECT 1 FROM metadata WHERE key='insights_complete' AND value='1'").fetchone() is not None
+
+
+def _costs(db, pricing, args, groups, totals):
+    if pricing is None:
+        return
+    if pricing.usd_to_cny is not None:
+        for values in (*groups.values(), totals):
+            if 'cost_usd' in values:
+                values['cost_cny'] = values['cost_usd'] * float(pricing.usd_to_cny)
+    if not pricing.rates:
+        return
+    for row in db.execute('SELECT * FROM billing WHERE dimension=:dim AND day>=:start AND day<:end '
+                          'AND (:workflow IS NULL OR workflow=:workflow) AND (:version IS NULL OR version=:version)',
+                          args):
+        # Only same-price, same-reporting-mask samples are aggregated together.
+        usage = {key: row[key] if row['mask'] & (1 << i) else None for i, key in enumerate(BILLABLE)}
+        if (usd := pricing.usd(dict(provider=row['provider'], model=row['model'], usage=usage))) is None:
+            continue
+        group = groups[row['day'], row['workflow'], row['version'], row['label']]
+        for values in (group, totals):
+            values['cost_samples'] += row['samples']
+            values['cost_usd'] += float(usd)
+            if pricing.usd_to_cny is not None:
+                values['cost_cny'] += float(usd * pricing.usd_to_cny)
+
+
+def _daily_insights(views, params, pricing):
+    dim = params.get('dim', 'workflow')
+    if dim not in dimensions():
+        raise ValueError('Unknown rollup dimension')
+    since, until = _window(params)
+    root = views.queries.root
+    indexed(root, project_indexed_run, safe_identifier)
+    groups, totals, hotspots, complete = defaultdict(Counter), Counter(), [], False
+    start, end = since.isoformat(), until.isoformat()
+    with read_index(root) as db:
+        if db is not None:
+            args = dict(dim=dim, start=start, end=end, workflow=params.get('workflow_id'),
+                        version=params.get('evolis_version'))
+            for day, workflow, version, label, metric, amount in db.execute(
+                'SELECT day, workflow, version, label, metric, amount FROM daily_rollups '
+                'WHERE dimension=:dim AND day>=:start AND day<:end AND (:workflow IS NULL OR workflow=:workflow) '
+                'AND (:version IS NULL OR version=:version) ORDER BY day, workflow, version, label', args,
+            ):
+                groups[day, workflow, version, label][metric] = amount
+                if dim == 'workflow' or not metric.startswith('run'):
+                    totals[metric] += amount
+            if dim != 'workflow':
+                totals.update(dict(db.execute('SELECT metric, SUM(amount) FROM daily_rollups '
+                                              "WHERE dimension='workflow' AND day>=:start AND day<:end "
+                                              'AND (:workflow IS NULL OR workflow=:workflow) '
+                                              'AND (:version IS NULL OR version=:version) '
+                                              "AND metric GLOB 'run*' GROUP BY metric", args)))
+            _costs(db, pricing, args, groups, totals)
+            hotspots = [Hotspot(repository=repo or None, workflow=workflow, task=task or None, subtype=subtype,
+                                count=count) for repo, workflow, task, subtype, count in db.execute('''
+                SELECT repository, workflow, task, subtype, SUM(hits) AS hits FROM hotspot_counts
+                WHERE day>=:start AND day<:end AND (:workflow IS NULL OR workflow=:workflow)
+                    AND (:version IS NULL OR version=:version) GROUP BY repository, workflow, task, subtype
+                ORDER BY hits DESC, repository, workflow, task, subtype LIMIT 20''', args)]
+            complete = _complete(db)
+    return DailyInsights(since=since, until=until, dimension=dim, complete=complete,
+                         totals=RollupMetrics.model_validate(metric_values(totals)), hotspots=hotspots,
+                         days=[DailyBucket(day=date.fromisoformat(day), workflow=workflow,
+                                           evolis_version=version or None, key=label or None,
+                                           metrics=RollupMetrics.model_validate(metric_values(values)))
+                               for (day, workflow, version, label), values in groups.items()])
+
+
+def _hotspot_runs(views, params):
+    since, until = _window(params)
+    root = views.queries.root
+    workflow, subtype = params.get('workflow_id'), params.get('subtype')
+    if not workflow or not subtype:
+        raise ValueError('Hotspot requires workflow_id and subtype')
+    repository, task = params.get('repository') or '', params.get('task') or ''
+    start, end = since.isoformat(), until.isoformat()
+    version = params.get('evolis_version')
+    resource = ('hotspot', start, end, repository, workflow, task, subtype, version)
+    anchor = read_cursor(views, resource, params)
+    limit = params.get('limit', 50)
+    indexed(root, project_indexed_run, safe_identifier)
+    with read_index(root) as db:
+        if db is None:
+            if anchor is not None:
+                raise ValueError('Cursor no longer identifies an item')
+            return HotspotRuns(since=since, until=until, complete=False, items=[], next_cursor=None)
+        select = '''FROM hotspot_refs AS h JOIN runs_lite AS r ON r.run_id=h.run_id AND r.revision=h.revision
+                    WHERE h.repository=? AND h.workflow=? AND h.task=? AND h.subtype=? AND h.day>=? AND h.day<?
+                          AND (? IS NULL OR h.version=?)'''
+        args = (repository, workflow, task, subtype, start, end, version, version)
+        if anchor is not None and not db.execute(f'SELECT 1 {select} AND h.run_id=? LIMIT 1',
+                                                (*args, anchor)).fetchone():
+            raise ValueError('Cursor no longer identifies an item')
+        rows = db.execute(f'SELECT DISTINCT h.run_id, h.revision {select} AND h.run_id>? '
+                          'ORDER BY h.run_id LIMIT ?', (*args, anchor or '', limit + 1)).fetchall()
+        page = page_window(views, resource, rows, limit, identity=lambda row: row['run_id'])
+        items = [RunRevisionRef(run_id=row['run_id'], revision=row['revision']) for row in page['items']]
+        return HotspotRuns(since=since, until=until, complete=_complete(db),
+                           next_cursor=page['next_cursor'], items=items)

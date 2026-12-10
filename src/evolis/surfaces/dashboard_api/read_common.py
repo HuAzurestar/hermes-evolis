@@ -15,8 +15,9 @@ __all__ = ['aware_time', 'is_preview', 'page_items', 'page_window', 'read_cursor
 _MAX_TEXT = 2048
 _CURSOR_FIELDS = 2
 _PRIVATE_TEXT = re.compile(r'\\|(?:password|passphrase|secret|credentials?|token|api.key)', re.I)
-# Accept word/word labels while rejecting rooted paths, URLs and path-like segments.
-_PATH_TEXT = re.compile(r'(?<![^\W\d_])/|/(?![^\W\d_])|[\w.-]+/[\w-]+(?:/|\.[\w-])')
+# Guard a path's start rather than every slash: src/foo.py is not a local locator.
+_PATH_TEXT = re.compile(r'(?<![\w./-])(?:/\S|~[\w.-]*/|[a-z]:[/\\]|file://)', re.I)
+_UNSCOPED_LOCATOR = re.compile(r'\b[a-z][a-z0-9+.-]*://|(?<![\w./-])\.\./', re.I)
 
 
 def aware_time(value):
@@ -46,7 +47,7 @@ def safe_text(value):
     # Fail closed on redaction; choices are submitted verbatim and must not be rewritten.
     if not isinstance(value, str) or not (1 <= len(value) <= _MAX_TEXT) or not value.isprintable():
         return None
-    if redact(value) != value or _PRIVATE_TEXT.search(value) or _PATH_TEXT.search(value):
+    if redact(value) != value or any(p.search(value) for p in (_PRIVATE_TEXT, _PATH_TEXT, _UNSCOPED_LOCATOR)):
         return None
     return value if value.strip() else None
 
