@@ -6,6 +6,7 @@ import os
 import sqlite3
 import sys
 from contextlib import closing, contextmanager
+from copy import copy
 from pathlib import Path
 from time import monotonic, time
 from uuid import uuid4
@@ -107,7 +108,9 @@ class WakeState:
         """Advertise a live host without touching the Run store or scanning."""
         now = monotonic()
         with self.connect() as db:
-            db.execute('DELETE FROM wake_peers WHERE seen < ? OR seen > ?', (now - LEASE_SECONDS, now))
+            # A concurrent heartbeat may commit just after this sample.
+            db.execute('DELETE FROM wake_peers WHERE seen < ? OR seen > ?',
+                       (now - LEASE_SECONDS, now + LEASE_SECONDS))
             db.execute('INSERT INTO wake_peers VALUES (?, ?, ?, 0) '
                        'ON CONFLICT (owner) DO UPDATE SET seen=excluded.seen', (owner, os.getpid(), now))
 
@@ -115,14 +118,16 @@ class WakeState:
         with self.connect() as db:
             db.execute('UPDATE wake_peers SET last_grant=? WHERE owner=?', (monotonic(), owner))
 
-    def handoff(self, owner):
+    def handoff(self):
         """Find the least recently scheduled live peer after native refusal."""
-        if not self.needs_peer:
-            return None
+        return self.peer() if self.needs_peer else None
+
+    def peer(self):
         now = monotonic()
         with self.connect() as db:
-            return db.execute('SELECT owner, pid FROM wake_peers WHERE owner != ? AND seen BETWEEN ? AND ? '
-                              'ORDER BY last_grant, owner LIMIT 1', (owner, now - LEASE_SECONDS, now)).fetchone()
+            return db.execute('SELECT owner, pid FROM wake_peers WHERE pid != ? AND seen BETWEEN ? AND ? '
+                              'ORDER BY last_grant, owner LIMIT 1',
+                              (os.getpid(), now - LEASE_SECONDS, now + LEASE_SECONDS)).fetchone()
 
     def enqueue(self, snapshot, delivery_id, transport_scope):
         with self.connect() as db:
@@ -199,8 +204,9 @@ class WakeState:
         previous = self.attempt(rid, did, scope)
         if now < previous.get('next_retry_at', 0) <= now + WAKE_MAX_SECONDS:
             return True
-        delay = min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous.get('backoff_seconds', 0) * 2))
-        status, channel, reason, native_reason = retry._deliver_wake(snapshot, target, f'[Evolis continuation:{did}]')
+        before = previous.get('backoff_seconds', 0) if previous.get('status') == 'refused' else 0
+        delay = min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, before * 2))
+        status, channel, reason, native_reason = self._deliver_clarify(retry, snapshot, target, did)
         observed = run_events.read_observations(retry.store, snapshot)
         if any(row.get('delivery_id') == did and row['kind'] == 'delivery_consumed' for row in observed):
             status, reason = 'scheduled', None
@@ -216,6 +222,17 @@ class WakeState:
         if status == 'scheduled' and channel == 'native':
             run_events.record_delivery(retry.store, snapshot, offer, 'delivery_accepted', offer['origin_turn_id'])
         return True
+
+    def _deliver_clarify(self, retry, snapshot, target, did):
+        # Don't start a second CLI against a live TUI while a peer can try.
+        defer_cli = wake_request_scope(snapshot) == 'tui' and self.peer() is not None
+        if defer_cli:
+            retry = copy(retry)
+            retry.resume = lambda *_: {'status': 'disabled', 'reason': 'native_refused'}
+        status, channel, reason, native_reason = retry._deliver_wake(snapshot, target, f'[Evolis continuation:{did}]')
+        if defer_cli and native_reason == 'native_refused':
+            return status, 'native', 'native_refused', None
+        return status, channel, reason, native_reason
 
 
 def wake_request_scope(snapshot):

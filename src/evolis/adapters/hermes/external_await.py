@@ -354,7 +354,7 @@ class ExternalAwait:
             return
         owner = self.lease.owner
         self.wake_state.participate(owner)
-        with self.lease.tick(handoff=lambda: self.wake_state.handoff(owner)) as held:
+        with self.lease.tick(handoff=self.wake_state.handoff) as held:
             if held:
                 self.wake_state.needs_peer = False
                 self.wake_state.grant(owner)
@@ -473,7 +473,7 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if route != 'gateway' and still_current(self.store.read(rid)):
+            if self._may_resume(route) and still_current(self.store.read(rid)):
                 fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
@@ -484,3 +484,6 @@ class ExternalAwait:
                                     for e in run_events.read_observations(self.store, current))
                     failure = None if scheduled else fallback.get('reason', 'cli_resume_refused')
         return scheduled, channel, failure
+
+    def _may_resume(self, route):
+        return route == 'cli_resume' or (route == 'tui' and self.wake_state.peer() is None)

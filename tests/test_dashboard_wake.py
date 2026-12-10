@@ -37,6 +37,19 @@ def _handoff_peer(root, channel):
 
 
 class ProfileWakeStateTests(unittest.TestCase):
+    def test_concurrent_fresh_heartbeat_survives_registration_and_handoff(self):
+        with TemporaryDirectory() as root:
+            state = WakeState(root)
+            with state.connect() as db:
+                db.executemany('INSERT INTO wake_peers VALUES (?, ?, ?, 0)',
+                               [('fresh', os.getpid() + 1, 100.001), ('expired', os.getpid() + 2, 50)])
+            with patch('evolis.adapters.hermes.wake_state.monotonic', return_value=100):
+                state.participate('owner')
+                state.needs_peer = True
+                self.assertEqual(state.handoff(), ('fresh', os.getpid() + 1))
+            with state.connect() as db:
+                self.assertCountEqual(db.execute('SELECT owner FROM wake_peers').fetchall(), [('owner',), ('fresh',)])
+
     @unittest.skipUnless(os.name == 'posix', 'Profile lease uses POSIX flock')
     def test_refusal_hands_the_lease_to_a_peer_without_sharing_cooldown(self):
         ctx = multiprocessing.get_context('spawn')
@@ -49,7 +62,7 @@ class ProfileWakeStateTests(unittest.TestCase):
             try:
                 self.assertTrue(parent.poll(4))
                 self.assertNotEqual(lease.owner, parent.recv())
-                with lease.tick(handoff=lambda: state.handoff(lease.owner)) as held:
+                with lease.tick(handoff=state.handoff) as held:
                     self.assertTrue(held)
                     state.record('run', 'delivery', 'gateway', {'status': 'refused', 'next_retry_at': 200})
                 with lease.tick() as held:
@@ -110,6 +123,23 @@ class ProfileWakeStateTests(unittest.TestCase):
 
 
 class DashboardWakeTests(unittest.TestCase):
+    def test_native_refusal_does_not_resume_live_tui_when_peer_is_available(self):
+        from evolis.adapters.hermes.external_await import ExternalAwait
+        self.fixture()
+        owner = ExternalAwait(self.binding, self.deliver, self.available, resume=self.resume)
+        with owner.wake_state.connect() as db:
+            db.execute('INSERT INTO wake_peers VALUES (?, ?, ?, 0)', ('peer', os.getpid() + 1, monotonic()))
+        before = self.read()
+        self.assertTrue(owner.retry_clarify(self.wake, before))
+        self.assertEqual(owner.wake_state.handoff(), ('peer', os.getpid() + 1))
+        self.assertEqual(owner.wake_state.attempts(self.run_id)[0]['channel'], 'native')
+        self.resume.assert_not_called()
+        did = self.offer['delivery_id']
+        binding = before['control']['binding']
+        self.assertEqual(owner._deliver_external(before, binding, did, self.message, lambda _: True),
+                         (False, 'native', 'native_refused'))
+        self.resume.assert_not_called()
+
     def fixture(self, route='agent:main:local:dm:private-route'):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
