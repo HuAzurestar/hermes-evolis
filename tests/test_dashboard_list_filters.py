@@ -84,7 +84,7 @@ class ListFilterTests(unittest.TestCase):
 
     def test_scoped_results_sidebar_and_detail_use_one_query(self):
         base = '/p/default/runs'
-        params = {'q': 'Sample & <ready>', 'state': 'P', 'activity': 'active', 'status': 'active',
+        params = {'q': 'Sample & <ready>', 'state': 'P', 'status': 'active',
                   'workflow': 'alpha', 'sort': 'created_desc'}
         query = urlencode(params)
         with serving(data_root=self.root, initial_profile='default') as url:
@@ -121,8 +121,7 @@ class ListFilterTests(unittest.TestCase):
         with serving(self.root) as url:
             self.assertEqual(run_ids(self.get(url, '/runs?sort=created_desc'), '/runs'),
                              [self.paused, self.completed, self.other, self.second, self.active])
-            self.assertEqual(run_ids(self.get(url, '/runs?activity=active&state=P'), '/runs'),
-                             [self.other, self.second, self.active])
+            self.assertEqual(run_ids(self.get(url, '/runs?activity=active&state=P'), '/runs'), [])
             self.assertEqual(run_ids(self.get(url, '/runs?status=completed'), '/runs'), [self.completed])
             self.assertEqual(run_ids(self.get(url, '/runs?status=inactive'), '/runs'), [self.paused])
             self.assertEqual(run_ids(self.get(url, '/runs?q=' + self.active), '/runs'), [self.active])

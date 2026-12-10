@@ -68,7 +68,7 @@ def offline_query(args, on_missing):
     except ModuleNotFoundError as exc:
         return on_missing(exc)
 
-    queries = query.Queries(args.profile_root, gateway=bridge.GatewayBridge(args.profile_root.absolute()))
+    queries = query.Queries(args.profile_root, gateway=bridge.GatewayBridge(args.profile_root.resolve()))
     action = getattr(args, "query_action", "")
     name = (args.command + " " + action).strip()
     method = name.replace(" ", "_")
@@ -92,7 +92,7 @@ def offline_query(args, on_missing):
 def _gateway_control(args, store):
     if args.query_action == 'handoff':
         actions = import_module("evolis.surfaces.dashboard_api.run_actions")
-        return actions.gateway_handoff(args.profile_root, args.run_id, args.session_id,
+        return actions.gateway_handoff(args.profile_root.resolve(), args.run_id, args.session_id,
                                        expected_revision=args.expected_revision)
     if args.query_action == 'budget-reset':
         budget = import_module("evolis.core.work_budget")
@@ -100,7 +100,7 @@ def _gateway_control(args, store):
     actions = import_module("evolis.surfaces.dashboard_api.run_actions")
     response = ({key: getattr(args, key) for key in ('request_id', 'authority_epoch', 'instance_id', 'choice')}
                 if args.query_action == 'approval-respond' else None)
-    return actions.host_approval_action(store, args.profile_root, args.run_id,
+    return actions.host_approval_action(store, args.profile_root.resolve(), args.run_id,
                                         expected_revision=args.expected_revision, response=response)
 
 

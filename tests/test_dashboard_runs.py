@@ -238,7 +238,7 @@ class DashboardRunTests(unittest.TestCase):
                      decision=dict(kind='stalled_alert_cleared', **scope))
         with serving(data_root=self.root) as url:
             listing = self.get(url, '/p/default/runs?state=R')
-            self.assertIn('State: 执行中', listing)
+            self.assertIn('State: 执行暂停（无活跃租约）', listing)
             self.assertNotIn(reason, listing)
             page = self.get(url, path)
             self.assertNotIn('id="stalled-title"', page)

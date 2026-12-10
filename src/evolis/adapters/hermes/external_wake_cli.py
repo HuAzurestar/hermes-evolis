@@ -24,7 +24,7 @@ __all__ = ['LOCAL_SOURCES', 'OPT_IN', 'gateway_descriptor', 'local_gateway_profi
            'managed_yolo', 'private_node', 'resume_local_session', 'session_ownership']
 
 LOCAL_SOURCES = frozenset(('cli', 'oneshot', 'tui', 'desktop', 'local'))
-_CLOSED_SESSIONS = frozenset(('cli_close', 'new_session', 'resumed_other', 'branched', 'ws_orphan_reap'))
+_CLOSED_SESSIONS = frozenset(('cli_close', 'tui_close', 'new_session', 'resumed_other', 'branched'))
 
 OPT_IN = 'EVOLIS_ALLOW_LOCAL_CLI_WAKE'
 

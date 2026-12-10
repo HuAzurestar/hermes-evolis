@@ -20,7 +20,7 @@ from websockets.typing import Subprotocol
 
 from evolis.adapters.hermes import external_wake_cli as wake
 from evolis.adapters.hermes import gateway_bridge as bridge
-from evolis.adapters.hermes.external_await import ExternalAwait
+from evolis.adapters.hermes.external_await import ExternalAwait, _local_wake_outcome
 from evolis.core.config import legacy_env
 from evolis.core.session_binding import SessionBinding
 
@@ -155,6 +155,28 @@ class ExternalWakeCliTests(unittest.TestCase):
     def approve(self, **override):
         facts = dict(request_id=PROMPT, authority_epoch=EPOCH, instance_id=INSTANCE, choice='once') | override
         return self.gateway.respond_approval(SID, **facts)
+
+    def test_gateway_admission_is_scheduled_before_consumption(self):
+        self.assertEqual(_local_wake_outcome(None, {}, 'delivery',
+                                            dict(status='scheduled', reason='gateway_admitted')),
+                         (True, 'gateway_admitted'))
+
+    def test_fence_denial_never_sends_gateway_approval_response(self):
+        self.pending = True
+
+        def superseded():
+            raise bridge.GatewayBridgeError('refused', 'binding_superseded')
+
+        self.gateway = bridge.GatewayBridge(self.home, approval_fence=superseded)
+        self.assertEqual(self.approve().get('reason'), 'binding_superseded')
+        self.assertNotIn('approval.respond', [method for method, _ in self.calls])
+
+    def test_managed_yolo_does_not_override_manual_or_unknown_mode(self):
+        self.assertFalse(wake.managed_yolo(self.home))
+        cfg = self.home / 'config.yaml'
+        for mode, allowed in [('manual', False), ('smart', True), ('off', True), ('typo', False)]:
+            cfg.write_text(f'approvals: {{mode: {mode}}}\n', encoding='utf-8')
+            self.assertEqual(wake.managed_yolo(self.home), allowed)
 
     def test_off_unless_explicit_and_does_not_touch_state(self):
         for value in (None, '', 'true', '0', 'yes', ' 1'):

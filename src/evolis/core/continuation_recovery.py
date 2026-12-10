@@ -6,6 +6,7 @@ from time import time
 from typing import Any, cast
 from uuid import uuid4
 
+from .continuation_alerts import stalled_event
 from .run_events import read_observations, record_delivery  # pyright: ignore[reportUnknownVariableType]
 from .session_binding import Caller, ControlDenied
 
@@ -110,8 +111,9 @@ class ContinuationRecovery:
         if (not candidate or not candidate['claim_id']
                 or candidate['action'] in ('external_review', 'external_role', 'child_result')):
             return None
-        last = next((row for row in reversed(snapshot['decisions']) if row['kind'] in (
-            'stalled_alert', 'stalled_alert_cleared') and _scope(candidate).items() <= row.items()), None)
+        scope = _scope(candidate)
+        last = next((event for row in reversed(snapshot['decisions']) if (event := stalled_event(row))
+                     and scope.items() <= event.items()), None)
         if last and last.get('origin_turn_id') == turn_id:
             return None
         alert = {'task_name': candidate['task_name'], 'reason': HOST_APPROVAL, 'outcome': outcome,

@@ -16,7 +16,8 @@ import stat
 import struct
 import subprocess
 import time
-from contextlib import closing, contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from pathlib import Path
 
 from . import external_wake_cli as local
@@ -54,7 +55,6 @@ _CHOICES = ('once', 'session', 'always', 'deny')
 # Keep the old cooldown namespace on migration. Never store a ticket or prompt.
 _STATE_DIR = '.evolis-cli-wake'
 _TIMESTAMP = struct.Struct('!Q')
-# The WebSocket library can log handshake headers and raw frames at DEBUG.
 _WIRE_LOGGER = logging.Logger(__name__ + '.wire', logging.CRITICAL + 1)
 
 
@@ -150,8 +150,9 @@ class _Rpc:
         self.profile = str(home)
         self._deadline = time.monotonic() + _RPC_SECONDS
 
-    def call(self, method, **params):
-        if time.monotonic() >= self._deadline:
+    def call(self, method, *, _timeout=_RPC_SECONDS, **params):
+        deadline = min(self._deadline, time.monotonic() + _timeout)
+        if time.monotonic() >= deadline:
             raise _degraded('gateway_rpc_unavailable')
         self._request += 1
         rid = self._request
@@ -159,7 +160,7 @@ class _Rpc:
         frame = {'jsonrpc': '2.0', 'id': rid, 'method': method, 'params': {**route, **params}}
         try:
             self._ws.send(json.dumps(frame))
-            while (remaining := self._deadline - time.monotonic()) > 0:
+            while (remaining := deadline - time.monotonic()) > 0:
                 response = json.loads(self._ws.recv(timeout=remaining))
                 if (isinstance(response, dict) and type(response.get('id')) is int
                         and response['id'] == rid and 'method' not in response):
@@ -337,14 +338,16 @@ def _approval_generation(snapshot, request_id, choice):
     return generation
 
 
-def _respond(rpc, request_id, choice):
+def _respond(rpc, request_id, choice, fence):
     matches = [p for p in rpc.pending() if p['request_id'] == request_id and choice in p['choices']]
     if len(matches) != 1:
         raise _refuse('stale_approval')
     generation = _approval_generation(rpc.resume(), request_id, choice)
     if rpc.call('approval.received', request_id=request_id).get('acknowledged') is not True:
         raise _refuse('stale_approval')
-    response = rpc.mutate('approval.respond', choice=choice, execution_generation=generation, prompt_id=request_id)
+    with fence():
+        response = rpc.mutate('approval.respond', choice=choice, execution_generation=generation,
+                              prompt_id=request_id, _timeout=3)
     if response.get('prompt_id') != request_id:
         raise GatewayBridgeError('uncertain', 'gateway_approval_unconfirmed')
     if response.get('status') == 'already_resolved':
@@ -360,8 +363,8 @@ def _respond(rpc, request_id, choice):
 class GatewayBridge:
     """Local profile transport; Run authority remains with the calling surface."""
 
-    def __init__(self, profile_root):
-        self._root = profile_root
+    def __init__(self, profile_root, *, approval_fence: Callable[[], AbstractContextManager[None]] = nullcontext):
+        self._root, self._approval_fence = profile_root, approval_fence
 
     def _target(self, session_id):
         if not _exact_id(session_id, _SESSION_ID):
@@ -417,8 +420,7 @@ class GatewayBridge:
     def respond_approval(self, session_id, *, request_id, authority_epoch, instance_id, choice):
         """Settle one exact pending prompt, only on an explicit operator choice.
 
-        The caller authenticates that decision and holds/rechecks the Run
-        binding lock. The Gateway checks the current execution generation.
+        The caller supplies a binding fence for only the bounded mutation RPC.
         """
         if (not _exact_id(request_id, _IDENTITY) or not _exact_id(instance_id, _IDENTITY)
                 or type(authority_epoch) is not int or choice not in _CHOICES):
@@ -429,7 +431,7 @@ class GatewayBridge:
                 with _lease(home, session_id), _channel(home, profile, session_id) as rpc:
                     if (rpc.epoch, rpc.instance) != (authority_epoch, instance_id):
                         raise _refuse('stale_approval')
-                    return _respond(rpc, request_id, choice)
+                    return _respond(rpc, request_id, choice, self._approval_fence)
         except GatewayBridgeError as exc:
             return exc.result()
 

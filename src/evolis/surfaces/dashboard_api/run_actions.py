@@ -1,7 +1,9 @@
 """Apply typed operator requests through the established Run action handlers."""
 
+from contextlib import contextmanager
+
 from evolis.adapters.hermes.clarify_wake import wake_diagnostics
-from evolis.adapters.hermes.gateway_bridge import GatewayBridge
+from evolis.adapters.hermes.gateway_bridge import GatewayBridge, GatewayBridgeError
 from evolis.contracts.dashboard_mutations import (
     CancelRunRequest,
     RecoverInteractionRequest,
@@ -98,13 +100,13 @@ def gateway_handoff(profile_root, run_id, session_id, *, expected_revision, sour
     if info.get('status') != 'ready':
         raise RunConflictError(f"Target Gateway Session is not verified: {info.get('reason')}.")
     receipt = service.handoff(run_id, session_id, expected_revision=expected_revision, source=source)
-    with service.store.binding_lock():
-        current = service.store.read(run_id)
-        binding = current['control'].get('binding') or {}
-        if (current['revision'] != receipt['revision'] or binding.get('session_id') != session_id
-                or binding.get('binding_epoch') != receipt['binding_epoch']):
-            return {**receipt, 'delivery_status': 'superseded'}
-        delivery = bridge.submit_handoff(session_id, run_id=run_id, binding_epoch=receipt['binding_epoch'])
+    current = service.store.read(run_id)
+    binding = current['control'].get('binding') or {}
+    if (current['revision'] != receipt['revision'] or binding.get('session_id') != session_id
+            or binding.get('binding_epoch') != receipt['binding_epoch']):
+        return {**receipt, 'delivery_status': 'superseded'}
+    # Notification grants no authority; the recipient must revalidate the live binding to reconnect.
+    delivery = bridge.submit_handoff(session_id, run_id=run_id, binding_epoch=receipt['binding_epoch'])
     return {**receipt, 'delivery_status': delivery['status'], 'delivery_reason': delivery['reason']}
 
 
@@ -117,7 +119,7 @@ def budget_reset(views, _dashboard, params, payload):
 
 def host_approval_action(store, profile_root, run_id, *, expected_revision, response=None):
     """Resolve one offered approval as a local operator, fenced to the current binding."""
-    with store.binding_lock():
+    def current_session():
         snapshot = store.read(run_id)
         control = snapshot['control']
         session_id = (control.get('binding') or {}).get('session_id')
@@ -125,10 +127,24 @@ def host_approval_action(store, profile_root, run_id, *, expected_revision, resp
                 or control.get('execution_allowed') is not True or control.get('session_ended')
                 or terminal_state(snapshot)):
             raise RunConflictError('No current execution binding at that revision.')
-        bridge = GatewayBridge(profile_root)
-        if response is None:
-            return bridge.pending_approvals(session_id)
-        return bridge.respond_approval(session_id, **response)
+        return session_id
+
+    session_id = current_session()
+    if response is None:
+        return GatewayBridge(profile_root).pending_approvals(session_id)
+
+    @contextmanager
+    def mutation_fence():
+        with store.binding_lock():
+            try:
+                if current_session() != session_id:
+                    raise RunConflictError('Gateway approval binding changed before submission.')
+            except RunConflictError as exc:
+                raise GatewayBridgeError('refused', 'binding_superseded') from exc
+            yield
+
+    bridge = GatewayBridge(profile_root, approval_fence=mutation_fence)
+    return bridge.respond_approval(session_id, **response)
 
 
 def approval_pending(views, _dashboard, params, payload):
