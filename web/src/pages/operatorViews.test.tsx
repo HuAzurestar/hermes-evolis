@@ -140,9 +140,11 @@ describe("Approvals", () => {
     expect(html).toContain(`>${runId.slice(0, 8)}</code>`);
     expect(html).toContain("Waiting since");
     expect(html).toMatch(
-      /<details class="[^"]+"><summary[^>]*>Other blocked Runs/,
+      /<button[^>]*aria-expanded="false"[^>]*>\s*Other blocked Runs/,
     );
-    expect(html.indexOf("First review")).toBeLessThan(html.indexOf("<details"));
+    expect(html.indexOf("First review")).toBeLessThan(
+      html.indexOf("Other blocked Runs"),
+    );
   });
 
   it("shows the current approval and keeps decisions on the exact legacy Run", () => {
@@ -245,7 +247,8 @@ describe("System", () => {
     expect(html).toContain(`/p/${profile}/legacy/system`);
     expect(html).toContain(`/p/${profile}/requests`);
     expect(html).toContain(`/p/${profile}/integrations`);
-    expect(html).not.toContain("<button");
+    expect(html).not.toContain("Restart daemon");
+    expect(html).toContain("Inspect extension catalog");
   });
 
   it("does not render operational details or links in preview even if a payload contains them", () => {

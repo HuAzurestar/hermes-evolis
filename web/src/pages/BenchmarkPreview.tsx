@@ -1,3 +1,4 @@
+import { Disclosure } from "../Disclosure.js";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { getBenchmark } from "../api/client.js";
@@ -36,12 +37,7 @@ export function BenchmarkPreview({ profile, runId, tasks }: Props) {
   });
   const text = result.data && JSON.stringify(result.data.artifact, null, 2);
   return (
-    <details
-      onToggle={(event) => {
-        setOpen(event.currentTarget.open);
-      }}
-    >
-      <summary className="cursor-pointer">RSI benchmark</summary>
+    <Disclosure onOpenChange={setOpen} title={<> RSI benchmark </>}>
       <div className="flex flex-wrap gap-3">
         <label>
           Benchmark selection{" "}
@@ -101,6 +97,6 @@ export function BenchmarkPreview({ profile, runId, tasks }: Props) {
           </pre>
         </>
       )}
-    </details>
+    </Disclosure>
   );
 }

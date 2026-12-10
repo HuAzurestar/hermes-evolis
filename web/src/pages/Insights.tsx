@@ -1,3 +1,4 @@
+import { DailyInsights } from "./DailyInsights.js";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getInsights } from "../api/client.js";
@@ -117,6 +118,7 @@ export default function Insights({
   return (
     <section className="space-y-6">
       <h1 className="text-2xl font-semibold">Insights</h1>
+      <DailyInsights profile={profile} root={root} />
       {insights.isPending && <p role="status">Loading insights…</p>}
       {indexUnavailable(insights.error) && <IndexUnavailable />}
       {insights.isError && !indexUnavailable(insights.error) && (

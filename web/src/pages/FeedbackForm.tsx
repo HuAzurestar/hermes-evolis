@@ -1,3 +1,4 @@
+import { Disclosure } from "../Disclosure.js";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../api.js";
@@ -44,12 +45,7 @@ export function FeedbackForm({ profile, runId, csrf, tasks }: Props) {
       ),
   });
   return (
-    <details
-      onToggle={(event) => {
-        setOpen(event.currentTarget.open);
-      }}
-    >
-      <summary className="cursor-pointer">RSI feedback</summary>
+    <Disclosure onOpenChange={setOpen} title={<> RSI feedback </>}>
       <form
         className="flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
@@ -125,6 +121,6 @@ export function FeedbackForm({ profile, runId, csrf, tasks }: Props) {
         ) : (
           <p>No feedback recorded for this target.</p>
         ))}
-    </details>
+    </Disclosure>
   );
 }

@@ -1,3 +1,5 @@
+import { WorkbenchShell } from "../WorkbenchShell.js";
+import { Disclosure } from "../Disclosure.js";
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../api.js";
@@ -97,16 +99,16 @@ function RunShortlist({ profile, root }: PageProps) {
         </ul>
       )}
       {other.length > 0 && (
-        <details className="rounded border border-slate-500/25 p-3">
-          <summary className="cursor-pointer">
-            Other blocked Runs ({other.length})
-          </summary>
+        <Disclosure
+          className="rounded border border-slate-500/25 p-3"
+          title={<> Other blocked Runs ({other.length}) </>}
+        >
           <ul className="mt-2 space-y-2">
             {other.map((run) => (
               <ApprovalRow key={run.run_id} run={run} root={root} />
             ))}
           </ul>
-        </details>
+        </Disclosure>
       )}
       <div className="flex flex-wrap gap-2">
         {cursor !== null && (
@@ -254,16 +256,29 @@ export default function Approvals({ profile, root }: PageProps) {
       {selection.length > 0 && runId === null && (
         <p role="alert">Invalid Run ID. Select a Run below.</p>
       )}
-      {runId === null ? (
-        <RunShortlist key={profile} profile={profile} root={root} />
-      ) : (
-        <RunApproval
-          profile={profile}
-          root={root}
-          runId={runId}
-          legacyRun={legacyRun}
-        />
-      )}
+      <WorkbenchShell
+        rail={<RunShortlist key={profile} profile={profile} root={root} />}
+        context={
+          <p>
+            Use the original session or legacy Run for secret entry and host
+            approvals that are not available here.
+          </p>
+        }
+        railLabel="Approval inbox"
+        contextLabel="Approval guidance"
+      >
+        {runId === null ? (
+          <p>Select a pending request to review its current offer.</p>
+        ) : (
+          <RunApproval
+            key={runId}
+            profile={profile}
+            root={root}
+            runId={runId}
+            legacyRun={legacyRun}
+          />
+        )}
+      </WorkbenchShell>
     </div>
   );
 }
