@@ -23,6 +23,10 @@ _REASONS = frozenset((
     'unsafe_lock_directory', 'unsafe_lock_file', 'busy', 'invalid_cooldown', 'cooldown',
     'cooldown_write_failed', 'cli_timeout', 'cli_io_error', 'cli_nonzero_exit',
     'cli_zero_exit', 'cli_resume_refused', 'superseded', 'host_unavailable',
+    'gateway_admitted', 'session_closed', 'session_not_found', 'gateway_absent', 'gateway_draining',
+    'gateway_not_ready', 'attach_unavailable', 'unsupported_gateway', 'gateway_connect_failed',
+    'websocket_client_unavailable', 'gateway_rpc_unavailable', 'gateway_write_unconfirmed',
+    'gateway_admission_unconfirmed', 'session_identity_changed', 'runtime_draining',
 ))
 
 
@@ -256,6 +260,8 @@ class WakeRetry:
             return 'refused', channel, reason, None
         try:
             fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            if fallback.get('status') == 'scheduled' and fallback.get('reason') == 'gateway_admitted':
+                return 'scheduled', 'cli_resume', 'gateway_admitted', None if offline else reason
             fallback_reason = _reason(fallback.get('reason'), 'cli_resume_refused')
         except Exception:
             fallback_reason = 'cli_resume_refused'

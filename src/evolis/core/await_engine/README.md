@@ -1,0 +1,19 @@
+# AwaitEngine composition contract
+
+- Register `GitHubCIObserver` as `github_ci` and an authorized `MulticaRuntimeObserver` as
+  `multica_runtime` with `register_await_observers(registry, observers)`. The engine has no
+  host imports and performs no provider writes. Run synchronous probes off the host event loop.
+- The host supplies a stable Await ID, its trusted Run/claim/session scope, and the exact target.
+  GitHub takes `repository`, `pr_number`, `head_sha`, optionally `run_id` and `not_before`
+  (GitHub UTC `YYYY-MM-DDTHH:MM:SSZ`, for a fresh CI start on an unchanged head). Multica uses
+  the frozen issue binding and `runtime_id`, optionally `condition`: `runtime_online`,
+  `issue_done`, `child_done` (`child_id`), or `reply` (`thread_id` and `reply_id`, or `author_id`
+  and `after`). Use a pinned `run_id` when same-head Actions histories are ambiguous.
+- `trigger` writes the spec before its first observation; retrying that ID never resets the
+  deadline or replaces the target. `store.due(now)` lists IDs to pass to `poll` after restart.
+  Terminal readbacks and pending wake requests are written in one revision-checked transaction.
+- `pending_wakes` is an outbox read, not a lease or a remote success receipt. The unique host
+  dispatcher fences by Run/claim/session and acknowledges the Await ID only after verified
+  delivery. A missing session must not erase the readback. Acknowledgement doesn't delete it.
+- Native Q/idle-budget transitions, ownership checks, and Gateway WS consumption are provided
+  by the host integration (POLA-231), not by the independent journal.

@@ -1,4 +1,5 @@
-"""Durable, read-only external Await and replayable same-session wakeups."""
+"""Durable external Await and the Profile's single wake dispatcher."""
+
 from datetime import datetime, timezone
 from dataclasses import dataclass, replace
 from functools import partial
@@ -16,17 +17,17 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
+from .wake_state import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, WakeLease, WakeState, wake_request_scope
 
 LOG = logging.getLogger(__name__)
-POLL_SECONDS = 15
-WAKE_RETRY_SECONDS = 120
-WAKE_MAX_SECONDS = 3600
+POLL_SECONDS = 2
+
 ROLE_HEARTBEAT_SECONDS = 900
-_ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_requested', 'abnormal_terminal', 'heartbeat'))
+_ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_requested',
+                          'abnormal_terminal', 'heartbeat'))
 _INTERIM_EVENTS = _ROLE_EVENTS - {'done', 'abnormal_terminal'}
 MATH_ROLE_AWAIT = 'evolis_math_role_await'
 MATH_ROLES = {'lean': 'evolis_math_lean', 'writer': 'evolis_math_writer', 'pdf-builder': 'evolis_math_pdf_builder'}
-
 
 @dataclass(frozen=True)
 class Observer:
@@ -153,6 +154,19 @@ def external_candidate(snapshot, task):
     return None
 
 
+def _valid_role_event_id(value):
+    return isinstance(value, str) and 0 < len(value) <= 1024
+
+
+def _local_wake_outcome(store, snapshot, delivery_id, receipt):
+    # Gateway admission schedules delivery; consumption is recorded by the recipient.
+    if receipt.get('status') == 'scheduled' and receipt.get('reason') == 'gateway_admitted':
+        return True, 'gateway_admitted'
+    current = store.read(snapshot['run_id'])
+    consumed = any(row['kind'] == 'delivery_consumed' and row.get('delivery_id') == delivery_id
+                   for row in run_events.read_observations(store, current))
+    return (True, None) if consumed else (False, receipt.get('reason', 'cli_resume_refused'))
+
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
     if config_store is None:
@@ -185,7 +199,25 @@ class ExternalAwait:
         self.role_heartbeat_seconds = role_heartbeat_seconds
         self.transport_scope = transport_scope
         self.stopped = Event()
-        self._local_attempts = {}
+        self.wake_state = WakeState(binding.profile_root, clock=self.clock)
+        self.lease = WakeLease(binding.profile_root)
+        self._scope_instance = uuid4().hex
+        self.wake_handlers = {}
+
+    def register_wake_handler(self, name, handler):
+        """Register a trusted in-process handler before supervise; never load from a request."""
+        if name in self.wake_handlers:
+            raise ValueError(f'Duplicate wake handler {name}')
+        self.wake_handlers[name] = handler
+        return self
+
+    def retry_clarify(self, retry, snapshot, delivery_id=None):
+        return self.wake_state.retry_clarify(retry, snapshot, self.scope(snapshot), delivery_id)
+
+    def scope(self, snapshot):
+        route = wake_request_scope(snapshot)
+        host = self.transport_scope() if self.transport_scope else None
+        return f'{route}:{host or self._scope_instance}' if route != 'cli_resume' else route
 
     def _wait(self, run, caller, task_name, turn_id, provider, target, *, rearm=False):
         if not turn_id or not caller.session_key or not self.available():
@@ -277,16 +309,15 @@ class ExternalAwait:
         return op, control
 
     def _role_event(self, snapshot, op, observer, observed):
-        """Journal progress without waking; return a new actionable event only once."""
         returned = self._returned(snapshot, op, observer.identity)
         if isinstance(observed, dict):
-            # Legacy adapters return a completion payload or None, never a poll sample.
             return (observed, None) if observed else None
         if (not isinstance(observed, RoleObservation) or observed.kind == 'heartbeat'
                 or observed.kind not in (_ROLE_EVENTS | {'pending'})
                 or not isinstance(observed.progress_key, str) or not 0 < len(observed.progress_key) <= 1024
                 or not isinstance(observed.summary, str) or not 0 < len(observed.summary) <= 500
-                or not observed.summary.isprintable()):
+                or not observed.summary.isprintable()
+                or (observed.kind != 'pending' and not _valid_role_event_id(observed.event_id))):
             return None
 
         now = self.clock()
@@ -296,7 +327,6 @@ class ExternalAwait:
             previous = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_role_progress'
                              and d['operation_id'] == op['operation_id']), None)
             if previous is None or previous['progress_key'] != progress:
-                # A legacy wait without a start time gets a baseline at its first verified poll.
                 self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                                   decision={'kind': 'external_role_progress', 'task_name': op['task_name'],
                                             'operation_id': op['operation_id'], 'progress_key': progress,
@@ -307,8 +337,6 @@ class ExternalAwait:
                 return None
             kind, key = 'heartbeat', progress
         else:
-            if not isinstance(observed.event_id, str) or not 0 < len(observed.event_id) <= 1024:
-                return None
             key = sha256(observed.event_id.encode('utf-8')).hexdigest()
         if any((d.get('role_event', {}).get('kind'), d.get('role_event', {}).get('key')) == (kind, key)
                for d in returned):
@@ -333,6 +361,16 @@ class ExternalAwait:
         """Resume original waits after reload/restart. This path never dispatches a review."""
         if self.stopped.is_set() or not self.available():
             return
+        owner = self.lease.owner
+        self.wake_state.participate(owner)
+        with self.lease.tick(handoff=self.wake_state.handoff) as held:
+            if held:
+                self.wake_state.needs_peer = False
+                self.wake_state.grant(owner)
+                self._sweep_locked()
+
+    def _sweep_locked(self):
+        self.wake_state.drain(self.store, self.wake_handlers, self.stopped)
         for snapshot in self.store.list_runs():
             if self.stopped.is_set():
                 break
@@ -380,7 +418,7 @@ class ExternalAwait:
 
     def _wake(self, snapshot):
         from ...core.continuation import _candidate, _message, detached_local
-        from ...core.session_binding import Caller, is_local_route
+        from ...core.session_binding import Caller
         control = snapshot.get('control') or {}
         binding = control.get('binding') or {}
         offline = detached_local(control)
@@ -392,8 +430,6 @@ class ExternalAwait:
         candidate, finish = _candidate(snapshot, caller, detached_external=offline)
         if not candidate or not finish or candidate['action'] not in ('external_review', 'external_role', 'child_result'):
             return
-        # A retired smoke policy or changed connection must not wake an old
-        # Run into a different delivery target. Uses committed receipts only.
         if candidate['action'] == 'external_review':
             initial_target = review_wait_target(self.binding.profile_root, snapshot, candidate['task_name'],
                                                 candidate['claim_id'], finish['target']['request_call_id'])
@@ -405,36 +441,35 @@ class ExternalAwait:
                for e in run_events.read_observations(self.store, snapshot)):
             return
         now = self.clock()
-        # A refusal by one transport must not suppress a different host that
-        # can reach the session. Only explicitly identified transports share
-        # their retry deadlines across supervisor restarts.
-        scope = self.transport_scope() if self.transport_scope else None
-        key = (did, binding['session_id'], scope)
-        self._local_attempts = {key: entry for key, entry in self._local_attempts.items()
-                                if now - entry[0] < WAKE_MAX_SECONDS}
-        retry_at, previous_delay = self._local_attempts.get(key, (0, 0))
-        if now < retry_at:
+        scope = self.scope(snapshot)
+        previous = self.wake_state.attempt(snapshot['run_id'], did, scope)
+        if now < previous.get('next_retry_at', 0) <= now + WAKE_MAX_SECONDS:
             return
-        last = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_wake_attempt'
-                     and d['delivery_id'] == did), None)
-        if last and last.get('status') == 'scheduled' and now - last['at'] < WAKE_RETRY_SECONDS:
-            return
-        scoped_last = last if not scope else next(
-            (d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_wake_attempt'
-             and d['delivery_id'] == did and d.get('session_id') == binding['session_id']
-             and d.get('transport_scope') == scope), None)
-        if scoped_last and scoped_last.get('status') == 'refused' and scoped_last.get('session_id') == binding['session_id']:
-            deadline = scoped_last.get('next_retry_at')
-            if scope and type(deadline) in (int, float) and now < deadline <= now + WAKE_MAX_SECONDS:
-                return
-            before = scoped_last.get('backoff_seconds', 0)
-            if type(before) is int:
-                previous_delay = min(WAKE_MAX_SECONDS, max(previous_delay, before))
+        previous_delay = previous.get('backoff_seconds', 0) if previous.get('status') == 'refused' else 0
         latest = self.store.read(snapshot['run_id'])
         if (self.stopped.is_set() or not self.available() or latest['revision'] != snapshot['revision']
                 or _candidate(latest, caller, detached_external=offline)[0] != candidate):
             return
-        message = _message(did)
+        def still_current(current):
+            return (not self.stopped.is_set() and self.available() and current['revision'] == snapshot['revision']
+                    and _candidate(current, caller, run_events.read_observations(self.store, current),
+                                   detached_external=offline)[0] == candidate)
+
+        scheduled, channel, failure = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        now = self.clock()
+        delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
+        facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
+                 'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
+                 'provider': finish.get('provider'), 'channel': channel,
+                 'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
+                 'backoff_seconds': delay, 'next_retry_at': now + delay, 'transport_scope': scope}
+        self.wake_state.record(snapshot['run_id'], did, scope, facts)
+        if scheduled and channel == 'native':
+            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
+    def _deliver_external(self, snapshot, binding, did, message, still_current):
+        rid = snapshot['run_id']
+        route = wake_request_scope(snapshot)
+        offline = route == 'cli_resume'
         failure = None
         scheduled = False
         if not offline:
@@ -445,50 +480,12 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if offline or is_local_route(binding['session_key']):
-                current = self.store.read(snapshot['run_id'])
-                if (not self.stopped.is_set() and self.available() and current['revision'] == snapshot['revision']
-                        and _candidate(current, caller, run_events.read_observations(self.store, current),
-                                       detached_external=offline)[0] == candidate):
-                    fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
-                    if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
-                        channel = 'cli_resume'
-                        # CLI zero alone is not delivery. Only the original
-                        # continuation consumption receipt proves it ran.
-                        current = self.store.read(snapshot['run_id'])
-                        scheduled = any(e['kind'] == 'delivery_consumed' and e.get('delivery_id') == did
-                                        for e in run_events.read_observations(self.store, current))
-                        failure = None if scheduled else fallback.get('reason', 'cli_resume_refused')
-        now = self.clock()
-        delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
-        self._local_attempts[key] = (now + delay, delay)
-        facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
-                 'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
-                 'provider': finish.get('provider'), 'channel': channel,
-                 'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
-                 'backoff_seconds': delay, 'next_retry_at': now + delay}
-        if scope:
-            facts['transport_scope'] = scope
-        # Legacy/unidentified transports deduplicate repeated capped refusals.
-        # Identified transports persist the new bounded deadline even at the cap.
-        if not scope and not scheduled and last and all(last.get(key) == facts[key]
-                                          for key in ('session_id', 'status', 'channel', 'reason', 'backoff_seconds')):
-            return
-        # Scheduling is not consumption. If the process dies before recording
-        # this attempt, the original token is still safe to replay; consume is fenced.
-        # The CLI turn (or a competing native turn) can update the Run while
-        # delivery is in progress. These are historical diagnostics only.
-        for _ in range(4):
-            current = self.store.read(snapshot['run_id'])
-            previous = next((d for d in reversed(current['decisions']) if d['kind'] == 'external_wake_attempt'
-                             and d['delivery_id'] == did), None)
-            if previous != last:
-                break
-            try:
-                committed = self.store.commit(snapshot['run_id'], expected_revision=current['revision'],
-                                              task_states={}, decision=facts)
-                if scheduled and channel == 'native':
-                    run_events.record_delivery(self.store, committed, offer, 'delivery_accepted', finish['origin_turn_id'])
-                break
-            except RunConflictError:
-                continue
+            if self._may_resume(route) and still_current(self.store.read(rid)):
+                fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+                if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
+                    channel = 'cli_resume'
+                    scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
+        return scheduled, channel, failure
+
+    def _may_resume(self, route):
+        return route == 'cli_resume' or (route == 'tui' and self.wake_state.peer() is None)

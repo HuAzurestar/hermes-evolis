@@ -6,6 +6,7 @@ from time import time
 from typing import Any, cast
 from uuid import uuid4
 
+from .continuation_alerts import stalled_event
 from .run_events import read_observations, record_delivery  # pyright: ignore[reportUnknownVariableType]
 from .session_binding import Caller, ControlDenied
 
@@ -50,7 +51,7 @@ def _invalidates_offer(row: dict[str, Any], offer: dict[str, Any]) -> bool:
     kind, task = row['kind'], offer['task_name']
     return (kind in ('route_refresh', 'session_ended', 'logout', 'run_takeover',
                      'run_stop', 'run_resume', 'run_cancel', 'human_reply_resumed', 'run_unblock')
-            or (kind == 'stalled_alert' and same_scope(row, offer['candidate']))
+            or (kind in ('stalled_alert', 'budget_reset') and same_scope(row, offer['candidate']))
             or (row.get('task_name') == task and row.get('from') is not None
                 and row.get('to') is not None and row['from'] != row['to'])
             or (kind == 'checkout' and row.get('action') == 'revise' and task in row.get('task_states', {})))
@@ -110,8 +111,9 @@ class ContinuationRecovery:
         if (not candidate or not candidate['claim_id']
                 or candidate['action'] in ('external_review', 'external_role', 'child_result')):
             return None
-        last = next((row for row in reversed(snapshot['decisions']) if row['kind'] in (
-            'stalled_alert', 'stalled_alert_cleared') and _scope(candidate).items() <= row.items()), None)
+        scope = _scope(candidate)
+        last = next((event for row in reversed(snapshot['decisions']) if (event := stalled_event(row))
+                     and scope.items() <= event.items()), None)
         if last and last.get('origin_turn_id') == turn_id:
             return None
         alert = {'task_name': candidate['task_name'], 'reason': HOST_APPROVAL, 'outcome': outcome,
