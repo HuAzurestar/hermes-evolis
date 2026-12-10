@@ -21,6 +21,14 @@ export default tseslint.config(
   { ignores: ["src/generated/**", "vite.config.ts"] },
   {
     files: source,
+    ignores: ["**/*.{test,spec}.{ts,tsx}", "**/{__tests__,tests}/**"],
+    rules: { "max-lines": ["error", { max: 500 }] },
+  },
+  // Existing oversized files: tighten these exact ceilings as the files shrink.
+  { files: ["src/api/client.ts"], rules: { "max-lines": ["error", { max: 528 }] } },
+  { files: ["src/pages/Trace.tsx"], rules: { "max-lines": ["error", { max: 552 }] } },
+  {
+    files: source,
     extends: [js.configs.recommended, ...tseslint.configs.strictTypeChecked, react.configs.flat.recommended, react.configs.flat["jsx-runtime"], a11y.flatConfigs.recommended],
     plugins: { "react-hooks": hooks },
     languageOptions: { parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname } },

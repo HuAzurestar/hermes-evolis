@@ -122,6 +122,43 @@ class ArchitectureGuardTest(unittest.TestCase):
         self.write(path, '# line\n' * guard.MAX_LINES)
         self.assertIn('remove stale oversized baseline entry', guard.check_current(guard.scan(self.root), baseline)[0])
 
+    def test_underscore_module_and_package_ratchet(self) -> None:
+        legacy = guard.scan(self.root).baseline()
+        self.assertEqual(legacy['underscore_paths'], ['src/evolis/_plugin'])
+        self.source('core/__main__.py', '')
+        self.source('core/good/__init__.py', '')
+        self.assertEqual(guard.check_current(guard.scan(self.root), legacy), [])
+        self.source('core/_foo.py', '')
+        self.source('core/_nested/__init__.py', '')
+        self.source('core/_nested/tool.py', '')
+        self.source('core/__custom__.py', '')
+        self.source('_plugin/_new.py', '')
+        found = guard.scan(self.root)
+        paths = {'src/evolis/core/_foo.py', 'src/evolis/core/_nested',
+                 'src/evolis/core/__custom__.py', 'src/evolis/_plugin/_new.py'}
+        self.assertEqual(set(found.underscore_paths), paths | {'src/evolis/_plugin'})
+        self.assertEqual(len(guard.check_current(found, legacy)), len(paths))
+        shutil.rmtree(self.root / guard.SOURCE / '_plugin')
+        errors = guard.check_current(guard.scan(self.root), legacy)
+        self.assertIn('underscore_paths: remove stale baseline entry src/evolis/_plugin', errors)
+
+    def test_underscore_bootstrap_allows_only_the_tracked_legacy_plugin(self) -> None:
+        guard.git(self.root, 'init', '-q')
+        baseline = guard.scan(self.root).baseline()
+        old = {key: value for key, value in baseline.items() if key != 'underscore_paths'}
+        self.write(guard.BASELINE, json.dumps(old))
+        self.write(guard.LINTER, contract())
+        ref = self.snapshot()
+        config = guard.linter_settings(contract())
+        self.assertEqual(guard.check_base(self.root, ref, baseline, config), ([], []))
+        baseline['underscore_paths'].append('src/evolis/core/_foo.py')
+        errors, _ = guard.check_base(self.root, ref, baseline, config)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('src/evolis/core/_foo.py', errors[0])
+        baseline['underscore_paths'] = []
+        self.write(guard.BASELINE, json.dumps(baseline))
+        self.assertEqual(len(guard.check_base(self.root, self.snapshot(), guard.scan(self.root).baseline(), config)[0]), 1)
+
     def test_invalid_linter_settings_cannot_turn_off_direction_checks(self) -> None:
         cases = (
             contract(('evolis.core.* -> evolis.surfaces.api',)),

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import ast
+import io
 import json
 import os
 import subprocess
 import sys
+import tempfile
+import tokenize
+import zipfile
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -15,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = PurePosixPath('src/evolis')
 CONFIG = SOURCE / 'core/config'
 STORAGE = SOURCE / 'storage'
+ANNOTATION_SCOPES = tuple(SOURCE / layer for layer in ('ports', 'contracts', 'core'))
+TYPING_MODULES = {'typing', 'typing_extensions'}
 BASELINES = {tool: f'quality/{tool}.jsonl' for tool in ('ruff', 'pyright')}
 ENV_APIS = frozenset(f'`os.{name}`' for name in (
     'environ', 'environb', 'getenv', 'getenvb', 'putenv', 'unsetenv',
@@ -79,8 +87,13 @@ def trusted_baselines(root: Path, ref: str) -> dict[str, Counter[Key]] | None:
         return None  # Initial bootstrap only: neither baseline existed at the trusted ref.
     if files != set(BASELINES.values()):
         raise GuardError(f'{ref}: incomplete trusted quality baselines')
-    return {tool: load_baseline(git('show', f'{commit}:{path}'), f'{ref}:{path}')
-            for tool, path in BASELINES.items()}
+    baselines = {tool: load_baseline(git('show', f'{commit}:{path}'), f'{ref}:{path}')
+                 for tool, path in BASELINES.items()}
+    guard_path = 'scripts/quality_guard.py'
+    if (git('ls-tree', commit, '--', guard_path)
+            and 'def initial_annotation_debt(' not in git('show', f'{commit}:{guard_path}')):
+        baselines['ruff'].update(initial_annotation_debt(root, commit))
+    return baselines
 
 
 def commands() -> dict[str, list[str]]:
@@ -156,7 +169,7 @@ def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
                     continue
             anchor = ''
             # Freeze the specific source for safety findings, not a per-file allowance.
-            if tool == 'ruff' and (rule.startswith(('S', 'T20')) or rule == 'TID251'):
+            if tool == 'ruff' and (rule.startswith(('S', 'T20')) or rule in {'TID251', 'ANN401'}):
                 if file not in sources:
                     sources[file] = file.read_text(encoding='utf-8').splitlines()
                 end = row['end_location']['row']
@@ -165,6 +178,115 @@ def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
         return diagnostics
     except (ValueError, TypeError, KeyError, IndexError, AttributeError) as exc:
         raise GuardError(f'invalid {tool} diagnostic output: {exc}\n{result.stderr.strip()}') from exc
+
+
+def typing_names(tree: ast.Module) -> dict[str, str]:
+    names = {module: module for module in TYPING_MODULES}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name in TYPING_MODULES:
+                    names[alias.asname or alias.name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in TYPING_MODULES and node.level == 0:
+            for alias in node.names:
+                names[alias.asname or alias.name] = f'{node.module}.{alias.name}'
+    return names
+
+
+def typing_member(node: ast.AST, names: dict[str, str]) -> str | None:
+    if isinstance(node, ast.Name):
+        qualified = names.get(node.id, '')
+        return qualified.partition('.')[2] or None
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        if names.get(node.value.id) in TYPING_MODULES:
+            return node.attr
+    return None
+
+
+def has_explicit_any(node: ast.AST, names: dict[str, str]) -> bool:
+    if typing_member(node, names) == 'Any':
+        return True
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        try:
+            return has_explicit_any(ast.parse(node.value, mode='eval').body, names)
+        except SyntaxError:
+            return False
+    if isinstance(node, ast.Subscript):
+        kind = typing_member(node.value, names)
+        if kind == 'Literal':
+            return False
+        if kind == 'Annotated' and isinstance(node.slice, ast.Tuple) and node.slice.elts:
+            return has_explicit_any(node.slice.elts[0], names)
+    return any(has_explicit_any(child, names) for child in ast.iter_child_nodes(node))
+
+
+def explicit_annotations(tree: ast.Module, names: dict[str, str]) -> Iterator[tuple[str, ast.expr]]:
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.returns is not None:
+                yield node.name, node.returns
+            args = node.args
+            parameters = [*args.posonlyargs, *args.args, args.vararg, *args.kwonlyargs, args.kwarg]
+            for arg in parameters:
+                if arg is not None and arg.annotation is not None:
+                    yield f'{node.name}.{arg.arg}', arg.annotation
+        elif isinstance(node, ast.AnnAssign):
+            binding = ast.unparse(node.target)
+            yield binding, node.annotation
+            if node.value is not None and typing_member(node.annotation, names) == 'TypeAlias':
+                yield binding, node.value
+
+
+def annotation_findings(root: Path, native: list[Diagnostic]) -> list[Diagnostic]:
+    """Catch explicit Any annotations Ruff ANN401 doesn't inspect, including generic arguments."""
+    covered = {(d.key[0], d.line, d.column) for d in native if d.key[1] == 'ANN401'}
+    findings = []
+    for scope in ANNOTATION_SCOPES:
+        for file in sorted((root / scope).rglob('*.py')):
+            with tokenize.open(file) as stream:
+                source = stream.read()
+            path = file.relative_to(root).as_posix()
+            try:
+                tree = ast.parse(source, path)
+            except SyntaxError:
+                continue  # Ruff reports invalid syntax independently.
+            names = typing_names(tree)
+            lines = source.splitlines()
+            for binding, annotation in explicit_annotations(tree, names):
+                if not has_explicit_any(annotation, names):
+                    continue
+                line = annotation.lineno
+                column = len(lines[line - 1].encode()[:annotation.col_offset].decode()) + 1
+                if (path, line, column) not in covered:
+                    anchor = ' '.join(ast.get_source_segment(source, annotation).split())
+                    message = f'Explicit typing.Any in `{binding}` not covered by Ruff ANN401'
+                    findings.append(Diagnostic((path, 'ANN401', message, anchor), line, column))
+    return findings
+
+
+def initial_annotation_debt(root: Path, commit: str) -> Counter[Key]:
+    """Replay just the new rule over immutable trusted source on schema introduction."""
+    scopes = [scope.as_posix() for scope in ANNOTATION_SCOPES]
+    tracked = subprocess.run(['git', 'ls-tree', '--name-only', commit, '--', *scopes], cwd=root,
+                             check=True, capture_output=True, text=True, encoding='utf-8').stdout.splitlines()
+    if not tracked:
+        return Counter()
+    archive = subprocess.run(['git', 'archive', '--format=zip', commit, '--', *tracked], cwd=root,
+                             check=True, capture_output=True).stdout
+    with tempfile.TemporaryDirectory() as directory, zipfile.ZipFile(io.BytesIO(archive)) as snapshot:
+        trusted = Path(directory).resolve()
+        for member in snapshot.infolist():
+            if member.is_dir() or not source_path(member.filename):
+                continue
+            # Write the archive bytes as a regular file; do not follow archive symlinks.
+            target = trusted / member.filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(snapshot.read(member))
+        native = collect(trusted, 'ruff', [
+            'check', '--isolated', '--target-version', 'py310', '--select', 'ANN401',
+            '--ignore-noqa', '--output-format', 'json', *tracked,
+        ])
+        return Counter(d.key for d in [*native, *annotation_findings(trusted, native)])
 
 
 def show_delta(tool: str, label: str, delta: Counter[Key]) -> None:
@@ -195,6 +317,8 @@ def check(root: Path, base_ref: str | None, *, prune: bool = False) -> int:
             show_delta(tool, 'baseline additions versus trusted ref', grown)
             clean = clean and not grown
         diagnostics = collect(root, tool, args)
+        if tool == 'ruff':
+            diagnostics += annotation_findings(root, diagnostics)
         current[tool] = counts = Counter(diagnostic.key for diagnostic in diagnostics)
         new = counts - baseline
         new_total = new.total()
