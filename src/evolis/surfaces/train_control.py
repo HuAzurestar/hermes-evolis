@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from evolis.contracts.dashboard_train import (
+    AttachRun,
     ConfigTrain,
     DispatchTrain,
     EjectTrain,
@@ -11,17 +12,20 @@ from evolis.contracts.dashboard_train import (
     PauseTrain,
     ReconcileRollback,
     ReleaseDispatch,
+    ReplaceRun,
     TrainTarget,
 )
+from evolis.core.run_store import RunStore
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
+from evolis.workflows.merge_train.projections import assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.merge_train.recovery import reconcile_rollback
-from evolis.workflows.merge_train.sources import register_source
+from evolis.workflows.merge_train.sources import read_source_state, register_source
 
 __all__ = ['TrainControl']
 
@@ -42,11 +46,15 @@ class TrainControl:
         if edit.action == 'add':
             node = register_source(self.root, self.target, edit.run_id, priority=edit.priority, no_pack=edit.no_pack)
             saved = self.fleet.add(rev, node)
+        elif edit.action == 'plan':
+            saved = self.fleet.add(rev, RunNode(edit.run_id, None, priority=edit.priority, no_pack=edit.no_pack,
+                                               placeholder=True))
         elif edit.action == 'dep':
             saved = self.fleet.add_dependency(rev, edit.run_id, edit.after)
-        elif edit.action == 'replace':
+        elif isinstance(edit, (AttachRun, ReplaceRun)):
             node = register_source(self.root, self.target, edit.replacement)
-            saved = self.fleet.replace_ejected(rev, edit.run_id, node)
+            action = self.fleet.attach if isinstance(edit, AttachRun) else self.fleet.replace_ejected
+            saved = action(rev, edit.run_id, node)
         else:
             saved = self.fleet.remove(rev, edit.run_id)
         return self._project('graph', saved)
@@ -100,11 +108,14 @@ class TrainControl:
         data = {'target': self.target, 'revision': snapshot.revision, 'paused': state.paused,
                 'pause_reason': state.pause_reason}
         if view == 'graph':
-            return {**data, 'nodes': [_node(node) for node in state.nodes]}
+            store = RunStore(self.root)
+            return {**data, 'nodes': [_node(node) for node in state.nodes],
+                    'dag': dag_view(snapshot, lambda run_id: read_source_state(store, run_id))}
         if view == 'config':
             return {**data, 'max_pack_size': state.max_pack_size}
         if view in {'queue', 'plan'}:
             return {**data, 'ready': list(plan.ready), 'batches': [list(batch) for batch in plan.batches],
+                    'assembly': assembly_view(snapshot),
                     'blocked': [_blocked(node, plan.blocked[node.run_id]) for node in state.nodes
                                 if node.run_id in plan.blocked]}
         raise ValueError('Unknown train view')

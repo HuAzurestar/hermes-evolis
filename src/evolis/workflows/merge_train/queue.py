@@ -25,6 +25,7 @@ class RunNode:
     priority: int = 0
     no_pack: bool = False
     workflow_id: str = WORKFLOW
+    placeholder: bool = False
 
     def pinned_car(self) -> Car:
         if self.car is None:
@@ -65,6 +66,10 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
 
 
 def _validate_car(target: str, node: RunNode) -> None:
+    if node.placeholder and (
+        target != 'develop' or node.status not in {'pending', 'ejected', 'replaced'} or node.car is not None
+    ):
+        raise ValueError('Only an unbound develop node can be a planned Run')
     if node.car is None and node.status in {'pending', 'ejected', 'replaced'} and target == 'develop':
         return
     car = node.pinned_car()

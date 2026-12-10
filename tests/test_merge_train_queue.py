@@ -35,8 +35,9 @@ class QueueTest(unittest.TestCase):
         first = plan_queue(nodes)
         assert first.ready == ('M1', 'M2', 'M5')
         assert first.blocked['M4'] == ('M3', 'M7')
-        sources: dict[str, SourceState] = dict.fromkeys(('M3', 'M8', 'M9'), 'not_created')
-        sources['M6'] = 'running'
+        for index in (2, 7, 8):
+            nodes[index] = replace(nodes[index], car=None, placeholder=True)
+        sources: dict[str, SourceState] = {'M6': 'running'}
         dag = dag_view(QueueSnapshot(1, FleetState(tuple(nodes)), first), sources.__getitem__)
         lifecycle = {row['run_id']: row['lifecycle'] for row in dag['nodes']}
         assert lifecycle == {'M1': 'ready_to_board', 'M2': 'ready_to_board', 'M3': 'not_created',

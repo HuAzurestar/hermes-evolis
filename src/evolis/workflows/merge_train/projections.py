@@ -6,14 +6,16 @@ from typing import Literal
 from .fleet import QueueSnapshot
 from .queue import RunNode, external_prerequisites
 
-__all__ = ['assembly_view', 'dag_view']
+__all__ = ['Lifecycle', 'SourceState', 'assembly_view', 'dag_view']
 
-SourceState = Literal['not_created', 'running', 'awaiting_pin', 'failed', 'cancelled']
+SourceState = Literal['missing_run', 'running', 'awaiting_pin', 'failed', 'cancelled']
+Lifecycle = SourceState | Literal['not_created', 'ready_to_board', 'waiting_for_predecessors',
+                                  'landed', 'ejected', 'replaced']
 
 
-def _lifecycle(node: RunNode, ready: set[str], source_state: Callable[[str], SourceState]) -> str:
+def _lifecycle(node: RunNode, ready: set[str], source_state: Callable[[str], SourceState]) -> Lifecycle:
     if node.status == 'pending':
-        return source_state(node.run_id)
+        return 'not_created' if node.placeholder else source_state(node.run_id)
     if node.status == 'completed':
         return 'ready_to_board' if node.run_id in ready else 'waiting_for_predecessors'
     return node.status
@@ -36,6 +38,7 @@ def dag_view(snapshot: QueueSnapshot, source_state: Callable[[str], SourceState]
                for node in nodes}
     return {'nodes': [
         {'run_id': node.run_id, 'lifecycle': lifecycle[node.run_id], 'priority': node.priority,
+         'source_run_id': None if node.placeholder else node.run_id,
          'workflow_id': node.workflow_id, 'no_pack': node.no_pack, 'after': list(node.after),
          'downstream': downstream[node.run_id], 'unlanded_predecessors': list(waiting[node.run_id]),
          'admission_wait_for': list(snapshot.plan.blocked.get(node.run_id, ()))}

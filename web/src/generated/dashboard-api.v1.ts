@@ -595,7 +595,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the Run dependency graph. */
+        /** @description Read the Run DAG, lifecycle and downstream start candidates. */
         get: operations["getTrainGraph"];
         put?: never;
         /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
@@ -647,7 +647,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Preview conflict-aware batches without changing state. */
+        /** @description Preview departure batches, cars and split reasons. */
         get: operations["getTrainPlan"];
         put?: never;
         post?: never;
@@ -906,6 +906,20 @@ export interface components {
              * @enum {string}
              */
             state: "available" | "installed" | "missing" | "conflict" | "modified" | "customized" | "update available" | "newer" | "unmanaged";
+        };
+        /** AttachRun */
+        AttachRun: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "attach";
+            /** Replacement */
+            replacement: string;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
         };
         /** BenchmarkPreview */
         BenchmarkPreview: {
@@ -1323,6 +1337,28 @@ export interface components {
             reason: string;
             /** Revision */
             revision: number;
+        };
+        /** PlanRun */
+        PlanRun: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "plan";
+            /**
+             * No Pack
+             * @default false
+             */
+            no_pack: boolean;
+            /**
+             * Priority
+             * @default 0
+             */
+            priority: number;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
         };
         /** PortStatus */
         PortStatus: {
@@ -1950,6 +1986,34 @@ export interface components {
             /** Url */
             url: string | null;
         };
+        /** TrainAssembly */
+        TrainAssembly: {
+            /** Batches */
+            batches: components["schemas"]["TrainBatch"][];
+        };
+        /** TrainBatch */
+        TrainBatch: {
+            /** Can Prepack */
+            can_prepack: boolean;
+            /** Cars */
+            cars: components["schemas"]["TrainCar"][];
+            split: components["schemas"]["TrainSplit"] | null;
+            /** Waiting For Landing */
+            waiting_for_landing: string[];
+        };
+        /** TrainCar */
+        TrainCar: {
+            /** Branch */
+            branch: string;
+            /** Fixed Tag */
+            fixed_tag: string;
+            /** Head Sha */
+            head_sha: string;
+            /** No Pack */
+            no_pack: boolean;
+            /** Run Id */
+            run_id: string;
+        };
         /** TrainConfig */
         TrainConfig: {
             /** Max Pack Size */
@@ -1966,8 +2030,45 @@ export interface components {
              */
             target: "develop" | "main";
         };
+        /** TrainDAG */
+        TrainDAG: {
+            /** Nodes */
+            nodes: components["schemas"]["TrainDAGNode"][];
+            /** Startable */
+            startable: string[];
+        };
+        /** TrainDAGNode */
+        TrainDAGNode: {
+            /** Admission Wait For */
+            admission_wait_for: string[];
+            /** After */
+            after: string[];
+            /** Downstream */
+            downstream: string[];
+            /**
+             * Lifecycle
+             * @enum {string}
+             */
+            lifecycle: "not_created" | "missing_run" | "running" | "awaiting_pin" | "failed" | "cancelled" | "ready_to_board" | "waiting_for_predecessors" | "landed" | "ejected" | "replaced";
+            /** No Pack */
+            no_pack: boolean;
+            /** Priority */
+            priority: number;
+            /** Run Id */
+            run_id: string;
+            /** Source Run Id */
+            source_run_id: string | null;
+            /** Unlanded Predecessors */
+            unlanded_predecessors: string[];
+            /**
+             * Workflow Id
+             * @constant
+             */
+            workflow_id: "evolis-release-promote";
+        };
         /** TrainGraph */
         TrainGraph: {
+            dag: components["schemas"]["TrainDAG"];
             /** Nodes */
             nodes: components["schemas"]["TrainNode"][];
             /** Pause Reason */
@@ -2011,6 +2112,7 @@ export interface components {
         };
         /** TrainPlan */
         TrainPlan: {
+            assembly: components["schemas"]["TrainAssembly"];
             /** Batches */
             batches: string[][];
             /** Blocked */
@@ -2028,6 +2130,16 @@ export interface components {
              * @enum {string}
              */
             target: "develop" | "main";
+        };
+        /** TrainSplit */
+        TrainSplit: {
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "stable_single" | "no_pack" | "size_limit" | "line_overlap";
+            /** Related Run Ids */
+            related_run_ids: string[];
         };
         /** TrajectoryEvent */
         TrajectoryEvent: {
@@ -6386,7 +6498,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["AddRun"] | components["schemas"]["AddDependency"] | components["schemas"]["RemoveRun"] | components["schemas"]["ReplaceRun"];
+                "application/json": components["schemas"]["AddRun"] | components["schemas"]["PlanRun"] | components["schemas"]["AttachRun"] | components["schemas"]["AddDependency"] | components["schemas"]["RemoveRun"] | components["schemas"]["ReplaceRun"];
             };
         };
         responses: {
