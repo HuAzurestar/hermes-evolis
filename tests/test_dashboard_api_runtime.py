@@ -21,6 +21,7 @@ from evolis.adapters.hermes import updates
 from evolis.connectors.multica.multica_integration import save_config
 from evolis.contracts.dashboard import RunDetail, RunPage, openapi_json
 from evolis.core.checkout import Checkout
+from evolis.core.continuation import pending_clarify_wake
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.workflow import CapabilityRegistry
@@ -214,6 +215,22 @@ class CombinedDashboardTests(dashboard_discovery.DashboardHTTPCase):
             self.assertEqual(post_json(site + restart, {'component': 'daemon'}, headers),
                              (202, {'component': 'daemon', 'status': 'accepted'}))
             supervisor.assert_called_once_with(case.binding.profile_root.resolve())
+
+        # A previously persisted transport cooldown must not disable the
+        # React action; the current owner applies its own scoped cooldown.
+        pending = pending_clarify_wake(case.read(), ())
+        assert pending is not None
+        committed = case.append({'kind': 'clarify_wake_reserved', 'attempt_id': 'legacy',
+                                 'delivery_id': pending['delivery_id'], 'next_retry_at': time() + 300})
+        target = urlsplit(f'{site}{base}/runs/{case.run_id}/actions')
+        with closing(HTTPConnection(target.netloc, timeout=5)) as conn:
+            conn.request('GET', target.path, headers={'Cookie': 'operator=fixture'})
+            response = conn.getresponse()
+            self.assertEqual(response.status, 200)
+            self.assertTrue(json.loads(response.read())['wake'])
+        wake = f'{site}{base}/runs/{case.run_id}/wake'
+        self.assertEqual(post_json(wake, {'expected_revision': committed['revision']}, headers)[0], 200)
+        self.assertEqual(case.read()['revision'], committed['revision'])
 
     def test_authenticated_legacy_alias_keeps_the_previous_approval_form_and_post(self):
         fixtures.build_bundle(self.bundle)

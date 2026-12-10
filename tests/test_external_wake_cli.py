@@ -20,7 +20,7 @@ from websockets.typing import Subprotocol
 
 from evolis.adapters.hermes import external_wake_cli as wake
 from evolis.adapters.hermes import gateway_bridge as bridge
-from evolis.adapters.hermes.external_await import ExternalAwait, _local_wake_outcome
+from evolis.adapters.hermes.external_await import ExternalAwait
 from evolis.core.config import legacy_env
 from evolis.core.session_binding import SessionBinding
 
@@ -157,9 +157,16 @@ class ExternalWakeCliTests(unittest.TestCase):
         return self.gateway.respond_approval(SID, **facts)
 
     def test_gateway_admission_is_scheduled_before_consumption(self):
-        self.assertEqual(_local_wake_outcome(None, {}, 'delivery',
-                                            dict(status='scheduled', reason='gateway_admitted')),
-                         (True, 'gateway_admitted'))
+        binding = {'session_id': SID, 'session_key': ''}
+        snapshot = {'run_id': 'unused', 'control': {'binding': binding, 'session_ended': {'local_wake': True}}}
+        service = SessionBinding(self.home)
+        worker = ExternalAwait(service, lambda *_: self.fail('detached wake used native delivery'), lambda: True,
+                               resume=wake.resume_local_session)
+        with patch.object(service.store, 'read', return_value=snapshot) as read:
+            outcome = worker._deliver_external(snapshot, binding, MESSAGE[21:-1], MESSAGE, lambda row: row is snapshot)
+        self.assertEqual(outcome, (True, 'cli_resume', 'gateway_admitted'))
+        self.assertEqual(read.call_count, 1)  # Current-route fence, not a consumption check.
+        self.assertEqual([method for method, _ in self.calls].count('prompt.submit'), 1)
 
     def test_fence_denial_never_sends_gateway_approval_response(self):
         self.pending = True

@@ -28,7 +28,6 @@
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"preflight_task_tool\" is unknown import symbol", "", 1]
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"question_contract\" is unknown import symbol", "", 1]
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"read_issue\" is unknown import symbol", "", 1]
-["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"read_observations\" is unknown import symbol", "", 1]
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"record_hook\" is unknown import symbol", "", 1]
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"retry_form\" is unknown import symbol", "", 1]
 ["src/evolis/_plugin/__init__.py", "error:reportAttributeAccessIssue", "\"search_issues\" is unknown import symbol", "", 1]

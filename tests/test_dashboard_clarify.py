@@ -95,9 +95,12 @@ class DashboardClarifyTests(unittest.TestCase):
             retry = {k: fields[k] for k in ('csrf', 'run_id')}
             retry['revision'] = after['revision']
             self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 303)
-            self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 409)
+            self.assertEqual(http('POST', path + '/wake', urlencode(retry), headers)[0], 303)
+            self.assertEqual(store.read(run), after)
             offer = pending_clarify_wake(store.read(run), ())
             self.assertIsNotNone(offer)
+            from evolis.adapters.hermes.wake_state import WakeState
+            self.assertEqual(WakeState(self.binding.profile_root).requests(), [(run, offer['delivery_id'], 'cli_resume')])
             consumer = Continuation(self.binding, lambda *args, **kwargs: False)
             message = _message(offer['delivery_id'])
             result = consumer.consume(Caller('dashboard-session', 'agent:main:local:dm:new'), 'reconnected', message)
