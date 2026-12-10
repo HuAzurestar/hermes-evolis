@@ -113,8 +113,7 @@ def _set(db, key, value):
 
 
 def _delta(db, counts):
-    # Zero observations (e.g. tokens or measured duration) must survive. Only
-    # absent keys are unknown; no COALESCE on measurements at read time.
+    # Keep measured zeroes; only absent keys are unknown.
     db.executemany('''INSERT INTO daily_rollups VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT DO UPDATE SET amount=amount+excluded.amount''', ((*key, n) for key, n in counts.items()))
 
@@ -163,13 +162,17 @@ def _write_runs(db, changed, removed=()):
     _delta(db, counts)
 
 
+def _fingerprint(info):
+    # Access time is deliberately excluded: reads can update it.
+    return ':'.join(map(str, (info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_size)))
+
+
 def _changed_run(root, path, run_id, before, project):
-    info = path.stat()
-    source = ':'.join(map(str, (info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_size)))
+    source = _fingerprint(info := path.stat())
     if source == before:
         return None
     new = project(root, run_id, info.st_mtime)
-    if path.stat() != info:
+    if _fingerprint(path.stat()) != source:
         raise OSError('Run changed during indexing')
     return new | {'source': source}
 
@@ -204,7 +207,6 @@ def _scan(root, db, project):
                     _write_runs(db, changed)
                 changed.clear()
     with db:
-        # A different process may have indexed a new file since `scandir` began.
         removed = tuple(run_id for run_id in prior if not (runs / run_id / 'run.json').exists())
         _write_runs(db, changed, removed)
     return invalid
@@ -308,8 +310,7 @@ def _prepare_legacy_index(store):
         with closing(sqlite3.connect(store.index.as_uri() + '?mode=ro', uri=True, timeout=0.1)) as check:
             version, = check.execute('PRAGMA user_version').fetchone()
     if version in (0, 1, 2):
-        # Background-only supported rebuild; no envelopes or payloads returned.
-        next(store.metadata_events(event_id=''), None)
+        next(store.metadata_events(event_id=''), None)  # Background-only rebuild.
 
 
 def _sync_events(root, db, safe):
@@ -323,8 +324,7 @@ def _sync_events(root, db, safe):
         rebuilding = False
         while True:
             with db:
-                # Serialize anchor + materialized updates across worker processes.
-                db.execute('BEGIN IMMEDIATE')
+                db.execute('BEGIN IMMEDIATE')  # Serialize the anchor and derived updates.
                 batch = _legacy_batch(source, db, trajectory.INDEX_VERSION)
                 if batch is None:
                     return True
