@@ -26,6 +26,7 @@ _BATCH = 256
 _POLL = 1.0
 _IDLE = 30.0
 _INDEX = 'dashboard-rollups-v3.sqlite3'
+_MILLISECOND = timedelta(milliseconds=1)
 _ERRORS = get_args(ErrorClass)
 _FRICTION = get_args(FrictionCode)
 _LEGACY_ERRORS = {'guide_mismatch': 'state_desync', 'control_denied': 'permission_policy',
@@ -99,8 +100,10 @@ def read_index(root):
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True, timeout=0.05)) as db:
         db.row_factory = sqlite3.Row
         db.execute('BEGIN')
-        ready = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='metadata'").fetchone()
-        yield db if ready else None
+        ready = db.execute('''SELECT count(*) = 9 FROM sqlite_master WHERE (type='table' AND name IN
+            ('metadata','runs_lite','daily_rollups','hotspot_counts','hotspot_refs','billing')) OR
+            (type='index' AND tbl_name='runs_lite' AND name IN ('lite_created','lite_updated','lite_workflow'))''')
+        yield db if ready.fetchone()[0] else None  # Legacy writers could commit only a schema prefix.
 
 
 def _meta(db, key, default=None):
@@ -134,9 +137,6 @@ def _run_facts(counts, row, sign):
             if span.days >= 0:
                 counts[(*base, 'run_duration_ms')] += sign * (span // _MILLISECOND)
                 counts[(*base, 'run_duration_samples')] += sign
-
-
-_MILLISECOND = timedelta(milliseconds=1)
 
 
 def _write_runs(db, changed, removed=()):
@@ -427,7 +427,7 @@ def refresh(root, project, safe):
         db.row_factory = sqlite3.Row
         if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
             db.execute('PRAGMA journal_mode=WAL')
-        db.executescript(_SCHEMA)
+        db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
         runs_pending = _scan(root, db, project)
         v1_pending = _sync_v1(root, db, safe)
         events_pending = _sync_events(root, db, safe)
