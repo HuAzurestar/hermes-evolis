@@ -3,7 +3,9 @@
 import unittest
 from dataclasses import replace
 
+from evolis.workflows.merge_train.fleet import FleetState, QueueSnapshot
 from evolis.workflows.merge_train.planning import Car, LineRange
+from evolis.workflows.merge_train.projections import SourceState, assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode, Status, plan_queue
 
 __all__: list[str] = []
@@ -33,10 +35,31 @@ class QueueTest(unittest.TestCase):
         first = plan_queue(nodes)
         assert first.ready == ('M1', 'M2', 'M5')
         assert first.blocked['M4'] == ('M3', 'M7')
+        for index in (2, 7, 8):
+            nodes[index] = replace(nodes[index], car=None, placeholder=True)
+        sources: dict[str, SourceState] = {'M6': 'running'}
+        dag = dag_view(QueueSnapshot(1, FleetState(tuple(nodes)), first), sources.__getitem__)
+        lifecycle = {row['run_id']: row['lifecycle'] for row in dag['nodes']}
+        assert lifecycle == {'M1': 'ready_to_board', 'M2': 'ready_to_board', 'M3': 'not_created',
+                             'M4': 'waiting_for_predecessors', 'M5': 'ready_to_board', 'M6': 'running',
+                             'M7': 'waiting_for_predecessors', 'M8': 'not_created', 'M9': 'not_created'}
+        assert dag['startable'] == []
         nodes[5] = replace(nodes[5], status='completed')
         second = plan_queue(nodes)
         assert second.ready == ('M1', 'M2', 'M5', 'M6', 'M7')
         assert second.blocked['M4'] == ('M3',)
+
+        nodes[:2] = [replace(node, status='landed') for node in nodes[:2]]
+        snapshot = QueueSnapshot(3, FleetState(tuple(nodes)), plan_queue(nodes))
+        dag = dag_view(snapshot, sources.__getitem__)
+        rows = {row['run_id']: row for row in dag['nodes']}
+        assert rows['M2']['lifecycle'] == 'landed'
+        assert rows['M2']['downstream'] == ['M3']
+        assert rows['M7']['lifecycle'] == 'ready_to_board'
+        assert rows['M7']['downstream'] == ['M4']
+        assert dag['startable'] == ['M3']
+        assert dag_view(replace(snapshot, state=replace(snapshot.state, paused=True)), sources.__getitem__)[
+            'startable'] == []
 
     def test_conflicts_no_pack_and_priority_cannot_reorder_dependencies(self):
         line = (LineRange('src/module.py', 10, 12),)
@@ -47,6 +70,14 @@ class QueueTest(unittest.TestCase):
         plan = plan_queue([a, b, c, d, e])
         assert plan.ready == ('M3', 'M1', 'M2', 'M4', 'M5')
         assert plan.batches == (('M3',), ('M1',), ('M2', 'M4', 'M5'))
+        snapshot = QueueSnapshot(1, FleetState((a, b, c, d, e)), plan)
+        first, second, third = assembly_view(snapshot)['batches']
+        assert first['cars'][0]['no_pack']
+        assert first['split'] is None
+        assert second['split'] == {'reason': 'no_pack', 'related_run_ids': ['M3']}
+        assert third['split'] == {'reason': 'line_overlap', 'related_run_ids': ['M1']}
+        assert not third['can_prepack']
+        assert third['waiting_for_landing'] == ['M1']
 
     def test_ejection_blocks_descendants_not_independent_runs(self):
         nodes = [_node(1, status='ejected'), _node(2, 1), _node(3)]

@@ -18,19 +18,21 @@ def _graph(parent, scope):
     actions = parent.add_parser('graph', help='Manage the Run dependency DAG').add_subparsers(required=True)
     _leaf(actions, 'show', 'Show the dependency graph', scope).set_defaults(train_operation='graph')
     for name, description in (
-        ('add', 'Add an exact completed release Run'), ('dep', 'Add a prerequisite edge'),
+        ('add', 'Add an existing Evolis delivery Run'), ('dep', 'Add a prerequisite edge'),
+        ('plan', 'Register a planned DAG node without creating a Run'),
+        ('attach', 'Attach an existing delivery Run to a planned node'),
         ('remove', 'Remove an unreferenced car'), ('replace', 'Replace an ejected Run, preserving dependencies'),
     ):
         leaf = _leaf(actions, name, description, scope, write=True)
         leaf.set_defaults(graph_action=name, train_operation='graph-edit')
-        leaf.add_argument('run_id')
-        if name == 'add':
+        leaf.add_argument('run_id', help='32-hex DAG node or Run ID')
+        if name in {'add', 'plan'}:
             leaf.add_argument('--priority', type=int, default=0)
             leaf.add_argument('--no-pack', action='store_true')
         elif name == 'dep':
             leaf.add_argument('after', help='Prerequisite Run ID')
-        elif name == 'replace':
-            leaf.add_argument('replacement', help='New completed release Run ID')
+        elif name in {'replace', 'attach'}:
+            leaf.add_argument('replacement', help='Existing delivery Run ID')
 
 
 def add_train_parser(commands, scope):
