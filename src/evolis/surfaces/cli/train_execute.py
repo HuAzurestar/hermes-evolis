@@ -10,11 +10,13 @@ from pydantic import ValidationError
 from evolis.contracts.dashboard_train import (
     AddDependency,
     AddRun,
+    AttachRun,
     ConfigTrain,
     DispatchTrain,
     EjectTrain,
     PackTrain,
     Pause,
+    PlanRun,
     ReconcileRollback,
     ReleaseDispatch,
     RemoveRun,
@@ -26,7 +28,8 @@ from evolis.workflows.merge_train.fleet import QueueChanged
 
 __all__ = ['train_command']
 
-_GRAPH_EDITS = {'add': AddRun, 'dep': AddDependency, 'remove': RemoveRun, 'replace': ReplaceRun}
+_GRAPH_EDITS = {'add': AddRun, 'plan': PlanRun, 'attach': AttachRun, 'dep': AddDependency, 'remove': RemoveRun,
+                'replace': ReplaceRun}
 
 
 def _command(control, args: argparse.Namespace) -> dict:

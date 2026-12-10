@@ -10,12 +10,27 @@ from ...connectors.git.workspace import (  # noqa: TID252 - relocatable Hermes p
     require_github_origin,
 )
 from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
+from ...core.session_binding import terminal_state  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
 from .planning import Car, LineRange
+from .projections import SourceState
 from .queue import RunNode
 from .topology import Topology
 
-__all__ = ['bind_delivery', 'register_source', 'source_repository']
+__all__ = ['bind_delivery', 'read_source_state', 'register_source', 'source_repository']
+
+
+def read_source_state(store: RunStore, run_id: str) -> SourceState:
+    try:
+        snapshot = store.read(run_id)
+    except FileNotFoundError:
+        return 'missing_run'
+    state = terminal_state(snapshot)
+    if state == 'failed':
+        return 'failed'
+    if state == 'cancelled':
+        return 'cancelled'
+    return 'awaiting_pin' if state == 'completed' else 'running'
 
 
 def _preview(snapshot: dict[str, Any]) -> tuple[str, str]:

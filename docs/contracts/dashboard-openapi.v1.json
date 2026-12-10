@@ -94,8 +94,8 @@
         },
         "required": [
           "revision",
-          "action",
-          "run_id"
+          "run_id",
+          "action"
         ],
         "title": "AddRun",
         "type": "object"
@@ -379,6 +379,39 @@
           "state"
         ],
         "title": "AssetRow",
+        "type": "object"
+      },
+      "AttachRun": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "attach",
+            "title": "Action",
+            "type": "string"
+          },
+          "replacement": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Replacement",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "action",
+          "run_id",
+          "replacement"
+        ],
+        "title": "AttachRun",
         "type": "object"
       },
       "BenchmarkPreview": {
@@ -1623,6 +1656,45 @@
           "reason"
         ],
         "title": "Pause",
+        "type": "object"
+      },
+      "PlanRun": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "plan",
+            "title": "Action",
+            "type": "string"
+          },
+          "no_pack": {
+            "default": false,
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "priority": {
+            "default": 0,
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "run_id",
+          "action"
+        ],
+        "title": "PlanRun",
         "type": "object"
       },
       "PortStatus": {
@@ -3395,6 +3467,101 @@
         "title": "TaskEvidence",
         "type": "object"
       },
+      "TrainAssembly": {
+        "additionalProperties": false,
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/TrainBatch"
+            },
+            "title": "Batches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "batches"
+        ],
+        "title": "TrainAssembly",
+        "type": "object"
+      },
+      "TrainBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "can_prepack": {
+            "title": "Can Prepack",
+            "type": "boolean"
+          },
+          "cars": {
+            "items": {
+              "$ref": "#/components/schemas/TrainCar"
+            },
+            "title": "Cars",
+            "type": "array"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TrainSplit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "waiting_for_landing": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Waiting For Landing",
+            "type": "array"
+          }
+        },
+        "required": [
+          "cars",
+          "waiting_for_landing",
+          "can_prepack",
+          "split"
+        ],
+        "title": "TrainBatch",
+        "type": "object"
+      },
+      "TrainCar": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "fixed_tag": {
+            "title": "Fixed Tag",
+            "type": "string"
+          },
+          "head_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "branch",
+          "head_sha",
+          "fixed_tag",
+          "no_pack"
+        ],
+        "title": "TrainCar",
+        "type": "object"
+      },
       "TrainConfig": {
         "additionalProperties": false,
         "properties": {
@@ -3436,9 +3603,138 @@
         "title": "TrainConfig",
         "type": "object"
       },
+      "TrainDAG": {
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/TrainDAGNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "startable": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Startable",
+            "type": "array"
+          }
+        },
+        "required": [
+          "nodes",
+          "startable"
+        ],
+        "title": "TrainDAG",
+        "type": "object"
+      },
+      "TrainDAGNode": {
+        "additionalProperties": false,
+        "properties": {
+          "admission_wait_for": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Admission Wait For",
+            "type": "array"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "downstream": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Downstream",
+            "type": "array"
+          },
+          "lifecycle": {
+            "enum": [
+              "not_created",
+              "missing_run",
+              "running",
+              "awaiting_pin",
+              "failed",
+              "cancelled",
+              "ready_to_board",
+              "waiting_for_predecessors",
+              "landed",
+              "ejected",
+              "replaced"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "priority": {
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
+          "unlanded_predecessors": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Unlanded Predecessors",
+            "type": "array"
+          },
+          "workflow_id": {
+            "const": "evolis-release-promote",
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "source_run_id",
+          "lifecycle",
+          "priority",
+          "workflow_id",
+          "no_pack",
+          "after",
+          "downstream",
+          "unlanded_predecessors",
+          "admission_wait_for"
+        ],
+        "title": "TrainDAGNode",
+        "type": "object"
+      },
       "TrainGraph": {
         "additionalProperties": false,
         "properties": {
+          "dag": {
+            "$ref": "#/components/schemas/TrainDAG"
+          },
           "nodes": {
             "items": {
               "$ref": "#/components/schemas/TrainNode"
@@ -3473,7 +3769,8 @@
           "revision",
           "paused",
           "pause_reason",
-          "nodes"
+          "nodes",
+          "dag"
         ],
         "title": "TrainGraph",
         "type": "object"
@@ -3572,6 +3869,9 @@
       "TrainPlan": {
         "additionalProperties": false,
         "properties": {
+          "assembly": {
+            "$ref": "#/components/schemas/TrainAssembly"
+          },
           "batches": {
             "items": {
               "items": {
@@ -3627,9 +3927,39 @@
           "pause_reason",
           "ready",
           "batches",
-          "blocked"
+          "blocked",
+          "assembly"
         ],
         "title": "TrainPlan",
+        "type": "object"
+      },
+      "TrainSplit": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "enum": [
+              "stable_single",
+              "no_pack",
+              "size_limit",
+              "line_overlap"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "related_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Related Run Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reason",
+          "related_run_ids"
+        ],
+        "title": "TrainSplit",
         "type": "object"
       },
       "TrajectoryEvent": {
@@ -10828,7 +11158,7 @@
     },
     "/api/v1/profiles/{profile}/train/graph": {
       "get": {
-        "description": "Read the Run dependency graph.",
+        "description": "Read the Run DAG, lifecycle and downstream start candidates.",
         "operationId": "getTrainGraph",
         "parameters": [
           {
@@ -11000,7 +11330,9 @@
                 "discriminator": {
                   "mapping": {
                     "add": "#/components/schemas/AddRun",
+                    "attach": "#/components/schemas/AttachRun",
                     "dep": "#/components/schemas/AddDependency",
+                    "plan": "#/components/schemas/PlanRun",
                     "remove": "#/components/schemas/RemoveRun",
                     "replace": "#/components/schemas/ReplaceRun"
                   },
@@ -11009,6 +11341,12 @@
                 "oneOf": [
                   {
                     "$ref": "#/components/schemas/AddRun"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PlanRun"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AttachRun"
                   },
                   {
                     "$ref": "#/components/schemas/AddDependency"
@@ -11634,7 +11972,7 @@
     },
     "/api/v1/profiles/{profile}/train/plan": {
       "get": {
-        "description": "Preview conflict-aware batches without changing state.",
+        "description": "Preview departure batches, cars and split reasons.",
         "operationId": "getTrainPlan",
         "parameters": [
           {
