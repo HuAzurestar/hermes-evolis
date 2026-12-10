@@ -111,14 +111,12 @@ describe("InteractionForm Other answers", () => {
   it("switches from a preset to Other and submits only the write-in", async () => {
     const { post, onReceipt } = renderForm();
     const preset = input(presetRadio);
-    const writeIn = input(writeInField);
-
-    expect(writeIn.disabled).toBe(true);
+    expect(container.querySelector(writeInField)).toBeNull();
     click(preset);
     expect(preset.checked).toBe(true);
     click(input(otherRadio));
     expect(preset.checked).toBe(false);
-    expect(writeIn.disabled).toBe(false);
+    const writeIn = input(writeInField);
     writeIn.value = "A custom choice";
     await submit();
 
@@ -130,9 +128,8 @@ describe("InteractionForm Other answers", () => {
     "rejects a selected Other with %j even when the question is optional",
     async (blank) => {
       const { post } = renderForm({ required: false });
-      const writeIn = input(writeInField);
-
       click(input(otherRadio));
+      const writeIn = input(writeInField);
       writeIn.value = blank;
       await submit();
       expect(post).not.toHaveBeenCalled();
@@ -149,13 +146,11 @@ describe("InteractionForm Other answers", () => {
   it("switches back to a preset without submitting the old write-in", async () => {
     const { post } = renderForm();
     const other = input(otherRadio);
-    const writeIn = input(writeInField);
-
     click(other);
-    writeIn.value = "An abandoned write-in";
+    input(writeInField).value = "An abandoned write-in";
     click(input(presetRadio));
     expect(other.checked).toBe(false);
-    expect(writeIn.disabled).toBe(true);
+    expect(container.querySelector(writeInField)).toBeNull();
     await submit();
 
     expectAnswer(post, ["Preset"]);
@@ -164,6 +159,10 @@ describe("InteractionForm Other answers", () => {
   it("still allows a multi-select preset and a write-in together", async () => {
     const { post } = renderForm({ multi: true });
     click(input(presetRadio));
+    expect(container.querySelector(writeInField)).toBeNull();
+    act(() => {
+      control(".disclosure-toggle", HTMLButtonElement).click();
+    });
     input(writeInField).value = "Also this";
     await submit();
 

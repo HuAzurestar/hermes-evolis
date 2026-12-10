@@ -1,8 +1,16 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { WorkbenchShell } from "../WorkbenchShell.js";
+import { BlobEvidence, Milestones, RunRail } from "./RunWorkspace.js";
+import { InteractionForm } from "./InteractionForm.js";
+import { Disclosure } from "../Disclosure.js";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMemo, useRef, useState } from "react";
 import type { components } from "../api.js";
-import { getEvents, getRun, getTree } from "../api/client.js";
+import { getEvents, getRun, getRunSummary, getTree } from "../api/client.js";
 import { TaskEvidence } from "./TaskEvidence.js";
 import { RunActions } from "./RunActions.js";
 import { FeedbackForm } from "./FeedbackForm.js";
@@ -441,112 +449,199 @@ export default function Trace({ profile, runId, root }: TraceProps) {
   });
   const latest = `${root}/runs/${encodeURIComponent(runId)}`;
   const csrf = dashboardMeta("csrf");
+  const client = useQueryClient();
+  const summary = useQuery({
+    queryKey: [profile, "run", runId, "summary"],
+    enabled: valid && revision === undefined,
+    queryFn: () => getRunSummary(profile, runId),
+  });
+  const interaction =
+    revision === undefined ? run.data?.pending_interaction : null;
+  const runRevision = run.data?.revision;
   return (
     <section className="space-y-4">
-      <a className={linkClass} href={`${root}/runs`}>
-        Back to runs
-      </a>
-      {run.data ? (
-        <RunHeading run={run.data} />
-      ) : (
-        <h1 className="text-2xl font-semibold">Run trace</h1>
-      )}
-      <details className="text-sm">
-        <summary className="cursor-pointer">
-          Run ID <code>{runId.slice(0, 8)}</code>
-        </summary>
-        <code className="break-all">{runId}</code>
-      </details>
-      {!valid && <p role="alert">Invalid Run revision.</p>}
-      {valid && run.isPending && <p role="status">Loading run…</p>}
-      {valid && run.isError && (
-        <ReadError
-          message={
-            revision === undefined
-              ? "Could not load run."
-              : "Could not load the requested Run revision."
-          }
-          retry={() => {
-            void run.refetch();
-          }}
-        />
-      )}
-      {value !== null && (
-        <p>
-          <a className={linkClass} href={latest}>
-            Open latest Run
-          </a>
-        </p>
-      )}
-      {valid && run.data && (
-        <>
-          {revision === undefined && <OpenSession {...run.data} />}
-          {revision !== undefined && (
-            <p>Viewing committed revision {revision}.</p>
-          )}
-          <div className="grid gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
-            <aside aria-label="Run details" className="min-w-0 space-y-4">
-              <RunFacts
-                run={run.data}
-                {...(revision === undefined && {
-                  approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
-                  liveProfile: profile,
-                })}
-              />
-              {revision === undefined && csrf && (
+      <WorkbenchShell
+        rail={<RunRail profile={profile} root={root} runId={runId} />}
+        railLabel="Recent Runs"
+        contextLabel="Run milestones and evidence"
+        context={
+          revision === undefined && valid ? (
+            <div className="space-y-4">
+              <Milestones profile={profile} runId={runId} />
+              {summary.data && (
                 <>
-                  <RunActions profile={profile} runId={runId} csrf={csrf} />
-                  <FeedbackForm
+                  <section>
+                    <h2>Checkout progress</h2>
+                    <ol>
+                      {summary.data.checkout_steps.map((step) => (
+                        <li key={step.task_name}>
+                          {step.task_name} ·{" "}
+                          <TaskStateLabel value={step.state} />
+                          {step.stage && ` · ${step.stage}`}
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
+                  <BlobEvidence
                     profile={profile}
                     runId={runId}
-                    csrf={csrf}
-                    tasks={Object.keys(run.data.task_states)}
+                    items={summary.data.blobs}
+                    truncated={summary.data.blobs_truncated}
                   />
                 </>
               )}
-            </aside>
-            {revision === undefined ? (
-              <section className="min-w-0 space-y-3">
-                <BenchmarkPreview
-                  profile={profile}
-                  runId={runId}
-                  tasks={Object.keys(run.data.task_states)}
-                />
-                <h2 className="text-lg font-semibold">Trajectory</h2>
-                <div
-                  role="group"
-                  aria-label="Trajectory view"
-                  className="flex flex-wrap gap-2"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={view === "tree"}
-                    className={buttonClass}
-                    onClick={() => {
-                      setView("tree");
-                    }}
-                  >
-                    Narrated tree
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={view === "events"}
-                    className={buttonClass}
-                    onClick={() => {
-                      setView("events");
-                    }}
-                  >
-                    Raw events (redacted)
-                  </button>
-                </div>
-                <Trajectory profile={profile} runId={runId} view={view} />
-              </section>
-            ) : (
-              <p>Trajectory is available only on the latest Run.</p>
-            )}
-          </div>
-        </>
-      )}
+              {summary.isError && (
+                <p role="alert">
+                  Checkout summary and blob references unavailable.
+                </p>
+              )}
+            </div>
+          ) : (
+            <p>Live context is available only on the latest Run.</p>
+          )
+        }
+      >
+        <div className="space-y-4">
+          {run.data ? (
+            <RunHeading run={run.data} />
+          ) : (
+            <h1 className="text-2xl font-semibold">Run trace</h1>
+          )}
+          <Disclosure
+            className="text-sm"
+            title={
+              <>
+                {" "}
+                Run ID <code>{runId.slice(0, 8)}</code>{" "}
+              </>
+            }
+          >
+            <code className="break-all">{runId}</code>
+          </Disclosure>
+          {!valid && <p role="alert">Invalid Run revision.</p>}
+          {valid && run.isPending && <p role="status">Loading run…</p>}
+          {valid && run.isError && (
+            <ReadError
+              message={
+                revision === undefined
+                  ? "Could not load run."
+                  : "Could not load the requested Run revision."
+              }
+              retry={() => {
+                void run.refetch();
+              }}
+            />
+          )}
+          {value !== null && (
+            <p>
+              <a className={linkClass} href={latest}>
+                Open latest Run
+              </a>
+            </p>
+          )}
+          {valid && run.data && (
+            <>
+              {revision === undefined && <OpenSession {...run.data} />}
+              {revision !== undefined && (
+                <p>Viewing committed revision {revision}.</p>
+              )}
+              <div className="grid gap-5">
+                <aside aria-label="Run details" className="min-w-0 space-y-4">
+                  <RunFacts
+                    run={run.data}
+                    {...(revision === undefined && {
+                      approvals: `${root}/approvals?run=${encodeURIComponent(runId)}`,
+                      liveProfile: profile,
+                    })}
+                  />
+                  {interaction && runRevision !== undefined && (
+                    <div className="dashboard-panel space-y-2">
+                      <h2>
+                        {interaction.kind === "approval"
+                          ? "Review this approval"
+                          : "Provide the requested input"}
+                      </h2>
+                      <p>{interaction.reason}</p>
+                      {csrf ? (
+                        <InteractionForm
+                          key={`${interaction.interaction_id}:${String(runRevision)}`}
+                          profile={profile}
+                          runId={runId}
+                          revision={runRevision}
+                          interaction={interaction}
+                          csrf={csrf}
+                          onReceipt={() => {
+                            void client.invalidateQueries({
+                              queryKey: [profile],
+                            });
+                          }}
+                        />
+                      ) : (
+                        <p>
+                          Answering requires the authenticated operator
+                          Dashboard.
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {revision === undefined && csrf && (
+                    <>
+                      <RunActions profile={profile} runId={runId} csrf={csrf} />
+                      <FeedbackForm
+                        profile={profile}
+                        runId={runId}
+                        csrf={csrf}
+                        tasks={Object.keys(run.data.task_states)}
+                      />
+                    </>
+                  )}
+                </aside>
+                {revision === undefined ? (
+                  <section className="min-w-0 space-y-3">
+                    <BenchmarkPreview
+                      profile={profile}
+                      runId={runId}
+                      tasks={Object.keys(run.data.task_states)}
+                    />
+                    <h2 className="text-lg font-semibold">Trajectory</h2>
+                    <Disclosure title="Inspect Turn details">
+                      <div
+                        role="group"
+                        aria-label="Trajectory view"
+                        className="flex flex-wrap gap-2"
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={view === "tree"}
+                          className={buttonClass}
+                          onClick={() => {
+                            setView("tree");
+                          }}
+                        >
+                          Narrated tree
+                        </button>
+                        <button
+                          type="button"
+                          aria-pressed={view === "events"}
+                          className={buttonClass}
+                          onClick={() => {
+                            setView("events");
+                          }}
+                        >
+                          Raw events (redacted)
+                        </button>
+                      </div>
+                      <Trajectory profile={profile} runId={runId} view={view} />
+                    </Disclosure>
+                  </section>
+                ) : (
+                  <p>Trajectory is available only on the latest Run.</p>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </WorkbenchShell>
     </section>
   );
 }

@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./design-tokens.css";
 
 /* Both explicit dark mode and system dark mode share the same palette. */
 @custom-variant dashboard-dark {
@@ -35,7 +36,12 @@
     @apply bg-slate-50 text-slate-900 antialiased;
   }
   a {
-    @apply text-blue-800 underline underline-offset-2;
+    color: var(--dashboard-action);
+    text-decoration: none;
+    text-underline-offset: 0.2em;
+    &:hover {
+      text-decoration: underline;
+    }
   }
   a[aria-current="page"] {
     @apply font-bold text-slate-900;

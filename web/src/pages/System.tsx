@@ -1,3 +1,10 @@
+import { WorkbenchShell } from "../WorkbenchShell.js";
+import { Disclosure } from "../Disclosure.js";
+import {
+  ExtensionCenter,
+  MulticaDiagnostics,
+  ProviderStatus,
+} from "./SystemCenters.js";
 import { useQuery } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { IntegrationSettings } from "./IntegrationSettings.js";
@@ -158,7 +165,18 @@ function IntegrationStatus({
           {saved.data.default_connection ?? "None"}
         </p>
       )}
-      {csrf && <IntegrationSettings profile={profile} csrf={csrf} />}
+      {csrf && (
+        <>
+          <IntegrationSettings profile={profile} csrf={csrf} />
+          {saved.data && (
+            <MulticaDiagnostics
+              profile={profile}
+              csrf={csrf}
+              initialConnection={saved.data.default_connection ?? ""}
+            />
+          )}
+        </>
+      )}
       <a className={linkClass} href={`${scope}/integrations`}>
         Open legacy connection diagnostics and discovery
       </a>
@@ -193,35 +211,83 @@ export default function System({
           updates.
         </p>
       ) : (
-        <>
-          <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2">
-            <dt className="font-semibold">Profile</dt>
-            <dd>{system.data.profile}</dd>
-            <dt className="font-semibold">Version</dt>
-            <dd>{system.data.version}</dd>
-            <dt className="font-semibold">Access</dt>
-            <dd>
-              {system.data.access_mode === "local_operator"
-                ? "Local operator"
-                : "Read-only preview"}
-            </dd>
-            <dt className="font-semibold">Health</dt>
-            <dd>{system.data.health}</dd>
-          </dl>
-          {system.data.access_mode === "local_operator" ? (
-            <>
-              <ReleaseCheck profile={profile} />
-              <IntegrationStatus profile={profile} scope={scope} />
-              <AssetInventory profile={profile} scope={scope} />
-              <OperatorStatus status={system.data} scope={scope} />
-            </>
-          ) : (
-            <p>
-              Daemon, subprocess, port, configuration, and restart details are
-              not available in read-only preview.
-            </p>
-          )}
-        </>
+        <WorkbenchShell
+          rail={
+            <nav className="grid gap-2" aria-label="Platform centers">
+              <a href="#hosts">Host runtimes</a>
+              <a href="#integrations-storage">Integrations & storage</a>
+              <a href="#extensions">Extensions</a>
+              <a href="#maintenance">Maintenance & upgrades</a>
+            </nav>
+          }
+          context={
+            <div className="space-y-2">
+              <h2>Profile status</h2>
+              <dl className="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-2">
+                <dt className="font-semibold">Profile</dt>
+                <dd>{system.data.profile}</dd>
+                <dt className="font-semibold">Version</dt>
+                <dd>{system.data.version}</dd>
+                <dt className="font-semibold">Access</dt>
+                <dd>
+                  {system.data.access_mode === "local_operator"
+                    ? "Local operator"
+                    : "Read-only preview"}
+                </dd>
+                <dt className="font-semibold">Health</dt>
+                <dd>{system.data.health}</dd>
+              </dl>
+            </div>
+          }
+        >
+          <div className="space-y-4">
+            <section id="hosts" className="dashboard-panel space-y-2">
+              <h2>Host runtimes</h2>
+              <ProviderStatus profile={profile} section="hosts" />
+            </section>
+            <section
+              id="integrations-storage"
+              className="dashboard-panel space-y-2"
+            >
+              <h2>Integrations & storage</h2>
+              <ProviderStatus profile={profile} section="storage" />
+              {system.data.access_mode === "local_operator" && (
+                <IntegrationStatus profile={profile} scope={scope} />
+              )}
+            </section>
+            <section id="extensions" className="dashboard-panel space-y-2">
+              <h2>Extensions</h2>
+              <Disclosure title="Inspect extension catalog">
+                <ExtensionCenter profile={profile} />
+              </Disclosure>
+            </section>
+            <section id="maintenance" className="dashboard-panel space-y-2">
+              <h2>Maintenance & upgrades</h2>
+              <p>
+                Run Doctor and index maintenance from the operator CLI. Stop
+                writers and back up the Profile before compacting.
+              </p>
+              <p>
+                <code>evolis doctor --profile {profile}</code>
+              </p>
+              <p>
+                <code>evolis trajectory compact --profile {profile}</code>
+              </p>
+              {system.data.access_mode === "local_operator" ? (
+                <>
+                  <ReleaseCheck profile={profile} />
+                  <AssetInventory profile={profile} scope={scope} />
+                  <OperatorStatus status={system.data} scope={scope} />
+                </>
+              ) : (
+                <p>
+                  Daemon, subprocess, port, configuration, and restart details
+                  are not available in read-only preview.
+                </p>
+              )}
+            </section>
+          </div>
+        </WorkbenchShell>
       )}
     </div>
   );

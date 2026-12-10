@@ -1,3 +1,4 @@
+import { Disclosure } from "../Disclosure.js";
 import { useMutation } from "@tanstack/react-query";
 import { getProjectEditor, projectResources } from "../api/client.js";
 import { buttonClass } from "./readViews.js";
@@ -50,14 +51,18 @@ export function ProjectResources({ profile, project, csrf }: Props) {
       {result && (
         <>
           <p className="wrap-anywhere">Workspace: {result.workspace_id}</p>
-          <details>
-            <summary>
-              Resource IDs: {result.agent_ids.length} agents,{" "}
-              {result.runtime_ids.length} runtimes
-            </summary>
+          <Disclosure
+            title={
+              <>
+                {" "}
+                Resource IDs: {result.agent_ids.length} agents,{" "}
+                {result.runtime_ids.length} runtimes{" "}
+              </>
+            }
+          >
             <p>Agents: {result.agent_ids.join(", ") || "None"}</p>
             <p>Runtimes: {result.runtime_ids.join(", ") || "None"}</p>
-          </details>
+          </Disclosure>
         </>
       )}
       {plan && (

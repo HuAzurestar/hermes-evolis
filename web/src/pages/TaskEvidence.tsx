@@ -1,3 +1,4 @@
+import { Disclosure } from "../Disclosure.js";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import type { components } from "../api.js";
@@ -89,12 +90,7 @@ export function TaskEvidence(props: TaskProps) {
     enabled: open,
   });
   return (
-    <details
-      onToggle={(event) => {
-        setOpen(event.currentTarget.open);
-      }}
-    >
-      <summary className="cursor-pointer">Task details and evidence</summary>
+    <Disclosure onOpenChange={setOpen} title={<> Task details and evidence </>}>
       {open && result.isPending && <p role="status">Loading task…</p>}
       {open && result.isError && (
         <ReadError
@@ -141,6 +137,6 @@ export function TaskEvidence(props: TaskProps) {
           )}
         </div>
       )}
-    </details>
+    </Disclosure>
   );
 }
