@@ -6,13 +6,11 @@ or recovers a Gateway or returns raw RPC frames, command text or credentials.
 """
 
 import hashlib
-import ipaddress
 import json
 import logging
 import math
 import os
 import re
-import shutil
 import sqlite3
 import stat
 import struct
@@ -20,11 +18,10 @@ import subprocess
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
-from urllib.parse import urlsplit
 
-from ruamel.yaml import YAML, YAMLError
+from . import external_wake_cli as local
 
-from ...core import config  # noqa: TID252 - Hermes loads the bundled plugin under its own namespace.
+__all__ = ['GatewayBridge', 'GatewayBridgeError']
 
 _WIRE_ERRORS: tuple[type[Exception], ...] = (OSError, ValueError, RecursionError)
 try:
@@ -42,6 +39,8 @@ except ImportError:  # No unsafe lockless fallback on unsupported platforms.
 
 COOLDOWN_SECONDS = 120
 _ATTACH_SECONDS = 10
+_ATTACH_BYTES = 65536
+_ATTACH_ABSENT = 5
 _RPC_SECONDS = 25
 _FRAME_BYTES = 8 * 1024 * 1024
 _PROTOCOL = 'hermes-gateway-v1'
@@ -51,8 +50,6 @@ _IDENTITY = re.compile(r'[0-9a-f]{32}')
 _HOLDER_PID = re.compile(r'(?:^|:)pid=([1-9][0-9]{0,9})(?::|$)')
 _SESSION_ID = re.compile(r'(?:local-[0-9a-f]{64}|[0-9]{8}_[0-9]{6}_[0-9a-f]{6,12})')
 _WAKE = re.compile(r'\[Evolis continuation:[0-9a-f]{32}\]')
-_LOCAL_SOURCES = frozenset(('cli', 'oneshot', 'tui', 'desktop', 'local'))
-_CLOSED_SESSIONS = frozenset(('cli_close', 'new_session', 'resumed_other', 'branched', 'ws_orphan_reap'))
 _CHOICES = ('once', 'session', 'always', 'deny')
 # Keep the old cooldown namespace on migration. Never store a ticket or prompt.
 _STATE_DIR = '.evolis-cli-wake'
@@ -85,78 +82,13 @@ def _exact_id(value, pattern):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
 
-def _private_node(path, kind, *, private=False):
-    info = path.lstat()
-    mask = 0o077 if private else 0o022
-    return kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & mask
-
-
-def _profile(home):
-    # Match Hermes's explicit --profile resolution from HERMES_HOME. Do not
-    # follow an alias, a tombstoned name, or an overlay into a different store.
-    if (not home.is_absolute() or home.resolve(strict=True) != home or str(home) != str(home).strip()
-            or not _private_node(home, stat.S_ISDIR) or (home / 'gateway.lock').is_symlink()):
-        return None
-    if home.parent.name != 'profiles':
-        return 'default'
-    if (home.name == 'default' or not config.profile.valid_name(home.name)
-            or os.path.lexists(home.parent / '.deleted' / home.name)):
-        return None
-    return home.name
-
-
-def _owns_session(home, session_id):
-    db = home / 'state.db'
-    if not _private_node(db, stat.S_ISREG):
-        return False
-    for suffix in ('-wal', '-shm', '-journal'):
-        sidecar = db.with_name(db.name + suffix)
-        try:
-            if not _private_node(sidecar, stat.S_ISREG):
-                return False
-        except FileNotFoundError:
-            pass
-    # Hermes can read a descendant's history and attach its logical owner
-    # instead. Require the canonical row to name itself as owner, and reject
-    # any descendant conservatively rather than copying Hermes's lineage rules.
-    with closing(sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True, timeout=0.2)) as conn:
-        row = conn.execute('''
-            SELECT id, source, end_reason, chat_id,
-                   EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = target.id)
-              FROM sessions target WHERE id = ?
-        ''', (session_id,)).fetchone()
-    owners = (session_id,) if session_id.startswith('local-') else (None, '', session_id)
-    owned = bool(row and row[0] == session_id and row[1] in _LOCAL_SOURCES and row[2] != 'compression'
-                 and row[3] in owners and not row[4])
-    if owned and row[2] in _CLOSED_SESSIONS:
-        raise GatewayBridgeError('dead', 'session_closed')
-    return owned
-
-
-def _launcher(home):
-    # No relative PATH entries (including empty entries). Keep only basic
-    # process identity/locale; provider config remains in the selected profile.
-    # In particular do not inherit remote gateway routing, Python overrides,
-    # approval bypass flags, or unrelated credentials from the parent.
-    path = os.pathsep.join(entry for entry in os.get_exec_path() if os.path.isabs(entry))
-    if not path or not (found := shutil.which('hermes', path=path)):
-        return None, None
-    executable = Path(found).resolve(strict=True)
-    info = executable.stat()
-    if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
-            or info.st_mode & 0o022 or not os.access(executable, os.X_OK)):
-        return None, None
-    env = config.environment.selected_environment(('HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'LC_CTYPE'))
-    env.update(PATH=path, HERMES_HOME=str(home))
-    return str(executable), env
-
-
 def _turn_lease(home, session_id):
     # The exact non-lineage session was verified against the same local DB by
     # _target. Do not attach a viewer to infer a lease from a `running` flag.
     db = home / 'state.db'
     with closing(sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True, timeout=0.2)) as conn:
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_turn_leases'").fetchone() is None:
+        table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_turn_leases'")
+        if table.fetchone() is None:
             return {}
         row = conn.execute('SELECT holder, expires_at FROM session_turn_leases WHERE conversation_id = ?',
                            (session_id,)).fetchone()
@@ -171,27 +103,12 @@ def _turn_lease(home, session_id):
         return {}
     return {'lease_id': hashlib.sha256(holder.encode('utf-8')).hexdigest(), 'lease_expires_at': expires}
 
-def _local_ws_url(url, origin):
-    if not isinstance(url, str) or not re.fullmatch(r'ws://(?:[0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]+/api/ws', url):
-        return False
-    try:
-        parsed = urlsplit(url)
-        return (parsed.port is not None and parsed.port > 0 and parsed.hostname is not None
-                and ipaddress.ip_address(parsed.hostname).is_loopback and origin == 'http://' + parsed.netloc)
-    except ValueError:
-        return False
-
-
 def _attach(home, profile):
-    executable, env = _launcher(home)
-    if executable is None:
-        raise _degraded('cli_unavailable')
-    argv = [executable, '--profile', profile, 'gateway', 'attach', '--json']
     try:
-        result = subprocess.run(  # noqa: S603 - explicitly resolved, owned executable and fixed argv
-            argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            cwd=home, env=env, timeout=_ATTACH_SECONDS, check=False, shell=False)
-        if len(result.stdout) > 65536:  # noqa: PLR2004 - descriptor upper bound
+        result = local.gateway_descriptor(home, profile)
+        if result is None:
+            raise _degraded('cli_unavailable')
+        if len(result.stdout) > _ATTACH_BYTES:
             raise _degraded('invalid_attach')
         body = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, ValueError, RecursionError):
@@ -199,7 +116,7 @@ def _attach(home, profile):
     if not isinstance(body, dict):
         raise _degraded('invalid_attach')
     state, endpoint = body.get('state'), body.get('endpoint')
-    if state == 'absent' and endpoint is None and result.returncode == 5:  # noqa: PLR2004 - Hermes absent exit code
+    if state == 'absent' and endpoint is None and result.returncode == _ATTACH_ABSENT:
         raise _degraded('gateway_absent')
     draining = state == 'draining' and body.get('reason_code') == 'restart_wait'
     if result.returncode or not (state == 'ready' or draining):
@@ -215,7 +132,7 @@ def _attach_target(home, body, endpoint, draining):
             or not _exact_id(instance, _IDENTITY) or body.get('protocol') != _PROTOCOL):
         raise _degraded('unsupported_gateway')
     url, ticket = body.get('url'), body.get('ticket')
-    if not _local_ws_url(url, endpoint.get('api_origin')) or not _exact_id(ticket, _TICKET):
+    if not local.local_ws_url(url, endpoint.get('api_origin')) or not _exact_id(ticket, _TICKET):
         raise _degraded('invalid_attach')
     protocols = [_PROTOCOL, _TICKET_PREFIX + ticket]
     if body.get('protocols') != protocols:
@@ -310,7 +227,7 @@ def _rpc_result(response, method):
 
 def _local_info(info, profile):
     return (isinstance(info, dict) and info.get('profile_id') == profile
-            and isinstance(info.get('source'), str) and info['source'] in _LOCAL_SOURCES)
+            and isinstance(info.get('source'), str) and info['source'] in local.LOCAL_SOURCES)
 
 
 @contextmanager
@@ -360,7 +277,7 @@ def _lease(home, session_id):
         raise _refuse('unsupported_platform')
     state = home / _STATE_DIR
     state.mkdir(mode=0o700, exist_ok=True)
-    if not _private_node(state, stat.S_ISDIR, private=True):
+    if not local.private_node(state, stat.S_ISDIR, private=True):
         raise _refuse('unsafe_lock_directory')
     fd = os.open(state / session_id, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
@@ -390,18 +307,6 @@ def _confirmed_receipt(rpc, admission_id, receipt):
     return (receipt.get('admission_id') == admission_id and receipt.get('authority_epoch') == rpc.session_epoch
             and ref == {'profile_id': rpc.profile, 'session_id': rpc.session_id}
             and receipt.get('status') in ('queued', 'started', 'terminal'))
-
-
-def _managed_yolo(home):
-    # Explicit manual/unknown configuration never becomes YOLO. Native
-    # catastrophic floors and plugin controls still apply on managed sessions.
-    try:
-        with (home / 'config.yaml').open(encoding='utf-8') as config_file:
-            settings = YAML(typ='safe').load(config_file)
-    except (OSError, YAMLError):
-        return False
-    approvals = settings.get('approvals', {}) if isinstance(settings, dict) else {}
-    return isinstance(approvals, dict) and approvals.get('mode') in ('smart', 'off')
 
 
 def _submit(rpc, text):
@@ -462,10 +367,13 @@ class GatewayBridge:
         if not _exact_id(session_id, _SESSION_ID):
             raise _refuse('invalid_session_id')
         home = Path(self._root)
-        profile = _profile(home)
+        profile = local.local_gateway_profile(home)
         if profile is None:
             raise _refuse('invalid_profile')
-        if not _owns_session(home, session_id):
+        ownership = local.session_ownership(home, session_id)
+        if ownership == 'closed':
+            raise GatewayBridgeError('dead', 'session_closed')
+        if ownership != 'owned':
             raise GatewayBridgeError('not_local', 'session_not_local')
         return home, profile
 
@@ -551,14 +459,14 @@ class GatewayBridge:
         try:
             with _local_errors():
                 home = Path(self._root)
-                profile = _profile(home)
+                profile = local.local_gateway_profile(home)
                 if profile is None:
                     raise _refuse('invalid_profile')
                 with _channel(home, profile, None) as rpc:
                     if rpc.draining:
                         raise _degraded('gateway_draining')
                     key = hashlib.sha256(f'evolis-handoff:{run_id}:{revision}'.encode('ascii')).hexdigest()
-                    created = rpc.mutate('session.create', request_id=key, yolo=_managed_yolo(home))
+                    created = rpc.mutate('session.create', request_id=key, yolo=local.managed_yolo(home))
                     session_id = created.get('session_id')
                     if (not _exact_id(session_id, _SESSION_ID) or created.get('stored_session_id') != session_id
                             or not _local_info(created.get('info'), str(home))):

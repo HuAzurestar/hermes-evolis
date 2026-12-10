@@ -176,7 +176,7 @@ class ExternalWakeCliTests(unittest.TestCase):
         argv = [str(self.launcher), '--profile', 'tester', 'gateway', 'attach', '--json']
         self.assertEqual(run.call_args.args[0], argv)
         self.assertEqual(run.call_args.kwargs['env'], {'HERMES_HOME': str(self.home), 'PATH': str(self.bin)})
-        self.assertEqual(run.call_args.kwargs['stdin'], subprocess.DEVNULL)
+        self.assertEqual(run.call_args.kwargs['input'], b'')
         self.assertFalse(run.call_args.kwargs['shell'])
         self.assertEqual((self.home / 'seen-profile').read_text(), 'tester\n')
         self.assertEqual(self.calls[0], ('session.resume', dict(session_id=SID, omit_messages=True)))
@@ -360,7 +360,7 @@ class ExternalWakeCliTests(unittest.TestCase):
             run.assert_not_called()
 
     def test_unsafe_identifier_and_arbitrary_prompt_refused_before_lookup(self):
-        with patch.object(bridge, '_profile') as profile:
+        with patch.object(wake, 'local_gateway_profile') as profile:
             for session in ('latest', 'unknown', '--profile=other', '../x', SID[:-1], SID + '\n',
                             LOCAL_ID[:22], LOCAL_ID[:-1], LOCAL_ID + 'a', None):
                 with self.subTest(session=session):

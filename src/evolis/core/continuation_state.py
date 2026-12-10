@@ -200,10 +200,9 @@ class StateReconciler:
                      stop_revision=control.get('stop_revision'))
         if diagnostic := _observed_block(observation) or _diagnostic(snapshot, scope):
             return diagnostic
-        if not binding:
-            return StateProjection('paused_ghost', 'logged_out')
-        if control.get('execution_allowed') is not True:
-            return StateProjection('stale_degraded', 'execution_unverified')
+        if not binding or control.get('execution_allowed') is not True:
+            return (StateProjection('paused_ghost', 'logged_out') if not binding else
+                    StateProjection('stale_degraded', 'execution_unverified'))
         if snapshot['task_states'][task] != 'R':
             return StateProjection('paused_ghost', 'task_not_claimed')
         if not _has_identity(claim.get('claim_id')) or claim.get('binding_id') != binding_id:
