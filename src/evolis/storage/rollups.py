@@ -15,7 +15,7 @@ from threading import Event, Lock, Thread
 from time import monotonic
 from typing import get_args
 
-from evolis.ports.trajectory import ErrorClass, FrictionCode, TrajectoryEvent
+from ..ports.trajectory import ErrorClass, FrictionCode, TrajectoryEvent  # noqa: TID252 - relocatable Hermes payload
 
 __all__ = ['indexed', 'stop_index', 'refresh', 'notify_run_published', 'read_index', 'dimensions', 'metric_values',
            'installed_version']
