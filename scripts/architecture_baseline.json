@@ -331,5 +331,8 @@
     "tests/test_multica_intake.py": 621,
     "tests/test_release_promotion.py": 786,
     "tests/test_repository_registry.py": 642
-  }
+  },
+  "underscore_paths": [
+    "src/evolis/_plugin"
+  ]
 }
