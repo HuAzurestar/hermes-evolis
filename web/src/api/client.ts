@@ -1,56 +1,23 @@
 import type { components, operations } from "../api.js";
 import { dashboardBase } from "../route.js";
+import { apiRoot, read, readJson, runPath, type ReadJson } from "./request.js";
 
-type Query = Readonly<Record<string, string | number | undefined>>;
+export { apiRoot, DashboardReadError } from "./request.js";
+export {
+  downloadBlobPart,
+  getBlobPreview,
+  getDailyRollups,
+  getHotspotRuns,
+  getInventory,
+  getProviders,
+  getRunMilestones,
+  getRunSummary,
+  listRunsLite,
+  multicaDiagnostic,
+  type InsightQuery,
+} from "./workbench.js";
+
 type ListParams = operations["listRuns"]["parameters"]["query"];
-type ReadJson<
-  Op extends {
-    responses: { 200: { content: { "application/json": unknown } } };
-  },
-> = Op["responses"][200]["content"]["application/json"];
-
-export function apiRoot(profile: string) {
-  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile))
-    throw new Error("Invalid Dashboard profile.");
-  return `${dashboardBase()}/api/v1/profiles/${profile}`;
-}
-
-function runPath(runId: string) {
-  if (!/^[a-f0-9]{32}$/.test(runId)) throw new Error("Invalid Run ID.");
-  return `/runs/${runId}`;
-}
-
-export class DashboardReadError extends Error {
-  constructor(readonly status: number) {
-    super(`Dashboard API unavailable (HTTP ${String(status)}).`);
-  }
-}
-
-async function readJson<T>(path: string, query: Query = {}): Promise<T> {
-  const params = new URLSearchParams();
-  for (const [name, value] of Object.entries(query)) {
-    if (value !== undefined) params.set(name, String(value));
-  }
-  const response = await fetch(`${path}${params.size ? `?${params}` : ""}`, {
-    headers: { Accept: "application/json" },
-    credentials: "same-origin",
-    redirect: "error",
-    cache: "no-store",
-  });
-  if (
-    !response.ok ||
-    !/^application\/json(?:;|$)/i.test(
-      response.headers.get("content-type") ?? "",
-    )
-  ) {
-    throw new DashboardReadError(response.status);
-  }
-  return (await response.json()) as T;
-}
-
-function read<T>(profile: string, path: string, query?: Query) {
-  return readJson<T>(`${apiRoot(profile)}${path}`, query);
-}
 
 export const listProfiles = (current: string) =>
   readJson<ReadJson<operations["listProfiles"]>>(

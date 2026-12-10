@@ -162,7 +162,7 @@ export default function App() {
       <a className="sr-only focus:not-sr-only" href="#dashboard-main">
         Skip to content
       </a>
-      <header className="border-b border-slate-200 bg-white">
+      <header className="workbench-header">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-4 py-3 sm:px-6">
           <strong>Evolis</strong>
           <ProfilePicker {...props} />
@@ -187,20 +187,6 @@ export default function App() {
               </a>
             ))}
           </nav>
-          <details className="relative text-sm sm:ml-auto">
-            <summary className="cursor-pointer rounded-md px-3 py-2 hover:bg-slate-100">
-              Legacy tools
-            </summary>
-            <nav
-              aria-label="Legacy Dashboard"
-              className="absolute z-10 grid min-w-40 gap-2 rounded border border-slate-200 bg-white p-3 shadow-md sm:right-0"
-            >
-              <a href={`${scope}/projects`}>Projects</a>
-              <a href={`${scope}/integrations`}>Integrations</a>
-              <a href={`${scope}/updates`}>Updates</a>
-              <a href={`${scope}/platform-preview`}>Platform preview</a>
-            </nav>
-          </details>
           <ReleaseNotice profile={profile} />
         </div>
       </header>

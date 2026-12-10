@@ -1,3 +1,4 @@
+import { Disclosure } from "../Disclosure.js";
 import { useState, type SubmitEvent } from "react";
 import type { components } from "../api.js";
 import { answerInteraction } from "../api/client.js";
@@ -68,16 +69,19 @@ function QuestionFields({
               Other (write in)
             </label>
           )}
-          {question.allow_other && (
+          {singleWithOther && otherSelected && (
             <label className="block">
-              {singleWithOther ? "Specify Other" : "Other"}{" "}
-              <input
-                name={`other-${index}`}
-                type="text"
-                maxLength={4096}
-                disabled={singleWithOther && !otherSelected}
-              />
+              Specify Other{" "}
+              <input name={`other-${index}`} type="text" maxLength={4096} />
             </label>
+          )}
+          {multi && question.allow_other && (
+            <Disclosure title="Other (optional write-in)">
+              <label className="block">
+                Other{" "}
+                <input name={`other-${index}`} type="text" maxLength={4096} />
+              </label>
+            </Disclosure>
           )}
         </>
       )}
@@ -204,7 +208,11 @@ export function InteractionForm({
             <button className={buttonClass} type="submit" value="decline">
               Decline
             </button>
-            <button className={buttonClass} type="submit" value="approve">
+            <button
+              className={`${buttonClass} dashboard-primary`}
+              type="submit"
+              value="approve"
+            >
               Approve
             </button>
           </div>
@@ -217,7 +225,10 @@ export function InteractionForm({
                 index={index}
               />
             ))}
-            <button className={buttonClass} type="submit">
+            <button
+              className={`${buttonClass} dashboard-primary`}
+              type="submit"
+            >
               Submit answer
             </button>
           </>
