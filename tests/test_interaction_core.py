@@ -61,6 +61,48 @@ class InteractionTests(unittest.TestCase):
                 self.resolve(snap, second, ['wrong', [], ''])
             self.assertEqual(self.read(), after)
 
+    def test_stalled_clear_and_answer_publish_together_for_both_sources(self):
+        from unittest.mock import patch
+
+        from evolis.core.continuation import pending_clarify_wake
+        from evolis.core.continuation_alerts import stalled_event
+        from evolis.core.query import Queries
+        from evolis.core.run_events import read_observations
+        from evolis.interaction import StaleInteraction
+
+        self.submit('claim')
+        store = self.binding.store
+        queries = Queries(self.root)
+        for source in ('evolis_dashboard', 'hermes'):
+            before = self.read()
+            scope = dict(task_name='A', claim_id=before['control']['claims']['A']['claim_id'],
+                         binding_id=before['control']['binding']['binding_id'],
+                         stop_revision=before['control'].get('stop_revision'))
+            store.commit(self.run_id, expected_revision=before['revision'], task_states={},
+                         decision=dict(scope, kind='stalled_alert', stalled_alert={'consecutive_idle_turns': 2}))
+            pending = self.begin(questions=[dict(question='Which?', kind='text_input')])
+            with patch('evolis.run_store._publish', side_effect=OSError('disk failure')):
+                with self.assertRaises(OSError):
+                    self.resolve(pending, source, ['private answer'])
+            self.assertEqual(self.read(), pending)
+            committed = self.resolve(pending, source, ['private answer'])
+            self.assertEqual(self.read(), committed)
+            result, linked = committed['decisions'][pending['revision']:]
+            self.assertEqual(result['kind'], 'interaction_result')
+            clear = stalled_event(result if source == 'evolis_dashboard' else linked)
+            self.assertIsNotNone(clear)
+            self.assertEqual(clear, dict(scope, kind='stalled_alert_cleared', source=source,
+                                         observed_at=clear['observed_at']))
+            if source == 'evolis_dashboard':
+                self.assertEqual(pending_clarify_wake(committed, read_observations(store, committed)), linked)
+            timeline = queries.events(self.run_id, 'A')['events']
+            self.assertEqual(timeline[-1]['kind'], 'stalled_alert_cleared')
+            self.assertNotIn('claim_id', timeline[-1]['decision'])
+            self.assertNotIn('private answer', str(timeline))
+            self.assertNotIn('stalled_alert', queries.run_show(self.run_id))
+            with self.assertRaises(StaleInteraction):
+                self.resolve(pending, source, ['second answer'])
+
     def test_secret_publication_rollback_and_losing_writer(self):
         import base64
         import os

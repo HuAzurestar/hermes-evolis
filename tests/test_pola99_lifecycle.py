@@ -97,7 +97,7 @@ class SessionEndTests(unittest.TestCase):
         self.assertEqual(view['next'], 'wait_for_human_reply')
         self.state('active', '等待输入')
         self.assertIsNotNone(self.service.resume_human_reply(self.main, 'new-turn', 'viewer-reply'))
-        self.state('active', '执行中')
+        self.state('active', '执行暂停（无活跃租约）')
 
     def test_paused_and_logged_out_take_precedence(self):
         self.block()
@@ -125,7 +125,7 @@ class SessionEndTests(unittest.TestCase):
         self.service.takeover(self.run_id, self.other.session_id, expected_revision=ended['revision'])
         self.state('reconnect_required', '待重新连接')
         self.service.run(self.other, {'run_id': self.run_id}, self.registry)
-        self.state('active', '执行中')
+        self.state('active', '执行暂停（无活跃租约）')
         before = self.store.read(self.run_id)
         self.service.finalize_session(self.main.session_id, reason='late')
         self.assertEqual(self.store.read(self.run_id), before)
