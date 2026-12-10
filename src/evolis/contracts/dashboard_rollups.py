@@ -39,7 +39,7 @@ class RunLite(WireModel):
     answerable: bool
     waiting_since: AwareDatetime | None
     status_label: NonEmpty | None
-    turn_lease: TurnLease | None = Field(description='Current unexpired committed lease, if known.')
+    turn_lease: TurnLease | None = Field(description='Current verified Hermes session lease, if known.')
 
 
 class RunLitePage(WireModel):

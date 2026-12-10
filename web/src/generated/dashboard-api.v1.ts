@@ -2242,7 +2242,7 @@ export interface components {
             state: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
             /** Status Label */
             status_label: string | null;
-            /** @description Current unexpired committed lease, if known. */
+            /** @description Current verified Hermes session lease, if known. */
             turn_lease: components["schemas"]["TurnLease"] | null;
             /** Updated At */
             updated_at: string | null;

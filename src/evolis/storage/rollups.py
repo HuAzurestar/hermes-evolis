@@ -25,7 +25,7 @@ _RUN = re.compile(r'[0-9a-f]{32}')
 _BATCH = 256
 _POLL = 1.0
 _IDLE = 30.0
-_INDEX = 'dashboard-rollups-v2.sqlite3'
+_INDEX = 'dashboard-rollups-v3.sqlite3'
 _ERRORS = get_args(ErrorClass)
 _FRICTION = get_args(FrictionCode)
 _LEGACY_ERRORS = {'guide_mismatch': 'state_desync', 'control_denied': 'permission_policy',
@@ -41,7 +41,7 @@ CREATE TABLE IF NOT EXISTS runs_lite (
     workflow TEXT NOT NULL, version TEXT NOT NULL, repository TEXT NOT NULL,
     state TEXT NOT NULL, control_state TEXT NOT NULL, activity TEXT NOT NULL, current_task TEXT,
     created_at TEXT, updated_at TEXT, status_label TEXT, answerable INTEGER NOT NULL,
-    waiting_since TEXT, answer_deadline TEXT, lease_expires TEXT, ended_at TEXT
+    waiting_since TEXT, answer_deadline TEXT, lease_session TEXT, ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS lite_created ON runs_lite (created_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS lite_updated ON runs_lite (updated_at DESC, run_id);
@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS billing (dimension TEXT, day TEXT, workflow TEXT, ver
     PRIMARY KEY (dimension, day, workflow, version, label, provider, model, mask)) WITHOUT ROWID;'''
 _COLUMNS = ('run_id', 'revision', 'source', 'workflow', 'version', 'repository', 'state', 'control_state',
             'activity', 'current_task', 'created_at', 'updated_at', 'status_label', 'answerable', 'waiting_since',
-            'answer_deadline', 'lease_expires', 'ended_at')
+            'answer_deadline', 'lease_session', 'ended_at')
 _UPSERT = '''INSERT INTO runs_lite VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(run_id) DO UPDATE SET
     revision=excluded.revision, source=excluded.source, workflow=excluded.workflow, version=excluded.version,
@@ -67,7 +67,7 @@ ON CONFLICT(run_id) DO UPDATE SET
     activity=excluded.activity, current_task=excluded.current_task, created_at=excluded.created_at,
     updated_at=excluded.updated_at, status_label=excluded.status_label, answerable=excluded.answerable,
     waiting_since=excluded.waiting_since, answer_deadline=excluded.answer_deadline,
-    lease_expires=excluded.lease_expires, ended_at=excluded.ended_at
+    lease_session=excluded.lease_session, ended_at=excluded.ended_at
 WHERE excluded.revision >= runs_lite.revision AND excluded.source != runs_lite.source'''
 _WORKERS = {}
 _LOCK = Lock()

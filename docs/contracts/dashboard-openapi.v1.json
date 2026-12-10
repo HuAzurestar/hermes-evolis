@@ -3959,7 +3959,7 @@
                 "type": "null"
               }
             ],
-            "description": "Current unexpired committed lease, if known."
+            "description": "Current verified Hermes session lease, if known."
           },
           "updated_at": {
             "anyOf": [

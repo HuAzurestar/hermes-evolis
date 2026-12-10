@@ -1,5 +1,8 @@
 """POLA-240 indexed projections against disposable committed Profile storage."""
+import os
+import sqlite3
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -74,14 +77,20 @@ class IndexedDashboardTests(unittest.TestCase):
             self.assertTrue(page.complete)
             self.assertEqual([row.run_id for row in page.items], [run['run_id']])
 
+    @unittest.skipUnless(os.name == 'posix', 'requires POSIX Gateway holder verification')
     def test_hot_lite_cursor_filters_turn_lease_and_legacy_shape(self):
         expiry = datetime.now(timezone.utc) + timedelta(minutes=2)
         active = {'binding': {'binding_id': 'binding', 'session_id': 'session', 'session_key': 'key'},
-                  'execution_allowed': True, 'stop_revision': 1,
-                  'turn_lease': {'binding_id': 'binding', 'stop_revision': 1, 'expires_at': expiry.isoformat()}}
+                  'execution_allowed': True, 'stop_revision': 1}
         old = self.create()
         new = self.create(active)
-        invalid = self.create(active | {'turn_lease': active['turn_lease'] | {'stop_revision': 0}})
+        invalid = self.create(active | {'binding': active['binding'] | {'session_id': 'other-session'}})
+        with closing(sqlite3.connect(self.root / 'state.db')) as host, host:
+            host.execute('CREATE TABLE session_turn_leases '
+                         '(conversation_id TEXT PRIMARY KEY, holder TEXT, expires_at REAL)')
+            host.executemany('INSERT INTO session_turn_leases VALUES (?, ?, ?)',
+                             [('session', f'gateway:pid={os.getpid()}', expiry.timestamp()),
+                              ('other-session', 'unverifiable-holder', expiry.timestamp())])
         self.assertIsInstance(list_runs(self.views, {}), RunPage)
         with patch('evolis.surfaces.dashboard_api.read_runs.indexed'):
             self.refresh()

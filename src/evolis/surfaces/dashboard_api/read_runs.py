@@ -25,6 +25,7 @@ from .read_common import aware_time, is_preview, page_items, page_window, read_c
 from .read_delegation import queued_delegation
 from .read_run_identity import run_identity
 from .read_session import session_context, session_fields
+from .read_turn_lease import turn_leases
 
 __all__ = ['list_runs', 'get_run', 'run_summary', 'project_indexed_run']
 
@@ -153,15 +154,11 @@ def _iso(at):
     return at.isoformat(timespec='microseconds') if at is not None else None
 
 
-def _turn_expiration(snapshot, summary):
-    control = snapshot.get('control') or {}
-    lease = control.get('turn_lease')
-    binding = control.get('binding') or {}
-    if (summary.control_state != 'active' or not isinstance(lease, dict) or not binding.get('binding_id')
-            or lease.get('binding_id') != binding['binding_id']
-            or lease.get('stop_revision') != control.get('stop_revision')):
+def _lease_session(snapshot, summary):
+    if summary.control_state != 'active':
         return None
-    return aware_time(lease.get('expires_at')) or _epoch(lease.get('expires_at'))
+    binding = (snapshot.get('control') or {}).get('binding') or {}
+    return safe_identifier(binding.get('session_id')) if binding.get('binding_id') else None
 
 
 def _ended_at(snapshot, summary):
@@ -201,11 +198,11 @@ def project_indexed_run(root, run_id, mtime):
                 updated_at=_iso(summary.updated_at), status_label=summary.status_label, answerable=bool(interaction),
                 waiting_since=_iso(aware_time(pending[0].get('observed_at'))) if pending and interaction else None,
                 answer_deadline=_iso(interaction.expires_at) if isinstance(interaction, Approval) else None,
-                lease_expires=_iso(_turn_expiration(snapshot, summary)), ended_at=_iso(_ended_at(snapshot, summary)))
+                lease_session=_lease_session(snapshot, summary), ended_at=_iso(_ended_at(snapshot, summary)))
 
 
-def _lite_item(row, *, preview, now):
-    expires = aware_time(row['lease_expires'])
+def _lite_item(row, *, preview, now, leases):
+    expires = leases.get(row['lease_session'])
     deadline = row['answer_deadline']
     answerable = bool(not preview and row['answerable'] and (deadline is None or deadline > _iso(now)))
     return RunLite(run_id=row['run_id'], workflow_id=row['workflow'], revision=row['revision'], state=row['state'],
@@ -213,7 +210,7 @@ def _lite_item(row, *, preview, now):
                    created_at=aware_time(row['created_at']), updated_at=aware_time(row['updated_at']),
                    status_label=row['status_label'], answerable=answerable,
                    waiting_since=aware_time(row['waiting_since']) if answerable else None,
-                   turn_lease=TurnLease(expires_at=expires) if expires and expires > now else None)
+                   turn_lease=TurnLease(expires_at=expires) if expires else None)
 
 
 _LITE_FILTER = """WITH filtered AS (
@@ -272,7 +269,9 @@ def _list_lite(views, params):
         total, active, awaiting = db.execute(_LITE_FILTER + _LITE_COUNTS, args).fetchone()
         complete = db.execute("SELECT 1 FROM metadata WHERE key='runs_complete' AND value='1'").fetchone() is not None
     page = page_window(views, resource, rows, limit, identity=lambda row: row['run_id'])
-    return RunLitePage(items=[_lite_item(row, preview=preview, now=now) for row in page['items']],
+    session_ids = {row['lease_session'] for row in page['items'] if row['lease_session'] is not None and not preview}
+    leases = turn_leases(root, session_ids, now)
+    return RunLitePage(items=[_lite_item(row, preview=preview, now=now, leases=leases) for row in page['items']],
                        next_cursor=page['next_cursor'], total=total, active=active,
                        awaiting_human=awaiting, complete=complete)
 
