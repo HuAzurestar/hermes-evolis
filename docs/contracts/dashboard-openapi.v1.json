@@ -396,6 +396,117 @@
         "title": "BenchmarkPreview",
         "type": "object"
       },
+      "BlobPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "blob_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Blob Id",
+            "type": "string"
+          },
+          "byte_size": {
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "mime": {
+            "pattern": "^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$",
+            "title": "Mime",
+            "type": "string"
+          },
+          "preview_head": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Head"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "uri": {
+            "pattern": "^(local|s3)://[A-Za-z0-9_-]{1,128}$",
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "blob_id",
+          "uri",
+          "byte_size",
+          "mime",
+          "preview_head",
+          "truncated",
+          "available"
+        ],
+        "title": "BlobPreview",
+        "type": "object"
+      },
+      "BlobRef": {
+        "additionalProperties": false,
+        "properties": {
+          "blob_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Blob Id",
+            "type": "string"
+          },
+          "byte_size": {
+            "maximum": 9223372036854775807,
+            "minimum": 0,
+            "title": "Byte Size",
+            "type": "integer"
+          },
+          "mime": {
+            "pattern": "^[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}$",
+            "title": "Mime",
+            "type": "string"
+          },
+          "preview_head": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Head"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          },
+          "uri": {
+            "pattern": "^(local|s3)://[A-Za-z0-9_-]{1,128}$",
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "blob_id",
+          "uri",
+          "byte_size",
+          "mime",
+          "preview_head",
+          "truncated"
+        ],
+        "title": "BlobRef",
+        "type": "object"
+      },
       "BlockedRun": {
         "additionalProperties": false,
         "properties": {
@@ -461,6 +572,153 @@
           "confirm"
         ],
         "title": "CancelRunRequest",
+        "type": "object"
+      },
+      "CheckoutMilestone": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "title": "Accepted",
+            "type": "boolean"
+          },
+          "observed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed At"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stage": {
+            "enum": [
+              "claim",
+              "attempt",
+              "success",
+              "fail",
+              "revise",
+              "blocked"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "state_after": {
+            "enum": [
+              "C",
+              "P",
+              "R",
+              "Q",
+              "B",
+              "E",
+              "F",
+              "S"
+            ],
+            "title": "State After",
+            "type": "string"
+          },
+          "state_before": {
+            "enum": [
+              "C",
+              "P",
+              "R",
+              "Q",
+              "B",
+              "E",
+              "F",
+              "S"
+            ],
+            "title": "State Before",
+            "type": "string"
+          },
+          "task_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Task Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "revision",
+          "task_name",
+          "stage",
+          "state_before",
+          "state_after",
+          "accepted",
+          "observed_at"
+        ],
+        "title": "CheckoutMilestone",
+        "type": "object"
+      },
+      "CheckoutStep": {
+        "additionalProperties": false,
+        "properties": {
+          "checkout_revision": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checkout Revision"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claim",
+                  "attempt",
+                  "success",
+                  "fail",
+                  "revise",
+                  "blocked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "state": {
+            "enum": [
+              "C",
+              "P",
+              "R",
+              "Q",
+              "B",
+              "E",
+              "F",
+              "S"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "task_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Task Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_name",
+          "state",
+          "stage",
+          "checkout_revision"
+        ],
+        "title": "CheckoutStep",
         "type": "object"
       },
       "ConfigIssue": {
@@ -545,6 +803,116 @@
           "version"
         ],
         "title": "DaemonStatus",
+        "type": "object"
+      },
+      "DailyBucket": {
+        "additionalProperties": false,
+        "properties": {
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "evolis_version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Recorded Evolis package version; null for legacy unknowns.",
+            "title": "Evolis Version"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "metrics": {
+            "$ref": "#/components/schemas/RollupMetrics"
+          },
+          "workflow": {
+            "minLength": 1,
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "day",
+          "workflow",
+          "evolis_version",
+          "key",
+          "metrics"
+        ],
+        "title": "DailyBucket",
+        "type": "object"
+      },
+      "DailyInsights": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyBucket"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "dimension": {
+            "enum": [
+              "workflow",
+              "repository",
+              "model",
+              "agent_runtime",
+              "task"
+            ],
+            "title": "Dimension",
+            "type": "string"
+          },
+          "hotspots": {
+            "items": {
+              "$ref": "#/components/schemas/Hotspot"
+            },
+            "title": "Hotspots",
+            "type": "array"
+          },
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/RollupMetrics"
+          },
+          "until": {
+            "format": "date",
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "until",
+          "dimension",
+          "complete",
+          "totals",
+          "days",
+          "hotspots"
+        ],
+        "title": "DailyInsights",
         "type": "object"
       },
       "DefinitionDetail": {
@@ -806,6 +1174,71 @@
           "truncated"
         ],
         "title": "EvidencePreview",
+        "type": "object"
+      },
+      "ExtensionInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "builtin_task_tools": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Builtin Task Tools",
+            "type": "array"
+          },
+          "custom_tools": {
+            "items": {
+              "$ref": "#/components/schemas/_PluginTool"
+            },
+            "title": "Custom Tools",
+            "type": "array"
+          },
+          "hooks": {
+            "items": {
+              "$ref": "#/components/schemas/_Hook"
+            },
+            "title": "Hooks",
+            "type": "array"
+          },
+          "mcp_servers": {
+            "items": {
+              "$ref": "#/components/schemas/_MCPServer"
+            },
+            "title": "Mcp Servers",
+            "type": "array"
+          },
+          "prompt": {
+            "$ref": "#/components/schemas/_PromptStatus"
+          },
+          "scope": {
+            "const": "profile_local",
+            "title": "Scope",
+            "type": "string"
+          },
+          "skills": {
+            "items": {
+              "$ref": "#/components/schemas/_Skill"
+            },
+            "title": "Skills",
+            "type": "array"
+          },
+          "uninspected_skill_sources": {
+            "title": "Uninspected Skill Sources",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scope",
+          "prompt",
+          "skills",
+          "uninspected_skill_sources",
+          "builtin_task_tools",
+          "custom_tools",
+          "mcp_servers",
+          "hooks"
+        ],
+        "title": "ExtensionInventory",
         "type": "object"
       },
       "FeedbackEntry": {
@@ -1210,6 +1643,106 @@
         "title": "HealthMetrics",
         "type": "object"
       },
+      "Hotspot": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "minimum": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Repository"
+          },
+          "subtype": {
+            "minLength": 1,
+            "title": "Subtype",
+            "type": "string"
+          },
+          "task": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Task"
+          },
+          "workflow": {
+            "minLength": 1,
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "workflow",
+          "task",
+          "subtype",
+          "count"
+        ],
+        "title": "Hotspot",
+        "type": "object"
+      },
+      "HotspotRuns": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunRevisionRef"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "since": {
+            "format": "date",
+            "title": "Since",
+            "type": "string"
+          },
+          "until": {
+            "format": "date",
+            "title": "Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "since",
+          "until",
+          "complete",
+          "items",
+          "next_cursor"
+        ],
+        "title": "HotspotRuns",
+        "type": "object"
+      },
       "InputAnswer": {
         "additionalProperties": false,
         "properties": {
@@ -1363,6 +1896,70 @@
         "title": "IntegrationConfiguration",
         "type": "object"
       },
+      "IntegrationProviders": {
+        "additionalProperties": false,
+        "properties": {
+          "antigravity": {
+            "$ref": "#/components/schemas/_HostStatus"
+          },
+          "claude_code": {
+            "$ref": "#/components/schemas/_HostStatus"
+          },
+          "codex": {
+            "$ref": "#/components/schemas/_HostStatus"
+          },
+          "github_cli_detected": {
+            "title": "Github Cli Detected",
+            "type": "boolean"
+          },
+          "github_registry": {
+            "enum": [
+              "configured",
+              "empty",
+              "not_present",
+              "unavailable"
+            ],
+            "title": "Github Registry",
+            "type": "string"
+          },
+          "github_repository_count": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Github Repository Count"
+          },
+          "hermes": {
+            "$ref": "#/components/schemas/_HostStatus"
+          },
+          "pi": {
+            "$ref": "#/components/schemas/_HostStatus"
+          },
+          "s3": {
+            "const": "reserved",
+            "title": "S3",
+            "type": "string"
+          }
+        },
+        "required": [
+          "github_registry",
+          "github_repository_count",
+          "github_cli_detected",
+          "s3",
+          "hermes",
+          "claude_code",
+          "pi",
+          "codex",
+          "antigravity"
+        ],
+        "title": "IntegrationProviders",
+        "type": "object"
+      },
       "IntegrationStatus": {
         "additionalProperties": false,
         "properties": {
@@ -1428,6 +2025,170 @@
           "run_id"
         ],
         "title": "Invalidation",
+        "type": "object"
+      },
+      "MilestonePage": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CheckoutMilestone"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_before_revision": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before Revision"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "enum": [
+                  "claim",
+                  "attempt",
+                  "success",
+                  "fail",
+                  "revise",
+                  "blocked"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "run_id",
+          "revision",
+          "stage",
+          "items",
+          "next_before_revision",
+          "truncated"
+        ],
+        "title": "MilestonePage",
+        "type": "object"
+      },
+      "MulticaAgents": {
+        "additionalProperties": false,
+        "properties": {
+          "agents": {
+            "items": {
+              "$ref": "#/components/schemas/_MulticaAgent"
+            },
+            "title": "Agents",
+            "type": "array"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "workspace_id",
+          "agents"
+        ],
+        "title": "MulticaAgents",
+        "type": "object"
+      },
+      "MulticaConnectionRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "pattern": "^[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]{0,126}[a-zA-Z0-9_-])?$",
+            "title": "Connection",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection"
+        ],
+        "title": "MulticaConnectionRequest",
+        "type": "object"
+      },
+      "MulticaConnectionTest": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "workspace_count": {
+            "minimum": 0,
+            "title": "Workspace Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "workspace_count"
+        ],
+        "title": "MulticaConnectionTest",
+        "type": "object"
+      },
+      "MulticaWorkspaceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "pattern": "^[a-zA-Z0-9_-](?:[a-zA-Z0-9_.-]{0,126}[a-zA-Z0-9_-])?$",
+            "title": "Connection",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection",
+          "workspace_id"
+        ],
+        "title": "MulticaWorkspaceRequest",
+        "type": "object"
+      },
+      "MulticaWorkspaces": {
+        "additionalProperties": false,
+        "properties": {
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/_MulticaWorkspace"
+            },
+            "title": "Workspaces",
+            "type": "array"
+          }
+        },
+        "required": [
+          "workspaces"
+        ],
+        "title": "MulticaWorkspaces",
         "type": "object"
       },
       "NewRelease": {
@@ -2350,6 +3111,242 @@
         "title": "RollbackReceipt",
         "type": "object"
       },
+      "RollupMetrics": {
+        "additionalProperties": false,
+        "properties": {
+          "cache_read_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Read Tokens"
+          },
+          "cache_write_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cache Write Tokens"
+          },
+          "checkouts": {
+            "minimum": 0,
+            "title": "Checkouts",
+            "type": "integer"
+          },
+          "cost_cny": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Cny"
+          },
+          "cost_samples": {
+            "minimum": 0,
+            "title": "Cost Samples",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sum of recorded costs and available configured estimates.",
+            "title": "Cost Usd"
+          },
+          "duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration Ms"
+          },
+          "duration_samples": {
+            "minimum": 0,
+            "title": "Duration Samples",
+            "type": "integer"
+          },
+          "error_classes": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "Error Classes",
+            "type": "object"
+          },
+          "errors": {
+            "minimum": 0,
+            "title": "Errors",
+            "type": "integer"
+          },
+          "events": {
+            "minimum": 0,
+            "title": "Events",
+            "type": "integer"
+          },
+          "friction_codes": {
+            "additionalProperties": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "title": "Friction Codes",
+            "type": "object"
+          },
+          "human_wait_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Human Wait Ms"
+          },
+          "human_wait_samples": {
+            "minimum": 0,
+            "title": "Human Wait Samples",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Tokens"
+          },
+          "output_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Tokens"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Tokens"
+          },
+          "reworks": {
+            "minimum": 0,
+            "title": "Reworks",
+            "type": "integer"
+          },
+          "run_duration_ms": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Duration Ms"
+          },
+          "run_duration_samples": {
+            "minimum": 0,
+            "title": "Run Duration Samples",
+            "type": "integer"
+          },
+          "runs_cancelled": {
+            "minimum": 0,
+            "title": "Runs Cancelled",
+            "type": "integer"
+          },
+          "runs_completed": {
+            "minimum": 0,
+            "title": "Runs Completed",
+            "type": "integer"
+          },
+          "runs_failed": {
+            "minimum": 0,
+            "title": "Runs Failed",
+            "type": "integer"
+          },
+          "runs_started": {
+            "minimum": 0,
+            "title": "Runs Started",
+            "type": "integer"
+          },
+          "usage_samples": {
+            "minimum": 0,
+            "title": "Usage Samples",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "runs_started",
+          "runs_completed",
+          "runs_failed",
+          "runs_cancelled",
+          "events",
+          "errors",
+          "error_classes",
+          "friction_codes",
+          "checkouts",
+          "reworks",
+          "duration_samples",
+          "duration_ms",
+          "run_duration_samples",
+          "run_duration_ms",
+          "human_wait_samples",
+          "human_wait_ms",
+          "usage_samples",
+          "input_tokens",
+          "output_tokens",
+          "cache_read_tokens",
+          "cache_write_tokens",
+          "reasoning_tokens",
+          "cost_samples",
+          "cost_usd",
+          "cost_cny"
+        ],
+        "title": "RollupMetrics",
+        "type": "object"
+      },
       "RunActionOptions": {
         "additionalProperties": false,
         "properties": {
@@ -2399,6 +3396,50 @@
           "recovery"
         ],
         "title": "RunActionOptions",
+        "type": "object"
+      },
+      "RunApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_head": {
+            "pattern": "^[0-9a-f]{40}$",
+            "title": "Candidate Head",
+            "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "expired"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Task Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "task_name",
+          "candidate_head",
+          "expires_at"
+        ],
+        "title": "RunApproval",
         "type": "object"
       },
       "RunDetail": {
@@ -2718,6 +3759,77 @@
         "title": "RunDetail",
         "type": "object"
       },
+      "RunDisclosureSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "blobs": {
+            "items": {
+              "$ref": "#/components/schemas/BlobRef"
+            },
+            "title": "Blobs",
+            "type": "array"
+          },
+          "blobs_truncated": {
+            "title": "Blobs Truncated",
+            "type": "boolean"
+          },
+          "checkout_steps": {
+            "items": {
+              "$ref": "#/components/schemas/CheckoutStep"
+            },
+            "title": "Checkout Steps",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "session": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunSessionLink"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workflow_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow_id",
+          "revision",
+          "checkout_steps",
+          "approval",
+          "session",
+          "blobs",
+          "blobs_truncated"
+        ],
+        "title": "RunDisclosureSummary",
+        "type": "object"
+      },
       "RunIssue": {
         "additionalProperties": false,
         "properties": {
@@ -2744,6 +3856,211 @@
           "url"
         ],
         "title": "RunIssue",
+        "type": "object"
+      },
+      "RunLite": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "enum": [
+              "active",
+              "awaiting_human",
+              "stalled",
+              "pending_wake",
+              "inactive"
+            ],
+            "title": "Activity",
+            "type": "string"
+          },
+          "answerable": {
+            "title": "Answerable",
+            "type": "boolean"
+          },
+          "control_state": {
+            "enum": [
+              "active",
+              "paused",
+              "logged_out",
+              "session_ended",
+              "reconnect_required",
+              "completed",
+              "cancelled",
+              "failed"
+            ],
+            "title": "Control State",
+            "type": "string"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "current_task": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current Task"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "C",
+              "P",
+              "R",
+              "Q",
+              "B",
+              "E",
+              "F",
+              "S"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "status_label": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Label"
+          },
+          "turn_lease": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TurnLease"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current verified Hermes session lease, if known."
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "waiting_since": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Since"
+          },
+          "workflow_id": {
+            "minLength": 1,
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "workflow_id",
+          "revision",
+          "state",
+          "control_state",
+          "activity",
+          "current_task",
+          "created_at",
+          "updated_at",
+          "answerable",
+          "waiting_since",
+          "status_label",
+          "turn_lease"
+        ],
+        "title": "RunLite",
+        "type": "object"
+      },
+      "RunLitePage": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "minimum": 0,
+            "title": "Active",
+            "type": "integer"
+          },
+          "awaiting_human": {
+            "minimum": 0,
+            "title": "Awaiting Human",
+            "type": "integer"
+          },
+          "complete": {
+            "description": "False while the background index is catching up.",
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RunLite"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "total": {
+            "minimum": 0,
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "total",
+          "active",
+          "awaiting_human",
+          "complete"
+        ],
+        "title": "RunLitePage",
         "type": "object"
       },
       "RunMutationReceipt": {
@@ -2870,6 +4187,39 @@
           "expected_revision"
         ],
         "title": "RunRevisionRequest",
+        "type": "object"
+      },
+      "RunSessionLink": {
+        "additionalProperties": false,
+        "properties": {
+          "resume_command": {
+            "title": "Resume Command",
+            "type": "string"
+          },
+          "session_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Session Id",
+            "type": "string"
+          },
+          "session_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Session Url"
+          }
+        },
+        "required": [
+          "session_id",
+          "session_url",
+          "resume_command"
+        ],
+        "title": "RunSessionLink",
         "type": "object"
       },
       "RunSummary": {
@@ -3933,6 +5283,21 @@
         "title": "TrajectoryTreePage",
         "type": "object"
       },
+      "TurnLease": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expires_at"
+        ],
+        "title": "TurnLease",
+        "type": "object"
+      },
       "UpdateCheckRequest": {
         "additionalProperties": false,
         "properties": {
@@ -4045,6 +5410,288 @@
           "override_json"
         ],
         "title": "WorkflowConfiguration",
+        "type": "object"
+      },
+      "_Hook": {
+        "additionalProperties": false,
+        "properties": {
+          "event_count": {
+            "minimum": 0,
+            "title": "Event Count",
+            "type": "integer"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "gateway",
+              "plugin",
+              "shell",
+              "outbound"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "name",
+          "event_count"
+        ],
+        "title": "_Hook",
+        "type": "object"
+      },
+      "_HostStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "adapter": {
+            "enum": [
+              "implemented",
+              "reserved"
+            ],
+            "title": "Adapter",
+            "type": "string"
+          },
+          "local_cli": {
+            "enum": [
+              "detected",
+              "not_detected",
+              "not_checked"
+            ],
+            "title": "Local Cli",
+            "type": "string"
+          }
+        },
+        "required": [
+          "adapter",
+          "local_cli"
+        ],
+        "title": "_HostStatus",
+        "type": "object"
+      },
+      "_MCPServer": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "stdio",
+              "http",
+              "unspecified"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "transport",
+          "enabled"
+        ],
+        "title": "_MCPServer",
+        "type": "object"
+      },
+      "_MulticaAgent": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "online": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Online"
+          },
+          "platform": {
+            "anyOf": [
+              {
+                "enum": [
+                  "windows",
+                  "macos",
+                  "linux"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Platform"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "idle",
+                  "working",
+                  "online",
+                  "offline",
+                  "busy"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "status",
+          "online",
+          "platform"
+        ],
+        "title": "_MulticaAgent",
+        "type": "object"
+      },
+      "_MulticaWorkspace": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "slug": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slug"
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name"
+        ],
+        "title": "_MulticaWorkspace",
+        "type": "object"
+      },
+      "_PluginTool": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "plugin": {
+            "minLength": 1,
+            "title": "Plugin",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "plugin"
+        ],
+        "title": "_PluginTool",
+        "type": "object"
+      },
+      "_PromptStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "identity": {
+            "enum": [
+              "profile_soul",
+              "builtin_fallback",
+              "unavailable"
+            ],
+            "title": "Identity",
+            "type": "string"
+          },
+          "personality_selected": {
+            "title": "Personality Selected",
+            "type": "boolean"
+          },
+          "system_prompt_configured": {
+            "title": "System Prompt Configured",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "identity",
+          "system_prompt_configured",
+          "personality_selected"
+        ],
+        "title": "_PromptStatus",
+        "type": "object"
+      },
+      "_Skill": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "profile",
+              "create_dir",
+              "external_dir"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "source"
+        ],
+        "title": "_Skill",
         "type": "object"
       }
     },
@@ -5270,9 +6917,134 @@
         }
       }
     },
+    "/api/v1/profiles/{profile}/extensions": {
+      "get": {
+        "description": "Read safe Profile-local prompt, skill, tool, MCP and hook metadata. Does not load plugins, evaluate session-specific availability or contact servers. Operator proxy required.",
+        "operationId": "getExtensions",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExtensionInventory"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      }
+    },
     "/api/v1/profiles/{profile}/insights": {
       "get": {
-        "description": "Read Profile health KPIs for a time window.",
+        "description": "Read Profile health KPIs. Use a window or view=rollups for application/vnd.evolis.daily-insights+json; use view=hotspot for application/vnd.evolis.hotspot-runs+json.",
         "operationId": "getInsights",
         "parameters": [
           {
@@ -5304,6 +7076,121 @@
               "format": "date-time",
               "type": "string"
             }
+          },
+          {
+            "description": "Indexed response projection.",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "enum": [
+                "rollups",
+                "hotspot"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "UTC daily rollup window.",
+            "in": "query",
+            "name": "window",
+            "required": false,
+            "schema": {
+              "enum": [
+                "7d",
+                "30d",
+                "90d"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Break down by dimension.",
+            "in": "query",
+            "name": "dim",
+            "required": false,
+            "schema": {
+              "enum": [
+                "workflow",
+                "repository",
+                "model",
+                "agent_runtime",
+                "task"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by workflow.",
+            "in": "query",
+            "name": "workflow_id",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by recorded Evolis package version.",
+            "in": "query",
+            "name": "evolis_version",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Hotspot repository.",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Hotspot task.",
+            "in": "query",
+            "name": "task",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Hotspot subtype.",
+            "in": "query",
+            "name": "subtype",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque continuation for this Profile, route and filter set.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of items.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -5312,6 +7199,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HealthInsights"
+                }
+              },
+              "application/vnd.evolis.daily-insights+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DailyInsights"
+                }
+              },
+              "application/vnd.evolis.hotspot-runs+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HotspotRuns"
                 }
               }
             },
@@ -5858,6 +7755,722 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/integrations/multica/agents": {
+      "post": {
+        "description": "Discover agents in a permitted Multica workspace with a provider read. Operator, Origin and CSRF required.",
+        "operationId": "discoverMulticaAgents",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MulticaWorkspaceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MulticaAgents"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Multica is not enabled for this Profile."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/integrations/multica/test": {
+      "post": {
+        "description": "Check a saved Multica connection with a provider read. Operator, Origin and CSRF required.",
+        "operationId": "testMulticaConnection",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MulticaConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MulticaConnectionTest"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Multica is not enabled for this Profile."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/integrations/multica/workspaces": {
+      "post": {
+        "description": "Discover permitted Multica workspaces with a provider read. Operator, Origin and CSRF required.",
+        "operationId": "discoverMulticaWorkspaces",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MulticaConnectionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MulticaWorkspaces"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Multica is not enabled for this Profile."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/integrations/providers": {
+      "get": {
+        "description": "Read saved GitHub registry and local runtime detection. Does not check authentication or health.",
+        "operationId": "getIntegrationProviders",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IntegrationProviders"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/projects": {
@@ -6639,7 +9252,7 @@
     },
     "/api/v1/profiles/{profile}/runs": {
       "get": {
-        "description": "List committed Runs for this Profile.",
+        "description": "List committed Runs. With view=lite, return application/vnd.evolis.run-lite+json.",
         "operationId": "listRuns",
         "parameters": [
           {
@@ -6732,6 +9345,16 @@
               "minimum": 1,
               "type": "integer"
             }
+          },
+          {
+            "description": "Indexed L0 projection.",
+            "in": "query",
+            "name": "view",
+            "required": false,
+            "schema": {
+              "const": "lite",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -6740,6 +9363,11 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RunPage"
+                }
+              },
+              "application/vnd.evolis.run-lite+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunLitePage"
                 }
               }
             },
@@ -7020,6 +9648,333 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RunActionOptions"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/blobs/{blob_id}/content": {
+      "get": {
+        "description": "Explicit, bounded attachment download. Never prefetch. Requires the header `X-Evolis-Blob-Action: download`. Optional `Range: bytes=start-end` or `bytes=start-` selects one byte window instead of offset/limit.",
+        "operationId": "openRunBlob",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque Run-scoped blob identifier.",
+            "in": "path",
+            "name": "blob_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Zero-based byte offset; cannot be combined with Range.",
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Maximum bytes (defaults to 1 MiB); excludes Range.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "maximum": 1048576,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Complete object within the transfer limit.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "const": "bytes",
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "const": "attachment",
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "maximum": 1048576,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "206": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Partial object, with Content-Range.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "const": "bytes",
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Content-Disposition": {
+                "schema": {
+                  "const": "attachment",
+                  "type": "string"
+                }
+              },
+              "Content-Length": {
+                "schema": {
+                  "maximum": 1048576,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "Content-Range": {
+                "description": "Returned byte span and full object size.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid query, header or duplicate parameter."
+          },
+          "403": {
+            "description": "Explicit marker or operator scope missing."
+          },
+          "404": {
+            "description": "Run or scoped blob not found."
+          },
+          "416": {
+            "description": "Unsatisfiable range, with Content-Range: bytes */size.",
+            "headers": {
+              "Accept-Ranges": {
+                "schema": {
+                  "const": "bytes",
+                  "type": "string"
+                }
+              },
+              "Content-Range": {
+                "description": "Returned byte span and full object size.",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Blob storage unavailable."
+          }
+        },
+        "x-evolis-request-headers": {
+          "Range": {
+            "format": "bytes=start-end or bytes=start-",
+            "required": false
+          },
+          "X-Evolis-Blob-Action": {
+            "required": true,
+            "value": "download"
+          }
+        }
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/blobs/{blob_id}/preview": {
+      "get": {
+        "description": "Read only an independently stored preview, when available.",
+        "operationId": "getRunBlobPreview",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque Run-scoped blob identifier.",
+            "in": "path",
+            "name": "blob_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlobPreview"
                 }
               }
             },
@@ -7766,6 +10721,168 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/milestones": {
+      "get": {
+        "description": "Read newest-first checkout milestones (at most 16 KiB).",
+        "operationId": "getRunMilestones",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exact checkout stage.",
+            "in": "query",
+            "name": "stage",
+            "required": false,
+            "schema": {
+              "enum": [
+                "claim",
+                "attempt",
+                "success",
+                "fail",
+                "revise",
+                "blocked"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Exclusive revision cursor.",
+            "in": "query",
+            "name": "before_revision",
+            "required": false,
+            "schema": {
+              "minimum": 0,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MilestonePage"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/runs/{run_id}/pause": {
@@ -8897,6 +12014,141 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/summary": {
+      "get": {
+        "description": "Read checkout steps and lightweight metadata only.",
+        "operationId": "getRunSummary",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunDisclosureSummary"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/runs/{run_id}/tasks/{task_name}": {

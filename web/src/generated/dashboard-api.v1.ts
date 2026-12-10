@@ -108,6 +108,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/extensions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read safe Profile-local prompt, skill, tool, MCP and hook metadata. Does not load plugins, evaluate session-specific availability or contact servers. Operator proxy required. */
+        get: operations["getExtensions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/insights": {
         parameters: {
             query?: never;
@@ -115,7 +132,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read Profile health KPIs for a time window. */
+        /** @description Read Profile health KPIs. Use a window or view=rollups for application/vnd.evolis.daily-insights+json; use view=hotspot for application/vnd.evolis.hotspot-runs+json. */
         get: operations["getInsights"];
         put?: never;
         post?: never;
@@ -154,6 +171,74 @@ export interface paths {
         put?: never;
         /** @description Save revision-bound local Multica settings. Operator and CSRF required. */
         post: operations["saveIntegrationConfiguration"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/integrations/multica/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Discover agents in a permitted Multica workspace with a provider read. Operator, Origin and CSRF required. */
+        post: operations["discoverMulticaAgents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/integrations/multica/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Check a saved Multica connection with a provider read. Operator, Origin and CSRF required. */
+        post: operations["testMulticaConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/integrations/multica/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Discover permitted Multica workspaces with a provider read. Operator, Origin and CSRF required. */
+        post: operations["discoverMulticaWorkspaces"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/integrations/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read saved GitHub registry and local runtime detection. Does not check authentication or health. */
+        get: operations["getIntegrationProviders"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -236,7 +321,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description List committed Runs for this Profile. */
+        /** @description List committed Runs. With view=lite, return application/vnd.evolis.run-lite+json. */
         get: operations["listRuns"];
         put?: never;
         post?: never;
@@ -272,6 +357,40 @@ export interface paths {
         };
         /** @description Read current Run action eligibility. Operator proxy required. */
         get: operations["getRunActions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/runs/{run_id}/blobs/{blob_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Explicit, bounded attachment download. Never prefetch. Requires the header `X-Evolis-Blob-Action: download`. Optional `Range: bytes=start-end` or `bytes=start-` selects one byte window instead of offset/limit. */
+        get: operations["openRunBlob"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/runs/{run_id}/blobs/{blob_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read only an independently stored preview, when available. */
+        get: operations["getRunBlobPreview"];
         put?: never;
         post?: never;
         delete?: never;
@@ -325,6 +444,23 @@ export interface paths {
         put?: never;
         /** @description Record the first valid answer. Requires loopback, operator scope, same Origin and CSRF token. Forbidden in preview mode. A receipt confirms the commit, not downstream execution. */
         post: operations["answerInteraction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/runs/{run_id}/milestones": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read newest-first checkout milestones (at most 16 KiB). */
+        get: operations["getRunMilestones"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -411,6 +547,23 @@ export interface paths {
         put?: never;
         /** @description Append an RSI observation without changing the Run revision. Operator proxy and CSRF required. */
         post: operations["recordFeedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/runs/{run_id}/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read checkout steps and lightweight metadata only. */
+        get: operations["getRunSummary"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -914,6 +1067,38 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** BlobPreview */
+        BlobPreview: {
+            /** Available */
+            available: boolean;
+            /** Blob Id */
+            blob_id: string;
+            /** Byte Size */
+            byte_size: number;
+            /** Mime */
+            mime: string;
+            /** Preview Head */
+            preview_head: string | null;
+            /** Truncated */
+            truncated: boolean;
+            /** Uri */
+            uri: string;
+        };
+        /** BlobRef */
+        BlobRef: {
+            /** Blob Id */
+            blob_id: string;
+            /** Byte Size */
+            byte_size: number;
+            /** Mime */
+            mime: string;
+            /** Preview Head */
+            preview_head: string | null;
+            /** Truncated */
+            truncated: boolean;
+            /** Uri */
+            uri: string;
+        };
         /** BlockedRun */
         BlockedRun: {
             /**
@@ -946,6 +1131,46 @@ export interface components {
              */
             reason: string;
         };
+        /** CheckoutMilestone */
+        CheckoutMilestone: {
+            /** Accepted */
+            accepted: boolean;
+            /** Observed At */
+            observed_at: string | null;
+            /** Revision */
+            revision: number;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "claim" | "attempt" | "success" | "fail" | "revise" | "blocked";
+            /**
+             * State After
+             * @enum {string}
+             */
+            state_after: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
+            /**
+             * State Before
+             * @enum {string}
+             */
+            state_before: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
+            /** Task Name */
+            task_name: string;
+        };
+        /** CheckoutStep */
+        CheckoutStep: {
+            /** Checkout Revision */
+            checkout_revision: number | null;
+            /** Stage */
+            stage: ("claim" | "attempt" | "success" | "fail" | "revise" | "blocked") | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
+            /** Task Name */
+            task_name: string;
+        };
         /** ConfigIssue */
         ConfigIssue: {
             /**
@@ -975,6 +1200,49 @@ export interface components {
             state: "running" | "stopped" | "starting" | "unavailable";
             /** Version */
             version: string | null;
+        };
+        /** DailyBucket */
+        DailyBucket: {
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * Evolis Version
+             * @description Recorded Evolis package version; null for legacy unknowns.
+             */
+            evolis_version: string | null;
+            /** Key */
+            key: string | null;
+            metrics: components["schemas"]["RollupMetrics"];
+            /** Workflow */
+            workflow: string;
+        };
+        /** DailyInsights */
+        DailyInsights: {
+            /** Complete */
+            complete: boolean;
+            /** Days */
+            days: components["schemas"]["DailyBucket"][];
+            /**
+             * Dimension
+             * @enum {string}
+             */
+            dimension: "workflow" | "repository" | "model" | "agent_runtime" | "task";
+            /** Hotspots */
+            hotspots: components["schemas"]["Hotspot"][];
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+            totals: components["schemas"]["RollupMetrics"];
+            /**
+             * Until
+             * Format: date
+             */
+            until: string;
         };
         /** DefinitionDetail */
         DefinitionDetail: {
@@ -1067,6 +1335,27 @@ export interface components {
             text: string | null;
             /** Truncated */
             truncated: boolean;
+        };
+        /** ExtensionInventory */
+        ExtensionInventory: {
+            /** Builtin Task Tools */
+            builtin_task_tools: string[];
+            /** Custom Tools */
+            custom_tools: components["schemas"]["_PluginTool"][];
+            /** Hooks */
+            hooks: components["schemas"]["_Hook"][];
+            /** Mcp Servers */
+            mcp_servers: components["schemas"]["_MCPServer"][];
+            prompt: components["schemas"]["_PromptStatus"];
+            /**
+             * Scope
+             * @constant
+             */
+            scope: "profile_local";
+            /** Skills */
+            skills: components["schemas"]["_Skill"][];
+            /** Uninspected Skill Sources */
+            uninspected_skill_sources: boolean;
         };
         /** FeedbackEntry */
         FeedbackEntry: {
@@ -1185,6 +1474,38 @@ export interface components {
             /** Waste Rate */
             waste_rate: number | null;
         };
+        /** Hotspot */
+        Hotspot: {
+            /** Count */
+            count: number;
+            /** Repository */
+            repository: string | null;
+            /** Subtype */
+            subtype: string;
+            /** Task */
+            task: string | null;
+            /** Workflow */
+            workflow: string;
+        };
+        /** HotspotRuns */
+        HotspotRuns: {
+            /** Complete */
+            complete: boolean;
+            /** Items */
+            items: components["schemas"]["RunRevisionRef"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /**
+             * Since
+             * Format: date
+             */
+            since: string;
+            /**
+             * Until
+             * Format: date
+             */
+            until: string;
+        };
         /** InputAnswer */
         InputAnswer: {
             /**
@@ -1245,6 +1566,28 @@ export interface components {
             /** Settings Json */
             settings_json: string;
         };
+        /** IntegrationProviders */
+        IntegrationProviders: {
+            antigravity: components["schemas"]["_HostStatus"];
+            claude_code: components["schemas"]["_HostStatus"];
+            codex: components["schemas"]["_HostStatus"];
+            /** Github Cli Detected */
+            github_cli_detected: boolean;
+            /**
+             * Github Registry
+             * @enum {string}
+             */
+            github_registry: "configured" | "empty" | "not_present" | "unavailable";
+            /** Github Repository Count */
+            github_repository_count: number | null;
+            hermes: components["schemas"]["_HostStatus"];
+            pi: components["schemas"]["_HostStatus"];
+            /**
+             * S3
+             * @constant
+             */
+            s3: "reserved";
+        };
         /** IntegrationStatus */
         IntegrationStatus: {
             /** Connection Count */
@@ -1263,6 +1606,55 @@ export interface components {
             resource: "runs" | "run" | "trajectory" | "insights" | "system";
             /** Run Id */
             run_id: string | null;
+        };
+        /** MilestonePage */
+        MilestonePage: {
+            /** Items */
+            items: components["schemas"]["CheckoutMilestone"][];
+            /** Next Before Revision */
+            next_before_revision: number | null;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+            /** Stage */
+            stage: ("claim" | "attempt" | "success" | "fail" | "revise" | "blocked") | null;
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** MulticaAgents */
+        MulticaAgents: {
+            /** Agents */
+            agents: components["schemas"]["_MulticaAgent"][];
+            /** Workspace Id */
+            workspace_id: string;
+        };
+        /** MulticaConnectionRequest */
+        MulticaConnectionRequest: {
+            /** Connection */
+            connection: string;
+        };
+        /** MulticaConnectionTest */
+        MulticaConnectionTest: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /** Workspace Count */
+            workspace_count: number;
+        };
+        /** MulticaWorkspaceRequest */
+        MulticaWorkspaceRequest: {
+            /** Connection */
+            connection: string;
+            /** Workspace Id */
+            workspace_id: string;
+        };
+        /** MulticaWorkspaces */
+        MulticaWorkspaces: {
+            /** Workspaces */
+            workspaces: components["schemas"]["_MulticaWorkspace"][];
         };
         /** NewRelease */
         NewRelease: {
@@ -1607,6 +1999,66 @@ export interface components {
              */
             target: "develop" | "main";
         };
+        /** RollupMetrics */
+        RollupMetrics: {
+            /** Cache Read Tokens */
+            cache_read_tokens: number | null;
+            /** Cache Write Tokens */
+            cache_write_tokens: number | null;
+            /** Checkouts */
+            checkouts: number;
+            /** Cost Cny */
+            cost_cny: number | null;
+            /** Cost Samples */
+            cost_samples: number;
+            /**
+             * Cost Usd
+             * @description Sum of recorded costs and available configured estimates.
+             */
+            cost_usd: number | null;
+            /** Duration Ms */
+            duration_ms: number | null;
+            /** Duration Samples */
+            duration_samples: number;
+            /** Error Classes */
+            error_classes: {
+                [key: string]: number;
+            };
+            /** Errors */
+            errors: number;
+            /** Events */
+            events: number;
+            /** Friction Codes */
+            friction_codes: {
+                [key: string]: number;
+            };
+            /** Human Wait Ms */
+            human_wait_ms: number | null;
+            /** Human Wait Samples */
+            human_wait_samples: number;
+            /** Input Tokens */
+            input_tokens: number | null;
+            /** Output Tokens */
+            output_tokens: number | null;
+            /** Reasoning Tokens */
+            reasoning_tokens: number | null;
+            /** Reworks */
+            reworks: number;
+            /** Run Duration Ms */
+            run_duration_ms: number | null;
+            /** Run Duration Samples */
+            run_duration_samples: number;
+            /** Runs Cancelled */
+            runs_cancelled: number;
+            /** Runs Completed */
+            runs_completed: number;
+            /** Runs Failed */
+            runs_failed: number;
+            /** Runs Started */
+            runs_started: number;
+            /** Usage Samples */
+            usage_samples: number;
+        };
         /** RunActionOptions */
         RunActionOptions: {
             /** Cancel */
@@ -1628,6 +2080,20 @@ export interface components {
             retry_ready: boolean;
             /** Wake */
             wake: boolean;
+        };
+        /** RunApproval */
+        RunApproval: {
+            /** Candidate Head */
+            candidate_head: string;
+            /** Expires At */
+            expires_at: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "expired";
+            /** Task Name */
+            task_name: string;
         };
         /** RunDetail */
         RunDetail: {
@@ -1723,12 +2189,85 @@ export interface components {
             /** Workflow Id */
             workflow_id: string;
         };
+        /** RunDisclosureSummary */
+        RunDisclosureSummary: {
+            approval: components["schemas"]["RunApproval"] | null;
+            /** Blobs */
+            blobs: components["schemas"]["BlobRef"][];
+            /** Blobs Truncated */
+            blobs_truncated: boolean;
+            /** Checkout Steps */
+            checkout_steps: components["schemas"]["CheckoutStep"][];
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+            session: components["schemas"]["RunSessionLink"] | null;
+            /** Workflow Id */
+            workflow_id: string;
+        };
         /** RunIssue */
         RunIssue: {
             /** Identifier */
             identifier: string;
             /** Url */
             url: string | null;
+        };
+        /** RunLite */
+        RunLite: {
+            /**
+             * Activity
+             * @enum {string}
+             */
+            activity: "active" | "awaiting_human" | "stalled" | "pending_wake" | "inactive";
+            /** Answerable */
+            answerable: boolean;
+            /**
+             * Control State
+             * @enum {string}
+             */
+            control_state: "active" | "paused" | "logged_out" | "session_ended" | "reconnect_required" | "completed" | "cancelled" | "failed";
+            /** Created At */
+            created_at: string | null;
+            /** Current Task */
+            current_task: string | null;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "C" | "P" | "R" | "Q" | "B" | "E" | "F" | "S";
+            /** Status Label */
+            status_label: string | null;
+            /** @description Current verified Hermes session lease, if known. */
+            turn_lease: components["schemas"]["TurnLease"] | null;
+            /** Updated At */
+            updated_at: string | null;
+            /** Waiting Since */
+            waiting_since: string | null;
+            /** Workflow Id */
+            workflow_id: string;
+        };
+        /** RunLitePage */
+        RunLitePage: {
+            /** Active */
+            active: number;
+            /** Awaiting Human */
+            awaiting_human: number;
+            /**
+             * Complete
+             * @description False while the background index is catching up.
+             */
+            complete: boolean;
+            /** Items */
+            items: components["schemas"]["RunLite"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /** Total */
+            total: number;
         };
         /** RunMutationReceipt */
         RunMutationReceipt: {
@@ -1770,6 +2309,15 @@ export interface components {
         RunRevisionRequest: {
             /** Expected Revision */
             expected_revision: number;
+        };
+        /** RunSessionLink */
+        RunSessionLink: {
+            /** Resume Command */
+            resume_command: string;
+            /** Session Id */
+            session_id: string;
+            /** Session Url */
+            session_url: string | null;
         };
         /** RunSummary */
         RunSummary: {
@@ -2124,6 +2672,14 @@ export interface components {
             /** Next Cursor */
             next_cursor: string | null;
         };
+        /** TurnLease */
+        TurnLease: {
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+        };
         /** UpdateCheckRequest */
         UpdateCheckRequest: {
             /** Include Test */
@@ -2166,6 +2722,94 @@ export interface components {
             override_json: string;
             /** Revision */
             revision: string;
+        };
+        /** _Hook */
+        _Hook: {
+            /** Event Count */
+            event_count: number;
+            /** Name */
+            name: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "gateway" | "plugin" | "shell" | "outbound";
+        };
+        /** _HostStatus */
+        _HostStatus: {
+            /**
+             * Adapter
+             * @enum {string}
+             */
+            adapter: "implemented" | "reserved";
+            /**
+             * Local Cli
+             * @enum {string}
+             */
+            local_cli: "detected" | "not_detected" | "not_checked";
+        };
+        /** _MCPServer */
+        _MCPServer: {
+            /** Enabled */
+            enabled: boolean;
+            /** Name */
+            name: string;
+            /**
+             * Transport
+             * @enum {string}
+             */
+            transport: "stdio" | "http" | "unspecified";
+        };
+        /** _MulticaAgent */
+        _MulticaAgent: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Online */
+            online: boolean | null;
+            /** Platform */
+            platform: ("windows" | "macos" | "linux") | null;
+            /** Status */
+            status: ("idle" | "working" | "online" | "offline" | "busy") | null;
+        };
+        /** _MulticaWorkspace */
+        _MulticaWorkspace: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string | null;
+            /** Slug */
+            slug: string | null;
+        };
+        /** _PluginTool */
+        _PluginTool: {
+            /** Name */
+            name: string;
+            /** Plugin */
+            plugin: string;
+        };
+        /** _PromptStatus */
+        _PromptStatus: {
+            /**
+             * Identity
+             * @enum {string}
+             */
+            identity: "profile_soul" | "builtin_fallback" | "unavailable";
+            /** Personality Selected */
+            personality_selected: boolean;
+            /** System Prompt Configured */
+            system_prompt_configured: boolean;
+        };
+        /** _Skill */
+        _Skill: {
+            /** Name */
+            name: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "profile" | "create_dir" | "external_dir";
         };
     };
     responses: never;
@@ -2932,6 +3576,89 @@ export interface operations {
             };
         };
     };
+    getExtensions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExtensionInventory"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     getInsights: {
         parameters: {
             query?: {
@@ -2939,6 +3666,26 @@ export interface operations {
                 since?: string;
                 /** @description Exclusive end timestamp (RFC 3339). */
                 until?: string;
+                /** @description Indexed response projection. */
+                view?: "rollups" | "hotspot";
+                /** @description UTC daily rollup window. */
+                window?: "7d" | "30d" | "90d";
+                /** @description Break down by dimension. */
+                dim?: "workflow" | "repository" | "model" | "agent_runtime" | "task";
+                /** @description Filter by workflow. */
+                workflow_id?: string;
+                /** @description Filter by recorded Evolis package version. */
+                evolis_version?: string;
+                /** @description Hotspot repository. */
+                repository?: string;
+                /** @description Hotspot task. */
+                task?: string;
+                /** @description Hotspot subtype. */
+                subtype?: string;
+                /** @description Opaque continuation for this Profile, route and filter set. */
+                cursor?: string;
+                /** @description Maximum number of items. */
+                limit?: number;
             };
             header?: never;
             path: {
@@ -2956,6 +3703,8 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthInsights"];
+                    "application/vnd.evolis.daily-insights+json": components["schemas"]["DailyInsights"];
+                    "application/vnd.evolis.hotspot-runs+json": components["schemas"]["HotspotRuns"];
                 };
             };
             /** @description Invalid input, query or cursor. */
@@ -3280,6 +4029,458 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    discoverMulticaAgents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MulticaWorkspaceRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MulticaAgents"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Multica is not enabled for this Profile. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    testMulticaConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MulticaConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MulticaConnectionTest"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Multica is not enabled for this Profile. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    discoverMulticaWorkspaces: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MulticaConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MulticaWorkspaces"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Multica is not enabled for this Profile. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getIntegrationProviders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IntegrationProviders"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };
@@ -3822,6 +5023,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
+                /** @description Indexed L0 projection. */
+                view?: "lite";
             };
             header?: never;
             path: {
@@ -3839,6 +5042,7 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunPage"];
+                    "application/vnd.evolis.run-lite+json": components["schemas"]["RunLitePage"];
                 };
             };
             /** @description Invalid input, query or cursor. */
@@ -4012,6 +5216,182 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunActionOptions"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    openRunBlob: {
+        parameters: {
+            query?: {
+                /** @description Zero-based byte offset; cannot be combined with Range. */
+                offset?: number;
+                /** @description Maximum bytes (defaults to 1 MiB); excludes Range. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+                /** @description Opaque Run-scoped blob identifier. */
+                blob_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Complete object within the transfer limit. */
+            200: {
+                headers: {
+                    "Accept-Ranges"?: "bytes";
+                    "Cache-Control"?: "no-store";
+                    "Content-Disposition"?: "attachment";
+                    "Content-Length"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Partial object, with Content-Range. */
+            206: {
+                headers: {
+                    "Accept-Ranges"?: "bytes";
+                    "Cache-Control"?: "no-store";
+                    "Content-Disposition"?: "attachment";
+                    "Content-Length"?: number;
+                    /** @description Returned byte span and full object size. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Invalid query, header or duplicate parameter. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Explicit marker or operator scope missing. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Run or scoped blob not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsatisfiable range, with Content-Range: bytes *\/size. */
+            416: {
+                headers: {
+                    "Accept-Ranges"?: "bytes";
+                    /** @description Returned byte span and full object size. */
+                    "Content-Range"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Blob storage unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    getRunBlobPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+                /** @description Opaque Run-scoped blob identifier. */
+                blob_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlobPreview"];
                 };
             };
             /** @description Invalid input, query or cursor. */
@@ -4424,6 +5804,96 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getRunMilestones: {
+        parameters: {
+            query?: {
+                /** @description Exact checkout stage. */
+                stage?: "claim" | "attempt" | "success" | "fail" | "revise" | "blocked";
+                /** @description Exclusive revision cursor. */
+                before_revision?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MilestonePage"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };
@@ -5102,6 +6572,91 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getRunSummary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunDisclosureSummary"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };

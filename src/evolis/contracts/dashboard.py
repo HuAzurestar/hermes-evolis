@@ -13,8 +13,12 @@ from evolis.contracts.dashboard_mutations import (CancelRunRequest, Count, NonEm
                                                  WireModel)
 from evolis.ports.trajectory import ErrorClass, FrictionCode
 from .dashboard_assets import asset_operations
+from .dashboard_disclosure import disclosure_operations, disclosure_stream_operation
+from .dashboard_extensions import extension_operations
 from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
+from .dashboard_rollups import (DAILY_MEDIA, HOTSPOT_MEDIA, RUN_LITE_MEDIA, ControlState, RunActivity,
+                                RunRevisionRef, TaskState, rollup_parameters, with_rollup_responses)
 from .dashboard_rsi import rsi_operations
 from .dashboard_train import train_operations
 from .dashboard_trajectory import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
@@ -37,12 +41,8 @@ PullUrl = Annotated[
 ]
 Limit = Annotated[int, Field(ge=1, le=200)]
 Rate = Annotated[float, Field(ge=0, le=1)]
-TaskState = Literal['C', 'P', 'R', 'Q', 'B', 'E', 'F', 'S']
 RunStatus = Literal['active', 'completed', 'inactive']
 RunSort = Literal['active_first', 'created_desc', 'updated_desc', 'waiting_asc']
-ControlState = Literal['active', 'paused', 'logged_out', 'session_ended', 'reconnect_required',
-                       'completed', 'cancelled', 'failed']
-RunActivity = Literal['active', 'awaiting_human', 'stalled', 'pending_wake', 'inactive']
 WaitCause = Literal['host_approval_timeout', 'ci_not_triggered', 'work_budget_exhausted']
 ServiceHealth = Literal['ok', 'degraded', 'unavailable']
 
@@ -234,11 +234,6 @@ class FrictionCount(WireModel):
     count: Count
 
 
-class RunRevisionRef(WireModel):
-    run_id: RunId
-    revision: Count
-
-
 class FrictionHotspot(WireModel):
     repository: NonEmpty = Field(description='Safe repository label, not a URL or local path.')
     workflow: NonEmpty
@@ -330,8 +325,9 @@ ERRORS = {
 def _profile_and_task_operations(operation, parameter, run_id):
     for register in (asset_operations, project_operations, train_operations):
         register(operation, parameter)
-    for register in (integration_operations, update_operations):
+    for register in (extension_operations, integration_operations, update_operations):
         register(operation)
+    disclosure_operations(operation, parameter, run_id)
     operation('/api/v1/profiles', 'listProfiles', 'List visible Profile names.', ProfileList, [
         parameter('current', ProfileName, description='Client-selected Profile; omit for launcher selection.')])
     task = parameter('task_name', NonEmpty, location='path', description='Frozen Task identifier.')
@@ -425,14 +421,18 @@ def openapi_document() -> dict:
         paths.setdefault('/api/v1/profiles/{profile}' + path if scoped else path, {})['post' if body else 'get'] = entry
     _profile_and_task_operations(operation, parameter, run_id)
     _run_mutations(operation, parameter, run_id)
-    operation('/runs', 'listRuns', 'List committed Runs for this Profile.', RunPage, [*filters, *page])
+    disclosure_stream_operation(paths, parameter, profile, run_id)
+    operation('/runs', 'listRuns', f'List committed Runs. With view=lite, return {RUN_LITE_MEDIA}.', RunPage,
+              [*filters, *page, parameter('view', Literal['lite'], description='Indexed L0 projection.')])
     operation('/runs/{run_id}', 'getRun', 'Read exact committed Run detail or the latest revision. '
               'Historical revisions never expose actionable interactions.', RunDetail, [run_id, revision])
     operation('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', 'Read a page of narrated nodes in parent-first order.',
               TrajectoryTreePage, [run_id, *page])
     operation('/runs/{run_id}/trajectory/events', 'listTrajectoryEvents', 'Read the raw timeline of redacted event records.',
               TrajectoryEventPage, [run_id, *page])
-    operation('/insights', 'getInsights', 'Read Profile health KPIs for a time window.', HealthInsights, [since, until])
+    operation('/insights', 'getInsights', f'Read Profile health KPIs. Use a window or view=rollups for {DAILY_MEDIA}; '
+              f'use view=hotspot for {HOTSPOT_MEDIA}.', HealthInsights,
+              [since, until, *rollup_parameters(parameter), *page])
     operation('/runs/{run_id}/interactions/{interaction_id}/answer', 'answerInteraction',
               'Record the first valid answer. Requires loopback, operator scope, same Origin and CSRF token. '
               'Forbidden in preview mode. A receipt confirms the commit, not downstream execution.',
@@ -450,7 +450,7 @@ def openapi_document() -> dict:
         'openapi': '3.1.0', 'info': {'title': 'Evolis Dashboard API', 'version': '1.0.0',
                  'description': 'Contract only; no runtime implementation is implied. Same-origin loopback '
                                 'operator access; separately scoped tailnet preview is read-only.'},
-        'paths': paths,
+        'paths': with_rollup_responses(paths, schema),
         'components': {'schemas': schemas, 'securitySchemes': {'DashboardCsrf': {
             'type': 'apiKey', 'in': 'header', 'name': 'X-Evolis-CSRF',
             'description': 'Local browser CSRF token bound to the operator; not standalone authentication.',
