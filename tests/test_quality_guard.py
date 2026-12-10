@@ -171,6 +171,55 @@ class QualityGuardTests(unittest.TestCase):
         with self.assertRaisesRegex(guard.GuardError, 'non-baselinable'):
             guard.load_baseline(guard.render_baseline(keys), 'test')
 
+    @unittest.skipUnless(find_spec('ruff'), 'install .[quality] for Ruff integration tests')
+    def test_any_scopes_and_nested_annotations(self):
+        shutil.copyfile(guard.ROOT / 'pyproject.toml', self.root / 'pyproject.toml')
+        fixture = (
+            'from typing import Annotated, Any as Dynamic, Literal, TypeAlias\n'
+            '\n'
+            'def example(direct: Dynamic, nested: dict[str, Dynamic]) -> None:  # noqa: ANN401\n'
+            '    count: int = len(nested)\n'
+            '    assert direct is not None and count >= 0\n'
+            '\n'
+            'A: TypeAlias = dict[str, Dynamic]\n'
+            'quoted: "list[Dynamic]" = []\n'
+            'safe: Annotated[Literal["Dynamic"], "Dynamic"] = "Dynamic"\n'
+        )
+        for folder in ('ports', 'core', 'contracts', 'connectors'):
+            path = self.root / guard.SOURCE / folder / 'fixture.py'
+            path.parent.mkdir(parents=True)
+            path.write_text(fixture, encoding='utf-8')
+        native = guard.collect(self.root, 'ruff', guard.commands()['ruff'])
+        direct = [d for d in native if d.key[1] == 'ANN401']
+        nested = guard.annotation_findings(self.root, native)
+        self.assertEqual({Path(d.key[0]).parent.name for d in direct}, {'ports', 'core', 'contracts'})
+        self.assertEqual(len(direct), 3)
+        for scope in guard.ANNOTATION_SCOPES:
+            self.assertEqual({d.line for d in nested if Path(d.key[0]).is_relative_to(scope)}, {3, 7, 8})
+        self.assertEqual(len(nested), 9)
+
+    @unittest.skipUnless(find_spec('ruff'), 'install .[quality] for Ruff integration tests')
+    def test_bootstrap_cannot_baseline_a_new_annotation(self):
+        source = self.root / guard.ANNOTATION_SCOPES[0] / 'fixture.py'
+        source.parent.mkdir(parents=True)
+        original = 'from typing import Any\n\nold: list[Any] = []\n'
+        source.write_text(original, encoding='utf-8')
+        (self.root / 'scripts').mkdir()
+        (self.root / 'scripts/quality_guard.py').write_text('# Old guard schema\n', encoding='utf-8')
+        git = ['git', '-C', str(self.root)]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        subprocess.run([*git, 'add', '.'], check=True)
+        tree = subprocess.check_output([*git, 'write-tree'], text=True).strip()
+        ref = subprocess.check_output([*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                                       'commit-tree', tree, '-m', 'fixture'], text=True).strip()
+        source.write_text(original + 'new: list[Any] = []\n', encoding='utf-8')
+        trusted = guard.trusted_baselines(self.root, ref)['ruff']
+        findings = guard.annotation_findings(self.root, [])
+        counts = Counter(d.key for d in findings)
+        self.assertEqual(trusted.total(), 1)
+        self.assertEqual((counts - trusted).total(), 1)
+        self.assertEqual((counts - trusted), Counter({findings[-1].key: 1}))
+
     @unittest.skipUnless(find_spec('pyright'), 'install .[quality] for Pyright integration tests')
     def test_pyright_strict_scope_and_basic_type_errors(self):
         shutil.copyfile(guard.ROOT / 'pyproject.toml', self.root / 'pyproject.toml')

@@ -56,6 +56,7 @@ class Findings:
     private_counts: Counter[str] = field(default_factory=Counter)
     missing_all: dict[str, str] = field(default_factory=dict)
     oversized: dict[str, int] = field(default_factory=dict)
+    underscore_paths: dict[str, str] = field(default_factory=dict)
     invalid: list[str] = field(default_factory=list)
     reverse_sites: int = 0
     private_sites: int = 0
@@ -67,6 +68,7 @@ class Findings:
             'private_imports': sorted(self.private),
             'missing_all': sorted(self.missing_all),
             'oversized_files': dict(sorted(self.oversized.items())),
+            'underscore_paths': sorted(self.underscore_paths),
         }
 
 
@@ -150,7 +152,19 @@ def bound_names(node: ast.stmt) -> set[str]:
     return set()
 
 
+def check_underscore_paths(module: Module, found: Findings) -> None:
+    path = Path(module.path)
+    for part in (path, *path.parents):
+        if part == SOURCE:
+            break
+        name = part.stem if part == path else part.name
+        if name.startswith('_') and not (part == path and name in {'__init__', '__main__'}):
+            key = part.as_posix()
+            found.underscore_paths[key] = f'{key}: underscore-prefixed module or package name'
+
+
 def check_module(module: Module, found: Findings) -> None:
+    check_underscore_paths(module, found)
     if module.lines > MAX_LINES:
         found.oversized[module.path] = module.lines
     has_public = any(not name.startswith('_') for stmt in module.tree.body for name in bound_names(stmt))
@@ -218,9 +232,11 @@ def scan(root: Path) -> Findings:
     return found
 
 
-def load_baseline(text: str) -> dict:
+def load_baseline(text: str, *, legacy: bool = False) -> dict:
     baseline = json.loads(text)
-    lists = ('reverse_imports', 'private_imports', 'missing_all')
+    lists = ('reverse_imports', 'private_imports', 'missing_all', 'underscore_paths')
+    if legacy and isinstance(baseline, dict):
+        baseline.setdefault('underscore_paths', [])
     if not isinstance(baseline, dict) or baseline.keys() != {*lists, 'oversized_files'}:
         raise ValueError('invalid architecture baseline keys')
     for key in lists:
@@ -237,7 +253,7 @@ def load_baseline(text: str) -> dict:
 def check_current(found: Findings, baseline: dict) -> list[str]:
     errors = list(found.invalid)
     for key, actual in (('reverse_imports', found.reverse), ('private_imports', found.private),
-                        ('missing_all', found.missing_all)):
+                        ('missing_all', found.missing_all), ('underscore_paths', found.underscore_paths)):
         allowed = set(baseline[key])
         errors.extend(actual[name] for name in sorted(actual.keys() - allowed))
         errors.extend(f'{key}: remove stale baseline entry {name}' for name in sorted(allowed - actual.keys()))
@@ -321,8 +337,13 @@ def check_base(
     if old is None:
         notes.append(f'{BASELINE} absent at {ref}; bootstrap (no prior AST baseline)')
     else:
-        previous = load_baseline(old)
-        for key in ('reverse_imports', 'private_imports', 'missing_all'):
+        previous = load_baseline(old, legacy=True)
+        # The only pre-rule allowance is the tracked legacy Hermes plugin tree.
+        # Once the schema is present, removing the allowance makes it non-renewable.
+        plugin = (SOURCE / '_plugin').as_posix()
+        if 'underscore_paths' not in json.loads(old) and git_file(root, commit, f'{plugin}/__init__.py') is not None:
+            previous['underscore_paths'] = [plugin]
+        for key in ('reverse_imports', 'private_imports', 'missing_all', 'underscore_paths'):
             errors.extend(f'{key}: new baseline entry vs {ref}: {entry}'
                           for entry in sorted(set(baseline[key]) - set(previous[key])))
         for path, ceiling in sorted(baseline['oversized_files'].items()):
@@ -364,7 +385,8 @@ def main() -> int:
     sys.stdout.write(f'Architecture {"FAIL" if errors else "OK"}: {len(found.reverse)} reverse edges '
                      f'({found.reverse_sites} import bindings), {len(found.private_counts)} private import identities '
                      f'({found.private_sites} bindings across {len(private_files)} files), '
-                     f'{len(found.missing_all)} missing __all__, {len(found.oversized)} oversized files.\n')
+                     f'{len(found.missing_all)} missing __all__, {len(found.oversized)} oversized files, '
+                     f'{len(found.underscore_paths)} underscore-prefixed paths.\n')
     return int(bool(errors))
 
 
