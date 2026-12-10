@@ -29,7 +29,7 @@ def options(views, run_id, _params) -> RunActionOptions:
         return RunActionOptions(expected_revision=revision, cancel=False, wake=False, retry_ready=False, recovery=None)
     observed = read_observations(views.queries.store, snapshot)
     offer = pending_clarify_wake(snapshot, observed)
-    wake_eligible = bool(offer and wake_diagnostics(snapshot, observed, offer=offer)['retry_eligible'])
+    wake_eligible = bool(offer and wake_diagnostics(snapshot, observed, offer=offer)['pending'])
     waiting, request = ready_wait(snapshot)
     pending = pending_clarify(snapshot)
     recovery = None

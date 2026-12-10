@@ -290,7 +290,6 @@
     "src/evolis/surfaces/dashboard/dashboard_runs.py",
     "src/evolis/surfaces/dashboard/dashboard_trajectory.py",
     "src/evolis/surfaces/dashboard/dashboard_updates.py",
-    "src/evolis/surfaces/dashboard/dashboard_wake.py",
     "src/evolis/surfaces/dashboard/preview_serve.py",
     "src/evolis/workflows/development/builtin_collaboration.py",
     "src/evolis/workflows/development/builtin_development.py",
@@ -310,7 +309,7 @@
     "src/evolis/workflows/release_promote/release_promotion.py"
   ],
   "oversized_files": {
-    "src/evolis/_plugin/__init__.py": 992,
+    "src/evolis/_plugin/__init__.py": 991,
     "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
     "src/evolis/connectors/git/workspace.py": 549,
     "src/evolis/connectors/github/github_delivery.py": 780,

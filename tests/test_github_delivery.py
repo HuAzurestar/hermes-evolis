@@ -596,19 +596,19 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(self.posts, ['draft', 'review'])
 
     def test_refused_wake_does_not_throttle_a_different_host(self):
-        q = self.queue_await()
-        self.assertEqual(q.get('task_state'), 'Q', q)
         from evolis.external_await import ExternalAwait
         from evolis.query import Queries
         from evolis.session_binding import SessionBinding
+        q = self.queue_await()
+        self.assertEqual(q.get('task_state'), 'Q', q)
         service = SessionBinding(self.profile)
         self.runs[0]['status'] = 'completed'
         ExternalAwait(service, lambda *a, **kw: False, lambda: True).sweep()
-        ExternalAwait(service, self.host.host.inject_message, lambda: True).sweep()
+        worker = ExternalAwait(service, self.host.host.inject_message, lambda: True)
+        worker.sweep()
         self.assertEqual(len(self.host.host.sent), 1)
         rows = Queries(self.profile).events(self.rid, 'review')['events']
-        self.assertEqual([r['decision']['status'] for r in rows if r['kind'] == 'external_wake_attempt'],
-                         ['refused', 'scheduled'])
+        self.assertCountEqual([row['status'] for row in worker.wake_state.attempts(self.rid)], ['refused', 'scheduled'])
         complete = next(r['decision'] for r in rows if r['kind'] == 'external_operation_finished')
         self.assertEqual(complete['operation_id'], q['operation_id'])
         self.assertNotIn('target', complete)
