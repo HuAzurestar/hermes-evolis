@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from .engine import PreparedBatch, Train
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .planning import Car
+from .queue import external_prerequisites
 
 __all__ = ['QueuePreparation', 'prepare_queue_batch', 'validate_selection']
 
@@ -24,6 +25,9 @@ def validate_selection(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> No
     # The queue head can release independently of a proposed batch or tail job.
     if not selected or (selected not in snapshot.plan.batches and selected != snapshot.plan.ready[:1]):
         raise ValueError('Selection does not match a planned batch')
+    by_id = {node.run_id: node for node in snapshot.state.nodes}
+    if external_prerequisites(by_id, selected):
+        raise ValueError('A prerequisite outside this batch has not landed')
 
 
 def _ordered_cars(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> tuple[Car, ...]:
@@ -34,8 +38,6 @@ def _ordered_cars(snapshot: QueueSnapshot, selected: tuple[str, ...]) -> tuple[C
     for run_id in selected:
         node = by_id[run_id]
         dependencies = tuple(by_id[parent].pinned_car().branch for parent in node.after if parent in included)
-        if any(by_id[parent].status != 'landed' for parent in node.after if parent not in included):
-            raise ValueError('A prerequisite outside this batch has not landed')
         result.append(replace(node.pinned_car(), dependencies=dependencies))
     return tuple(result)
 

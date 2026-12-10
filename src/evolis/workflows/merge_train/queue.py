@@ -8,7 +8,7 @@ from typing import Literal
 from .planning import Car, risk
 from .topology import Topology
 
-__all__ = ['QueuePlan', 'RunNode', 'plan_queue']
+__all__ = ['BatchBoundary', 'QueuePlan', 'RunNode', 'external_prerequisites', 'plan_queue']
 
 Status = Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
 WORKFLOW = 'evolis-release-promote'
@@ -33,10 +33,19 @@ class RunNode:
 
 
 @dataclass(frozen=True)
+class BatchBoundary:
+    """Why the first car of a batch could not join the preceding batch."""
+
+    reason: Literal['stable_single', 'no_pack', 'size_limit', 'line_overlap']
+    related_run_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class QueuePlan:
     ready: tuple[str, ...]
     batches: tuple[tuple[str, ...], ...]
     blocked: dict[str, tuple[str, ...]]
+    boundaries: tuple[BatchBoundary | None, ...]
 
 
 def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
@@ -110,19 +119,38 @@ def _admit(ordered: list[RunNode]) -> tuple[list[RunNode], dict[str, tuple[str, 
     return ready, blocked
 
 
-def _permits(batch: list[RunNode], node: RunNode) -> bool:
-    return not node.no_pack and all(
-        not member.no_pack and risk(member.pinned_car(), node.pinned_car()).overlapping_ranges == 0 for member in batch
-    )
+def _boundary(batch: list[RunNode], node: RunNode, limit: int, target: str) -> BatchBoundary | None:
+    if target == 'main':
+        return BatchBoundary('stable_single')
+    singles = tuple(member.run_id for member in (*batch, node) if member.no_pack)
+    if singles:
+        return BatchBoundary('no_pack', singles)
+    if len(batch) >= limit:
+        return BatchBoundary('size_limit')
+    car = node.pinned_car()
+    overlaps = tuple(member.run_id for member in batch if risk(member.pinned_car(), car).overlapping_ranges)
+    return BatchBoundary('line_overlap', overlaps) if overlaps else None
 
 
-def _batches(ready: list[RunNode], limit: int) -> tuple[tuple[str, ...], ...]:
+def _batches(ready: list[RunNode], limit: int, target: str) -> tuple[
+    tuple[tuple[str, ...], ...], tuple[BatchBoundary | None, ...],
+]:
     batches: list[list[RunNode]] = []
+    boundaries: list[BatchBoundary | None] = []
     for node in ready:
-        if not batches or len(batches[-1]) >= limit or not _permits(batches[-1], node):
+        boundary = _boundary(batches[-1], node, limit, target) if batches else None
+        if not batches or boundary is not None:
             batches.append([])
+            boundaries.append(boundary)
         batches[-1].append(node)
-    return tuple(tuple(node.run_id for node in batch) for batch in batches)
+    return tuple(tuple(node.run_id for node in batch) for batch in batches), tuple(boundaries)
+
+
+def external_prerequisites(index: dict[str, RunNode], selected: tuple[str, ...]) -> tuple[str, ...]:
+    """Unlanded parents that cannot be satisfied by the selected batch itself."""
+    included = set(selected)
+    return tuple(dict.fromkeys(parent for run_id in selected for parent in index[run_id].after
+                               if parent not in included and index[parent].status != 'landed'))
 
 
 def plan_queue(nodes: Iterable[RunNode], *, target: str = 'develop',
@@ -133,5 +161,5 @@ def plan_queue(nodes: Iterable[RunNode], *, target: str = 'develop',
     if type(max_pack_size) is not int or not 1 <= max_pack_size <= MAX_PACK_SIZE:
         raise ValueError(f'Train pack size must be an integer from 1 to {MAX_PACK_SIZE}')
     ready, blocked = _admit(_topological(_index(tuple(nodes), target)))
-    return QueuePlan(tuple(node.run_id for node in ready), _batches(ready, 1 if target == 'main' else max_pack_size),
-                     blocked)
+    batches, boundaries = _batches(ready, max_pack_size, target)
+    return QueuePlan(tuple(node.run_id for node in ready), batches, blocked, boundaries)
