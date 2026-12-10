@@ -1,50 +1,64 @@
-"""Opt-in local CLI transport for an already-authorized External Await wake.
+"""Local Hermes discovery and compatibility entry point for external wakes."""
 
-The host must verify local origin and recheck the Run/claim before calling this
-fallback after native injection refuses. This module does not authorize Run
-execution or consume the delivery. Even a zero exit is only a CLI result; the
-continuation receipt remains authoritative.
-"""
-
-from contextlib import closing
+import ipaddress
 import os
-from pathlib import Path
 import re
 import shutil
 import sqlite3
 import stat
-import struct
 import subprocess
-import time
+from contextlib import closing
+from importlib import import_module
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+from urllib.parse import urlsplit
 
-from ...core import config
+from ruamel.yaml import YAML, YAMLError
 
-try:
-    import fcntl
-except ImportError:  # No unsafe lockless fallback on unsupported platforms.
-    fcntl = None
+from ...core import config  # noqa: TID252 - relocatable Hermes payload
+
+if TYPE_CHECKING:
+    from . import gateway_bridge
+
+__all__ = ['LOCAL_SOURCES', 'OPT_IN', 'gateway_descriptor', 'local_gateway_profile', 'local_ws_url',
+           'managed_yolo', 'private_node', 'resume_local_session', 'session_ownership']
+
+LOCAL_SOURCES = frozenset(('cli', 'oneshot', 'tui', 'desktop', 'local'))
+_CLOSED_SESSIONS = frozenset(('cli_close', 'tui_close', 'new_session', 'resumed_other', 'branched'))
 
 OPT_IN = 'EVOLIS_ALLOW_LOCAL_CLI_WAKE'
-CLI_TIMEOUT_SECONDS = 60
-COOLDOWN_SECONDS = 120
-_SESSION_ID = re.compile(r'(?:local-[0-9a-f]{64}|[0-9]{8}_[0-9]{6}_[0-9a-f]{6,12})')
-_WAKE = re.compile(r'\[Evolis continuation:[0-9a-f]{32}\]')
-_LOCAL_SOURCES = {'cli', 'oneshot', 'tui', 'desktop', 'local'}
-_STATE_DIR = '.evolis-cli-wake'
-_TIMESTAMP = struct.Struct('!Q')
 
 
-def _private_node(path, kind, *, private=False):
+def _wake_enabled(enabled: bool | None, legacy_override: bool) -> bool:
+    if enabled is not None:
+        if legacy_override:
+            config.legacy_env.warn_legacy_wake_env()
+        return enabled
+    # Preserve the exact legacy opt-in for callers outside the plugin.
+    value = config.environment_value(OPT_IN)
+    if value is not None:
+        config.legacy_env.warn_legacy_wake_env()
+    return value == '1'
+
+
+def resume_local_session(profile_dir, session_id, text, *, enabled: bool | None = None, legacy_override: bool = False):
+    """Submit only the opaque continuation wake via the existing local Gateway."""
+    if not _wake_enabled(enabled, legacy_override):
+        return {'status': 'disabled', 'reason': 'disabled'}
+    bridge = cast('type[gateway_bridge.GatewayBridge]', import_module('.gateway_bridge', __package__).GatewayBridge)
+    return bridge(profile_dir).submit_wake(session_id, text)
+
+def private_node(path, kind, *, private=False):
     info = path.lstat()
     mask = 0o077 if private else 0o022
     return kind(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & mask
 
 
-def _profile(home):
+def local_gateway_profile(home):
     # Match Hermes's explicit --profile resolution from HERMES_HOME. Do not
     # follow an alias, a tombstoned name, or an overlay into a different store.
     if (not home.is_absolute() or home.resolve(strict=True) != home or str(home) != str(home).strip()
-            or not _private_node(home, stat.S_ISDIR) or (home / 'gateway.lock').is_symlink()):
+            or not private_node(home, stat.S_ISDIR) or (home / 'gateway.lock').is_symlink()):
         return None
     if home.parent.name != 'profiles':
         return 'default'
@@ -54,15 +68,15 @@ def _profile(home):
     return home.name
 
 
-def _owns_session(home, session_id):
+def session_ownership(home, session_id):
     db = home / 'state.db'
-    if not _private_node(db, stat.S_ISREG):
-        return False
+    if not private_node(db, stat.S_ISREG):
+        return 'foreign'
     for suffix in ('-wal', '-shm', '-journal'):
         sidecar = db.with_name(db.name + suffix)
         try:
-            if not _private_node(sidecar, stat.S_ISREG):
-                return False
+            if not private_node(sidecar, stat.S_ISREG):
+                return 'foreign'
         except FileNotFoundError:
             pass
     # Hermes can read a descendant's history and attach its logical owner
@@ -75,8 +89,11 @@ def _owns_session(home, session_id):
               FROM sessions target WHERE id = ?
         ''', (session_id,)).fetchone()
     owners = (session_id,) if session_id.startswith('local-') else (None, '', session_id)
-    return bool(row and row[0] == session_id and row[1] in _LOCAL_SOURCES and row[2] != 'compression'
-                and row[3] in owners and not row[4])
+    owned = bool(row and row[0] == session_id and row[1] in LOCAL_SOURCES and row[2] != 'compression'
+                 and row[3] in owners and not row[4])
+    if not owned:
+        return 'foreign'
+    return 'closed' if row[2] in _CLOSED_SESSIONS else 'owned'
 
 
 def _launcher(home):
@@ -97,91 +114,39 @@ def _launcher(home):
     return str(executable), env
 
 
-def _refuse(reason):
-    return {'status': 'refused', 'reason': reason}
-
-
-def _run_locked(home, profile, session_id, text, executable, env):
-    assert fcntl is not None  # Checked before touching the profile.
-    state = home / _STATE_DIR
-    state.mkdir(mode=0o700, exist_ok=True)
-    if not _private_node(state, stat.S_ISDIR, private=True):
-        return _refuse('unsafe_lock_directory')
-    fd = os.open(state / session_id, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+def local_ws_url(url, origin):
+    if not isinstance(url, str) or not re.fullmatch(r'ws://(?:[0-9.]+|\[[0-9a-fA-F:]+\]):[0-9]+/api/ws', url):
+        return False
     try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or info.st_nlink != 1 or info.st_mode & 0o077):
-            return _refuse('unsafe_lock_file')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return _refuse('busy')
-        previous = os.read(fd, _TIMESTAMP.size + 1)
-        now = time.time_ns()
-        if previous:
-            if len(previous) != _TIMESTAMP.size:
-                return _refuse('invalid_cooldown')
-            elapsed = now - _TIMESTAMP.unpack(previous)[0]
-            if elapsed < COOLDOWN_SECONDS * 1_000_000_000:
-                return _refuse('cooldown')
-        if not _owns_session(home, session_id):
-            return {'status': 'not_local', 'reason': 'session_not_local'}
-        # Persist before spawning: another supervisor must not immediately
-        # replay an uncertain delivery after this process dies or times out.
-        os.lseek(fd, 0, os.SEEK_SET)
-        if os.write(fd, _TIMESTAMP.pack(now)) != _TIMESTAMP.size:
-            return _refuse('cooldown_write_failed')
-        os.fsync(fd)
-        argv = [executable, '--profile', profile, 'chat', '--resume', session_id,
-                '--oneshot', '--query-file', '-']
-        try:
-            result = subprocess.run(argv, input=text.encode('ascii'), cwd=home, env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=CLI_TIMEOUT_SECONDS, shell=False, check=False)
-        except subprocess.TimeoutExpired:
-            return {'status': 'uncertain', 'reason': 'cli_timeout'}
-        except OSError:
-            return {'status': 'failed', 'reason': 'cli_io_error'}
-        if result.returncode:
-            return {'status': 'uncertain', 'reason': 'cli_nonzero_exit'}
-        # Compatibility with the wake journal: "scheduled" is not a receipt.
-        return {'status': 'scheduled', 'reason': 'cli_zero_exit'}
-    finally:
-        os.close(fd)  # Keep the inode (and cooldown); release the flock.
+        parsed = urlsplit(url)
+        return (parsed.port is not None and parsed.port > 0 and parsed.hostname is not None
+                and ipaddress.ip_address(parsed.hostname).is_loopback and origin == 'http://' + parsed.netloc)
+    except ValueError:
+        return False
 
 
-def _wake_enabled(enabled: bool | None, legacy_override: bool) -> bool:
-    if enabled is not None:
-        if legacy_override:
-            config.legacy_env.warn_legacy_wake_env()
-        return enabled
-    # Preserve the exact legacy opt-in for callers outside the plugin.
-    value = config.environment_value(OPT_IN)
-    if value is not None:
-        config.legacy_env.warn_legacy_wake_env()
-    return value == '1'
-
-
-def resume_local_session(profile_dir, session_id, text, *, enabled: bool | None = None, legacy_override: bool = False):
-    """Attempt one bounded wake. Result fields are fixed, non-sensitive codes."""
-    if not _wake_enabled(enabled, legacy_override):
-        return {'status': 'disabled', 'reason': 'disabled'}
-    if fcntl is None or not hasattr(os, 'O_NOFOLLOW'):
-        return _refuse('unsupported_platform')
-    if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
-        return _refuse('invalid_session_id')
-    if not isinstance(text, str) or not _WAKE.fullmatch(text):
-        return _refuse('invalid_wake_token')
+def managed_yolo(home):
+    # Explicit manual/unknown configuration never becomes YOLO. Native
+    # catastrophic floors and plugin controls still apply on managed sessions.
     try:
-        home = Path(profile_dir)
-        profile = _profile(home)
-        if profile is None:
-            return _refuse('invalid_profile')
-        executable, env = _launcher(home)
-        if executable is None:
-            return _refuse('cli_unavailable')
-        return _run_locked(home, profile, session_id, text, executable, env)
-    except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError):
-        # Do not surface paths, CLI output, tokens, or injected error messages.
-        return _refuse('local_state_unavailable')
+        with (home / 'config.yaml').open(encoding='utf-8') as config_file:
+            settings = YAML(typ='safe').load(config_file)
+    except (OSError, YAMLError):
+        return False
+    approvals = settings.get('approvals', {}) if isinstance(settings, dict) else {}
+    return isinstance(approvals, dict) and approvals.get('mode') in ('smart', 'off')
+
+
+def gateway_descriptor(home, profile):
+    """Execute Hermes's read-only attach CLI, never a chat subprocess."""
+    executable, env = _launcher(home)
+    if executable is None:
+        return None
+    argv = [executable, '--profile', profile, 'gateway', 'attach', '--json']
+    text = ''  # No prompt, credential or transport options enter this command.
+    result = subprocess.run(argv, input=text.encode('ascii'), cwd=home, env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                            timeout=10, check=False, shell=False)
+    if not isinstance(result.stdout, bytes):
+        raise ValueError('Invalid Gateway attach output.')
+    return result

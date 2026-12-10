@@ -8,6 +8,7 @@ import re
 import shlex
 from urllib.parse import parse_qs, quote, unquote, urlencode
 
+from evolis.adapters.hermes.gateway_bridge import GatewayBridge
 from evolis.core.checkout import _file, _url
 from evolis.core.config.profile import valid_name
 from evolis.core.query import Queries, QueryNotFound, run_is_stalled
@@ -42,8 +43,8 @@ def text(value):
 
 
 def dump(value):
-    return '<pre>' + text(json.dumps(value, ensure_ascii=False, indent=2)) + '</pre>' if value is not None else text(None)
-
+    return (f'<pre>{text(json.dumps(value, ensure_ascii=False, indent=2))}</pre>'
+            if value is not None else text(None))
 
 def link(path, label):
     return f'<a href="{escape(path)}" rel="noreferrer">{text(label)}</a>'
@@ -250,7 +251,8 @@ def matching_runs(runs, params):
     matches = []
     for run in runs:
         control = 'stalled' if run_is_stalled(run) else run.get('control_state', 'active')
-        if (activity == 'active' and control != 'active') or (status in ('active', 'completed') and control != status):
+        if (activity == 'active' and run.get('execution_state') != 'active'
+                or status in ('active', 'completed') and control != status):
             continue
         if status == 'inactive' and control not in INACTIVE_RUN_STATES:
             continue
@@ -455,13 +457,13 @@ class ProfileViews:
 
 class RunViews:
     def __init__(self, profile_root, *, platform_preview=False, preview_roots=(), scope='', profile=None):
-        self.queries = Queries(profile_root)
+        home = Path(profile_root).expanduser().resolve()
+        self.queries = Queries(home, gateway=GatewayBridge(home) if profile is not None or not platform_preview else None)
         self.platform_preview = platform_preview
         self.scope = scope
         self.profile = profile
         self.preview_profiles = {}
         if platform_preview and not scope:
-            home = self.queries.root
             if valid_name(home.name):
                 self.preview_profiles[home.name] = home
             for entry in preview_roots:
@@ -472,9 +474,7 @@ class RunViews:
 
     @property
     def integrations_enabled(self):
-        # Explicit platform previews (including hand-picked roots) remain read-only.
         return self.profile is not None or not self.platform_preview
-
     def _page(self, title, body, crumbs='', *, switch_to=None, listed_runs=None, list_params=None, selected=None, badge=''):
         current = self.profile or self.queries.root.name
         list_params = list_params or {}
