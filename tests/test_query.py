@@ -1,3 +1,6 @@
+from contextlib import redirect_stdout
+from datetime import datetime, timedelta, timezone
+from io import StringIO
 from pathlib import Path
 import json
 import os
@@ -8,7 +11,9 @@ from typing import Any
 import unittest
 from unittest.mock import patch
 
+from evolis.adapters.hermes.gateway_bridge import GatewayBridge
 from evolis.checkout import BUILTIN_ACCEPTANCE, Checkout
+from evolis.core.continuation_state import ExecutionObservation
 from evolis.query import Queries
 from evolis.run_events import record_hook
 from evolis.run_store import _publish
@@ -55,6 +60,51 @@ checkout:
             return result.stderr
         self.assertFalse(result.stderr)
         return json.loads(result.stdout)
+
+    def test_state_observer_is_shared_by_list_and_detail(self):
+        run = self.binding.run(self.actor, {'workflow_name': 'demo'}, self.registry)['run_id']
+        self.assertEqual(self.queries.run_show(run)['execution_state'], 'paused_ghost')
+        self.checkout.submit(self.actor, 'A', 'claim')
+        seen = []
+
+        def observe(snapshot):
+            seen.append(snapshot['revision'])
+            return ExecutionObservation(run, snapshot['revision'], snapshot['control']['binding']['binding_id'],
+                                        'leased', 'private lease', datetime.now(timezone.utc) + timedelta(minutes=1))
+
+        queries = Queries(self.root, state_observer=observe)
+        listed, = queries.run_list()['runs']
+        shown, _timeline = queries.run_detail(run)
+        self.assertEqual(seen, [listed['revision'], shown['revision']])
+        for row in (listed, shown):
+            self.assertEqual((row['execution_state'], row['execution_reason']), ('active', 'execution_lease'))
+            self.assertNotIn('private lease', json.dumps(row))
+
+    def test_gateway_readback_is_used_by_cli_without_a_lease(self):
+        from evolis.surfaces.cli.cli import main
+
+        actor = Caller('20261208_120000_abcdef', 'agent:main:local:dm:session')
+        run = self.binding.run(actor, {'workflow_name': 'demo'}, self.registry)['run_id']
+        self.checkout.submit(actor, 'A', 'claim')
+        def query(*command):
+            with redirect_stdout(StringIO()) as stream:
+                self.assertEqual(main([*command, '--profile-root', str(self.root), '--json']), 0)
+            return json.loads(stream.getvalue())
+
+        with (patch.object(GatewayBridge, 'session_info', return_value={'status': 'ready', 'running': True}) as info,
+              patch.object(GatewayBridge, 'pending_approvals', return_value={'status': 'ready', 'approvals': []}) as asks):
+            self.assertEqual(query('run', 'show', run)['execution_state'], 'paused_ghost')
+            asks.return_value = {'status': 'ready', 'approvals': [{'request_id': 'private prompt'}]}
+            [listed] = query('run', 'list')['runs']
+            self.assertEqual((listed['execution_state'], listed['execution_reason']),
+                             ('needs_human', 'host_approval_pending'))
+            self.assertNotIn('private prompt', json.dumps(listed))
+            asks.reset_mock()
+            info.return_value = {'status': 'dead', 'reason': 'gateway_absent'}
+            shown = query('run', 'show', run)
+            self.assertEqual((shown['execution_state'], shown['execution_reason']), ('stale_degraded', 'host_dead'))
+            info.assert_called_with(actor.session_id)
+            asks.assert_not_called()
 
     def test_successor_and_failure_offline_after_templates_removed(self):
         self.assertEqual(self.cli('workflow', 'list'), self.queries.workflow_list())
@@ -160,7 +210,7 @@ checkout:
         self.assertEqual(self.queries.events(run, 'A')['events'][-2]['decision']['stalled_alert'], heat_alert)
         cleared = record('stalled_alert_cleared')
         self.assertNotIn('stalled_alert', self.queries.run_show(run))
-        self.assertEqual(self.queries.run_show(run)['display_status'], '执行中')
+        self.assertEqual(self.queries.run_show(run)['display_status'], '执行暂停（无活跃租约）')
         self.assertEqual(self.queries.events(run, 'A')['events'][-1]['revision'], cleared)
 
         record('stalled_alert', stalled_alert=alert)

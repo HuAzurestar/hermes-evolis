@@ -23,11 +23,11 @@ LOG = logging.getLogger(__name__)
 POLL_SECONDS = 2
 
 ROLE_HEARTBEAT_SECONDS = 900
-_ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_requested', 'abnormal_terminal', 'heartbeat'))
+_ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_requested',
+                          'abnormal_terminal', 'heartbeat'))
 _INTERIM_EVENTS = _ROLE_EVENTS - {'done', 'abnormal_terminal'}
 MATH_ROLE_AWAIT = 'evolis_math_role_await'
 MATH_ROLES = {'lean': 'evolis_math_lean', 'writer': 'evolis_math_writer', 'pdf-builder': 'evolis_math_pdf_builder'}
-
 
 @dataclass(frozen=True)
 class Observer:
@@ -153,6 +153,19 @@ def external_candidate(snapshot, task):
             return row
     return None
 
+
+def _valid_role_event_id(value):
+    return isinstance(value, str) and 0 < len(value) <= 1024
+
+
+def _local_wake_outcome(store, snapshot, delivery_id, receipt):
+    # Gateway admission schedules delivery; consumption is recorded by the recipient.
+    if receipt.get('status') == 'scheduled' and receipt.get('reason') == 'gateway_admitted':
+        return True, 'gateway_admitted'
+    current = store.read(snapshot['run_id'])
+    consumed = any(row['kind'] == 'delivery_consumed' and row.get('delivery_id') == delivery_id
+                   for row in run_events.read_observations(store, current))
+    return (True, None) if consumed else (False, receipt.get('reason', 'cli_resume_refused'))
 
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
@@ -296,16 +309,15 @@ class ExternalAwait:
         return op, control
 
     def _role_event(self, snapshot, op, observer, observed):
-        """Journal progress without waking; return a new actionable event only once."""
         returned = self._returned(snapshot, op, observer.identity)
         if isinstance(observed, dict):
-            # Legacy adapters return a completion payload or None, never a poll sample.
             return (observed, None) if observed else None
         if (not isinstance(observed, RoleObservation) or observed.kind == 'heartbeat'
                 or observed.kind not in (_ROLE_EVENTS | {'pending'})
                 or not isinstance(observed.progress_key, str) or not 0 < len(observed.progress_key) <= 1024
                 or not isinstance(observed.summary, str) or not 0 < len(observed.summary) <= 500
-                or not observed.summary.isprintable()):
+                or not observed.summary.isprintable()
+                or (observed.kind != 'pending' and not _valid_role_event_id(observed.event_id))):
             return None
 
         now = self.clock()
@@ -315,7 +327,6 @@ class ExternalAwait:
             previous = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'external_role_progress'
                              and d['operation_id'] == op['operation_id']), None)
             if previous is None or previous['progress_key'] != progress:
-                # A legacy wait without a start time gets a baseline at its first verified poll.
                 self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
                                   decision={'kind': 'external_role_progress', 'task_name': op['task_name'],
                                             'operation_id': op['operation_id'], 'progress_key': progress,
@@ -326,8 +337,6 @@ class ExternalAwait:
                 return None
             kind, key = 'heartbeat', progress
         else:
-            if not isinstance(observed.event_id, str) or not 0 < len(observed.event_id) <= 1024:
-                return None
             key = sha256(observed.event_id.encode('utf-8')).hexdigest()
         if any((d.get('role_event', {}).get('kind'), d.get('role_event', {}).get('key')) == (kind, key)
                for d in returned):
@@ -421,8 +430,6 @@ class ExternalAwait:
         candidate, finish = _candidate(snapshot, caller, detached_external=offline)
         if not candidate or not finish or candidate['action'] not in ('external_review', 'external_role', 'child_result'):
             return
-        # A retired smoke policy or changed connection must not wake an old
-        # Run into a different delivery target. Uses committed receipts only.
         if candidate['action'] == 'external_review':
             initial_target = review_wait_target(self.binding.profile_root, snapshot, candidate['task_name'],
                                                 candidate['claim_id'], finish['target']['request_call_id'])
@@ -477,12 +484,7 @@ class ExternalAwait:
                 fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
-                    # CLI zero alone is not delivery. Only the original
-                    # continuation consumption receipt proves it ran.
-                    current = self.store.read(rid)
-                    scheduled = any(e['kind'] == 'delivery_consumed' and e.get('delivery_id') == did
-                                    for e in run_events.read_observations(self.store, current))
-                    failure = None if scheduled else fallback.get('reason', 'cli_resume_refused')
+                    scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
         return scheduled, channel, failure
 
     def _may_resume(self, route):

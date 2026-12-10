@@ -133,6 +133,46 @@ class TrainScenario(unittest.TestCase):
         self.assertEqual(fleet.read().plan.batches, (('run-0',), ('run-2',)))
         self.vcs.push_branch.assert_not_called()
 
+    def test_ejected_middle_car_leaves_an_exact_dispatchable_two_car_pack(self):
+        database = Database.for_profile(self.root)
+        fleet = Fleet(QueueStorage(database, 'develop'))
+        selected = ('a' * 32, 'b' * 32, 'c' * 32)
+        cars = self.cars(bad_index=2)
+        for index, (run_id, car) in enumerate(zip(selected, cars, strict=True)):
+            fleet.add(index, RunNode(run_id, replace(car, changes=()), status='completed'))
+        self.vcs.fixed_tags.return_value = frozenset()
+        service = 'evolis.workflows.merge_train.pack_service'
+        with (patch(service + '.source_repository', return_value=self.repo),
+              patch(service + '.GitHubTrainVcs', return_value=self.vcs),
+              patch(service + '.LocalPackGate', return_value=self.gate)):
+            pack = pack_local(self.root, fleet, 3, selected)
+
+        result = pack.preparation
+        assert result.revision == len(selected) + 1
+        assert result.accepted == (selected[0], selected[2])
+        assert result.ejected == (selected[1],)
+        assert fleet.read().plan.ready == result.accepted
+        candidate = result.result.candidate
+        assert candidate is not None
+        assert pack.version == '0.3.15'
+        assert git(self.repo, 'show', f'{candidate.head}:car-1') == 'ok'
+        assert git(self.repo, 'show', f'{candidate.head}:car-3') == 'ok'
+        assert 'car-2' not in git(self.repo, 'ls-tree', '--name-only', candidate.head).splitlines()
+        for car in (cars[0], cars[2]):
+            git(self.repo, 'merge-base', '--is-ancestor', car.head, candidate.head)
+        assert git(self.repo, 'rev-parse', 'develop') == self.base
+        live = 'evolis.workflows.merge_train.dispatch'
+        with (patch(live + '.source_repository', return_value=self.repo),
+              patch(live + '.GitHubTrainVcs', return_value=self.vcs)):
+            reservation = reserve_dispatch(self.root, fleet, result.revision, pack.pack_id)
+        assert reservation['head_sha'] == candidate.head
+        assert reservation['ejection_reasons'] == {
+            selected[1]: 'Isolated local gate failure (details in train evidence)',
+        }
+        assert tuple(source['run_id'] for source in reservation['sources']) == result.accepted
+        self.vcs.push_branch.assert_not_called()
+        self.vcs.open_pull_request.assert_not_called()
+
     def test_local_pack_rebuilds_and_retests_after_target_advance_without_remote_write(self):
         fleet = Fleet(QueueStorage(Database.for_profile(self.root), 'develop'))
         selected = ('a' * 32, 'b' * 32)

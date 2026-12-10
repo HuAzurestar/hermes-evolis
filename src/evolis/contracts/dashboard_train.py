@@ -6,8 +6,9 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 
-__all__ = ['AddDependency', 'AddRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain', 'GraphEdit',
-           'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'RemoveRun', 'ReplaceRun', 'Resume', 'TrainConfig',
+__all__ = ['AddDependency', 'AddRun', 'AttachRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain',
+           'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'PlanRun', 'RemoveRun', 'ReplaceRun',
+           'Resume', 'TrainConfig',
            'ReconcileRollback', 'ReleaseDispatch', 'ReleaseReceipt', 'RollbackReceipt',
            'TrainGraph', 'TrainPlan', 'TrainTarget', 'train_operations']
 
@@ -37,8 +38,28 @@ class TrainView(WireModel):
     pause_reason: str
 
 
+class TrainDAGNode(WireModel):
+    run_id: RunId
+    source_run_id: RunId | None
+    lifecycle: Literal['not_created', 'missing_run', 'running', 'awaiting_pin', 'failed', 'cancelled',
+                       'ready_to_board', 'waiting_for_predecessors', 'landed', 'ejected', 'replaced']
+    priority: Priority
+    workflow_id: Literal['evolis-release-promote']
+    no_pack: bool
+    after: list[RunId]
+    downstream: list[RunId]
+    unlanded_predecessors: list[RunId]
+    admission_wait_for: list[RunId]
+
+
+class TrainDAG(WireModel):
+    nodes: list[TrainDAGNode]
+    startable: list[RunId]
+
+
 class TrainGraph(TrainView):
     nodes: list[TrainNode]
+    dag: TrainDAG
 
 
 class BlockedRun(WireModel):
@@ -47,10 +68,35 @@ class BlockedRun(WireModel):
     reason: Literal['dependencies', 'pending', 'ejected', 'replaced']
 
 
+class TrainCar(WireModel):
+    run_id: RunId
+    branch: str
+    head_sha: Commit
+    fixed_tag: str
+    no_pack: bool
+
+
+class TrainSplit(WireModel):
+    reason: Literal['stable_single', 'no_pack', 'size_limit', 'line_overlap']
+    related_run_ids: list[RunId]
+
+
+class TrainBatch(WireModel):
+    cars: list[TrainCar]
+    waiting_for_landing: list[RunId]
+    can_prepack: bool
+    split: TrainSplit | None
+
+
+class TrainAssembly(WireModel):
+    batches: list[TrainBatch]
+
+
 class TrainPlan(TrainView):
     ready: list[RunId]
     batches: list[list[RunId]]
     blocked: list[BlockedRun]
+    assembly: TrainAssembly
 
 
 class TrainConfig(TrainView):
@@ -61,11 +107,24 @@ class RevisionInput(WireModel):
     revision: Count
 
 
-class AddRun(RevisionInput):
-    action: Literal['add']
+class RunPlacement(RevisionInput):
     run_id: RunId
     priority: Priority = 0
     no_pack: bool = False
+
+
+class AddRun(RunPlacement):
+    action: Literal['add']
+
+
+class PlanRun(RunPlacement):
+    action: Literal['plan']
+
+
+class AttachRun(RevisionInput):
+    action: Literal['attach']
+    run_id: RunId
+    replacement: RunId
 
 
 class AddDependency(RevisionInput):
@@ -85,7 +144,8 @@ class ReplaceRun(RevisionInput):
     replacement: RunId
 
 
-GraphEdit = Annotated[AddRun | AddDependency | RemoveRun | ReplaceRun, Field(discriminator='action')]
+GraphEdit = Annotated[AddRun | PlanRun | AttachRun | AddDependency | RemoveRun | ReplaceRun,
+                      Field(discriminator='action')]
 
 
 class Pause(RevisionInput):
@@ -167,9 +227,9 @@ class DispatchReceipt(WireModel):
 def train_operations(operation, parameter):
     target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
     for path, name, description, view in (
-        ('graph', 'getTrainGraph', 'Read the Run dependency graph.', TrainGraph),
+        ('graph', 'getTrainGraph', 'Read the Run DAG, lifecycle and downstream start candidates.', TrainGraph),
         ('queue', 'getTrainQueue', 'Read the current readiness and blocked dependencies.', TrainPlan),
-        ('plan', 'getTrainPlan', 'Preview conflict-aware batches without changing state.', TrainPlan),
+        ('plan', 'getTrainPlan', 'Preview departure batches, cars and split reasons.', TrainPlan),
         ('config', 'getTrainConfig', 'Read the train policy for this Profile and target.', TrainConfig),
     ):
         operation('/train/' + path, name, description, view, target)

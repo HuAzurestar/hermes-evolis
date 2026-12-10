@@ -91,11 +91,24 @@ class Fleet:
         archived = replace(old, status='replaced')
         return self._commit(expected, replace(state, nodes=(*nodes, archived)), 'replace')
 
+    def attach(self, expected: int, planned_id: str, node: RunNode) -> QueueSnapshot:
+        state = self._read_at(expected)
+        planned = _node(state, planned_id)
+        if (not planned.placeholder or planned.status != 'pending' or node.placeholder
+                or node.status not in {'pending', 'completed'}):
+            raise ValueError('Attach requires a pending planned node and an existing delivery Run')
+        if any(entry.run_id == node.run_id for entry in state.nodes):
+            raise ValueError('Run ID is already registered')
+        bound = replace(node, after=planned.after, priority=planned.priority, no_pack=planned.no_pack)
+        nodes = tuple(bound if entry.run_id == planned_id else _rewire(entry, planned_id, node.run_id)
+                      for entry in state.nodes)
+        return self._commit(expected, replace(state, nodes=nodes), 'attach')
+
     def complete(self, expected: int, run_id: str, *, car: Car | None = None) -> QueueSnapshot:
         """The caller must match a verified completion to the pinned source."""
         state = self._read_at(expected)
         node = _node(state, run_id)
-        if node.status != 'pending':
+        if node.status != 'pending' or node.placeholder:
             raise ValueError('Only a pending Run can complete')
         if node.car is not None and car is not None and node.car != car:
             raise ValueError('Completed delivery does not match the existing pin')
