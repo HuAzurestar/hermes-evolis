@@ -2341,6 +2341,8 @@ export interface components {
              * @default null
              */
             waiting_since: string | null;
+            /** @default null */
+            wake_delivery: components["schemas"]["RunWakeStatus"] | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2602,6 +2604,8 @@ export interface components {
              * @default null
              */
             waiting_since: string | null;
+            /** @default null */
+            wake_delivery: components["schemas"]["RunWakeStatus"] | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2620,6 +2624,29 @@ export interface components {
             submission_revision: number | null;
             /** Task Name */
             task_name: string;
+        };
+        /** RunWakeStatus */
+        RunWakeStatus: {
+            /**
+             * Backoff Seconds
+             * @default null
+             */
+            backoff_seconds: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
+            /**
+             * Retry At
+             * @default null
+             */
+            retry_at: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "scheduled" | "backoff" | "rejected" | "consumed";
         };
         /** SubprocessStatus */
         SubprocessStatus: {

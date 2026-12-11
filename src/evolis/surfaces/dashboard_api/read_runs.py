@@ -15,7 +15,7 @@ from evolis.core.continuation import pending_clarify_wake
 from evolis.core.continuation_recovery import HOST_APPROVAL
 from evolis.core.interaction import StaleInteraction
 from evolis.core.query import Queries, QueryNotFound, run_is_stalled
-from evolis.core.run_events import read_observations
+from evolis.core.run_events import read_delivery_observations
 from evolis.core.work_budget import BUDGET_PAUSE
 from evolis.storage.rollups import indexed, read_index
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
@@ -24,6 +24,7 @@ from .actions import approval_choice
 from .read_common import aware_time, is_preview, page_items, page_window, read_cursor, safe_identifier, safe_text
 from .read_delegation import queued_delegation
 from .read_run_identity import run_identity
+from .read_run_wake import run_wake_status
 from .read_session import session_context, session_fields
 from .read_turn_lease import turn_leases
 from .read_workbench import execution_fields, workbench_item
@@ -72,7 +73,11 @@ def _wait_cause(run):
 
 
 def _has_wake(queries, snapshot):
-    return bool(pending_clarify_wake(snapshot, read_observations(queries.store, snapshot)))
+    if offer := pending_clarify_wake(snapshot, ()):
+        observed = read_delivery_observations(
+            queries.root, snapshot['run_id'], snapshot['revision'], offer['delivery_id'])
+        return bool(pending_clarify_wake(snapshot, observed))
+    return False
 
 
 def _listed_summary(views, run):
@@ -106,7 +111,9 @@ def _page_summary(views, summary, session):
         snapshot = views.queries.run_snapshot(summary.run_id)
     except QueryNotFound:
         return summary
-    return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot, session))
+    wake = run_wake_status(views.queries.root, snapshot) if summary.revision == snapshot['revision'] else None
+    return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot, session)
+                                     | {'wake_delivery': wake})
 
 
 def _with_wait_start(views, summary):
@@ -364,6 +371,7 @@ def get_run(views, run_id, params):
     return RunDetail.model_validate(dict(
         **(summary.model_dump() | _identity(views, summary, snapshot, session) | {
             'answerable': interaction is not None,
+            'wake_delivery': run_wake_status(views.queries.root, snapshot) if visible else None,
             'interaction_kind': interaction.kind if interaction else None,
             'waiting_since': aware_time(pending[0].get('observed_at')) if pending and interaction else None,
         }),

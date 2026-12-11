@@ -4054,6 +4054,17 @@
             "description": "Start of the current answerable wait.",
             "title": "Waiting Since"
           },
+          "wake_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWakeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "workflow_id": {
             "minLength": 1,
             "title": "Workflow Id",
@@ -4897,6 +4908,17 @@
             "description": "Start of the current answerable wait.",
             "title": "Waiting Since"
           },
+          "wake_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWakeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "workflow_id": {
             "minLength": 1,
             "title": "Workflow Id",
@@ -4972,6 +4994,67 @@
           "evidence"
         ],
         "title": "RunTask",
+        "type": "object"
+      },
+      "RunWakeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "backoff_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 86400,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backoff Seconds"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retry At"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "scheduled",
+              "backoff",
+              "rejected",
+              "consumed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "RunWakeStatus",
         "type": "object"
       },
       "SubprocessStatus": {

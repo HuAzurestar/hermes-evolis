@@ -42,6 +42,7 @@ const run: Schema["RunDetail"] = {
   interaction_kind: null,
   project_id: null,
   project_label: null,
+  wake_delivery: null,
   host_kind: null,
   pending_interaction: null,
   queued_delegation: {

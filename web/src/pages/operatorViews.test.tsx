@@ -65,6 +65,7 @@ const run: components["schemas"]["RunDetail"] = {
   interaction_kind: null,
   project_id: null,
   project_label: null,
+  wake_delivery: null,
   host_kind: null,
 };
 const system: components["schemas"]["SystemPanel"] = {

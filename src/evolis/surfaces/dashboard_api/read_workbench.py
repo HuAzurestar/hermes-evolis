@@ -9,7 +9,8 @@ from evolis.core.query import QueryNotFound
 from evolis.core.session_binding import local_route_profile
 from evolis.surfaces.dashboard.dashboard_clarify import pending_clarify
 
-from .read_common import aware_time, safe_identifier
+from .read_common import aware_time, is_preview, safe_identifier
+from .read_run_wake import run_wake_status
 
 __all__ = ['execution_fields', 'workbench_item']
 
@@ -74,6 +75,7 @@ def workbench_item(views, row, session, identity_fields, interaction_for):
         **execution_fields(execution.state, execution.reason, evidence.diagnostic if evidence else None),
         'execution_observed_until': evidence.expires_at if evidence and execution.reason == 'execution_lease' else None,
         'interaction_kind': interaction.kind if interaction else None,
+        'wake_delivery': None if is_preview(views) else run_wake_status(views.queries.root, snapshot),
         'answerable': interaction is not None,
         'waiting_since': aware_time(pending[0].get('observed_at')) if interaction and pending else None,
     })

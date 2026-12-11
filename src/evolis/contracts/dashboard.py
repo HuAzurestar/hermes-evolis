@@ -18,7 +18,7 @@ from .dashboard_extensions import extension_operations
 from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
 from .dashboard_rollups import (DAILY_MEDIA, HOTSPOT_MEDIA, RUN_LITE_MEDIA, ControlState, RunActivity,
-                                RunRevisionRef, TaskState, rollup_parameters, with_rollup_responses)
+                                RunRevisionRef, RunWakeStatus, TaskState, rollup_parameters, with_rollup_responses)
 from .dashboard_rsi import rsi_operations
 from .dashboard_train import train_operations
 from .dashboard_trajectory import TrajectoryEvent, TrajectoryEventPage, TrajectoryNode, TrajectoryTreePage
@@ -91,6 +91,7 @@ class RunSummary(WireModel):
     execution_observed_until: AwareDatetime | None = None
     observation_reason: Literal['session_not_local', 'host_read_unavailable', 'lease_unverified'] | None = None
     interaction_kind: Literal['approval', 'input'] | None = None
+    wake_delivery: RunWakeStatus | None = None
 
     @model_validator(mode='after')
     def check_activity(self):

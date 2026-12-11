@@ -1,8 +1,29 @@
 import type { components } from "../api.js";
 import { useEffect, useState } from "react";
+import { Timestamp } from "./readViews.js";
 
 type Schema = components["schemas"];
 type Run = Schema["RunSummary"] | Schema["RunDetail"];
+
+function wakeAttention(run: Run) {
+  const wake = run.wake_delivery;
+  if (!wake || wake.state === "consumed") return;
+  const prefix =
+    run.control_state === "session_ended" ? "Host session ended · " : "";
+  const titles = {
+    pending: "Pending wake",
+    scheduled: "Wake scheduled, not yet consumed",
+    backoff: "Wake retry in backoff",
+    rejected: "Wake delivery refused",
+  };
+  return {
+    status: prefix + titles[wake.state],
+    next:
+      wake.state === "rejected"
+        ? "Check the saved session and ownership in the original host before retrying. Do not redispatch external work."
+        : "Wait for a delivery receipt. This does not confirm execution.",
+  };
+}
 
 export function runAttention(run: Run): { status: string; next?: string } {
   switch (run.control_state) {
@@ -16,7 +37,9 @@ export function runAttention(run: Run): { status: string; next?: string } {
         next: "Inspect the failed step and available Run actions.",
       };
   }
-  if (run.activity === "pending_wake")
+  const wake = wakeAttention(run);
+  if (wake) return wake;
+  if (run.activity === "pending_wake" && !run.wake_delivery)
     return {
       status: "Pending wake",
       next: "The session ended; wake delivery is pending, not execution.",
@@ -169,9 +192,26 @@ export function RunAttention({
     };
   }, [run.execution_observed_until]);
   const { status, next } = runAttention(run);
+  const wake = run.wake_delivery;
   return (
     <div className="space-y-1 text-sm">
       <strong>{status}</strong>
+      {wake?.state === "consumed" && (
+        <p>Wake consumed · this does not confirm execution.</p>
+      )}
+      {wake?.reason && (
+        <p>
+          Latest wake reason: <code>{wake.reason}</code>
+        </p>
+      )}
+      {wake?.backoff_seconds && (
+        <p>Recorded backoff: {wake.backoff_seconds} s</p>
+      )}
+      {wake?.retry_at && (
+        <p>
+          Recorded retry time: <Timestamp value={wake.retry_at} />
+        </p>
+      )}
       {next && <p className={compact ? "text-xs" : undefined}>{next}</p>}
     </div>
   );
