@@ -62,7 +62,7 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
     return result
 
 
-def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, Any] | None:
+def _current_stalled_alert(run: dict[str, Any], task: str | None, execution_reason: str) -> dict[str, Any] | None:
     if task is None or run['task_states'][task] not in ('P', 'R'):
         return None
     control: dict[str, Any] = run.get('control') or {}
@@ -77,7 +77,8 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
         revision, row = current
         alert = _stalled_record(row, revision).get('stalled_alert')
         if alert:
-            return {**alert, 'revision': revision}
+            masked = execution_reason == 'host_approval_pending' and alert.get('reason') == HOST_APPROVAL
+            return None if masked else {**alert, 'revision': revision}
     if ended:
         return None
     if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
@@ -112,11 +113,12 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
             control_state = 'reconnect_required'
         else:
             control_state = 'active'
-    stalled_alert = _current_stalled_alert(run, active)
+    stalled_alert = _current_stalled_alert(run, active, execution.reason)
     wait_cause = current_ci_blocker(run, active)
     approval_label = HOST_APPROVAL_LABELS.get((stalled_alert or {}).get('outcome', ''))
-    if approval_label and control_state in ('active', 'session_ended'):
-        display_status = approval_label
+    host_label = '等待宿主审批' if execution.reason == 'host_approval_pending' else approval_label
+    if host_label and control_state in ('active', 'session_ended'):
+        display_status = host_label
     elif control_state == 'active':
         display_status = ('等待人工恢复' if execution.reason == BUDGET_PAUSE else
                           'Stalled' if stalled_alert or wait_cause else

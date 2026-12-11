@@ -40,7 +40,7 @@ def _activity(run, pending_wake):
         return 'pending_wake'
     if run['state'] == 'B':
         return 'awaiting_human'
-    if run.get('execution_reason') == 'host_approval_pending':
+    if run.get('execution_reason') in ('host_approval_pending', HOST_APPROVAL):
         return 'awaiting_human'
     if run_is_stalled(run):
         return 'awaiting_human' if _wait_cause(run) in ('host_approval_timeout', BUDGET_PAUSE) else 'stalled'
@@ -58,7 +58,10 @@ def run_summary(run, *, pending_wake=False):
 
 
 def _wait_cause(run):
-    reason = (run.get('stalled_alert') or {}).get('reason')
+    alert = run.get('stalled_alert') or {}
+    if run.get('execution_reason') == 'host_approval_pending' or alert.get('outcome') == 'notify_failed':
+        return None  # The status label describes these states; neither is a timeout.
+    reason = alert.get('reason')
     if reason == HOST_APPROVAL:
         return 'host_approval_timeout'
     if run.get('wait_cause') == 'ci_not_triggered':

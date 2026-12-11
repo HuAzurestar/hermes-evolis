@@ -8,11 +8,14 @@ from unittest.mock import patch
 import test_continuation_host_signals as fixtures
 from evolis._plugin.host_signals import approval_block
 from evolis.core.continuation import pending_clarify_wake
+from evolis.core.continuation_state import ExecutionObservation
 from evolis.core.interaction import StaleInteraction, begin_interaction, resolve_interaction
 from evolis.core.query import Queries
 from evolis.core.run_events import read_observations
 from evolis.run_store import RunStore
 from evolis.surfaces.dashboard.dashboard_interaction import submit_interaction
+from evolis.surfaces.dashboard.dashboard_runs import RunViews
+from evolis.surfaces.dashboard_api.read_runs import get_run
 
 
 class HostApprovalRegression(unittest.TestCase):
@@ -23,6 +26,63 @@ class HostApprovalRegression(unittest.TestCase):
     capture_supervisor = fixtures.HostSignalsTests.capture_supervisor
     consume = fixtures.HostSignalsTests.consume
     approval_start = fixtures.HostSignalsTests.approval_start
+
+    def finish_approval(self, host, turn, choice, *, status='error', operation='fixture', request=True):
+        tool = 'custom_approval_tool'
+        self.approval_start(host, turn, 'call', tool, request=request)
+        self.fire(host, 'post_approval_response', turn_id=turn, tool_call_id='call', choice=choice)
+        self.fire(host, 'post_tool_call', turn_id=turn, tool_call_id='call', tool_name=tool,
+                  args={'operation': operation}, status=status, result={'error': 'BLOCKED: fixture text'})
+        self.fire(host, 'post_llm_call', turn_id=turn, user_message='Fixture')
+
+    def test_generic_tools_require_trusted_request_and_report_delivery_failure(self):
+        host, _ = self.host()
+        read = self.start_continuation(host)
+        self.finish_approval(host, 'unpaired', 'notify_failed', request=False)
+        self.assertFalse(any('stalled_alert' in row for row in read()['decisions']))
+        self.finish_approval(host, 'notify', 'notify_failed')
+        shown = Queries(self.root).run_show(read()['run_id'])
+        self.assertEqual(shown['stalled_alert']['outcome'], 'notify_failed')
+        self.assertIs(shown['stalled_alert']['executed'], False)
+        self.assertEqual(shown['execution_reason'], 'hermes_host_approval_blocked')
+        detail = get_run(RunViews(self.root), shown['run_id'], {})
+        self.assertEqual(detail.activity, 'awaiting_human')
+        self.assertIsNone(detail.wait_cause)
+        self.assertIn('未能送达', detail.status_label)
+
+    def test_only_successful_human_approval_for_exact_operation_clears_block(self):
+        host, _ = self.host()
+        read = self.start_continuation(host)
+        for choice in ('once', 'session', 'always'):
+            with self.subTest(choice=choice):
+                self.finish_approval(host, f'{choice}-expired', 'timeout')
+                self.finish_approval(host, f'{choice}-other', choice, status='ok', operation='different')
+                self.finish_approval(host, f'{choice}-error', choice)
+                self.finish_approval(host, f'{choice}-smart', 'smart_allow', status='ok')
+                run = read()['run_id']
+                self.assertEqual(Queries(self.root).run_show(run)['stalled_alert']['outcome'], 'timeout')
+                self.finish_approval(host, f'{choice}-approved', choice, status='ok')
+                self.assertNotIn('stalled_alert', Queries(self.root).run_show(run))
+
+    def test_live_pending_masks_but_does_not_clear_expired_receipt(self):
+        host, _ = self.host()
+        read = self.start_continuation(host)
+        self.finish_approval(host, 'expired', 'timeout')
+        snapshot = read()
+        run = snapshot['run_id']
+        pending = ExecutionObservation(run, snapshot['revision'], snapshot['control']['binding']['binding_id'],
+                                       'approval_pending')
+        queries = Queries(self.root, state_observer=lambda _: pending)
+        shown = queries.run_show(run)
+        self.assertEqual(shown['execution_reason'], 'host_approval_pending')
+        self.assertEqual(shown['display_status'], '等待宿主审批')
+        self.assertNotIn('stalled_alert', shown)
+        views = RunViews(self.root)
+        with patch.object(views, 'queries', queries):
+            detail = get_run(views, run, {})
+        self.assertEqual((detail.activity, detail.status_label, detail.wait_cause), ('awaiting_human', '等待宿主审批', None))
+        self.assertEqual(read(), snapshot)
+        self.assertEqual(Queries(self.root).run_show(run)['stalled_alert']['outcome'], 'timeout')
 
     def test_dashboard_readiness_delivers_answer_but_keeps_exact_host_block(self):
         host, _ = self.host()

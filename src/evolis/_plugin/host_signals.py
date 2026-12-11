@@ -79,7 +79,8 @@ _MAX_PAYLOAD = 256 * 1024
 _MAX_TURNS = 128
 _MAX_SIGNALS = 64
 _TRANSIENT_MODEL = ('timeout', 'server_error', 'overloaded')
-_APPROVAL_TOOLS = ('terminal', 'execute_code', 'patch', 'write_file')
+_HUMAN_APPROVALS = ('once', 'session', 'always')
+_APPROVAL_BLOCKS = ('denied', 'timeout', 'notify_failed')
 
 
 def model_disconnect(reason, retryable, retry_count, max_retries):
@@ -292,7 +293,7 @@ class HostRecovery:
 
     def approval_start(self, **facts):
         key, tool = self._approval_key(facts), facts.get('tool_name')
-        if key is None or tool not in _APPROVAL_TOOLS:
+        if key is None or not isinstance(tool, str) or not tool:
             return
         with suppress(*self.errors):
             caller = key[0]
@@ -313,7 +314,7 @@ class HostRecovery:
 
     def approval_response(self, **facts):
         key, choice = self._approval_key(facts), facts.get('choice')
-        if key is None or choice not in ('deny', 'timeout', 'once', 'session', 'always', 'cancelled', 'notify_failed'):
+        if key is None or choice not in (*_HUMAN_APPROVALS, 'deny', 'timeout', 'cancelled', 'notify_failed'):
             return
         with self.approval_lock:
             if ((entry := self.invocations.get(key)) and entry[2] == 'waiting'
@@ -361,15 +362,15 @@ class HostRecovery:
             self.invocations[key] = (*entry[:2], 'finished')
         scope, _, choice = entry
         snapshot = self.service.bound_run(caller)
-        blocked = choice if choice in ('denied', 'timeout') else native
-        if choice in ('cancelled', 'notify_failed'):
+        blocked = choice if choice in _APPROVAL_BLOCKS else native
+        if choice == 'cancelled':
             return False
         if blocked:
             receipt = (blocked, _operation_digest(tool, args))
             if self.core.approval_block(snapshot, caller, ids, receipt, scope=scope):
                 notify_stalled(self.service.profile_root, caller, approval=True)
             return True
-        if (choice == 'once' and status == 'ok' and self.core.approval_scope(snapshot, caller) == scope
+        if (choice in _HUMAN_APPROVALS and status == 'ok' and self.core.approval_scope(snapshot, caller) == scope
                 and (digest := _operation_digest(tool, args))):
             self.approved.record(caller, turn, (scope, digest))
         return False

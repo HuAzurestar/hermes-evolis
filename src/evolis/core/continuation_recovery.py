@@ -15,7 +15,8 @@ __all__ = ['ContinuationRecovery', 'HOST_APPROVAL', 'exhausted_model_retry', 'la
            'offer_scope_current', 'retry_input', 'same_scope']
 
 HOST_APPROVAL_LABELS = {'timeout': '宿主审批已过期：工具未执行，重试需重新许可',
-                        'denied': '宿主审批已拒绝：工具未执行，重试需重新许可'}
+                        'denied': '宿主审批已拒绝：工具未执行，重试需重新许可',
+                        'notify_failed': '宿主审批未能送达：工具未执行，需人工恢复'}
 _SUSPENDED = 'continuation_suspended'
 _RECOVERED = 'continuation_model_recovered'
 _DELAYS = (15, 45, 120)
@@ -133,7 +134,7 @@ class ContinuationRecovery:
                        receipt: tuple[str, str | None], *, scope: ApprovalScope) -> bool:
         outcome, operation_digest = receipt
         turn_id, call_id = ids
-        if self.approval_scope(snapshot, caller) != scope or outcome not in ('timeout', 'denied'):
+        if self.approval_scope(snapshot, caller) != scope or outcome not in HOST_APPROVAL_LABELS:
             return False
         call = sha256(f'{scope.host}\0{turn_id}\0{call_id}'.encode('utf-8', errors='surrogatepass')).hexdigest()
         if any(row.get('approval_call') == call for row in snapshot['decisions']):
