@@ -115,9 +115,12 @@ export function RunActions({
     execution?.revision === values?.expected_revision ? execution : null;
   const controls: { action: Action; label: string }[] = [];
   if (!recoveryOnly && values?.wake)
-    controls.push({ action: "wake", label: "Retry wake" });
+    controls.push({ action: "wake", label: "Request wake delivery" });
   if (!recoveryOnly && values?.retry_ready)
-    controls.push({ action: "retry-ready", label: "Request Ready retry" });
+    controls.push({
+      action: "retry-ready",
+      label: "Retry failed step (return to Ready)",
+    });
   if (values?.recovery && recovering)
     controls.push({
       action: "interaction-recover",
@@ -150,7 +153,9 @@ export function RunActions({
               });
             }}
           >
-            {values.pause ? "Pause Run" : "Resume Run"}
+            {values.pause
+              ? "Pause new execution"
+              : "Resume execution permission"}
           </button>
         )}
       {executionOffer && (

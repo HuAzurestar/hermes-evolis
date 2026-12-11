@@ -95,7 +95,9 @@ it("reads Runs filters from the URL and renders observed activity separately fro
   );
   expect(html).toContain("Pending wake");
   expect(html).toContain("session ended");
-  expect(html).toContain(`href="${root}/runs/${runId}"`);
+  expect(html).toContain(
+    `href="${root}/runs/${runId}?status=inactive&amp;state=Q&amp;sort=updated_desc&amp;workflow_id=delivery"`,
+  );
   expect(html).not.toContain("Loading runs");
 });
 

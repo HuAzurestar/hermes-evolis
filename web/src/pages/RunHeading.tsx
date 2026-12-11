@@ -3,7 +3,17 @@ import { linkClass, safeIssueLink } from "./readViews.js";
 
 type Run = components["schemas"]["RunSummary"];
 
-export function RunHeading({ run, href }: { run: Run; href?: string }) {
+export function RunHeading({
+  run,
+  href,
+  current,
+  onOpen,
+}: {
+  run: Run;
+  href?: string;
+  current?: boolean;
+  onOpen?: React.MouseEventHandler<HTMLAnchorElement>;
+}) {
   const issue = run.issue;
   const issueHref = safeIssueLink(issue?.url);
   const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
@@ -25,7 +35,12 @@ export function RunHeading({ run, href }: { run: Run; href?: string }) {
   return (
     <div className="space-y-1 wrap-anywhere">
       {href ? (
-        <a className={`${linkClass} font-semibold`} href={href}>
+        <a
+          className={`${linkClass} font-semibold`}
+          href={href}
+          onClick={onOpen}
+          aria-current={current ? "page" : undefined}
+        >
           {title || issue?.identifier || "Untitled run"}
         </a>
       ) : (
@@ -47,6 +62,8 @@ export function RunHeading({ run, href }: { run: Run; href?: string }) {
           ) : (
             <span>{issue.identifier}</span>
           ))}
+        <span>{run.workflow_id}</span>
+        {run.current_task && <span>{run.current_task}</span>}
         {repo && <span>{repo}</span>}
         {prHref && (
           <a
