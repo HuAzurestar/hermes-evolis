@@ -38,7 +38,7 @@ def check_source_landing(root: Path, repo: Path, vcs: GitHubTrainVcs, source: di
                 or vcs.resolve_ref(f'refs/tags/{tag}^{{commit}}', repo_key=PRIMARY_REPO_KEY) != head):
             return LandingHistory('delivery_identity_changed'), ''
         proof = landing_history(repo, head, base)
-        if proof.landing_sha or proof.method == 'untouched_delivery_paths':
+        if proof.landing_sha or proof.method == 'disjoint_delivery_history':
             return proof, ''
         bound = _native_landing(root, repo, vcs, source, base)
         return bound or (proof, '')

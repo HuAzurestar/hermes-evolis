@@ -84,7 +84,7 @@ def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[st
             if proof.landing_sha:
                 raise LandingBlocked(f"Dispatch blocked: {source['run_id']} already landed at {proof.landing_sha}; "
                                      'review train reconcile before preparing a fresh pack')
-            if proof.method != 'untouched_delivery_paths':
+            if proof.method != 'disjoint_delivery_history':
                 raise LandingBlocked(f"Dispatch blocked: {source['run_id']} landing is unverified ({proof.method})")
         _check_reconciled_prerequisites(snapshot, accepted, repo, manifest['base_sha'])
         if vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY) != manifest['base_sha']:

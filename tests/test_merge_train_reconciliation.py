@@ -32,6 +32,8 @@ _PROMOTION = 'b' * 32
 _PACK = 'c' * 32
 _BRANCH = 'release-20261211000000-abc'
 _TAG = '0.3.41.20261211000000.abc'
+_LINES = [f'unique line {i}' for i in range(60)]
+_PROJECT = '[project]\nname = "fixture"\nversion = "0.3.41"\nrequires-python = ">=3.10"\n\ndependencies = []'
 
 
 class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
@@ -44,7 +46,9 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
         self.repo.mkdir()
         _git(self.repo, 'init', '-b', 'develop')
         _git(self.repo, 'remote', 'add', 'origin', f'https://github.com/{REPO}.git')
-        self.base = _commit(self.repo, 'change.txt', 'base')
+        _commit(self.repo, 'change.txt', 'base')
+        _commit(self.repo, 'shared.txt', '\n'.join(_LINES))
+        self.base = _commit(self.repo, 'pyproject.toml', _PROJECT)
         _git(self.repo, 'switch', '-c', _BRANCH)
         self.source = _commit(self.repo, 'change.txt', 'delivered')
         _git(self.repo, 'tag', _TAG)
@@ -243,3 +247,74 @@ else:
         assert (plan['landing_sha'], plan['promotion_run_id'], plan['method']) == (
             landed, _PROMOTION, 'native_promotion_receipt',
         )
+
+    def register_car(self, run_id, stamp, file, text, *, no_pack=False):
+        branch, tag = f'release-{stamp}-abc', f'0.3.41.{stamp}.abc'
+        _git(self.repo, 'switch', '-c', branch, self.base)
+        sha = _commit(self.repo, file, text)
+        _git(self.repo, 'tag', tag)
+        _git(self.repo, 'switch', 'develop')
+        self.fleet.add(self.fleet.read().revision, RunNode(run_id, Car(branch, sha, fixed_tag=tag),
+                                                          status='completed', no_pack=no_pack))
+        self.write_run(run_id, 'evolis-development', 'landing', 'evolis_development_confirm_landing', {
+            'ready': True, 'merge_sha': sha, 'policy': {'repository': REPO, 'base_branch': branch},
+        })
+        return {'run_id': run_id, 'branch': branch, 'head_sha': sha, 'tag': tag}
+
+    def record_candidate(self, pack_id, source, version):
+        base = self.resolve_ref('refs/heads/develop')
+        _git(self.repo, 'switch', '--detach', base)
+        _git(self.repo, 'merge', '--no-ff', '--no-edit', source['head_sha'])
+        head = self.resolve_ref('HEAD')
+        tree = _git(self.repo, 'rev-parse', head + '^{tree}')
+        _git(self.repo, 'switch', 'develop')
+        self.index.record_pack(pack_id, {'pack_id': pack_id, 'queue_revision': self.fleet.read().revision,
+                                         'target': 'develop', 'base_sha': base, 'head_sha': head, 'tree_sha': tree,
+                                         'version': version, 'ejected': [], 'sources': [source]})
+        return head
+
+    def test_second_batch_dispatches_after_disjoint_shared_file_change(self):
+        self.fleet.remove(1, _RUN)
+        first_id, second_id, second_pack = 'd' * 32, 'e' * 32, 'f' * 32
+        first = self.register_car(first_id, '20261211000001', 'shared.txt', '\n'.join(['new first line', *_LINES]),
+                                  no_pack=True)
+        second = self.register_car(second_id, '20261211000002', 'shared.txt',
+                                   '\n'.join([*_LINES[:-1], 'change near end']))
+        assert self.fleet.read().plan.batches == ((first_id,), (second_id,))
+        head = self.record_candidate(_PACK, first, '0.3.42')
+        tag_reader = 'evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags'
+        with patch(tag_reader, return_value=frozenset()):
+            assert self.cli('dispatch', _PACK, '--revision', '4')[0] == 0
+        active = self.index.bind('develop', _PACK, _PROMOTION)
+        _git(self.repo, 'merge', '--ff-only', head)
+        self.fleet.finish_dispatch(active, {'status': 'passed', 'fixed_tag': '0.3.42'})
+        assert self.fleet.read().plan.batches == ((second_id,),)
+        self.record_candidate(second_pack, second, '0.3.43')
+        site = self.browser_site(self.root, True)
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        with patch(tag_reader, return_value=frozenset({'0.3.42'})):
+            status, receipt = runtime.post_json(site + '/api/v1/profiles/default/train/dispatch',
+                                                {'revision': 5, 'pack_id': second_pack}, headers)
+        assert status == 200, receipt
+        assert receipt['run_ids'] == [second_id]
+        assert landing_history(self.repo, second['head_sha'], head).method == 'disjoint_delivery_history'
+
+    def test_dependency_edit_dispatches_after_version_only_release(self):
+        self.fleet.remove(1, _RUN)
+        dependency = _PROJECT.replace('[]', '["new-dependency"]')
+        source = self.register_car('d' * 32, '20261211000001', 'pyproject.toml', dependency)
+        _commit(self.repo, 'independent.txt', 'other release work')
+        target = _commit(self.repo, 'pyproject.toml', _PROJECT.replace('0.3.41', '0.3.42'))
+        self.record_candidate(_PACK, source, '0.3.43')
+        with patch('evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags', return_value=frozenset({'0.3.42'})):
+            code, receipt = self.cli('dispatch', _PACK, '--revision', '3')
+        assert code == 0, receipt
+        assert receipt['run_ids'] == [source['run_id']]
+        assert landing_history(self.repo, source['head_sha'], target).method == 'disjoint_delivery_history'
+
+    def test_overlap_then_revert_does_not_prove_unlanded(self):
+        _git(self.repo, 'merge', '--squash', _BRANCH)
+        _git(self.repo, 'commit', '-m', 'External squash')
+        _git(self.repo, 'revert', '--no-edit', 'HEAD')
+        assert self.plan()['reason'] == 'overlapping_history'

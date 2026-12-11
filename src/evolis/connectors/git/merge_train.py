@@ -289,6 +289,19 @@ def _file_ranges(worktree: _Worktree, base: str, head: str, record: str, path: s
     return tuple((first, first + max(0, count - 1)) for first, count in hunks) or (_WHOLE_FILE,)
 
 
+def _history_ranges(repo: _Worktree, fork: str, tip: str, record: bytes, name: bytes) -> tuple[tuple[int, int], ...]:
+    old_mode, new_mode, _, _, status = record.removeprefix(b':').split()
+    if status != b'M' or old_mode != new_mode or old_mode not in {b'100644', b'100755'}:
+        return (_WHOLE_FILE,)
+    diff = repo._read('diff', '--no-color', '--no-ext-diff', '--no-textconv', '--unified=0',
+                      '--no-renames', '--diff-algorithm=myers', '--no-indent-heuristic', fork, tip,
+                      '--', f':(top,literal){os.fsdecode(name)}')
+    # An insertion at a boundary can conflict with either adjacent old line.
+    hunks = tuple((int(first), int(first) + max(0, int(count or '1') - 1) + (count == '0'))
+                  for first, count in _HUNK.findall(diff))
+    return hunks or (_WHOLE_FILE,)
+
+
 @dataclass(frozen=True)
 class LandingHistory:
     method: str
@@ -306,19 +319,8 @@ def _raw_delta(repo: _Worktree, before: str, after: str) -> dict[bytes, bytes]:
 def _substantive_delta(repo: _Worktree, before: str, after: str) -> dict[bytes, bytes]:
     delta = _raw_delta(repo, before, after)
     change = delta.get(b'pyproject.toml', b'').split()
-    if not change or change[0][1:] != change[1] or change[1] not in (b'100644', b'100755'):
-        return delta
-    normalized = []
-    for blob in change[2:4]:
-        result = repo._run('cat-file', 'blob', blob.decode('ascii'))
-        if result.returncode:
-            raise MergeTrainGitError('Package version blob is unavailable.')
-        try:
-            lo, hi = _project_version_span(result.stdout)
-        except MergeTrainGitError:
-            return delta  # Unfamiliar packaging contents must participate in the proof.
-        normalized.append(result.stdout[:lo] + b'__TRAIN_VERSION__' + result.stdout[hi:])
-    if normalized[0] == normalized[1]:
+    if (change and change[0][1:] == change[1] and change[1] in (b'100644', b'100755')
+            and _version_only(repo, change[2].decode('ascii'), change[3].decode('ascii'))):
         del delta[b'pyproject.toml']
     return delta
 
@@ -380,7 +382,8 @@ def _rewritten_landing(repo: _Worktree, source: str, target: str, parent: str) -
 def _match_history(repo: _Worktree, source: str, bounds: tuple[str, str], commits: list[str],
                    delivery: dict[bytes, bytes]) -> LandingHistory:
     fork, target = bounds
-    touched = False
+    source_ranges = {name: _history_ranges(repo, fork, source, record, name) for name, record in delivery.items()}
+    overlap = False
     previous = fork
     exact = []
     for commit in reversed(commits):
@@ -389,13 +392,25 @@ def _match_history(repo: _Worktree, source: str, bounds: tuple[str, str], commit
         delta = _substantive_delta(repo, previous, commit)
         if delta == delivery:
             exact.append(commit)
-        touched |= not delivery.keys().isdisjoint(delta)
+        if not overlap and not delivery.keys().isdisjoint(delta):
+            overlap = _overlaps_at(repo, fork, commit, source_ranges)
         previous = commit
     if len(exact) == 1 and delivery.keys().isdisjoint(_substantive_delta(repo, source, target)):
         return LandingHistory('equivalent_tree_delta', exact[0])
-    if touched or not delivery.keys().isdisjoint(_raw_delta(repo, fork, target)):
+    if overlap or _overlaps_at(repo, fork, target, source_ranges):
         return LandingHistory('overlapping_history')
-    return LandingHistory('untouched_delivery_paths')
+    return LandingHistory('disjoint_delivery_history')
+
+
+def _overlaps_at(repo: _Worktree, fork: str, tip: str,
+                 source_ranges: dict[bytes, tuple[tuple[int, int], ...]]) -> bool:
+    # Compare snapshots in the same fork coordinates, not adjacent commit hunks
+    # whose line numbers can shift. An overlap observed then reverted still blocks.
+    delta = _substantive_delta(repo, fork, tip)
+    return any(max(first, start) <= min(last, end)
+               for name in source_ranges.keys() & delta.keys()
+               for first, last in source_ranges[name]
+               for start, end in _history_ranges(repo, fork, tip, delta[name], name))
 
 
 def landing_in_history(path: Path, landing: str, target: str) -> bool:
