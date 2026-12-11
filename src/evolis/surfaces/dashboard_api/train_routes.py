@@ -18,6 +18,7 @@ from evolis.contracts.dashboard_train import (
     TrainPlan,
 )
 from evolis.surfaces.train_control import TrainControl
+from evolis.workflows.merge_train.dispatch import LandingBlocked
 from evolis.workflows.merge_train.fleet import QueueChanged
 
 from .access import APIError
@@ -39,6 +40,8 @@ def _write(action):
         control = TrainControl(views.queries.root, params['target'])
         try:
             return getattr(control, action)(data)
+        except LandingBlocked as exc:
+            raise APIError(409, public_message=str(exc)) from exc
         except QueueChanged as exc:
             raise APIError(409) from exc
 
