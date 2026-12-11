@@ -14,6 +14,26 @@ from evolis.connectors.git.workspace import WorkspaceError
 from evolis.workflows.development import review_materials
 
 
+def read_manifest(pages):
+    bootstrap = json.loads(pages[0])
+    assert bootstrap['protocol'] == 'evolis-review-materials/v2'
+    assert bootstrap['page_count'] == len(pages)
+    ref = bootstrap['manifest']
+    assert 0 < ref['first'] <= ref['last'] == len(pages) - 1
+    raw = ''.join(pages[i] for i in range(ref['first'], ref['last'] + 1))
+    assert len(raw.encode()) == ref['utf8_bytes']
+    assert sha256(raw.encode()).hexdigest() == ref['sha256']
+    manifest = json.loads(raw)
+    first = 1
+    for section in manifest['sections']:
+        assert section['first'] == first <= section['last'] < ref['first']
+        data = ''.join(pages[i] for i in range(first, section['last'] + 1))
+        assert sha256(data.encode()).hexdigest() == section['sha256']
+        first = section['last'] + 1
+    assert first == ref['first']
+    return ref, manifest
+
+
 class NativeReviewMaterialsTests(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
@@ -42,15 +62,14 @@ class NativeReviewMaterialsTests(unittest.TestCase):
     def test_real_fixed_diff_and_literal_source_are_delivered_by_value(self):
         (self.repo / 'candidate.py').write_text('DIRTY_WORKTREE_SENTINEL\n')
         brief = self.brief('helper[1].py')
-        raw = brief.pages[0]
-        payload = json.loads(raw)
+        ref, payload = read_manifest(brief.pages)
         self.assertEqual(payload['candidate'], {k: v for k, v in brief.pin.items() if k != 'sha256'})
         self.assertEqual(payload['self_test'], self.tested)
         contents = {s['name']: ''.join(brief.pages[s['first']:s['last'] + 1]) for s in payload['sections']}
         self.assertIn('-answer = 41\n+answer = 42\n', contents.pop('diff'))
         self.assertEqual(contents, {'candidate.py': 'answer = 42\n', 'helper[1].py': 'def helper():\n    return 7\n'})
         self.assertNotIn('DIRTY_WORKTREE_SENTINEL', str(brief.pages))
-        self.assertEqual(brief.pin['sha256'], sha256(raw.encode('ascii')).hexdigest())
+        self.assertEqual(brief.pin['sha256'], ref['sha256'])
         self.assertIn(brief.pin['sha256'], brief.goal)
 
     def test_bad_source_and_candidate_fail_closed(self):
@@ -68,7 +87,7 @@ class NativeReviewMaterialsTests(unittest.TestCase):
         self.git('commit', '-qam', 'large candidate')
         self.facts['head_sha'] = self.tested['head_sha'] = self.git('rev-parse', 'HEAD')
         brief = self.brief()
-        header = json.loads(brief.pages[0])
+        _, header = read_manifest(brief.pages)
         self.assertGreater(sum(map(len, brief.pages)), 203_212)
         self.assertEqual({s['name'] for s in header['sections']}, {'diff', 'candidate.py'})
         for row in header['sections']:
@@ -76,6 +95,29 @@ class NativeReviewMaterialsTests(unittest.TestCase):
             self.assertEqual(sha256(data.encode()).hexdigest(), row['sha256'])
             if row['name'] == 'candidate.py':
                 self.assertEqual(data, content)
+
+    def test_manifest_can_exceed_one_page_and_missing_or_corrupt_pages_fail(self):
+        related = [f'paper/long-nested-directory/tex/source-unit-{"a" * 100}-{i}.tex' for i in range(29)]
+        for name in related:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'TeX source {name}\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'many long names')
+        self.facts['head_sha'] = self.tested['head_sha'] = self.git('rev-parse', 'HEAD')
+        brief = self.brief(*related)
+        ref, manifest = read_manifest(brief.pages)
+        self.assertGreater(ref['last'], ref['first'])
+        self.assertEqual({s['name'] for s in manifest['sections']}, {'diff', 'candidate.py', *related})
+        for index in (ref['last'], manifest['sections'][-1]['last']):
+            pages = dict(enumerate(brief.pages))
+            pages[index] = pages[index][:-1]
+            with self.assertRaises(AssertionError):
+                read_manifest(pages)
+            pages = dict(enumerate(brief.pages))
+            pages[index] = '!' + pages[index][1:]
+            with self.assertRaises(AssertionError):
+                read_manifest(pages)
 
     def test_reader_rejects_other_child_claim_binding_run_and_stop(self):
         scope = {'task_name': 'review', 'operation_id': 'review-op', 'run_id': 'fixture-run',

@@ -11,6 +11,7 @@ from evolis.asset_install import AssetManager, CAPABILITIES
 from evolis.await_tool import AwaitTool
 from evolis.workflows.development import review_materials
 from test_builtin_development import _DevelopmentFixture, git
+from test_native_review_materials import read_manifest
 from test_prepare_merge_method import repo_settings
 
 
@@ -18,6 +19,16 @@ from test_prepare_merge_method import repo_settings
 class NativeReviewHostTest(_DevelopmentFixture):
     def setUp(self):
         super().setUp()
+        self.related = [f'paper/{"appendix" if i % 2 else "theory"}/section-{i:02d}-derivation-and-stability.tex'
+                        for i in range(11)]
+        for name in self.related:
+            path = self.repo / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f'\\section{{Related source {name}}}\n')
+        git(self.repo, 'add', '.')
+        git(self.repo, 'commit', '-qm', 'Pin eleven unchanged related TeX units in the base')
+        self.base = git(self.repo, 'rev-parse', 'HEAD')
+        git(self.repo, 'push', '-q', 'origin', 'main')
         AssetManager(self.profile, package_version='fixture').mutate('add', entry.GENERIC)
         git(self.repo, 'remote', 'set-url', 'origin', 'https://github.com/Org/repo.git')
         self.run_id = self.binding.run(self.caller, {'workflow_name': entry.GENERIC}, CAPABILITIES)['run_id']
@@ -39,8 +50,11 @@ class NativeReviewHostTest(_DevelopmentFixture):
         prepared = self.call('prepare', pipeline.PREPARE, branch='work-review-fixture')
         self.submit('prepare', 'success', {'call_id': prepared['call_id']})
         self.submit('develop', 'claim')
-        for i in range(18):
-            (self.cwd / f'source_{i:02d}.py').write_text(''.join(f'line_{j:03d} = {j}  # candidate {i}\n' for j in range(220)))
+        self.changed = [f'research/candidate/experiment/results/analysis_source_unit_{i:02d}.py' for i in range(18)]
+        for i, name in enumerate(self.changed):
+            path = self.cwd / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(''.join(f'line_{j:03d} = {j}  # candidate {i}\n' for j in range(220)))
         git(self.cwd, 'add', '.')
         git(self.cwd, 'commit', '-qm', 'Large fixed candidate')
         self.head = git(self.cwd, 'rev-parse', 'HEAD')
@@ -53,8 +67,19 @@ class NativeReviewHostTest(_DevelopmentFixture):
               'base': {'ref': 'main', 'sha': self.base, 'repo': {'full_name': 'Org/repo'}},
               'head': {'ref': 'work-review-fixture', 'sha': self.head, 'repo': {'full_name': 'Org/repo'}}}
         self.enterContext(patch.object(pipeline.gh, '_gh', return_value=pr))
-        self.facts = self.call('review', pipeline.REVIEW, pr_number=4, source_paths=['change.txt'])
+        self.facts = self.call('review', pipeline.REVIEW, pr_number=4, source_paths=self.related)
         self.assertEqual(self.facts.get('state'), 'hermes_review_required', self.facts)
+
+    @staticmethod
+    def _responses(messages):
+        for msg in messages:
+            if msg['role'] == 'tool' and isinstance(msg.get('content'), str):
+                try:
+                    page = json.loads(msg['content'])
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(page, dict):
+                    yield page
 
     def test_native_child_receives_every_byte_through_real_host_dispatch(self):
         from agent.subagent_lifecycle import SubagentLifecycleService
@@ -65,10 +90,42 @@ class NativeReviewHostTest(_DevelopmentFixture):
         from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 
         self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(self.profile)}))
-        brief = review_materials.build(self.cwd, self.facts, ['change.txt'], {
+        brief = review_materials.build(self.cwd, self.facts, self.related, {
             'head_sha': self.head, 'checkout': 'accepted', 'exit_code': 0})
         self.assertGreater(sum(map(len, brief.pages)), 203_212)
-        with FakeLLMServer([]) as server:
+        observed = {}
+        rejected = set()
+
+        def read_pages(numbers):
+            first, *rest = numbers[:8]
+            return ToolCall(review_materials.TOOL, {'page': first},
+                            parallel=[(review_materials.TOOL, {'page': i}) for i in rest])
+
+        def respond(request):
+            for page in self._responses(request['body']['messages']):
+                if 'untrusted_data' in page and page['page'] == page['end_page']:
+                    observed[page['page']] = page['untrusted_data']
+                elif 'error' in page:
+                    rejected.add(page['error'])
+            if 0 not in observed:
+                return read_pages([0]) if not rejected else Text('BLOCKED: bootstrap unavailable')
+            bootstrap = json.loads(observed[0])
+            ref = bootstrap['manifest']
+            manifest_range = range(ref['first'], ref['last'] + 1)
+            if missing := [i for i in manifest_range if i not in observed]:
+                return read_pages(missing)
+            raw = ''.join(observed[i] for i in manifest_range)
+            if len(raw.encode()) != ref['utf8_bytes'] or sha256(raw.encode()).hexdigest() != ref['sha256']:
+                return Text('BLOCKED: manifest verification failed')
+            manifest = json.loads(raw)
+            if missing := [i for s in manifest['sections'] for i in range(s['first'], s['last'] + 1) if i not in observed]:
+                return read_pages(missing)
+            if not rejected:
+                return read_pages([bootstrap['page_count']])
+            read_manifest(observed)
+            return Text(f'PASS {self.head}\nEvidence: fixture readback\nMaterials: {ref["sha256"]}')
+
+        with FakeLLMServer(respond) as server:
             write_hermes_home(self.profile, server.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW)
             db = open_persistence(profile_scope(home=self.profile))
             parent = AIAgent(provider='custom', base_url=server.base_url, api_key='sk-fake-e2e', model='fake-model',
@@ -81,13 +138,6 @@ class NativeReviewHostTest(_DevelopmentFixture):
             tool = AwaitTool(self.binding, host, review_host=ctx)
             assert tool.reader is not None
             self.assertIn('error', json.loads(tool.reader.handle({'page': 0}, session_id=self.caller.session_id)))
-            names = review_materials.TOOL
-            server.push(ToolCall(names, {'page': 0}))
-            for start in range(1, len(brief.pages), 8):
-                server.push(ToolCall(names, {'page': start},
-                                     parallel=[(names, {'page': i}) for i in range(start + 1, min(start + 8, len(brief.pages)))]))
-            server.push(ToolCall(names, {'page': len(brief.pages)}),
-                        Text(f'PASS {self.head}\nEvidence: fixture readback\nMaterials: {brief.pin["sha256"]}'))
             initial = tool.call(self.caller, 'review', 'large-fixture', 'Start native review')
             if initial['status'] != 'finished':
                 state = self.binding.store.read(self.run_id)
@@ -96,26 +146,13 @@ class NativeReviewHostTest(_DevelopmentFixture):
             terminal = tool.call(self.caller, 'review', 'large-fixture')
             self.assertEqual(terminal.get('child_state'), 'SUCCEEDED', terminal)
             self.assertEqual(tool.call(self.caller, 'review', 'large-fixture', 'Start native review'), terminal)
-            received = {}
-            out_of_bounds = False
-            for request in server.main_requests():
-                for m in request['messages']:
-                    if m['role'] == 'tool' and isinstance(m.get('content'), str):
-                        try:
-                            page = json.loads(m['content'])
-                        except json.JSONDecodeError:
-                            continue
-                        if 'untrusted_data' in page:
-                            self.assertEqual(page['page'], page['end_page'])
-                            received[page['page']] = page['untrusted_data']
-                        elif 'outside the manifest' in page.get('error', ''):
-                            out_of_bounds = True
-            self.assertTrue(out_of_bounds, str(server.main_requests()[-1]['messages'][-2:])[:500])
-            self.assertEqual(tuple(received.get(i) for i in range(len(brief.pages))), brief.pages)
-            manifest = json.loads(received[0])
-            for section in manifest['sections']:
-                full = ''.join(received[i] for i in range(section['first'], section['last'] + 1))
-                self.assertEqual(sha256(full.encode()).hexdigest(), section['sha256'])
+            self.assertIn('Review material page is outside the manifest.', rejected)
+            self.assertEqual(tuple(observed.get(i) for i in range(len(brief.pages))), brief.pages)
+            ref, manifest = read_manifest(observed)
+            self.assertGreater(ref['last'], ref['first'])
+            self.assertGreater(ref['utf8_bytes'], 6000)
+            self.assertEqual({s['name'] for s in manifest['sections']}, {'diff', *self.changed, *self.related})
             self.assertTrue(self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')['ready'])
-            print(f'Hermes child read {len(received)} pages, {sum(map(len, received.values()))} characters; '
-                  f'repo=Org/repo head={self.head} base={self.base} material={brief.pin["sha256"]}')
+            print(f'Hermes child read {len(observed)} pages, {sum(map(len, observed.values()))} characters; '
+                  f'18 changed, 11 related, manifest pages {ref["first"]}–{ref["last"]}, {ref["utf8_bytes"]} bytes; '
+                  f'repo=Org/repo head={self.head} base={self.base} material={ref["sha256"]}')
