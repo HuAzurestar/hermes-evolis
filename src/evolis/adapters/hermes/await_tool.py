@@ -132,10 +132,8 @@ class AwaitTool:
         stop_revision = snapshot['control'].get('stop_revision')
         if operation is None:
             brief = native_review_brief(self.binding.profile_root, snapshot, scope.task_name)
-            if brief is not None and self.reader is None:
-                raise ValueError('The Hermes review material reader is unavailable.')
             try:
-                operation = self._reserve(snapshot, scope, operation_id, goal_hash, brief.pin if brief else None)
+                operation = self._reserve(snapshot, scope, operation_id, goal_hash, brief)
             except run_store.RunConflictError:
                 if not submit_only:
                     raise
@@ -153,32 +151,42 @@ class AwaitTool:
         receipt = self._poll(operation, handle, stop_revision)
         return receipt if receipt is not None else self._update(operation, 'waiting', stop_revision)
 
-    def _reserve(self, snapshot, scope, operation_id, goal_hash, materials):
+    def _reserve(self, snapshot, scope, operation_id, goal_hash, brief):
         control = snapshot['control']
         task_name = scope.task_name
         operation = dict(kind='await_operation', operation_id=operation_id, run_id=snapshot['run_id'],
                          task_name=task_name, binding_id=control['binding']['binding_id'],
                          claim_id=control['claims'][task_name]['claim_id'], correlation_id=uuid4().hex,
                          goal_hash=goal_hash, status='launching', started_at=time())
-        if materials is not None:
-            operation['review_materials'] = materials  # Only pin + digest; never the candidate bytes.
         if scope.caller.session_key and scope.turn_id and self.wake_available():
             operation.update(session_id=scope.caller.session_id, origin_turn_id=scope.turn_id,
                              stop_revision=control.get('stop_revision'))
+        reader = self.reader if brief is not None else None
+        # Capacity denial must not commit a Q wait without a child.
+        if brief is not None:
+            if reader is None:
+                raise ValueError('The Hermes review material reader is unavailable.')
+            operation['review_materials'] = brief.pin  # Only pin + digest; never the candidate bytes.
+            reader.reserve(brief, operation, control.get('stop_revision'), parent_id=scope.caller.session_id)
         # Q is the exclusive reservation. No lock spans the host side effect, and a CAS loser never launches.
         control['await'] = {'operation_id': operation_id}
-        self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
-                          control=control, decision=operation)
+        try:
+            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
+                              control=control, decision=operation)
+        except BaseException:
+            if reader is not None:
+                reader.discard(operation)
+            raise
         return operation
 
     def _launch(self, operation, caller, request, stop_revision, *, submit_only):
         goal, brief = request
         confirmed = self.store.read(operation['run_id'])
         if not self._authorized(confirmed, operation, stop_revision):
+            if brief is not None and self.reader is not None:
+                self.reader.discard(operation)
             return self._update(operation, 'unknown', stop_revision)
         try:
-            if brief is not None and self.reader is not None:
-                self.reader.reserve(brief, operation, stop_revision, parent_id=caller.session_id)
             handle = self._launch_handle(operation, caller, brief.goal if brief else goal)
             if brief is not None and self.reader is not None:
                 self.reader.attach(operation, handle)

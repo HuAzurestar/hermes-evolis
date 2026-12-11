@@ -3,6 +3,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+import test_await_tool
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
@@ -10,9 +11,10 @@ from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from evolis.adapters.hermes import review_reader
+from evolis.adapters.hermes import await_tool as await_impl, review_reader
 from evolis.adapters.hermes.await_tool import AwaitTool
 from evolis.connectors.git.workspace import WorkspaceError
+from evolis.core.run_store import RunConflictError
 from evolis.workflows.development import review_materials
 
 
@@ -34,6 +36,42 @@ def read_manifest(pages):
         first = section['last'] + 1
     assert first == ref['first']
     return ref, manifest
+
+
+class ReviewCapacityTests(unittest.TestCase):
+    def setUp(self):
+        fixture = self.fixture = test_await_tool.AwaitTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.reader = review_reader.ReviewReader(fixture.binding.store, AwaitTool._authorized, fixture.root,
+                                                 SimpleNamespace(register_tool=lambda **_: None))
+        fixture.await_tool.reader = self.reader
+        self.brief = SimpleNamespace(pin={'sha256': 'a' * 64}, goal='Pinned goal')
+
+    def test_capacity_denial_never_commits_a_wait_and_can_retry(self):
+        fixture = self.fixture
+        other = {'correlation_id': 'already-in-use'}
+        self.reader.reserve(self.brief, other, 0, parent_id='other')
+        before = fixture.read()
+        with (patch.object(review_reader, '_MAX_ACTIVE', 1),
+              patch.object(await_impl, 'native_review_brief', return_value=self.brief)):
+            with self.assertRaisesRegex(ValueError, 'at capacity'):
+                fixture.launch()
+            self.assertEqual(fixture.read(), before)
+            self.assertEqual(fixture.host.launches, 0)
+            self.reader.discard(other)
+            self.assertEqual(fixture.launch()['status'], 'waiting')
+            self.assertEqual(fixture.host.launches, 1)
+
+    def test_reservation_is_released_when_run_commit_loses_cas(self):
+        fixture = self.fixture
+        with patch.object(await_impl, 'native_review_brief', return_value=self.brief):
+            with patch.object(fixture.binding.store, 'commit', side_effect=RunConflictError('changed')):
+                with self.assertRaises(RunConflictError):
+                    fixture.launch()
+            self.assertEqual(self.reader.deliveries, {})
+            self.assertEqual(fixture.host.launches, 0)
+            self.assertEqual(fixture.launch()['status'], 'waiting')
 
 
 class NativeReviewMaterialsTests(unittest.TestCase):
@@ -199,6 +237,9 @@ class NativeReviewMaterialsTests(unittest.TestCase):
         self.assertTrue(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
         for change in ({'review_materials_complete': False}, {'review_materials': {}}, {'claim_id': 'old'},
                        {'binding_id': 'other'}, {'review_materials': {**pin, 'base_sha': 'a' * 40}},
-                       {'summary': result['summary'] + '\nBLOCKED: lost page'}):
+                       {'summary': result['summary'] + '\nBLOCKED: lost page'},
+                       {'summary': result['summary'] + f'\nPASS {pin["base_sha"]}'},
+                       {'summary': f'Materials: {"0" * 64}\n' + result['summary']},
+                       {'summary': result['summary'] + f'\nMaterials: {pin["sha256"]}'}):
             snapshot['decisions'] = [{**result, **change}]
             self.assertFalse(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'], change)

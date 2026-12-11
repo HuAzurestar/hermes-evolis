@@ -206,11 +206,13 @@ def verdict(snapshot, facts, operation_id):
     lines = [line.strip() for line in row.get('summary', '').splitlines() if line.strip()]
     pin = row.get('review_materials') or {}
     digest = pin.get('sha256')
+    materials = [line for line in lines if line.lower().startswith('materials:')]
+    passes = [line for line in lines if re.match(r'(?i)^PASS\b', line)]
     ready = (row.get('review_materials_complete') is True
              and isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest) is not None
              and all(pin.get(k) == v for k, v in _identity(facts).items())
-             and lines.count(f'Materials: {digest}') == 1
-             and row.get('child_state') == 'SUCCEEDED' and lines.count(f"PASS {facts['head_sha']}") == 1
+             and materials == [f'Materials: {digest}']
+             and row.get('child_state') == 'SUCCEEDED' and passes == [f"PASS {facts['head_sha']}"]
              and any(x.startswith('Evidence:') and x[9:].strip() for x in lines)
              and not any(x.startswith(('FAIL', 'BLOCKED')) for x in lines))
     return {**facts, 'ready': ready, 'state': 'approved' if ready else 'review_not_approved',
