@@ -51,7 +51,7 @@ export function RunRail({
       <a className={linkClass} href={`${root}/runs?${back}`}>
         Back to runs
       </a>
-      {query.isPending && <p>Open the Runs list to load a working set.</p>}
+      {query.isPending && <p role="status">Loading Run workset…</p>}
       {query.isError && <p role="alert">Run workset could not be loaded.</p>}
       {query.isSuccess && !rows.some((row) => row.run_id === runId) && (
         <p>Current Run is outside the loaded workset.</p>

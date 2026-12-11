@@ -342,6 +342,6 @@ class DashboardReactTests(unittest.TestCase):
                 expect(table.get_by_role('link', name='Work item 7')).to_have_attribute('aria-current', 'page')
                 self.assertEqual(page.evaluate('window.__runWorkbenchSentinel'), 42)
                 self.assertGreaterEqual(page.evaluate('window.scrollY'), scroll_y - 2)
-                self.assertEqual(list_reads, ['sort=updated_desc&workflow_id=delivery'])
+                self.assertEqual(list_reads, ['sort=updated_desc&workflow_id=delivery&view=workbench'])
             finally:
                 browser.close()

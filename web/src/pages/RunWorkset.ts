@@ -4,12 +4,12 @@ import type { components, operations } from "../api.js";
 
 type Filters = Omit<
   NonNullable<operations["listRuns"]["parameters"]["query"]>,
-  "cursor" | "limit"
+  "cursor" | "limit" | "view"
 >;
 export const statuses = ["active", "completed", "inactive"] as const;
 export const states = ["C", "P", "R", "Q", "B", "E", "F", "S"] as const;
 export const sorts = {
-  active_first: "Active first",
+  active_first: "Execution eligible first",
   created_desc: "Newest created",
   updated_desc: "Recently updated",
 } as const;
@@ -43,12 +43,12 @@ export function useRunWorkset(
   const filters = readFilters(search);
   return useInfiniteQuery({
     queryKey: [profile, "runs", "infinite", filters],
-    // The detail is a cache observer, not a second list request. Explicit
-    // pagination stays available for a workset opened from the main list.
-    enabled: !forRail,
+    refetchOnMount: !forRail,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
-      listRuns(profile, { ...filters, cursor: pageParam }),
+      listRuns(profile, { ...filters, cursor: pageParam, view: "workbench" }),
+    refetchInterval: ({ state }) =>
+      state.data?.pages.some((page) => page.complete === false) ? 3000 : false,
     getNextPageParam: (last, _pages, _param, used) =>
       last.next_cursor !== null && !used.includes(last.next_cursor)
         ? last.next_cursor

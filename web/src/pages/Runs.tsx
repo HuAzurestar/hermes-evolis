@@ -109,7 +109,7 @@ export default function Runs({
                   <option value="">All</option>
                   {statuses.map((status) => (
                     <option key={status} value={status}>
-                      {status}
+                      {status === "active" ? "Execution eligible" : status}
                     </option>
                   ))}
                 </select>
@@ -176,7 +176,7 @@ export default function Runs({
               className="flex flex-wrap gap-3 text-sm"
             >
               <a className={linkClass} href={`${root}/runs?status=active`}>
-                Active Runs
+                Execution-eligible Runs
               </a>
               <a className={linkClass} href={`${root}/approvals`}>
                 Pending approvals
@@ -201,9 +201,12 @@ export default function Runs({
               }}
             />
           )}
-          {runs.isSuccess && items.length === 0 && (
-            <p>No runs match these filters.</p>
+          {totals?.complete === false && (
+            <p role="status">The Run index is still catching up.</p>
           )}
+          {runs.isSuccess &&
+            totals?.complete !== false &&
+            items.length === 0 && <p>No runs match these filters.</p>}
           {items.length > 0 && (
             <div className="overflow-x-auto">
               <table aria-label="Runs" className="w-full text-left text-sm">

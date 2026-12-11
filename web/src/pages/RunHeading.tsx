@@ -63,6 +63,13 @@ export function RunHeading({
             <span>{issue.identifier}</span>
           ))}
         <span>{run.workflow_id}</span>
+        {(run.project_label || run.project_id) && (
+          <span title={run.project_id ?? undefined}>
+            Project {run.project_label ?? run.project_id?.slice(0, 8)}
+          </span>
+        )}
+        {run.host_kind && <span>Hermes</span>}
+        {!run.host_kind && run.session_id && <span>Host unverified</span>}
         {run.current_task && <span>{run.current_task}</span>}
         {repo && <span>{repo}</span>}
         {prHref && (

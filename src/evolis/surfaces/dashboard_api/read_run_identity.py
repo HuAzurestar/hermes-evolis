@@ -73,5 +73,8 @@ def run_identity(root, snapshot):
     if identifier:
         route = issue if 'issue_url' in issue or issue.get('issue_id') != frozen.get('issue_id') else frozen
         run_issue = RunIssue(identifier=identifier, url=_issue_link(root, route))
-    return dict(summary=_summary(snapshot.get('summary')), repository=repository, issue=run_issue,
+    project = safe_identifier(issue.get('project_id'), pattern=_ISSUE_ID)
+    project_label = safe_identifier((scope.get('project_context') or {}).get('project'))
+    return dict(summary=_summary(snapshot.get('summary')), repository=repository, issue=run_issue, project_id=project,
+                project_label=project_label,
                 **_pull_request(snapshot, repository))

@@ -10,6 +10,7 @@ import { getRun, getRunSummary } from "../api/client.js";
 import { TaskEvidence } from "./TaskEvidence.js";
 import { RunAttention } from "./RunAttention.js";
 import { RunActions } from "./RunActions.js";
+import { HostApprovals } from "./HostApprovals.js";
 import { FeedbackForm } from "./FeedbackForm.js";
 import { RunHeading } from "./RunHeading.js";
 import { OpenSession } from "./OpenSession.js";
@@ -319,6 +320,17 @@ export default function Trace({ profile, runId, root }: TraceProps) {
                   {revision === undefined && csrf && (
                     <>
                       <RunActions profile={profile} runId={runId} csrf={csrf} />
+                      {run.data.host_kind === "hermes" &&
+                        run.data.observation_reason !== "session_not_local" &&
+                        run.data.control_state === "active" && (
+                          <HostApprovals
+                            key={`${runId}:${String(run.data.revision)}`}
+                            profile={profile}
+                            runId={runId}
+                            csrf={csrf}
+                            revision={run.data.revision}
+                          />
+                        )}
                       <p className="text-sm">
                         Run feedback records an observation; it does not answer
                         an Input Request, send a host message, or restart the

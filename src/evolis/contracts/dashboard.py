@@ -10,7 +10,7 @@ from pydantic import AwareDatetime, Field, StringConstraints, TypeAdapter, field
 
 from evolis.contracts.dashboard_mutations import (CancelRunRequest, Count, NonEmpty, RecoverInteractionRequest,
                                                  RunActionOptions, RunId, RunMutationReceipt, RunRevisionRequest,
-                                                 WireModel)
+                                                 WireModel, host_approval_operations)
 from evolis.ports.trajectory import ErrorClass, FrictionCode
 from .dashboard_assets import asset_operations
 from .dashboard_disclosure import disclosure_operations, disclosure_stream_operation
@@ -81,6 +81,16 @@ class RunSummary(WireModel):
     session_id: NonEmpty | None = None
     session_url: NonEmpty | None = None
     resume_command: NonEmpty | None = None
+    project_id: NonEmpty | None = None
+    project_label: NonEmpty | None = None
+    host_kind: Literal['hermes'] | None = None
+    execution_state: Literal[
+        'active', 'paused_ghost', 'awaiting', 'needs_human', 'stale_degraded', 'terminal'
+    ] | None = None
+    execution_reason: NonEmpty | None = None
+    execution_observed_until: AwareDatetime | None = None
+    observation_reason: Literal['session_not_local', 'host_read_unavailable', 'lease_unverified'] | None = None
+    interaction_kind: Literal['approval', 'input'] | None = None
 
     @model_validator(mode='after')
     def check_activity(self):
@@ -98,6 +108,7 @@ class RunPage(WireModel):
     total: Count | None = None
     active: Count | None = None
     awaiting_human: Count | None = None
+    complete: bool | None = Field(default=None, description='Completeness of the indexed workbench, if requested.')
 
 
 class InputQuestion(WireModel):
@@ -355,6 +366,7 @@ def _run_mutations(operation, parameter, run_id):
     ):
         operation(f'/runs/{{run_id}}/{path}', name, description + ' Operator proxy, Origin and CSRF required.',
                   RunMutationReceipt, [run_id], body=request)
+    host_approval_operations(operation, run_id)
 
 
 def openapi_document() -> dict:
@@ -423,7 +435,8 @@ def openapi_document() -> dict:
     _run_mutations(operation, parameter, run_id)
     disclosure_stream_operation(paths, parameter, profile, run_id)
     operation('/runs', 'listRuns', f'List committed Runs. With view=lite, return {RUN_LITE_MEDIA}.', RunPage,
-              [*filters, *page, parameter('view', Literal['lite'], description='Indexed L0 projection.')])
+              [*filters, *page, parameter('view', Literal['lite', 'workbench'],
+                                          description='Indexed L0 or bounded rich Run workbench projection.')])
     operation('/runs/{run_id}', 'getRun', 'Read exact committed Run detail or the latest revision. '
               'Historical revisions never expose actionable interactions.', RunDetail, [run_id, revision])
     operation('/runs/{run_id}/trajectory/tree', 'getTrajectoryTree', 'Read a page of narrated nodes in parent-first order.',
