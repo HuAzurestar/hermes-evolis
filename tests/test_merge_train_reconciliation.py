@@ -1,0 +1,245 @@
+"""Real Git, durable receipts, CLI and authenticated HTTP on a disposable Profile."""
+
+import json
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest.mock import patch
+
+import test_dashboard_api_runtime as runtime
+import test_merge_train_flow as fixture
+import test_merge_train_surfaces as surfaces
+
+from evolis.connectors.git.merge_train import landing_history
+from evolis.core.run_store import publish_json
+from evolis.storage.database import Database
+from evolis.storage.train_dispatch import DispatchIndex
+from evolis.storage.train_queue import QueueStorage
+from evolis.workflows.merge_train.fleet import Fleet
+from evolis.workflows.merge_train.planning import Car
+from evolis.workflows.merge_train.queue import RunNode
+from evolis.workflows.merge_train.reconciliation import reconcile_car
+from evolis.workflows.release_promote.release_policy import REPO
+
+__all__: list[str] = []
+
+_git = fixture.git
+_commit = fixture.TrainScenario.commit_file
+_REMOTE = 'evolis.connectors.github.merge_train.GitHubTrainVcs._remote_oid'
+_RUN = 'a' * 32
+_PROMOTION = 'b' * 32
+_PACK = 'c' * 32
+_BRANCH = 'release-20261211000000-abc'
+_TAG = '0.3.41.20261211000000.abc'
+
+
+class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
+    browser_site = runtime.CombinedDashboardTests.browser_site
+    cli = surfaces.TrainSurfaceTests.cli
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.root / 'reconciliation-fixture'
+        self.repo.mkdir()
+        _git(self.repo, 'init', '-b', 'develop')
+        _git(self.repo, 'remote', 'add', 'origin', f'https://github.com/{REPO}.git')
+        self.base = _commit(self.repo, 'change.txt', 'base')
+        _git(self.repo, 'switch', '-c', _BRANCH)
+        self.source = _commit(self.repo, 'change.txt', 'delivered')
+        _git(self.repo, 'tag', _TAG)
+        _git(self.repo, 'switch', 'develop')
+        self.db = Database.for_profile(self.root)
+        self.fleet = Fleet(QueueStorage(self.db, 'develop'))
+        self.index = DispatchIndex(self.db)
+        self.fleet.add(0, RunNode(_RUN, Car(_BRANCH, self.source, fixed_tag=_TAG), status='completed'))
+        self.write_run(_RUN, 'evolis-development', 'landing', 'evolis_development_confirm_landing', {
+            'ready': True, 'merge_sha': self.source, 'policy': {'repository': REPO, 'base_branch': _BRANCH},
+        })
+        # Replace only the provider ref transport. All objects, branch movement, receipts, queue and HTTP are real.
+        patcher = patch(_REMOTE, side_effect=self.resolve_ref)
+        self.addCleanup(patcher.stop)
+        self.remote_read = patcher.start()
+
+    def resolve_ref(self, ref):
+        return _git(self.repo, 'rev-parse', '--verify', ref)
+
+    def write_run(self, run_id, workflow, task, tool, result, *, checkout_claim='claim'):
+        path = self.root / 'evolis' / 'runs' / run_id / 'run.json'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        events = [
+            {'kind': 'task_tool_finished', 'task_name': task, 'tool_name': tool, 'call_id': 'receipt',
+             'result': result, 'status': 'ok', 'binding_id': 'binding', 'claim_id': 'claim'},
+            {'kind': 'checkout', 'task_name': task, 'action': 'success', 'to': 'S', 'binding_id': 'binding',
+             'claim_id': checkout_claim, 'metadata': {'call_id': 'receipt'}},
+        ]
+        publish_json(path, {'schema': 'evolis.run/v1', 'run_id': run_id, 'revision': len(events),
+                            'definition': {'schema': 'evolis.workflow/v1', 'id': workflow,
+                                           'tasks': [{'id': task, 'rely': []}]},
+                            'workspace': {'repo_dir': str(self.repo)}, 'task_states': {task: 'S'},
+                            'decisions': events})
+
+    def plan(self):
+        code, result = self.cli('reconcile', _RUN, '--revision', '1')
+        assert code == 0
+        return result
+
+    def pack(self, base):
+        tree = _git(self.repo, 'rev-parse', base + '^{tree}')
+        manifest = {'pack_id': _PACK, 'queue_revision': 1, 'target': 'develop', 'base_sha': base,
+                    'head_sha': base, 'tree_sha': tree, 'version': '0.3.42', 'ejected': [],
+                    'sources': [{'run_id': _RUN, 'head_sha': self.source, 'branch': _BRANCH, 'tag': _TAG}]}
+        self.index.record_pack(_PACK, manifest)
+        return manifest
+
+    def test_cli_http_gate_and_reconcile_exact_squash(self):
+        _git(self.repo, 'merge', '--squash', _BRANCH)
+        _git(self.repo, 'commit', '-m', 'Independent squash')
+        landing = self.resolve_ref('refs/heads/develop')
+        self.pack(landing)
+        assert landing != self.source
+        assert landing_history(self.repo, self.source, landing).method == 'equivalent_tree_delta'
+        site = self.browser_site(self.root, True)
+        url = site + '/api/v1/profiles/default/train/dispatch'
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        with patch('evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags', return_value=frozenset()):
+            status, error = runtime.post_json(url, {'revision': 1, 'pack_id': _PACK}, headers)
+            assert status == 409 and landing in error['message']
+            assert self.cli('dispatch', _PACK, '--revision', '1') == (1, {'error': error['message']})
+        assert self.index.current('develop') is None
+        plan = self.plan()
+        assert plan['landing_sha'] == landing and self.fleet.read().plan.ready == (_RUN,)
+        command = ('reconcile', _RUN, '--revision', '1', '--apply', plan['plan_id'])
+        with patch('evolis.storage.train_queue.append_audit', side_effect=OSError('simulated pre-commit crash')):
+            assert self.cli(*command)[0] == 1
+        assert self.fleet.read().revision == 1
+        code, receipt = self.cli(*command)
+        assert code == 0 and receipt['status'] == 'reconciled' and self.cli(*command) == (0, receipt)
+        assert self.cli('queue')[1]['ready'] == []
+        status, _, body = self.get('/api/v1/profiles/default/train/queue')
+        assert status == 200 and json.loads(body) == self.cli('queue')[1]
+        assert self.cli('dispatch', _PACK, '--revision', '1')[0] == 1
+        assert self.audit() == [self.expected_audit(receipt)]
+
+    def expected_audit(self, receipt):
+        return {key: receipt[key] for key in ('base_sha', 'landing_sha', 'method', 'plan_id', 'reviewed_revision',
+                                              'promotion_run_id', 'run_id', 'branch', 'source_sha', 'fixed_tag')}
+
+    def audit(self):
+        with self.db.connect() as conn:
+            rows = conn.execute("SELECT details_json FROM audit_events WHERE event_type='merge_train.queue_changed'")
+            return [row['proof'] for (text,) in rows if (row := json.loads(text))['operation'] == 'external_landing']
+
+    def test_target_movement_and_concurrent_apply(self):
+        _git(self.repo, 'merge', '--no-ff', '--no-edit', _BRANCH)
+        plan = self.plan()
+        assert plan['method'] == 'source_ancestor'
+        moved = _commit(self.repo, 'target-only.txt', 'new branch tip')
+        assert self.cli('reconcile', _RUN, '--revision', '1', '--apply', plan['plan_id'])[0] == 1
+        assert self.fleet.read().revision == 1 and self.audit() == []
+        current = self.plan()
+        assert current['base_sha'] == moved and current['plan_id'] != plan['plan_id']
+        barrier = Barrier(2)
+        original = Fleet.reconcile_landed
+
+        def together(fleet, run_id, proof):
+            barrier.wait(timeout=10)
+            return original(fleet, run_id, proof)
+
+        with patch.object(Fleet, 'reconcile_landed', together), ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(reconcile_car, self.root, self.fleet, _RUN, 1, current['plan_id']) for _ in range(2)]
+            first, second = (future.result(timeout=20) for future in futures)
+        assert first == second and self.fleet.read().revision == 2
+        assert self.audit() == [self.expected_audit(first)]
+
+    def test_dispatch_fences_target_movement_during_probe(self):
+        self.pack(self.base)
+        moved = _commit(self.repo, 'independent.txt', 'new target')
+        bases = iter((self.base, moved))
+        self.remote_read.side_effect = lambda ref: next(bases) if ref == 'refs/heads/develop' else self.resolve_ref(ref)
+        with patch('evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags', return_value=frozenset()):
+            code, blocked = self.cli('dispatch', _PACK, '--revision', '1')
+        assert code == 1 and 'advanced during landing checks' in blocked['error']
+        assert self.index.current('develop') is None and self.fleet.read().revision == 1
+
+    def test_process_death_before_commit_and_after_commit(self):
+        _git(self.repo, 'merge', '--no-ff', '--no-edit', _BRANCH)
+        plan = self.plan()
+        receipt_fields = (plan['base_sha'], plan['landing_sha'], plan['method'], plan['plan_id'], 1)
+        child = """
+import json, os, sys
+from pathlib import Path
+from unittest.mock import patch
+from evolis.storage.database import Database
+from evolis.storage.train_queue import QueueStorage
+from evolis.workflows.merge_train.fleet import Fleet
+from evolis.workflows.merge_train.queue import ExternalLanding
+root, car, fields, phase = sys.argv[1:]
+fleet = Fleet(QueueStorage(Database.for_profile(Path(root)), 'develop'))
+receipt = ExternalLanding(*json.loads(fields))
+if phase == 'before':
+    with patch('evolis.storage.train_queue.append_audit', side_effect=lambda *a, **kw: os._exit(71)):
+        fleet.reconcile_landed(car, receipt)
+else:
+    fleet.reconcile_landed(car, receipt)
+    os._exit(72)
+"""
+        argv = [sys.executable, '-c', child, str(self.root), _RUN, json.dumps(receipt_fields)]
+        assert subprocess.run([*argv, 'before'], check=False, timeout=20).returncode == 71
+        assert self.fleet.read().revision == 1 and self.audit() == []
+        assert subprocess.run([*argv, 'after'], check=False, timeout=20).returncode == 72
+        assert self.fleet.read().revision == 2
+        code, receipt = self.cli('reconcile', _RUN, '--revision', '1', '--apply', plan['plan_id'])
+        assert code == 0 and receipt['status'] == 'reconciled'
+        assert self.audit() == [self.expected_audit(receipt)]
+
+    def test_existing_reservation_wins_against_reconciliation(self):
+        self.pack(self.base)
+        with patch('evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags', return_value=frozenset()):
+            assert self.cli('dispatch', _PACK, '--revision', '1')[0] == 0
+        _commit(self.repo, 'independent.txt', 'unrelated target advance')
+        _git(self.repo, 'cherry-pick', self.source)
+        plan = self.plan()
+        assert plan['method'] == 'equivalent_tree_delta'
+        code, blocked = self.cli('reconcile', _RUN, '--revision', '1', '--apply', plan['plan_id'])
+        assert code == 1 and 'reserved dispatch' in blocked['error']
+        assert self.fleet.read().revision == 1 and self.audit() == []
+        assert self.cli('release', _PACK, '--revision', '1', '--confirm', 'release-unbound')[0] == 0
+        code, plan = self.cli('reconcile', _RUN, '--revision', '2')
+        assert code == 0 and plan['status'] == 'reviewable'
+        assert self.cli('reconcile', _RUN, '--revision', '2', '--apply', plan['plan_id'])[0] == 0
+
+    def test_partial_change_ours_merge_and_unavailable_ref_do_not_mark_landed(self):
+        competing = _commit(self.repo, 'change.txt', 'similar but different')
+        assert landing_history(self.repo, self.source, competing).method == 'overlapping_history'
+        self.pack(competing)
+        with patch('evolis.connectors.github.merge_train.GitHubTrainVcs.fixed_tags', return_value=frozenset()):
+            code, blocked = self.cli('dispatch', _PACK, '--revision', '1')
+        assert code == 1 and 'overlapping_history' in blocked['error']
+        assert self.index.current('develop') is None
+        _git(self.repo, 'merge', '-s', 'ours', '--no-ff', '--no-edit', _BRANCH)
+        assert self.plan()['reason'] == 'unverified_ancestral_merge'
+        self.remote_read.side_effect = lambda ref: None if ref == f'refs/tags/{_TAG}' else self.resolve_ref(ref)
+        assert self.plan()['reason'] == 'delivery_evidence_unavailable'
+        assert self.fleet.read().revision == 1 and self.audit() == []
+
+    def test_native_squash_receipt_requires_exact_committed_provider_facts(self):
+        head = _commit(self.repo, 'change.txt', 'delivered with approved context')
+        tree = _git(self.repo, 'rev-parse', head + '^{tree}')
+        _git(self.repo, 'commit', '--amend', '-m', 'Native squash landing')
+        landed = self.resolve_ref('refs/heads/develop')
+        _git(self.repo, 'tag', '0.3.42', landed)
+        facts = {'ready': True, 'state': 'landing_verified', 'repository': REPO, 'base_branch': 'develop',
+                 'source_branch': _BRANCH, 'source_tag': _TAG, 'source_sha': self.source, 'base_sha': self.base,
+                 'head_sha': head, 'tree_sha': tree, 'merge_sha': landed, 'fixed_tag': '0.3.42'}
+        workflow, task, tool = 'evolis-release-promote', 'land-promote', 'evolis_land_promote'
+        self.write_run(_PROMOTION, workflow, task, tool, facts, checkout_claim='other')
+        assert self.plan()['reason'] == 'overlapping_history'
+        self.write_run(_PROMOTION, workflow, task, tool, facts | {'tree_sha': self.base})
+        assert self.plan()['reason'] == 'overlapping_history'
+        self.write_run(_PROMOTION, workflow, task, tool, facts)
+        plan = self.plan()
+        assert (plan['landing_sha'], plan['promotion_run_id'], plan['method']) == (
+            landed, _PROMOTION, 'native_promotion_receipt',
+        )

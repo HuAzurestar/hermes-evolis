@@ -4,14 +4,15 @@ import os
 import re
 import shutil
 import subprocess
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 
 from ...core.config import git_child_env  # noqa: TID252 - relocatable Hermes payload
 from .workspace import run_local_git_bytes
 
-__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'package_version',
-           'revert']
+__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'landing_history',
+           'landing_in_history', 'package_version', 'revert', 'TestedLanding', 'verify_landing_tree']
 
 
 class MergeTrainGitError(ValueError):
@@ -286,6 +287,141 @@ def _file_ranges(worktree: _Worktree, base: str, head: str, record: str, path: s
                           '--no-renames', base, head, '--', f':(top,literal){path}')
     hunks = ((int(first), int(count) if count else 1) for first, count in _HUNK.findall(diff))
     return tuple((first, first + max(0, count - 1)) for first, count in hunks) or (_WHOLE_FILE,)
+
+
+@dataclass(frozen=True)
+class LandingHistory:
+    method: str
+    landing_sha: str | None = None
+
+
+def _raw_delta(repo: _Worktree, before: str, after: str) -> dict[bytes, bytes]:
+    result = repo._run('diff-tree', '-r', '--raw', '-z', '--no-renames', '--no-abbrev', before, after, '--')
+    if result.returncode:
+        raise MergeTrainGitError('Exact Git tree delta is unavailable.')
+    rows = result.stdout.split(b'\0')[:-1]
+    return dict(zip(rows[1::2], rows[::2], strict=True))
+
+
+def _substantive_delta(repo: _Worktree, before: str, after: str) -> dict[bytes, bytes]:
+    delta = _raw_delta(repo, before, after)
+    change = delta.get(b'pyproject.toml', b'').split()
+    if not change or change[0][1:] != change[1] or change[1] not in (b'100644', b'100755'):
+        return delta
+    normalized = []
+    for blob in change[2:4]:
+        result = repo._run('cat-file', 'blob', blob.decode('ascii'))
+        if result.returncode:
+            raise MergeTrainGitError('Package version blob is unavailable.')
+        try:
+            lo, hi = _project_version_span(result.stdout)
+        except MergeTrainGitError:
+            return delta  # Unfamiliar packaging contents must participate in the proof.
+        normalized.append(result.stdout[:lo] + b'__TRAIN_VERSION__' + result.stdout[hi:])
+    if normalized[0] == normalized[1]:
+        del delta[b'pyproject.toml']
+    return delta
+
+
+_HISTORY_LIMIT = 128
+
+
+def _ancestral_landing(repo: _Worktree, source: str, target: str, parent: str) -> LandingHistory:
+    history = repo._read('rev-list', '--first-parent', f'--max-count={_HISTORY_LIMIT + 1}', target).splitlines()
+    history.reverse()
+    landing = bisect_left(history, True, key=lambda sha: repo.is_ancestor(source, sha))
+    commit = history[landing]
+    parents = repo.parents(commit)
+    if commit == source:
+        return LandingHistory('source_ancestor', commit)
+    if not parents or repo.is_ancestor(source, parents[0]):
+        return LandingHistory('history_limit')
+    previous = parents[0]
+    fork = repo._read('merge-base', '--all', parent, previous).splitlines()
+    if len(fork) != 1:
+        return LandingHistory('ambiguous_history')
+    delivery = _substantive_delta(repo, fork[0], source)
+    if not delivery or not delivery.keys().isdisjoint(_substantive_delta(repo, source, commit)):
+        return LandingHistory('unverified_ancestral_merge')
+    return LandingHistory('source_ancestor', commit)
+
+
+def landing_history(path: Path, source: str, target: str) -> LandingHistory:
+    """Prove delivery history, not patch-id similarity or mere non-ancestry."""
+    repo = _Worktree(path)
+    repo.commit(source)
+    repo.commit(target)
+    if repo._read('rev-parse', '--is-shallow-repository') != 'false':
+        return LandingHistory('incomplete_history')
+    parents = repo.parents(source)
+    if len(parents) != 1:
+        return LandingHistory('nonlinear_source')
+    parent = parents[0]
+    if repo.is_ancestor(source, target):
+        return _ancestral_landing(repo, source, target, parent)
+    return _rewritten_landing(repo, source, target, parent)
+
+
+def _rewritten_landing(repo: _Worktree, source: str, target: str, parent: str) -> LandingHistory:
+    forks = repo._read('merge-base', '--all', parent, target).splitlines()
+    if len(forks) != 1:
+        return LandingHistory('ambiguous_history')
+    fork = forks[0]
+    delivery = _substantive_delta(repo, fork, source)
+    if not delivery:
+        return LandingHistory('empty_delivery')
+    commits = repo._read('rev-list', '--first-parent', f'--max-count={_HISTORY_LIMIT + 1}', target,
+                         '^' + fork).splitlines()
+    if len(commits) > _HISTORY_LIMIT:
+        return LandingHistory('history_limit')
+    return _match_history(repo, source, (fork, target), commits, delivery)
+
+
+def _match_history(repo: _Worktree, source: str, bounds: tuple[str, str], commits: list[str],
+                   delivery: dict[bytes, bytes]) -> LandingHistory:
+    fork, target = bounds
+    touched = False
+    previous = fork
+    exact = []
+    for commit in reversed(commits):
+        if repo.parents(commit)[:1] != (previous,):
+            return LandingHistory('ambiguous_history')
+        delta = _substantive_delta(repo, previous, commit)
+        if delta == delivery:
+            exact.append(commit)
+        touched |= not delivery.keys().isdisjoint(delta)
+        previous = commit
+    if len(exact) == 1 and delivery.keys().isdisjoint(_substantive_delta(repo, source, target)):
+        return LandingHistory('equivalent_tree_delta', exact[0])
+    if touched or not delivery.keys().isdisjoint(_raw_delta(repo, fork, target)):
+        return LandingHistory('overlapping_history')
+    return LandingHistory('untouched_delivery_paths')
+
+
+def landing_in_history(path: Path, landing: str, target: str) -> bool:
+    repo = _Worktree(path)
+    return repo.is_ancestor(repo.commit(landing), repo.commit(target))
+
+
+@dataclass(frozen=True)
+class TestedLanding:
+    merge: str
+    base: str
+    tree: str
+    head: str
+
+
+def verify_landing_tree(path: Path, target: str, facts: TestedLanding) -> bool:
+    repo = _Worktree(path)
+    repo.commit(facts.merge)
+    repo.commit(facts.base)
+    repo.commit(facts.head)
+    if not re.fullmatch(r'[0-9a-f]{40}', facts.tree) or not repo.is_ancestor(facts.merge, repo.commit(target)):
+        return False
+    # Native receipts name the tested base and head. A squash has only the base parent.
+    return (repo.parents(facts.merge) in {(facts.base,), (facts.base, facts.head)}
+            and repo._read('rev-parse', facts.merge + '^{tree}') == facts.tree
+            and repo._read('rev-parse', facts.head + '^{tree}') == facts.tree)
 
 
 def changed_ranges(path: Path, head: str) -> tuple[tuple[str, int, int, str], ...]:
