@@ -255,6 +255,15 @@ router.add_api_route(
 )
 
 _action_options = _PREFIX + '/runs/{run_id}/actions'
+for _suffix, _name, _handler, _body, _result in (
+    ('inspect', 'inspectHostApprovals', run_actions.approval_pending, mutations.RunRevisionRequest,
+     mutations.HostApprovalList),
+    ('respond', 'respondHostApproval', run_actions.approval_respond, mutations.HostApprovalRequest,
+     mutations.HostApprovalResult),
+):
+    _host_path = f'{_PREFIX}/runs/{{run_id}}/host-approvals/{_suffix}'
+    router.add_api_route(_host_path, _write_endpoint(_host_path, _handler, _body, _result, 200),
+                         methods=['POST'], operation_id=_name)
 _project_editor = _PREFIX + '/projects/editor'
 router.add_api_route(_project_editor, _read_endpoint(_project_editor, get_project_editor, ProjectEditor, operator=True),
                      methods=['GET'], operation_id='getProjectEditor')
