@@ -56,6 +56,8 @@ def _command(control, args: argparse.Namespace) -> dict:
 
 
 def _configure_or_dispatch(control, args):
+    if args.train_operation == 'reconcile':
+        return control.reconcile(args.run_id, args.revision, args.apply)
     if args.train_operation == 'rollback':
         return control.rollback(ReconcileRollback(revision=args.revision, pack_id=args.pack_id,
                                                   pull_request=args.pull_request, confirm=args.confirm))

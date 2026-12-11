@@ -25,14 +25,16 @@ _MESSAGES = {
 
 
 class APIError(Exception):
-    def __init__(self, status: int):
+    def __init__(self, status: int, *, public_message: str | None = None):
         super().__init__(status)
         self.status = status
+        self.public_message = public_message
 
 
-def error_response(status: int) -> JSONResponse:
+def error_response(status: int, *, public_message: str | None = None) -> JSONResponse:
     code, message = _MESSAGES[status]
-    return JSONResponse(Error.model_validate({'code': code, 'message': message}).model_dump(), status_code=status)
+    return JSONResponse(Error.model_validate({'code': code, 'message': public_message or message}).model_dump(),
+                        status_code=status)
 
 
 def _matches(request: Request, name: str, secret: str) -> bool:
