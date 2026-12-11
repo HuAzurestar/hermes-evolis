@@ -144,7 +144,7 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
 
 
 _PRIVATE_DECISION_FIELDS = frozenset((
-    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared'))
+    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared', 'host_approval_wait_retained'))
 _BUDGET_RESET_FIELDS = ('kind', 'task_name', 'source', 'observed_at')
 
 
@@ -158,7 +158,7 @@ def _decisions(run: dict[str, Any], task_name: str | None = None) -> list[dict[s
             decision = {key: record[key] for key in _BUDGET_RESET_FIELDS if key in record} | {'revision': revision}
         else:
             decision = {**{k: v for k, v in record.items() if k not in _PRIVATE_DECISION_FIELDS}, 'revision': revision}
-            if clear := stalled_event(record):
+            if (clear := stalled_event(record)) and clear['kind'] == 'stalled_alert_cleared':
                 decision['stalled_alert_cleared'] = _stalled_record(clear, revision)
         if task_name is None or decision.get('task_name') == task_name:
             decisions.append(decision)

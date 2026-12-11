@@ -47,9 +47,10 @@ def readiness(store, run):
     resolved = submit_interaction(store, run, dict(run_id=[run], revision=[str(waiting['revision'])],
                                   claim_id=[claim], interaction_id=[waiting['decisions'][-1]['interaction_id']],
                                   answer_0=['Ready; no permission to resubmit']))
-    assert not pending_clarify_wake(resolved, read_observations(store, resolved))
-    assert resolved['decisions'][-1]['approval_call'] == expired['decisions'][-1]['approval_call']
-    return resolved
+    wake = pending_clarify_wake(resolved, read_observations(store, resolved))
+    assert wake and resolved['decisions'][-2]['host_approval_wait_retained']['approval_call'] == (
+        expired['decisions'][-1]['approval_call'])
+    return f"[Evolis continuation:{wake['delivery_id']}]"
 
 
 def main(retry):
@@ -102,8 +103,12 @@ def main(retry):
             assert elapsed >= 1.9 and len(presented) == 1 and not marker.exists()
             assert payload['tool_calls_made'] == payload['duration_seconds'] == 0
             assert approval_block('execute_code', payload) == 'timeout'
-            readiness(Queries(root).store, run)
-            plugins.invoke_hook('post_llm_call', session_id='fixture-session', turn_id='ready-turn', user_message='Ready')
+            delivery = readiness(Queries(root).store, run)
+            contexts = plugins.invoke_hook('pre_llm_call', session_id='fixture-session', turn_id='reply-turn',
+                                           user_message=delivery)
+            assert any('Ready; no permission to resubmit' in row.get('context', '') for row in contexts)
+            plugins.invoke_hook('post_llm_call', session_id='fixture-session', turn_id='reply-turn',
+                                user_message=delivery)
             assert not host.sent and len(presented) == 1
             # One explicit resubmission by the fixture operator, not a wake or a
             # permission derived from the readiness response. Nothing retries itself.

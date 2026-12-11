@@ -288,12 +288,14 @@ def _resolution_followup(snapshot: dict[str, Any], wait: dict[str, Any], result:
     if block['stalled_alert'].get('reason') == HOST_APPROVAL:
         # Reassert the same block across B -> R, atomically with the answer.
         # An ordinary form answer proves neither resubmission nor execution consent.
-        result['reason'] = HOST_APPROVAL
         keys = ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'origin_turn_id',
                 'approval_operation_digest', 'approval_call', 'stalled_alert')
-        return {**{key: block[key] for key in keys if key in block}, 'kind': 'stalled_alert',
-                'source': 'host_approval_wait_retained',
-                'original_approval_revision': block.get('original_approval_revision', revision)}
+        result['host_approval_wait_retained'] = {
+            **{key: block[key] for key in keys if key in block}, 'kind': 'stalled_alert',
+            'source': 'host_approval_wait_retained',
+            'original_approval_revision': block.get('original_approval_revision', revision),
+        }
+        return wake
     clear = stalled_clear(wait, source=result['source'], observed_at=datetime.now(timezone.utc).isoformat())
     if wake is None:
         return clear

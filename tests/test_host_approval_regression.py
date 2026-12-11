@@ -24,7 +24,7 @@ class HostApprovalRegression(unittest.TestCase):
     consume = fixtures.HostSignalsTests.consume
     approval_start = fixtures.HostSignalsTests.approval_start
 
-    def test_dashboard_readiness_retains_exact_host_block_without_wake(self):
+    def test_dashboard_readiness_delivers_answer_but_keeps_exact_host_block(self):
         host, _ = self.host()
         read = self.start_continuation(host)
         token = host.sent[-1][0]
@@ -43,14 +43,20 @@ class HostApprovalRegression(unittest.TestCase):
         fields = dict(run_id=[run], revision=[str(before['revision'])], claim_id=[claim],
                       interaction_id=[before['decisions'][-1]['interaction_id']], answer_0=['Ready, no consent'])
         after = submit_interaction(store, run, fields)
-        result, retained = after['decisions'][before['revision']:]
-        self.assertEqual((result['kind'], result['reason']), ('interaction_result', 'hermes_host_approval_blocked'))
+        result, wake = after['decisions'][before['revision']:]
+        retained = result['host_approval_wait_retained']
+        self.assertEqual((result['kind'], result['reason']), ('interaction_result', 'sufficient'))
         self.assertNotIn('stalled_alert_cleared', result)
         self.assertEqual(after['control']['claims'], before['control']['claims'])
         self.assertEqual(retained['approval_call'], expired['decisions'][-1]['approval_call'])
         self.assertEqual(retained['original_approval_revision'], expired['revision'])
-        self.assertIsNone(pending_clarify_wake(after, read_observations(store, after)))
-        self.fire(host, 'post_llm_call', turn_id='ready', user_message='Ready')
+        self.assertEqual(pending_clarify_wake(after, read_observations(store, after)), wake)
+        delivery = f"[Evolis continuation:{wake['delivery_id']}]"
+        consumed = self.consume(host, 'ready', delivery)
+        self.assertIn('Ready, no consent', consumed['context'])
+        self.assertIsNone(pending_clarify_wake(read(), read_observations(store, read())))
+        self.assertNotIn('context', self.consume(host, 'replay', delivery))
+        self.fire(host, 'post_llm_call', turn_id='ready', user_message=delivery)
         self.assertEqual(len(host.sent), 1)
         self.assertFalse({'continuation_offer', 'stalled_alert_cleared'} & {
             row['kind'] for row in read()['decisions'][after['revision']:]})

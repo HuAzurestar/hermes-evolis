@@ -11,16 +11,18 @@ _BOUNDARY = frozenset(('logout', 'run_takeover', 'run_stop', 'run_resume', 'sess
 
 
 def stalled_event(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Unpack a logical clear only from its matching authoritative B -> R result."""
+    """Unpack a logical alert or clear only from its matching authoritative result."""
     if row.get('kind') in STALLED_EVENTS:
         return row
-    embedded = row.get('stalled_alert_cleared')
-    if (row.get('kind') == 'interaction_result' and (row.get('from'), row.get('to')) == ('B', 'R')
-            and isinstance(embedded, dict)):
-        clear = cast('dict[str, Any]', embedded)
-        if clear.get('kind') == 'stalled_alert_cleared' and all(
-                key in clear and clear[key] == row.get(key) for key in ('task_name', *_SCOPE)):
-            return clear
+    if row.get('kind') == 'interaction_result' and (row.get('from'), row.get('to')) == ('B', 'R'):
+        for field, kind in (('stalled_alert_cleared', 'stalled_alert_cleared'),
+                            ('host_approval_wait_retained', 'stalled_alert')):
+            embedded = row.get(field)
+            if isinstance(embedded, dict):
+                event = cast('dict[str, Any]', embedded)
+                if event.get('kind') == kind and all(
+                        key in event and event[key] == row.get(key) for key in ('task_name', *_SCOPE)):
+                    return event
     return None
 
 
