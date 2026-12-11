@@ -7,13 +7,17 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.merge_train import LandingHistory, TestedLanding, landing_history, verify_landing_tree
-from evolis.connectors.github.merge_train import GitHubTrainVcs
-from evolis.core.run_store import RunStore
-from evolis.ports import PRIMARY_REPO_KEY
-from evolis.workflows.release_promote import release_promotion
-from evolis.workflows.release_promote.release_policy import REPO
-
+from ...connectors.git.merge_train import (  # noqa: TID252 - relocatable Hermes payload
+    LandingHistory,
+    TestedLanding,
+    landing_history,
+    verify_landing_tree,
+)
+from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
+from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
+from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
+from ..release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
+from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .queue import ExternalLanding, RunNode
 from .sources import source_repository

@@ -4,8 +4,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from evolis.connectors.git.merge_train import landing_in_history
-
+from ...connectors.git.merge_train import landing_in_history  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.git.workspace import run_git  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
 from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
