@@ -392,11 +392,13 @@ class GatewayBridge:
             with _lease(home, session_id):
                 yield
 
-    def session_info(self, session_id):
-        """Read local scope/liveness; never mount a viewer or expose inventory."""
+    def session_info(self, session_id, *, attach=True):
+        """Read local scope/liveness; attach=False uses only local lease evidence."""
         try:
             with _local_errors():
                 home, profile = self._target(session_id)
+                if not attach:
+                    return dict(status='ready', **_turn_lease(home, session_id))
                 with _channel(home, profile, session_id) as rpc:
                     info = rpc.call('session.info')
                     if not _local_info(info, rpc.profile):

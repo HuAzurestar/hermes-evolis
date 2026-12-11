@@ -34,6 +34,7 @@ class ExecutionObservation:
     status: _ObservationStatus
     lease_id: str | None = None
     expires_at: datetime | None = None
+    diagnostic: Literal['session_not_local', 'host_read_unavailable'] | None = None
 
 
 @dataclass(frozen=True)
@@ -89,8 +90,10 @@ def gateway_observation(snapshot: dict[str, Any], gateway: GatewayObservationPor
             expiry = datetime.fromtimestamp(info['lease_expires_at'], timezone.utc)
         except (KeyError, ValueError, TypeError, OSError, OverflowError):
             status = 'degraded'
+    diagnostic = None if status != 'degraded' else (
+        'session_not_local' if info.get('reason') == 'session_not_local' else 'host_read_unavailable')
     return ExecutionObservation(snapshot['run_id'], snapshot['revision'], binding_id, status,
-                                info.get('lease_id') if expiry is not None else None, expiry)
+                                info.get('lease_id') if expiry is not None else None, expiry, diagnostic)
 
 
 def _has_identity(value: Any) -> bool:

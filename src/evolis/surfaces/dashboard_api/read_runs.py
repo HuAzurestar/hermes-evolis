@@ -15,7 +15,7 @@ from evolis.core.continuation import pending_clarify_wake
 from evolis.core.continuation_recovery import HOST_APPROVAL
 from evolis.core.interaction import StaleInteraction
 from evolis.core.query import Queries, QueryNotFound, run_is_stalled
-from evolis.core.run_events import read_observations
+from evolis.core.run_events import read_delivery_observations
 from evolis.core.work_budget import BUDGET_PAUSE
 from evolis.storage.rollups import indexed, read_index
 from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pending_clarify
@@ -24,8 +24,10 @@ from .actions import approval_choice
 from .read_common import aware_time, is_preview, page_items, page_window, read_cursor, safe_identifier, safe_text
 from .read_delegation import queued_delegation
 from .read_run_identity import run_identity
+from .read_run_wake import run_wake_status
 from .read_session import session_context, session_fields
 from .read_turn_lease import turn_leases
+from .read_workbench import execution_fields, workbench_item
 
 __all__ = ['list_runs', 'get_run', 'run_summary', 'project_indexed_run']
 
@@ -54,6 +56,8 @@ def run_summary(run, *, pending_wake=False):
         activity=_activity(run, pending_wake), current_task=safe_identifier(run['current_task']),
         created_at=aware_time(run.get('created_at')), updated_at=aware_time(run.get('updated_at')),
         status_label=run.get('display_status'),
+        execution_observed_until=aware_time(run.get('execution_observed_until')),
+        **execution_fields(run.get('execution_state'), run.get('execution_reason'), run.get('execution_diagnostic')),
     ))
 
 
@@ -74,7 +78,11 @@ def _wait_cause(run):
 
 
 def _has_wake(queries, snapshot):
-    return bool(pending_clarify_wake(snapshot, read_observations(queries.store, snapshot)))
+    if offer := pending_clarify_wake(snapshot, ()):
+        observed = read_delivery_observations(
+            queries.root, snapshot['run_id'], snapshot['revision'], offer['delivery_id'])
+        return bool(pending_clarify_wake(snapshot, observed))
+    return False
 
 
 def _listed_summary(views, run):
@@ -108,7 +116,9 @@ def _page_summary(views, summary, session):
         snapshot = views.queries.run_snapshot(summary.run_id)
     except QueryNotFound:
         return summary
-    return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot, session))
+    wake = run_wake_status(views.queries.root, snapshot) if summary.revision == snapshot['revision'] else None
+    return RunSummary.model_validate(summary.model_dump() | _identity(views, summary, snapshot, session)
+                                     | {'wake_delivery': wake})
 
 
 def _with_wait_start(views, summary):
@@ -127,7 +137,7 @@ def _with_wait_start(views, summary):
 
 
 def list_runs(views, params):
-    if params.get('view') == 'lite':
+    if params.get('view') in ('lite', 'workbench'):
         return _list_lite(views, params)
     sort = params.get('sort', 'active_first')
     status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
@@ -253,12 +263,17 @@ _LITE_COUNTS = """SELECT COUNT(*), COUNT(CASE WHEN activity='active' THEN 1 END)
 
 def _list_lite(views, params):
     root = views.queries.root
+    rich = params.get('view') == 'workbench'
+    if rich and params.get('cursor') is None and not (root / 'evolis').exists():
+        return RunPage(items=[], next_cursor=None, total=0, active=0, awaiting_human=0, complete=True)
     indexed(root, project_indexed_run, safe_identifier)
     sort = params.get('sort', 'active_first')
     status, state, workflow = (params.get(key) for key in ('status', 'state', 'workflow_id'))
-    resource = ('runs-lite', status, sort, state, workflow)
+    resource = ('runs-workbench' if rich else 'runs-lite', status, sort, state, workflow)
     anchor = read_cursor(views, resource, params)
     limit = params.get('limit', 50)
+    if rich:
+        limit = min(limit, 25)
     now = datetime.now(timezone.utc)
     preview = is_preview(views)
     args = dict(limit=limit + 1, now=_iso(now), preview=preview, state=state, workflow=workflow,
@@ -267,13 +282,19 @@ def _list_lite(views, params):
         if db is None:
             if anchor is not None:
                 raise ValueError('Cursor no longer identifies an item')
-            return RunLitePage(items=[], next_cursor=None, total=0, active=0, awaiting_human=0, complete=False)
+            model = RunPage if rich else RunLitePage
+            return model(items=[], next_cursor=None, total=0, active=0, awaiting_human=0, complete=False)
         if anchor is not None and not db.execute(_LITE_FILTER + _LITE_ANCHOR, args).fetchone():
             raise ValueError('Cursor no longer identifies an item')
         rows = db.execute(_LITE_FILTER + _LITE_WINDOW, args).fetchall()
         total, active, awaiting = db.execute(_LITE_FILTER + _LITE_COUNTS, args).fetchone()
         complete = db.execute("SELECT 1 FROM metadata WHERE key='runs_complete' AND value='1'").fetchone() is not None
     page = page_window(views, resource, rows, limit, identity=lambda row: row['run_id'])
+    if rich:
+        session = None if preview or not page['items'] else session_context(views)
+        items = [workbench_item(views, row, session, _identity, _interaction) for row in page['items']]
+        return RunPage(items=items, next_cursor=page['next_cursor'], total=total, active=active,
+                       awaiting_human=awaiting, complete=complete)
     session_ids = {row['lease_session'] for row in page['items'] if row['lease_session'] is not None and not preview}
     leases = turn_leases(root, session_ids, now)
     return RunLitePage(items=[_lite_item(row, preview=preview, now=now, leases=leases) for row in page['items']],
@@ -355,6 +376,8 @@ def get_run(views, run_id, params):
     return RunDetail.model_validate(dict(
         **(summary.model_dump() | _identity(views, summary, snapshot, session) | {
             'answerable': interaction is not None,
+            'wake_delivery': run_wake_status(views.queries.root, snapshot) if visible else None,
+            'interaction_kind': interaction.kind if interaction else None,
             'waiting_since': aware_time(pending[0].get('observed_at')) if pending and interaction else None,
         }),
         task_states={key: value for key, value in run['task_states'].items() if safe_identifier(key)},

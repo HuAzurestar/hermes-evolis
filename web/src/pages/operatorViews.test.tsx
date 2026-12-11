@@ -58,6 +58,15 @@ const run: components["schemas"]["RunDetail"] = {
   session_id: null,
   session_url: null,
   resume_command: null,
+  execution_observed_until: null,
+  execution_reason: null,
+  execution_state: null,
+  observation_reason: null,
+  interaction_kind: null,
+  project_id: null,
+  project_label: null,
+  wake_delivery: null,
+  host_kind: null,
 };
 const system: components["schemas"]["SystemPanel"] = {
   access_mode: "local_operator",

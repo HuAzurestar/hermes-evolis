@@ -1,21 +1,17 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { RunAttention } from "./RunAttention.js";
+import { RunHeading } from "./RunHeading.js";
+import { useRunWorkset, worksetRows, worksetSearch } from "./RunWorkset.js";
 import type { components } from "../api.js";
 import {
   downloadBlobPart,
   getBlobPreview,
   getRunMilestones,
-  listRunsLite,
 } from "../api/client.js";
 import { Disclosure } from "../Disclosure.js";
 import { dashboardMeta } from "../route.js";
-import {
-  Activity,
-  IndexUnavailable,
-  Timestamp,
-  indexUnavailable,
-  linkClass,
-} from "./readViews.js";
+import { Timestamp, linkClass } from "./readViews.js";
 
 type Schema = components["schemas"];
 const stages = [
@@ -27,6 +23,8 @@ const stages = [
   "blocked",
 ] as const;
 
+const railScroll = new Map<string, number>();
+
 export function RunRail({
   profile,
   root,
@@ -36,53 +34,43 @@ export function RunRail({
   root: string;
   runId: string;
 }) {
-  const query = useInfiniteQuery({
-    queryKey: [profile, "runs", "rail"],
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      listRunsLite(profile, { cursor: pageParam, limit: 20 }),
-    getNextPageParam: (page, _, _param, used) =>
-      page.next_cursor && !used.includes(page.next_cursor)
-        ? page.next_cursor
-        : undefined,
-    refetchInterval: ({ state }) =>
-      indexUnavailable(state.error) ? 3000 : false,
-  });
-  const rows = new Map(
-    query.data?.pages.flatMap((page) =>
-      page.items.map((row) => [row.run_id, row] as const),
-    ),
-  );
+  const search = worksetSearch(window.location.search);
+  const back = new URLSearchParams(search);
+  back.set("selected", runId);
+  const query = useRunWorkset(profile, search, true);
+  const rows = worksetRows(query.data?.pages);
+  const list = useRef<HTMLUListElement>(null);
+  const key = `${root}${search}`;
+  const hasRows = rows.length > 0;
+  useLayoutEffect(() => {
+    if (hasRows && list.current)
+      list.current.scrollTop = railScroll.get(key) ?? 0;
+  }, [key, hasRows]);
   return (
     <nav aria-label="Switch Run" className="space-y-2">
-      <a className={linkClass} href={`${root}/runs`}>
+      <a className={linkClass} href={`${root}/runs?${back}`}>
         Back to runs
       </a>
-      {query.isPending && <p role="status">Loading recent Runs…</p>}
-      {indexUnavailable(query.error) ? (
-        <IndexUnavailable />
-      ) : (
-        query.isError && <p role="alert">Recent Runs are unavailable.</p>
+      {query.isPending && <p role="status">Loading Run workset…</p>}
+      {query.isError && <p role="alert">Run workset could not be loaded.</p>}
+      {query.isSuccess && !rows.some((row) => row.run_id === runId) && (
+        <p>Current Run is outside the loaded workset.</p>
       )}
-      {query.data && !query.data.pages[0]?.complete && (
-        <p>Run index is incomplete.</p>
-      )}
-      <ul className="space-y-2">
-        {[...rows.values()].map((row) => (
-          <li key={row.run_id}>
-            <a
-              className="block rounded border border-slate-200 p-2"
-              aria-current={row.run_id === runId ? "page" : undefined}
-              href={`${root}/runs/${row.run_id}`}
-            >
-              <span className="block">
-                {row.workflow_id} · {row.run_id.slice(0, 8)}
-              </span>
-              <small>
-                {row.current_task ?? "No current task"} ·{" "}
-                <Activity value={row.activity} />
-              </small>
-            </a>
+      <ul
+        ref={list}
+        className="max-h-[65vh] space-y-2 overflow-y-auto"
+        onScroll={(event) => {
+          railScroll.set(key, event.currentTarget.scrollTop);
+        }}
+      >
+        {rows.map((row) => (
+          <li key={row.run_id} className="rounded border border-slate-200 p-2">
+            <RunHeading
+              run={row}
+              href={`${root}/runs/${encodeURIComponent(row.run_id)}${search}`}
+              current={row.run_id === runId}
+            />
+            <RunAttention run={row} compact />
           </li>
         ))}
       </ul>
@@ -91,10 +79,10 @@ export function RunRail({
           type="button"
           disabled={query.isFetching}
           onClick={() => {
-            void query.fetchNextPage();
+            void query.fetchNextPage({ cancelRefetch: false });
           }}
         >
-          More Runs
+          {query.isFetchNextPageError ? "Retry Run page" : "More Runs"}
         </button>
       )}
     </nav>
