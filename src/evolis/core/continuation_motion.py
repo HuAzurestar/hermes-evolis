@@ -43,7 +43,8 @@ class FinishState:
     @property
     def approval_recovered(self) -> bool:
         digest = self.alert.get('approval_operation_digest')
-        return bool(digest and digest in self.signals.approved_operations)
+        return bool(digest and self.alert.get('origin_turn_id') != self.signals.turn
+                    and digest in self.signals.approved_operations)
 
     @property
     def message(self) -> str:
