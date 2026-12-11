@@ -1,0 +1,119 @@
+"""Regression tests for immutable native review briefs using real Git objects."""
+import json
+import subprocess
+import tempfile
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from evolis.adapters.hermes import review_reader
+from evolis.adapters.hermes.await_tool import AwaitTool
+from evolis.connectors.git.workspace import WorkspaceError
+from evolis.workflows.development import review_materials
+
+
+class NativeReviewMaterialsTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.repo = Path(root.name)
+        self.git('init', '-q')
+        self.git('config', 'user.name', 'Fixture')
+        self.git('config', 'user.email', 'fixture@example.invalid')
+        (self.repo / 'candidate.py').write_text('answer = 41\n')
+        (self.repo / 'helper[1].py').write_text('def helper():\n    return 7\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
+        base = self.git('rev-parse', 'HEAD')
+        (self.repo / 'candidate.py').write_text('answer = 42\n')
+        self.git('commit', '-qam', 'candidate')
+        head = self.git('rev-parse', 'HEAD')
+        self.facts = {'policy': {'repository': 'example/fixture'}, 'pr_number': 7, 'head_sha': head, 'base_sha': base}
+        self.tested = {'head_sha': head, 'checkout': 'accepted', 'exit_code': 0}
+
+    def git(self, *args):
+        return subprocess.check_output(['git', *args], cwd=self.repo, text=True).strip()
+
+    def brief(self, *sources):
+        return review_materials.build(self.repo, self.facts, list(sources), self.tested)
+
+    def test_real_fixed_diff_and_literal_source_are_delivered_by_value(self):
+        (self.repo / 'candidate.py').write_text('DIRTY_WORKTREE_SENTINEL\n')
+        brief = self.brief('helper[1].py')
+        raw = brief.pages[0]
+        payload = json.loads(raw)
+        self.assertEqual(payload['candidate'], {k: v for k, v in brief.pin.items() if k != 'sha256'})
+        self.assertEqual(payload['self_test'], self.tested)
+        contents = {s['name']: ''.join(brief.pages[s['first']:s['last'] + 1]) for s in payload['sections']}
+        self.assertIn('-answer = 41\n+answer = 42\n', contents.pop('diff'))
+        self.assertEqual(contents, {'candidate.py': 'answer = 42\n', 'helper[1].py': 'def helper():\n    return 7\n'})
+        self.assertNotIn('DIRTY_WORKTREE_SENTINEL', str(brief.pages))
+        self.assertEqual(brief.pin['sha256'], sha256(raw.encode('ascii')).hexdigest())
+        self.assertIn(brief.pin['sha256'], brief.goal)
+
+    def test_bad_source_and_candidate_fail_closed(self):
+        for name in ('../outside', '/etc/hosts', 'absent.py', 'helper*.py'):
+            with self.subTest(name=name), self.assertRaisesRegex(WorkspaceError, 'Review materials:'):
+                self.brief(name)
+        for field, value in [('head_sha', self.facts['base_sha']), ('base_sha', '1' * 40), ('base_sha', 'HEAD')]:
+            wrong = {**self.facts, field: value}
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(WorkspaceError, 'Review materials:'):
+                review_materials.build(self.repo, wrong, [], self.tested)
+
+    def test_serialized_brief_never_truncates(self):
+        content = ''.join(f'line_{i:05d} = {i}\n' for i in range(6000))
+        (self.repo / 'candidate.py').write_text(content)
+        self.git('commit', '-qam', 'large candidate')
+        self.facts['head_sha'] = self.tested['head_sha'] = self.git('rev-parse', 'HEAD')
+        brief = self.brief()
+        header = json.loads(brief.pages[0])
+        self.assertGreater(sum(map(len, brief.pages)), 203_212)
+        self.assertEqual({s['name'] for s in header['sections']}, {'diff', 'candidate.py'})
+        for row in header['sections']:
+            data = ''.join(brief.pages[row['first']:row['last'] + 1])
+            self.assertEqual(sha256(data.encode()).hexdigest(), row['sha256'])
+            if row['name'] == 'candidate.py':
+                self.assertEqual(data, content)
+
+    def test_reader_rejects_other_child_claim_binding_run_and_stop(self):
+        scope = {'task_name': 'review', 'operation_id': 'review-op', 'run_id': 'fixture-run',
+                 'correlation_id': 'fixture-correlation', 'claim_id': 'claim', 'binding_id': 'binding'}
+        control = {'binding': {'binding_id': scope['binding_id']}, 'claims': {'review': dict(scope)},
+                   'await': {'operation_id': scope['operation_id']}, 'execution_allowed': True, 'stop_revision': 19}
+        snapshot = {'run_id': scope['run_id'], 'task_states': {'review': 'Q'}, 'control': control}
+        states = {scope['run_id']: snapshot}
+        host = SimpleNamespace(register_tool=lambda **_: None)
+        reader = review_reader.ReviewReader(SimpleNamespace(read=states.get), AwaitTool._authorized, self.repo, host)
+        reader.reserve(self.brief(), scope, 19)
+        reader.attach(scope, {'subagent_id': 'fixed-child'})
+        with patch.object(review_reader, '_confirmed_child', return_value='foreign-child'):
+            self.assertIn('error', json.loads(reader.handle({'page': 0}, session_id='foreign')))
+        with patch.object(review_reader, '_confirmed_child', return_value='fixed-child'):
+            read = lambda: json.loads(reader.handle({'page': 0}, session_id='child'))
+            self.assertIn('untrusted_data', read())
+            self.assertFalse(reader.complete(scope))
+            for target, key, value in [(control['claims']['review'], 'claim_id', 'wrong'),
+                                       (control['binding'], 'binding_id', 'wrong'),
+                                       (control['await'], 'operation_id', 'another-wait'),
+                                       (control, 'execution_allowed', False), (control, 'stop_revision', 20)]:
+                original, target[key] = target[key], value
+                self.assertIn('error', read())
+                target[key] = original
+        reader.discard(scope)
+        self.assertFalse(reader.complete(scope))
+
+    def test_verdict_rejects_incomplete_material_and_old_or_wrong_candidate(self):
+        pin = self.brief().pin
+        scope = {'task_name': 'review', 'claim_id': 'claim', 'binding_id': 'binding'}
+        result = {**scope, 'kind': 'await_operation', 'status': 'finished', 'operation_id': 'review-op',
+                  'child_state': 'SUCCEEDED', 'review_materials': pin, 'review_materials_complete': True,
+                  'summary': f'PASS {pin["head_sha"]}\nEvidence: fixture\nMaterials: {pin["sha256"]}'}
+        snapshot = {'decisions': [result], 'control': {'claims': {'review': scope}, 'binding': scope}}
+        self.assertTrue(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
+        for change in ({'review_materials_complete': False}, {'review_materials': {}}, {'claim_id': 'old'},
+                       {'binding_id': 'other'}, {'review_materials': {**pin, 'base_sha': 'a' * 40}},
+                       {'summary': result['summary'] + '\nBLOCKED: lost page'}):
+            snapshot['decisions'] = [{**result, **change}]
+            self.assertFalse(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'], change)

@@ -12,7 +12,7 @@ except ImportError:  # Python 3.10
     from tomli import loads as load_toml
 
 from ...connectors.github import github_delivery as gh
-from . import landing, release_ci
+from . import landing, release_ci, review_materials
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 
@@ -393,19 +393,17 @@ def _publish_draft(snapshot, cwd, prepared, args, authorize):
                            'base_sha': old_base} if prior_target and prior_target != target else None}
 
 
-def _child_review(snapshot, facts, operation_id):
-    claim = snapshot['control']['claims']['review']['claim_id']
-    bid = snapshot['control']['binding']['binding_id']
-    row = next((r for r in reversed(snapshot['decisions']) if r.get('kind') == 'await_operation'
-                and r.get('task_name') == 'review' and r.get('claim_id') == claim and r.get('binding_id') == bid
-                and r.get('operation_id') == operation_id and r.get('status') == 'finished'), {})
-    lines = [line.strip() for line in row.get('summary', '').splitlines() if line.strip()]
-    ready = (row.get('child_state') == 'SUCCEEDED' and lines.count(f"PASS {facts['head_sha']}") == 1
-             and any(x.startswith('Evidence:') and x[9:].strip() for x in lines)
-             and not any(x.startswith(('FAIL', 'BLOCKED')) for x in lines))
-    return {**facts, 'ready': ready, 'state': 'approved' if ready else 'review_not_approved',
-            'review_operation_id': operation_id}
+def native_review_brief(root, snapshot, task):
+    if task != 'review' or not enabled(snapshot):
+        return None
+    gh._require(not binding(snapshot), 'Issue-bound reviews must use the original Multica thread.')
+    cwd, prepared = bound_worktree(snapshot['workspace'], None), _ready(snapshot, PREPARE)
+    with gh.project_github_scope(snapshot):
+        spec = _spec(root, snapshot, cwd, preparing=False)
+        return review_materials.from_receipts(cwd, snapshot, REVIEW, current_head(snapshot),
+                                             lambda n: _pr(snapshot, cwd, spec, prepared, n, open_only=True)[2])
 
+_child_review = review_materials.verdict
 
 def _read_landing(cwd, workflow, pr, facts):
     policy = facts.get('landing_policy')
@@ -506,17 +504,19 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
     spec = _spec(root, snapshot, cwd, preparing=False)
     if tool == REVIEW:
         number = args.get('pr_number')
-        gh._require(args.keys() <= {'pr_number', 'operation_id'} and type(number) is int and number > 0,
-                    'Expected a PR number and optionally the native Hermes review operation_id.')
+        gh._require((args.keys() <= {'pr_number', 'operation_id'} or args.keys() == {'pr_number', 'source_paths'})
+                    and type(number) is int and number > 0,
+                    'Expected a PR number and optionally native review source_paths or operation_id.')
         _, _, facts = _pr(snapshot, cwd, spec, prepared, number, open_only=True)
         if binding(snapshot):
-            gh._require('operation_id' not in args, 'A bound issue must be reviewed in its original Multica thread.')
+            gh._require(args.keys() == {'pr_number'}, 'A bound issue must be reviewed in its original Multica thread.')
             from .builtin_collaboration import review
             # The shared selector checks the observed run against the scoped
             # history without treating a failed observation as an immutable pin.
             return {**facts, **review(root, snapshot, cwd, facts, authorize)}
         if not args.get('operation_id'):
-            return {**facts, 'ready': False, 'state': 'hermes_review_required'}
+            return {**facts, 'ready': False, 'state': 'hermes_review_required',
+                    'source_paths': review_materials.source_paths(args.get('source_paths', []))}
         return _child_review(snapshot, facts, args['operation_id'])
     reviewed = _ready(snapshot, REVIEW)
     path, pr, facts = _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=tool == ACCEPT)
