@@ -178,7 +178,7 @@ class AwaitTool:
             return self._update(operation, 'unknown', stop_revision)
         try:
             if brief is not None and self.reader is not None:
-                self.reader.reserve(brief, operation, stop_revision)
+                self.reader.reserve(brief, operation, stop_revision, parent_id=caller.session_id)
             handle = self._launch_handle(operation, caller, brief.goal if brief else goal)
             if brief is not None and self.reader is not None:
                 self.reader.attach(operation, handle)

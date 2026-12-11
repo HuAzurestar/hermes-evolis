@@ -3,8 +3,10 @@ import json
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -119,7 +121,7 @@ class NativeReviewMaterialsTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 read_manifest(pages)
 
-    def test_reader_rejects_other_child_claim_binding_run_and_stop(self):
+    def _pending_reader(self):
         scope = {'task_name': 'review', 'operation_id': 'review-op', 'run_id': 'fixture-run',
                  'correlation_id': 'fixture-correlation', 'claim_id': 'claim', 'binding_id': 'binding'}
         control = {'binding': {'binding_id': scope['binding_id']}, 'claims': {'review': dict(scope)},
@@ -128,11 +130,15 @@ class NativeReviewMaterialsTests(unittest.TestCase):
         states = {scope['run_id']: snapshot}
         host = SimpleNamespace(register_tool=lambda **_: None)
         reader = review_reader.ReviewReader(SimpleNamespace(read=states.get), AwaitTool._authorized, self.repo, host)
-        reader.reserve(self.brief(), scope, 19)
-        reader.attach(scope, {'subagent_id': 'fixed-child'})
-        with patch.object(review_reader, '_confirmed_child', return_value='foreign-child'):
+        reader.reserve(self.brief(), scope, 19, parent_id='parent')
+        return reader, scope, control
+
+    def test_reader_rejects_other_child_claim_binding_run_and_stop(self):
+        reader, scope, control = self._pending_reader()
+        reader.attach(scope, {'parent_session_id': 'parent', 'subagent_id': 'fixed-child'})
+        with patch.object(review_reader, '_confirmed_child', return_value=('parent', 'foreign-child')):
             self.assertIn('error', json.loads(reader.handle({'page': 0}, session_id='foreign')))
-        with patch.object(review_reader, '_confirmed_child', return_value='fixed-child'):
+        with patch.object(review_reader, '_confirmed_child', return_value=('parent', 'fixed-child')):
             read = lambda: json.loads(reader.handle({'page': 0}, session_id='child'))
             self.assertIn('untrusted_data', read())
             self.assertFalse(reader.complete(scope))
@@ -145,6 +151,43 @@ class NativeReviewMaterialsTests(unittest.TestCase):
                 target[key] = original
         reader.discard(scope)
         self.assertFalse(reader.complete(scope))
+
+    def test_pre_attach_read_waits_but_never_adopts_the_first_caller(self):
+        for case in ('fixed', 'foreign', 'stop', 'claim', 'binding', 'discard'):
+            with self.subTest(case=case), ThreadPoolExecutor(max_workers=1) as executor:
+                reader, scope, control = self._pending_reader()
+                entered = Event()
+                original_wait = reader.ready.wait
+
+                def wait(timeout):
+                    entered.set()
+                    return original_wait(timeout)
+
+                child_id = 'foreign-child' if case == 'foreign' else 'fixed-child'
+                with (patch.object(reader.ready, 'wait', side_effect=wait),
+                      patch.object(review_reader, '_confirmed_child', return_value=('parent', child_id))):
+                    future = executor.submit(reader.handle, {'page': 0}, session_id='reader')
+                    self.assertTrue(entered.wait(2), 'page 0 never entered the pre-attach handoff')
+                    self.assertFalse(future.done())
+                    if case == 'stop':
+                        control['stop_revision'] += 1
+                    elif case == 'claim':
+                        control['claims']['review']['claim_id'] = 'replacement'
+                    elif case == 'binding':
+                        control['binding']['binding_id'] = 'replacement'
+                    if case == 'discard':
+                        reader.discard(scope)
+                    else:
+                        reader.attach(scope, {'parent_session_id': 'parent', 'subagent_id': 'fixed-child'})
+                    result = json.loads(future.result(timeout=2))
+                    self.assertIn('untrusted_data' if case == 'fixed' else 'error', result)
+
+    def test_unattached_or_wrong_parent_reader_gets_no_page(self):
+        reader, _, _ = self._pending_reader()
+        for parent_id in ('parent', 'unrelated-parent'):
+            with (self.subTest(parent=parent_id), patch.object(review_reader, '_ATTACH_TIMEOUT', 0.01),
+                  patch.object(review_reader, '_confirmed_child', return_value=(parent_id, 'child'))):
+                self.assertIn('error', json.loads(reader.handle({'page': 0}, session_id='reader')))
 
     def test_verdict_rejects_incomplete_material_and_old_or_wrong_candidate(self):
         pin = self.brief().pin

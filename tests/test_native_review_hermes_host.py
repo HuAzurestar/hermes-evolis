@@ -3,6 +3,7 @@
 import json
 import os
 from hashlib import sha256
+from threading import Event
 from unittest import skipUnless
 from unittest.mock import Mock, patch
 
@@ -138,7 +139,24 @@ class NativeReviewHostTest(_DevelopmentFixture):
             tool = AwaitTool(self.binding, host, review_host=ctx)
             assert tool.reader is not None
             self.assertIn('error', json.loads(tool.reader.handle({'page': 0}, session_id=self.caller.session_id)))
-            initial = tool.call(self.caller, 'review', 'large-fixture', 'Start native review')
+            entered = Event()
+            native_launch, native_wait = host.launch, tool.reader.ready.wait
+
+            def wait_for_attach(timeout):
+                entered.set()
+                return native_wait(timeout)
+
+            def launch_after_child_enters_read(request):
+                handle = native_launch(request)
+                if not entered.wait(15):
+                    raise AssertionError('child did not try page 0 before launch returned to AwaitTool')
+                return handle
+
+            with (patch.object(host, 'launch', side_effect=launch_after_child_enters_read),
+                  patch.object(tool.reader.ready, 'wait', side_effect=wait_for_attach)):
+                initial = tool.call(self.caller, 'review', 'large-fixture', 'Start native review')
+            self.assertTrue(entered.is_set())
+            self.assertIn(initial['status'], ('waiting', 'finished'), initial)
             if initial['status'] != 'finished':
                 state = self.binding.store.read(self.run_id)
                 handle = state['control']['await']['handle']
@@ -153,6 +171,7 @@ class NativeReviewHostTest(_DevelopmentFixture):
             self.assertGreater(ref['utf8_bytes'], 6000)
             self.assertEqual({s['name'] for s in manifest['sections']}, {'diff', *self.changed, *self.related})
             self.assertTrue(self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')['ready'])
-            print(f'Hermes child read {len(observed)} pages, {sum(map(len, observed.values()))} characters; '
+            print(f'Hermes child entered page 0 before launch returned and read {len(observed)} pages, '
+                  f'{sum(map(len, observed.values()))} characters; '
                   f'18 changed, 11 related, manifest pages {ref["first"]}–{ref["last"]}, {ref["utf8_bytes"]} bytes; '
                   f'repo=Org/repo head={self.head} base={self.base} material={ref["sha256"]}')
