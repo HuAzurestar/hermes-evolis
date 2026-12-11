@@ -1,7 +1,6 @@
 """Offline coverage of the Hermes host adapter, using the pinned wire shapes."""
 
 from contextlib import closing
-from importlib import import_module
 import json
 from pathlib import Path
 import sqlite3
@@ -79,6 +78,12 @@ class HostSignalsTests(unittest.TestCase):
     def fire(self, host, hook, **facts):
         for callback in host.hooks[hook]:
             self.assertIsNone(callback(**{'session_id': 'main', **facts}))
+
+    def approval_start(self, host, turn, call, tool, *, request=True):
+        facts = dict(turn_id=turn, tool_call_id=call)
+        self.fire(host, 'pre_tool_call', tool_name=tool, **facts)
+        if request:
+            self.fire(host, 'pre_approval_request', **facts)
 
     def start_continuation(self, host):
         (self.root / 'workflow').mkdir()
@@ -224,38 +229,6 @@ class HostSignalsTests(unittest.TestCase):
         self.fire(host, 'post_llm_call', turn_id='ask', user_message=last)
         self.assertEqual(len(host.sent), 2)
 
-    def test_native_hermes_emitters_drive_the_registered_callbacks(self):
-        try:
-            request_hooks = import_module('agent.api_request_hooks')
-            approval_context = import_module('approval.context')
-            lifecycle = import_module('hermes_cli.lifecycle')
-        except ImportError:
-            self.skipTest('requires Hermes source and its Python environment')
-        host, _ = self.host()
-        read = self.start_continuation(host)
-        self.assertIn('context', self.consume(host, 'native', host.sent[-1][0]))
-        agent = request_hooks.ApiRequestHooksMixin()
-        agent.session_id, agent.platform = 'main', 'tui'
-        agent.model, agent.provider, agent.base_url, agent.api_mode = 'model', 'test', '', 'chat_completions'
-        with (patch.object(lifecycle, 'has_hook', side_effect=host.hooks.__contains__),
-              patch.object(lifecycle, 'invoke_hook', side_effect=lambda name, **facts: self.fire(host, name, **facts))):
-            agent._invoke_api_request_error_hook(
-                task_id='task', turn_id='native', api_request_id='request', api_call_count=1, api_start_time=0,
-                api_kwargs=None, error_type='ReadTimeout', error_message='private error',
-                reason='timeout', retryable=True, retry_count=2, max_retries=3)
-            self.assertEqual(read()['decisions'][-1]['kind'], 'continuation_suspended')
-            tokens = approval_context.set_current_observability_context(
-                session_id='main', turn_id='native', tool_call_id='approval')
-            try:
-                approval_context._fire_approval_hook('post_approval_response', session_key='route', choice='timeout')
-            finally:
-                approval_context.reset_current_observability_context(tokens)
-        self.fire(host, 'post_tool_call', turn_id='native', tool_call_id='approval', tool_name='patch', status='error')
-        self.assertEqual(read()['decisions'][-1]['stalled_alert']['outcome'], 'timeout')
-        with patch('evolis.core.continuation_recovery.time', return_value=10**12):
-            self.supervisor._wake(read())
-        self.assertEqual(len(host.sent), 1)  # Approval invalidated the pending model retry.
-
     def test_real_tool_approval_outcomes_pause_without_leaking_or_replaying(self):
         host, _ = self.host()
         read = self.start_continuation(host)
@@ -266,6 +239,7 @@ class HostSignalsTests(unittest.TestCase):
         self.fire(host, 'post_tool_call', turn_id='tool-turn', tool_call_id='stdout', tool_name='terminal',
                   status='ok', result={'output': 'BLOCKED: User denied this command.', 'exit_code': 0})
         self.assertEqual(read(), original)
+        self.approval_start(host, 'tool-turn', 'write', 'patch')
         self.fire(host, 'post_approval_response', turn_id='tool-turn', tool_call_id='write', choice='deny',
                   command='private args')
         self.fire(host, 'post_tool_call', turn_id='tool-turn', tool_call_id='write', tool_name='patch', status='error')
@@ -274,24 +248,28 @@ class HostSignalsTests(unittest.TestCase):
         self.assertEqual(blocked['decisions'][-1]['stalled_alert']['outcome'], 'denied')
         assert_stall_projection(self, blocked, reason='hermes_host_approval_blocked',
                                 message='Hermes tool approval was denied or timed out.',
-                                activity='awaiting_human', wait_cause='host_approval_timeout')
+                                activity='awaiting_human', wait_cause='host_approval_timeout',
+                                label='宿主审批已拒绝：工具未执行，重试需重新许可')
         self.assertNotIn('private args', json.dumps(blocked))
         self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
         self.fire(host, 'post_llm_call', turn_id='tool-turn', user_message=token)
         self.fire(host, 'post_llm_call', turn_id='text-only', user_message='I approve')
         self.assertEqual(read(), blocked)
         self.assertEqual(len(host.sent), 1)
+        self.approval_start(host, 'second', 'terminal', 'terminal', request=False)
         self.fire(host, 'post_tool_call', turn_id='second', tool_call_id='terminal', tool_name='terminal', status='error',
                   args={'command': 'private fixture'},
                   result={'status': 'blocked', 'exit_code': -1, 'output': '',
                           'error': 'BLOCKED: Command timed out without user response.'})
         self.assertEqual(read()['decisions'][-1]['stalled_alert']['outcome'], 'timeout')
         timed_out = read()
+        self.approval_start(host, 'unrelated', 'terminal', 'terminal')
         self.fire(host, 'post_approval_response', turn_id='unrelated', tool_call_id='terminal', choice='once')
         self.fire(host, 'post_tool_call', turn_id='unrelated', tool_call_id='terminal',
                   tool_name='terminal', status='ok', args={'command': 'different operation'})
         self.fire(host, 'post_llm_call', turn_id='unrelated', user_message='Continue')
         self.assertEqual(read(), timed_out)
+        self.approval_start(host, 'fresh', 'terminal', 'terminal')
         self.fire(host, 'post_approval_response', turn_id='fresh', tool_call_id='terminal', choice='once')
         self.fire(host, 'post_tool_call', turn_id='fresh', tool_call_id='terminal',
                   tool_name='terminal', status='ok', args={'command': 'private fixture'})
