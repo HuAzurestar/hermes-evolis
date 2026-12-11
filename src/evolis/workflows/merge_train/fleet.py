@@ -1,6 +1,6 @@
 """Manual train graph mutations and durable snapshots shared by all surfaces."""
 
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from pydantic import TypeAdapter
@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from .planning import Car
-from .queue import DEFAULT_PACK_SIZE, QueuePlan, RunNode, plan_queue
+from .queue import DEFAULT_PACK_SIZE, ExternalLanding, QueuePlan, RunNode, plan_queue
 
 __all__ = ['Fleet', 'FleetState', 'QueueChanged', 'QueueSnapshot']
 
@@ -135,6 +135,20 @@ class Fleet:
     def configure(self, expected: int, max_pack_size: int) -> QueueSnapshot:
         state = self._read_at(expected)
         return self._commit(expected, replace(state, max_pack_size=max_pack_size), 'config')
+
+    def reconcile_landed(self, run_id: str, receipt: ExternalLanding) -> QueueSnapshot:
+        state = self._read_at(receipt.reviewed_revision)
+        node = _node(state, run_id)
+        if node.status != 'completed' or any(_node(state, parent).status != 'landed' for parent in node.after):
+            raise QueueChanged('Reconcile only a completed car with all prerequisites already landed')
+        car = node.pinned_car()
+        landed = replace(node, status='landed', external_landing=receipt)
+        updated = replace(state, nodes=tuple(landed if entry is node else entry for entry in state.nodes))
+        plan = self._plan(updated)
+        revision = self.storage.write(receipt.reviewed_revision, _STATE.dump_json(updated).decode(), 'external_landing',
+                                      proof={**asdict(receipt), 'run_id': run_id, 'branch': car.branch,
+                                             'source_sha': car.head, 'fixed_tag': car.fixed_tag or ''})
+        return QueueSnapshot(revision, updated, plan)
 
     def finish_dispatch(self, dispatch: dict[str, Any], smoke: dict[str, Any]) -> dict[str, Any]:
         """Apply a terminal landing to exactly the cars still pinned at the queue head."""

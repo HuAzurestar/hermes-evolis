@@ -34,19 +34,19 @@ class QueueStorage:
             row = conn.execute('SELECT revision, state_json FROM train_queue WHERE target = ?', (self.target,))
             return row.fetchone()
 
-    def write(self, expected: int, state: str, event: str) -> int:
+    def write(self, expected: int, state: str, event: str, *, proof: dict[str, str | int] | None = None) -> int:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (self.target,)).fetchone()
             current = row[0] if row else 0
             if current != expected:
                 raise QueueChanged('Train queue changed; reload and confirm the new revision')
-            if event in {'resume', 'background_eject', 'complete'}:
+            if event in {'resume', 'background_eject', 'complete', 'external_landing'}:
                 dispatch = load_run(conn, 'train-dispatch:' + self.target)
                 if dispatch and event == 'resume' and dispatch['phase'] == 'post_smoke_failed':
                     raise QueueChanged('Review the failed landing before resuming this train')
                 if dispatch and event != 'resume' and dispatch['phase'] not in {'completed', 'released'}:
-                    raise QueueChanged('A reserved dispatch takes precedence over speculative ejection or admission')
+                    raise QueueChanged('A reserved dispatch takes precedence over queue reconciliation or admission')
             revision = current + 1
             conn.execute(
                 'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '
@@ -55,5 +55,6 @@ class QueueStorage:
             )
             append_audit(conn, 'merge_train.queue_changed', actor='merge-train', details={
                 'operation': event, 'target': self.target, 'revision': revision,
+                **({'proof': proof} if proof is not None else {}),
             })
         return revision

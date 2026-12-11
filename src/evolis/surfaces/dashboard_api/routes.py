@@ -127,7 +127,7 @@ def _read_result(model, result):
 
 def _failure(error: Exception) -> JSONResponse:
     if isinstance(error, APIError):
-        return error_response(error.status)
+        return error_response(error.status, public_message=error.public_message)
     if isinstance(error, (QueryNotFound, FileNotFoundError)):
         return error_response(404)
     if isinstance(error, RunConflictError):

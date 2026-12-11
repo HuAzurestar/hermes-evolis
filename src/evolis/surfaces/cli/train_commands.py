@@ -46,6 +46,10 @@ def add_train_parser(commands, scope):
     pack.add_argument('run_ids', nargs='+', help='Run IDs in the order printed by train plan')
     dispatch = _leaf(actions, 'dispatch', 'Reserve a tested pack for native promotion', scope, write=True)
     dispatch.add_argument('pack_id')
+    reconcile = _leaf(actions, 'reconcile', 'Review or apply exact external landing evidence for one car',
+                      scope, write=True)
+    reconcile.add_argument('run_id', help='Exact completed delivery Run ID')
+    reconcile.add_argument('--apply', metavar='PLAN_ID', help='Apply only a previously reviewed, unchanged plan')
     release = _leaf(actions, 'release', 'Release an unbound or cancelled unpublished dispatch', scope, write=True)
     release.add_argument('pack_id')
     release.add_argument('--confirm', required=True, choices=('release-unbound', 'release-cancelled'))
