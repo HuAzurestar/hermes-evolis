@@ -8,12 +8,22 @@ from typing import Literal
 from .planning import Car, risk
 from .topology import Topology
 
-__all__ = ['BatchBoundary', 'QueuePlan', 'RunNode', 'external_prerequisites', 'plan_queue']
+__all__ = ['BatchBoundary', 'ExternalLanding', 'QueuePlan', 'RunNode', 'external_prerequisites', 'plan_queue']
 
 Status = Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
 WORKFLOW = 'evolis-release-promote'
 DEFAULT_PACK_SIZE = 4
 MAX_PACK_SIZE = 16
+
+
+@dataclass(frozen=True)
+class ExternalLanding:
+    base_sha: str
+    landing_sha: str
+    method: str
+    plan_id: str
+    reviewed_revision: int
+    promotion_run_id: str = ''
 
 
 @dataclass(frozen=True)
@@ -26,6 +36,7 @@ class RunNode:
     no_pack: bool = False
     workflow_id: str = WORKFLOW
     placeholder: bool = False
+    external_landing: ExternalLanding | None = None
 
     def pinned_car(self) -> Car:
         if self.car is None:
