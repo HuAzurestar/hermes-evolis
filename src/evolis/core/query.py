@@ -126,6 +126,10 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
                 session_id=binding.get('session_id'), control_state=control_state, display_status=display_status,
                 execution_allowed=control.get('execution_allowed'), execution_state=execution.state,
                 execution_reason=execution.reason,
+                **({'execution_observed_until': observation.expires_at.isoformat()}
+                   if execution.reason == 'execution_lease' and observation and observation.expires_at else {}),
+                **({'execution_diagnostic': observation.diagnostic}
+                   if execution.reason == 'host_degraded' and observation and observation.diagnostic else {}),
                 **({'waiting_operation_id': cast('dict[str, Any]', control.get('await') or {}).get('operation_id')}
                    if state == 'Q' else {}),
                 **({'clarify_status': clarify_status} if clarify_status else {}),

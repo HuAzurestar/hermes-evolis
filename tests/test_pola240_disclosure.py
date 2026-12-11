@@ -90,7 +90,9 @@ class DisclosureTests(IsolatedAsyncioTestCase):
             (root / 'config.yaml').write_text('dashboard:\n  public_url: https://hermes.example/agent\n',
                                               encoding='utf-8')
         self.decisions = [_checkout(i) for i in range(640)]
-        _committed(self.root, _RUN, decisions=self.decisions, control={'binding': {'session_id': _SESSION}})
+        _committed(self.root, _RUN, decisions=self.decisions, control={'binding': {
+            'session_id': _SESSION, 'session_key': 'agent:default:local:dm:fixture',
+        }})
         _committed(self.root, _OTHER_RUN)
         _committed(self.other, _RUN)
         self.views = RunViews(self.root, profile='default')

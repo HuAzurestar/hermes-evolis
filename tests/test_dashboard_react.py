@@ -1,5 +1,6 @@
 from http.client import HTTPConnection
 import json
+from datetime import datetime, timezone
 import os
 from pathlib import Path
 import socket
@@ -254,7 +255,7 @@ class DashboardReactTests(unittest.TestCase):
                 page.route('**/api/v1/**', api)
                 root = self.server.url + '/p/evolis/next'
                 page.goto(root + '/runs')
-                expect(page.get_by_text('Awaiting human', exact=True)).to_be_visible()
+                expect(page.get_by_text('Execution permission paused', exact=True)).to_be_visible()
                 page.locator(f'a[href="/p/evolis/next{detail}"]').click()
                 nodes_view = page.get_by_role('region', name='Narrated nodes')
                 turn_details = page.get_by_role('button', name='Inspect Turn details', exact=True)
@@ -287,5 +288,74 @@ class DashboardReactTests(unittest.TestCase):
                 expect(page.locator('details, summary')).to_have_count(0)
                 self.assertEqual(errors, [])
                 self.assertEqual(writes, [])
+            finally:
+                browser.close()
+
+    @unittest.skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_run_sidebar_reuses_filtered_workset_without_a_document_or_list_reload(self):
+        from playwright.sync_api import expect, sync_playwright
+
+        rows: list[dict[str, object]] = [dict(run_id=f'{i:032x}', revision=11, workflow_id='delivery', activity='active',
+                     control_state='active', state='R', current_task='develop', created_at=None,
+                     updated_at=None, summary=f'Work item {i}', status_label='宿主状态失效或降级') for i in range(10)]
+        rows[8].update(revision=48, activity='pending_wake', control_state='session_ended',
+                       execution_state='stale_degraded', execution_reason='session_ended', wake_delivery={
+                           'state': 'rejected', 'reason': 'session_not_local', 'backoff_seconds': 960,
+                           'retry_at': datetime(2026, 12, 11, 12, tzinfo=timezone.utc),
+                       })
+        payloads = {'/runs': RunPage.model_validate(dict(items=rows, next_cursor=None, total=10)).model_dump(mode='json')}
+        for row in rows:
+            payloads['/runs/' + str(row['run_id'])] = RunDetail.model_validate(dict(
+                row, task_states={'develop': 'R'}, pending_interaction=None, queued_delegation=None,
+                wait_cause=None)).model_dump(mode='json')
+        list_reads = []
+
+        def api(route):
+            parts = urlsplit(route.request.url)
+            path = parts.path.removeprefix('/api/v1/profiles/evolis')
+            if path == '/runs':
+                list_reads.append(parts.query)
+            if path in payloads:
+                route.fulfill(json=payloads[path])
+            else:
+                route.fulfill(status=204, body='')
+
+        with patch.object(dashboard_react, 'BUNDLE_ROOT', PACKAGED_BUNDLE), sync_playwright() as browser_api:
+            browser = browser_api.chromium.launch()
+            try:
+                page = browser.new_page(viewport={'width': 1440, 'height': 900})
+                page.route('**/api/v1/**', api)
+                root = self.server.url + '/p/evolis/next'
+                page.goto(root + '/runs?sort=updated_desc&workflow_id=delivery')
+                table = page.get_by_role('table', name='Runs')
+                expect(table.get_by_role('link', name='Work item 9', exact=True)).to_be_visible()
+                refused = 'Host session ended · Wake delivery refused'
+                expect(table.get_by_text(refused, exact=True)).to_be_visible()
+                page.evaluate('window.__runWorkbenchSentinel = 42')
+                page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
+                scroll_y = page.evaluate('window.scrollY')
+                self.assertGreater(scroll_y, 0)
+                table.get_by_role('link', name='Work item 9', exact=True).click()
+                rail = page.get_by_role('navigation', name='Switch Run')
+                expect(rail.get_by_role('link', name='Work item 9')).to_have_attribute('aria-current', 'page')
+                self.assertEqual(rail.get_by_role('list').get_by_role('link').all_text_contents(),
+                                 [f'Work item {i}' for i in range(10)])
+                expect(rail.get_by_text(refused, exact=True)).to_be_visible()
+                rail.get_by_role('link', name='Work item 8', exact=True).click()
+                detail = page.get_by_role('complementary', name='Run details')
+                expect(detail.get_by_text(refused, exact=True)).to_be_visible()
+                expect(detail.get_by_text('session_not_local', exact=True)).to_be_visible()
+                expect(detail.get_by_text('Recorded backoff: 960 s', exact=True)).to_be_visible()
+                rail.get_by_role('link', name='Work item 7', exact=True).click()
+                expect(page.get_by_role('heading', name='Work item 7', exact=True)).to_be_visible()
+                expect(page.get_by_role('complementary', name='Run details').get_by_text(
+                    'Execution unverified', exact=True)).to_be_visible()
+                self.assertIn('sort=updated_desc', page.url)
+                self.assertIn('workflow_id=delivery', page.url)
+                rail.get_by_role('link', name='Back to runs').click()
+                expect(table.get_by_role('link', name='Work item 7')).to_have_attribute('aria-current', 'page')
+                self.assertEqual(page.evaluate('window.__runWorkbenchSentinel'), 42)
+                self.assertGreaterEqual(page.evaluate('window.scrollY'), scroll_y - 2)
+                self.assertEqual(list_reads, ['sort=updated_desc&workflow_id=delivery&view=workbench'])
             finally:
                 browser.close()

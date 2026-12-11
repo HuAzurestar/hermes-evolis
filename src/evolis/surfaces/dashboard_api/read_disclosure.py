@@ -86,6 +86,7 @@ def _session(views, snapshot):
     if not binding.get('session_id'):
         return None
     fields = session_fields(binding, session_context(views))
+    fields.pop('host_kind', None)  # L1 retains its existing session-link DTO.
     return RunSessionLink.model_validate(fields) if fields.get('resume_command') else None
 
 
