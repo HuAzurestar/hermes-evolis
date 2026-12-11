@@ -9,7 +9,7 @@ from typing import Any, cast
 from ..connectors.multica.multica_intake import binding as multica_binding
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import STALLED_EVENTS, stalled_event, stalled_receipt
-from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
+from .continuation_recovery import HOST_APPROVAL, HOST_APPROVAL_LABELS, exhausted_model_retry
 from .continuation_state import ExecutionObservation, GatewayObservationPort, StateReconciler, gateway_observation
 from .run_events import read_observations
 from .run_store import RunStore
@@ -57,6 +57,8 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
                           'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE):
                 result['stalled_alert']['reason'] = reason
+            if reason == HOST_APPROVAL and alert.get('outcome') in HOST_APPROVAL_LABELS:
+                result['stalled_alert'].update(outcome=alert['outcome'], executed=False, fresh_permission_required=True)
     return result
 
 
@@ -70,10 +72,14 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     scope: dict[str, Any] = dict(claim_id=claim.get('claim_id'), binding_id=binding.get('binding_id'),
                                  stop_revision=control.get('stop_revision'))
     decisions: list[dict[str, Any]] = run['decisions']
+    ended = bool(control.get('session_ended'))
     if current := stalled_receipt(decisions, task, scope):
         revision, row = current
-        if alert := _stalled_record(row, revision).get('stalled_alert'):
+        alert = _stalled_record(row, revision).get('stalled_alert')
+        if alert:
             return {**alert, 'revision': revision}
+    if ended:
+        return None
     if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
         # Project the existing suspension, rather than committing an alert that would revoke manual retry.
         return dict(task_name=task, reason='model_retry_exhausted', timestamp=suspended.get('observed_at'),
@@ -108,7 +114,10 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
             control_state = 'active'
     stalled_alert = _current_stalled_alert(run, active)
     wait_cause = current_ci_blocker(run, active)
-    if control_state == 'active':
+    approval_label = HOST_APPROVAL_LABELS.get((stalled_alert or {}).get('outcome', ''))
+    if approval_label and control_state in ('active', 'session_ended'):
+        display_status = approval_label
+    elif control_state == 'active':
         display_status = ('等待人工恢复' if execution.reason == BUDGET_PAUSE else
                           'Stalled' if stalled_alert or wait_cause else
                           _EXECUTION_LABELS.get(execution.state, _ACTIVE_LABELS['R']) if state == 'R' else

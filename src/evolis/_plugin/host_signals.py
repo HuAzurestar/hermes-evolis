@@ -79,6 +79,7 @@ _MAX_PAYLOAD = 256 * 1024
 _MAX_TURNS = 128
 _MAX_SIGNALS = 64
 _TRANSIENT_MODEL = ('timeout', 'server_error', 'overloaded')
+_APPROVAL_TOOLS = ('terminal', 'execute_code', 'patch', 'write_file')
 
 
 def model_disconnect(reason, retryable, retry_count, max_retries):
@@ -88,17 +89,40 @@ def model_disconnect(reason, retryable, retry_count, max_retries):
 
 
 def approval_block(tool, result):
-    """Only the terminal tool's native guard envelope, never command stdout."""
-    if tool != 'terminal':
+    """Allowlist native pre-execution guard envelopes, never scan stdout."""
+    if tool not in ('terminal', 'execute_code'):
         return None
     if isinstance(result, str) and len(result) <= _MAX_PAYLOAD:
         try:
             result = json.loads(result)
         except (ValueError, RecursionError):
             return None
-    if (not isinstance(result, dict) or result.get('status') != 'blocked'
+    if not isinstance(result, dict) or not isinstance(error := result.get('error'), str):
+        return None
+    return _code_approval(result, error) if tool == 'execute_code' else _terminal_approval(result, error)
+
+
+def _code_approval(result, error):
+    if (set(result) != {'status', 'error', 'tool_calls_made', 'duration_seconds', 'user_summary'}
+            or result['status'] != 'error' or type(result['tool_calls_made']) is not int
+            or result['tool_calls_made'] != 0 or type(result['duration_seconds']) not in (int, float)
+            or result['duration_seconds'] != 0 or not isinstance(result['user_summary'], str)
+            or not result['user_summary']):
+        return None
+    if error.startswith(('BLOCKED: execute_code script timed out without user response.',
+                         'BLOCKED: Action timed out without user response.')):
+        return 'timeout'
+    if error.startswith(('BLOCKED: execute_code script denied by user.',
+                         'BLOCKED: User denied execute_code script execution (matched ',
+                         'BLOCKED: User denied execute_code through the selected approval transport.')):
+        return 'denied'
+    return None
+
+
+def _terminal_approval(result, error):
+    if (result.get('status') != 'blocked'
             or result.get('exit_code') != -1 or result.get('output') != ''
-            or not isinstance(error := result.get('error'), str)):
+            or type(result.get('exit_code')) is not int):
         return None
     if error.startswith(('BLOCKED: User denied this command.', 'BLOCKED: User denied this command through ',
                          'BLOCKED: Command denied by the user.')):
@@ -245,22 +269,56 @@ class HostRecovery:
         self.core = continuation.recovery
         self.caller = caller
         self.errors = errors
-        self.approvals = TurnToolProgress()
+        self.approval_lock = Lock()
+        self.invocations = {}
         self.approved = TurnToolProgress()
         self.model_failures = TurnToolProgress()
+        ctx.register_hook('pre_tool_call', self.approval_start)
+        ctx.register_hook('pre_approval_request', self.approval_request)
         ctx.register_hook('post_approval_response', self.approval_response)
         ctx.register_hook('api_request_error', partial(self.model, True))
         ctx.register_hook('post_api_request', partial(self.model, False))
         ctx.register_hook('on_session_end', self.interrupted)
 
-    def approval_response(self, **facts):
-        turn, call, choice = _main_turn(facts), facts.get('tool_call_id'), facts.get('choice')
-        if not turn or not call or call == 'unknown' or choice not in ('deny', 'timeout', 'once', 'session', 'always'):
-            return
+    def _approval_key(self, facts):
+        turn, call = _main_turn(facts), facts.get('tool_call_id')
+        if not turn or not isinstance(call, str) or not call or call == 'unknown':
+            return None
         with suppress(PermissionError):
             caller = self.caller(facts.get('session_id'))
             if caller.session_key and facts.get('session_key') in (None, caller.session_key):
-                self.approvals.record(caller, (turn, call), 'denied' if choice == 'deny' else choice)
+                return caller, turn, call
+        return None
+
+    def approval_start(self, **facts):
+        key, tool = self._approval_key(facts), facts.get('tool_name')
+        if key is None or tool not in _APPROVAL_TOOLS:
+            return
+        with suppress(*self.errors):
+            caller = key[0]
+            scope = self.core.approval_scope(self.service.bound_run(caller), caller)
+            if scope is not None:
+                with self.approval_lock:
+                    if key not in self.invocations and len(self.invocations) >= _MAX_TURNS * _MAX_SIGNALS:
+                        self.invocations.pop(next(iter(self.invocations)))
+                    self.invocations.setdefault(key, (scope, tool, None))
+
+    def approval_request(self, **facts):
+        key = self._approval_key(facts)
+        if key is not None:
+            with self.approval_lock:
+                if ((entry := self.invocations.get(key)) and entry[2] is None
+                        and _approval_pattern(entry[1], facts)):
+                    self.invocations[key] = (*entry[:2], 'waiting')
+
+    def approval_response(self, **facts):
+        key, choice = self._approval_key(facts), facts.get('choice')
+        if key is None or choice not in ('deny', 'timeout', 'once', 'session', 'always', 'cancelled', 'notify_failed'):
+            return
+        with self.approval_lock:
+            if ((entry := self.invocations.get(key)) and entry[2] == 'waiting'
+                    and _approval_pattern(entry[1], facts)):
+                self.invocations[key] = (*entry[:2], 'denied' if choice == 'deny' else choice)
 
     def model(self, failed, **facts):
         if not (turn := _main_turn(facts)):
@@ -277,25 +335,43 @@ class HostRecovery:
                     self.core.settle(self.service.bound_run(caller), turn)
 
     def interrupted(self, **facts):
+        with self.approval_lock:
+            for key in tuple(self.invocations):
+                if (key[0].session_id, key[1]) == (facts.get('session_id'), facts.get('turn_id')):
+                    self.invocations.pop(key)
         if facts.get('interrupted'):
             self.model(False, **facts)
 
     def finish(self, caller, turn, **facts):
         if not self.model_failures.take(caller, turn):
-            self.continuation.finish(caller, turn, approved_operations=self.approved.take(caller, turn), **facts)
+            approvals = self.approved.take(caller, turn)
+            scope = self.core.approval_scope(self.service.bound_run(caller), caller) if approvals else None
+            self.continuation.finish(caller, turn, approved_operations=tuple(
+                digest for owner, digest in approvals if owner == scope), **facts)
 
     def approval_receipt(self, caller, ids, result, operation):
         turn, call = ids
         tool, args, status = operation
-        choices = self.approvals.take(caller, (turn, call))
-        blocked = next((choice for choice in choices if choice in ('denied', 'timeout')), None)
-        if blocked := blocked or approval_block(tool, result):
+        native = approval_block(tool, result)
+        key = (caller, turn, call)
+        with self.approval_lock:
+            entry = self.invocations.get(key)
+            if not entry or entry[1] != tool or entry[2] == 'finished':
+                return native is not None
+            self.invocations[key] = (*entry[:2], 'finished')
+        scope, _, choice = entry
+        snapshot = self.service.bound_run(caller)
+        blocked = choice if choice in ('denied', 'timeout') else native
+        if choice in ('cancelled', 'notify_failed'):
+            return False
+        if blocked:
             receipt = (blocked, _operation_digest(tool, args))
-            if self.core.approval_block(self.service.bound_run(caller), caller, turn, receipt):
+            if self.core.approval_block(snapshot, caller, ids, receipt, scope=scope):
                 notify_stalled(self.service.profile_root, caller, approval=True)
             return True
-        if choices and status == 'ok' and (digest := _operation_digest(tool, args)):
-            self.approved.record(caller, turn, digest)
+        if (choice == 'once' and status == 'ok' and self.core.approval_scope(snapshot, caller) == scope
+                and (digest := _operation_digest(tool, args))):
+            self.approved.record(caller, turn, (scope, digest))
         return False
 
     def wake(self, snapshot):
@@ -311,6 +387,11 @@ class HostRecovery:
     def wake_or(self, snapshot, fallback):
         if not self.wake(snapshot):
             fallback(snapshot)
+
+
+def _approval_pattern(tool, facts):
+    # A nested terminal prompt inside a script is not consent for the script itself.
+    return tool != 'execute_code' or facts.get('pattern_key') == 'execute_code'
 
 
 def notify_stalled(root, caller, *, active=True, approval=False):

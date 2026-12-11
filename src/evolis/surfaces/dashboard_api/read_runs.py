@@ -40,6 +40,8 @@ def _activity(run, pending_wake):
         return 'pending_wake'
     if run['state'] == 'B':
         return 'awaiting_human'
+    if run.get('execution_reason') == 'host_approval_pending':
+        return 'awaiting_human'
     if run_is_stalled(run):
         return 'awaiting_human' if _wait_cause(run) in ('host_approval_timeout', BUDGET_PAUSE) else 'stalled'
     return 'active' if control == 'active' and run['state'] in ('P', 'R') else 'inactive'

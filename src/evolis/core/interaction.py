@@ -13,6 +13,7 @@ from .continuation import clarify_wake_offer
 from .secrets.env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
 from .continuation_alerts import stalled_clear, stalled_receipt
+from .continuation_recovery import HOST_APPROVAL
 from .session_binding import active_block, require_current_turn
 
 
@@ -280,8 +281,19 @@ def _answers(questions, answers):
 def _resolution_followup(snapshot: dict[str, Any], wait: dict[str, Any], result: dict[str, Any],
                          wake: Any) -> dict[str, Any] | None:
     decisions: list[dict[str, Any]] = snapshot['decisions']
-    if stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait)) is None:
+    prior = stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait))
+    if prior is None:
         return wake
+    revision, block = prior
+    if block['stalled_alert'].get('reason') == HOST_APPROVAL:
+        # Reassert the same block across B -> R, atomically with the answer.
+        # An ordinary form answer proves neither resubmission nor execution consent.
+        result['reason'] = HOST_APPROVAL
+        keys = ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'origin_turn_id',
+                'approval_operation_digest', 'approval_call', 'stalled_alert')
+        return {**{key: block[key] for key in keys if key in block}, 'kind': 'stalled_alert',
+                'source': 'host_approval_wait_retained',
+                'original_approval_revision': block.get('original_approval_revision', revision)}
     clear = stalled_clear(wait, source=result['source'], observed_at=datetime.now(timezone.utc).isoformat())
     if wake is None:
         return clear

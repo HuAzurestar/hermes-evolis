@@ -2,8 +2,9 @@
 
 from typing import Any, cast
 
-__all__ = ['STALLED_EVENTS', 'stalled_clear', 'stalled_event', 'stalled_receipt']
+__all__ = ['HOST_APPROVAL', 'STALLED_EVENTS', 'stalled_clear', 'stalled_event', 'stalled_receipt']
 
+HOST_APPROVAL = 'hermes_host_approval_blocked'
 STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
 _SCOPE = ('claim_id', 'binding_id', 'stop_revision')
 _BOUNDARY = frozenset(('logout', 'run_takeover', 'run_stop', 'run_resume', 'session_ended', 'run_cancel'))
@@ -35,8 +36,9 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
 
     ``through`` is the inclusive one-based upper bound. Use the revision before
     a validated wait to inspect an alert that was current on entry into B.
-    Older journals omitted some of the scope keys; preserve their read semantics.
+    Session end alone retires live requests, not the exact claim's terminal host block.
     """
+    ended = False
     for index in range((len(decisions) if through is None else through) - 1, -1, -1):
         row = decisions[index]
         event = stalled_event(row)
@@ -46,8 +48,11 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
             if event['kind'] == 'stalled_alert_cleared' and event_task in (None, task):
                 return None
             if event['kind'] == 'stalled_alert' and event_task == task:
-                return index + 1, event
+                return (index + 1, event) if not ended or alert.get('reason') == HOST_APPROVAL else None
         if _ends_scope(row, task):
+            if row['kind'] == 'session_ended':
+                ended = True
+                continue
             break
     return None
 
