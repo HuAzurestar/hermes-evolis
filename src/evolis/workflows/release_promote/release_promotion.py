@@ -1,4 +1,5 @@
 """Pinned Git inputs and version selection for an already published heat test."""
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import logging
@@ -12,7 +13,7 @@ from typing import Any
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
-from . import promotion_review, train_binding, train_rollback
+from . import landing_gate, promotion_review, train_binding, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
@@ -558,17 +559,19 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     return number
 
 
-class _CIIntegrationMismatch(WorkspaceError):
-    pass
-
-
 @dataclass(frozen=True)
 class _DirectLanding:
     release_ci: dict
 
 
+class CIIntegrationMismatch(WorkspaceError):
+    pass
+
+
 def check_ci_tree(cwd, facts, run):
     args = ['gh', 'run', 'view', str(run['id']), '--repo', facts['repository'], '--log']
+    if type(run.get('run_attempt')) is int:
+        args.extend(('--attempt', str(run['run_attempt'])))
     env = gh.cli_environment('gh')
     def read_log():
         try:
@@ -582,7 +585,7 @@ def check_ci_tree(cwd, facts, run):
     pattern = re.compile(r'\bcommit=[a-f0-9]{40} ' + re.escape(identity) + r'\s*$')
     if not any(line.split('\t', 2)[1:2] == ['Record integration input'] and pattern.search(line)
                for line in result.stdout.splitlines()):
-        raise _CIIntegrationMismatch('Release CI did not log the pinned integration tree and parents.')
+        raise CIIntegrationMismatch('Release CI did not log the pinned integration tree and parents.')
 
 
 def _matches_ci_tree(cwd, facts, run):
@@ -590,7 +593,7 @@ def _matches_ci_tree(cwd, facts, run):
     # Transport failures still fail closed rather than looking like a mismatch.
     try:
         check_ci_tree(cwd, facts, run)
-    except _CIIntegrationMismatch:
+    except CIIntegrationMismatch:
         return False
     return True
 
@@ -632,11 +635,12 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     if ready_only:
         gh._require(pr.get('draft') is False, 'GitHub did not confirm Ready.')
         return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
-    run = _release_ci(cwd, facts)
-    if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
-            or run.get('id', 0) <= checkpoint or run.get('status') != 'completed' or run.get('conclusion') != 'success'
-            or not _evolis_checks(cwd, facts, ready_after=checkpoint)):
-        return {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked', 'draft': pr.get('draft')}
+    candidate = landing_gate.CandidateCI(cwd, facts, _release_ci, check_ci_tree)
+    run, pending = landing_gate.ready_ci(snapshot, candidate, prior, pr, _evolis_checks)
+    if pending is not None:
+        return pending
+    if not isinstance(run, dict):
+        raise WorkspaceError('Missing verified Ready check.')
     check_ci_tree(cwd, facts, run)
     current = read_pr()
     gh._require(current.get('mergeable_state') == 'clean' and current.get('draft') is False and allowed(),
@@ -661,8 +665,8 @@ def _origin(snapshot, cwd):
     return repository
 
 
-def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
-    from ..development.builtin_pipeline import _release_ci
+def execute(root: Path | None, snapshot: dict[str, Any], cwd: Path, tool: str, args: dict[str, Any],
+            authorize: Callable[..., None], *, store: object | None = None) -> dict[str, Any]:
     repository = _origin(snapshot, cwd)
     if tool == PREPARE:
         pinned_run = promotion_review.pinned_source(snapshot)
@@ -683,63 +687,59 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
     if tool != LAND:
         for _, superseded in revisions:
             _require_unmerged(cwd, superseded)
-    if tool == VERIFY:
-        number = args.get('pr_number')
-        debugging = args == {'debug': True} and args.get('debug') is True
-        publishing = args == {'publish': True} and args.get('publish') is True
-        preparing_revision = args == {'revise': True} and args.get('revise') is True
-        if revisions:
-            gh._require(not args or debugging or publishing or preparing_revision,
-                        'Use revise=true to get the new branch plan, empty args or debug=true to test, and publish=true to authorize the revised Draft.')
-            plan = _revision_plan(snapshot, cwd, plan, revisions, create=preparing_revision)
-            if preparing_revision:
-                return plan
-        gh._require(not args or debugging or publishing or args.keys() == {'pr_number'} and type(number) is int and number > 0,
-                    'Use empty args or debug=true for local verification, publish=true for controlled Draft creation, or pr_number for readback.')
-        head, tree = validate_head(cwd, plan)
-        if revisions:
-            gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
-                        'Commit a new candidate on top of the superseded head before testing.')
-        if not args or debugging:
-            if debugging:
-                test_candidate(cwd, head, debug=True)
-            else:
-                test_candidate(cwd, head)
-            gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
-            return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
-                    'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
-        task = STAGES[VERIFY]
-        control = snapshot['control']
-        claim = control['claims'][task]['claim_id']
-        binding = control['binding']['binding_id']
-        start = revisions[-1][0] + 1 if revisions else 0
-        tested = next((row['result'] for row in reversed(snapshot['decisions'][start:])
-                       if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == VERIFY
-                       and row.get('task_name') == task and row.get('claim_id') == claim and row.get('binding_id') == binding
-                       and row.get('status') == 'ok' and row.get('result', {}).get('state') == 'local_tests_passed'
-                       and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                       and all(row['result'].get(key) == plan[key] for key in plan if key not in ('state', 'ready'))
-                       and row['result'].get('head_sha') == head and row['result'].get('tree_sha') == tree), None)
-        if tested is None:
-            raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
-        if 'review' in snapshot.get('task_states', {}):
-            from .promotion_review import issue_for, reviewer_for
-            reviewer_for(issue_for(snapshot))
-        if publishing:
-            resolution = publish_draft(snapshot, cwd, tested, authorize, revised=bool(revisions))
-            if isinstance(resolution, dict):
-                return resolution
-            number = resolution
-        pr = pr_facts(cwd, plan, head, number)
-        gh._require(pr.get('state') == 'open' and pr.get('merged') is False
-                    and (not revisions or pr.get('draft') is True), 'Expected an open promotion PR (Draft for a revision).')
-        gh._require(gh._remote(cwd, f"refs/heads/{plan['branch']}") == head, 'Remote source ref is not the tested head.')
-        return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
-                'pr_url': f'https://github.com/{repository}/pull/{number}',
-                'policy': {'repository': repository, 'base_branch': plan['base_branch']}}
     if tool == REVIEW:
         from .promotion_review import review
         return review(root, snapshot, cwd, prior(snapshot, VERIFY), args, authorize)
+    stage = landing_gate.PromotionStage(root, snapshot, cwd, authorize, plan, revisions, raw_authorize)
+    if tool == VERIFY:
+        return _verify_stage(stage, args, repository)
+    return _land_stage(stage, tool, args)
+
+
+def _verify_stage(stage, args, repository):
+    snapshot, cwd, plan, revisions = stage.snapshot, stage.cwd, stage.plan, stage.revisions
+    number, debugging, publishing, revise = landing_gate.verify_options(args, revisions, gh._require)
+    if revisions:
+        plan = _revision_plan(snapshot, cwd, plan, revisions, create=revise)
+        if revise:
+            return plan
+    head, tree = validate_head(cwd, plan)
+    if revisions:
+        gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
+                    'Commit a new candidate on top of the superseded head before testing.')
+    if not args or debugging:
+        if debugging:
+            test_candidate(cwd, head, debug=True)
+        else:
+            test_candidate(cwd, head)
+        gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
+        return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
+                'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
+    tested = landing_gate.tested_candidate(stage, plan, VERIFY, STAGES[VERIFY], (head, tree))
+    if tested is None:
+        raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
+    if 'review' in snapshot.get('task_states', {}):
+        from .promotion_review import issue_for, reviewer_for
+        reviewer_for(issue_for(snapshot))
+    if publishing:
+        resolution = publish_draft(snapshot, cwd, tested, stage.authorize, revised=bool(revisions))
+        if isinstance(resolution, dict):
+            return resolution
+        number = resolution
+    pr = pr_facts(cwd, plan, head, number)
+    gh._require(pr.get('state') == 'open' and pr.get('merged') is False
+                and (not revisions or pr.get('draft') is True), 'Expected an open promotion PR (Draft for a revision).')
+    gh._require(gh._remote(cwd, f"refs/heads/{plan['branch']}") == head, 'Remote source ref is not the tested head.')
+    return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
+            'pr_url': f'https://github.com/{repository}/pull/{number}',
+            'policy': {'repository': repository, 'base_branch': plan['base_branch']}}
+
+
+def _land_stage(stage, tool, args):
+    from ..development.builtin_pipeline import _release_ci
+    from ..development.landing import ready_blocker
+    root, snapshot, cwd, authorize = stage.root, stage.snapshot, stage.cwd, stage.authorize
+    revisions = stage.revisions
     merge = args == {'merge': True} and args.get('merge') is True
     ready_only = args == {'retry_ready': True} and args.get('retry_ready') is True
     gh._require(tool == LAND and (not args or merge or ready_only),
@@ -750,45 +750,49 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
         gh._require(reviewed.get('verdict') == 'PASS' and all(
             reviewed.get(key) == facts[key] for key in ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')),
             'Landing requires an independent PASS for this exact promotion candidate.')
-    if revisions:
-        plan = facts  # The verified receipt pins the fresh branch and refreshed base.
-    head, base = facts['head_sha'], facts['base_sha']
+    plan = facts if revisions else stage.plan  # Revisions pin the fresh branch and refreshed base.
+    head = facts['head_sha']
     pr = pr_facts(cwd, plan, head, facts['pr_number'])
     if pr.get('merged') is not True:
         for _, superseded in revisions:
             _require_unmerged(cwd, superseded)
+    candidate = landing_gate.CandidateCI(cwd, facts, _release_ci, check_ci_tree)
     run = None
     if ready_only:
-        return land_direct(root, snapshot, cwd, facts, pr, authorize, ready_only=True)
-    if not args and pr.get('state') == 'open' and pr.get('draft') is False:
-        from ..development.landing import ready_blocker
-        if ready_blocker(snapshot):
-            return {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
+        pending = land_direct(root, snapshot, cwd, facts, pr, authorize, ready_only=True)
+        if not isinstance(pending, dict):
+            raise WorkspaceError('Ready-only request cannot authorize a merge.')
+        return pending
+    if pending := landing_gate.ready_readback(snapshot, facts, args, pr, ready_blocker):
+        return pending
     if merge and pr.get('merged') is not True:
-        if 'review' in snapshot.get('task_states', {}) and not any(
-                row.get('kind') == 'delivery_write_intent' and row.get('tool_name') == LAND
-                and row.get('write_key') == 'ready:' + head for row in snapshot['decisions']):
-            readiness = _release_ci(cwd, facts)
-            if readiness.get('status') != 'completed' or readiness.get('conclusion') != 'success':
-                return {**facts, 'ready': False, 'state': 'release_ci_pending_or_failed'}
-            check_ci_tree(cwd, facts, readiness)
+        if pending := landing_gate.draft_ci_status(snapshot, candidate, LAND):
+            return pending
         outcome = land_direct(root, snapshot, cwd, facts, pr, authorize)
         if not isinstance(outcome, _DirectLanding):
             return outcome
         run = outcome.release_ci
         pr = pr_facts(cwd, plan, head, facts['pr_number'])
-    already_verified = True
-    if run is None:
-        merged_pr = pr.get('merged') is True
-        run = (_release_ci(cwd, facts, verify_unlinked=lambda candidate: _matches_ci_tree(cwd, facts, candidate))
-               if merged_pr else _release_ci(cwd, facts))
-        already_verified = merged_pr and run.get('pull_requests') == []
-    if run.get('status') != 'completed' or run.get('conclusion') != 'success':
-        return {**facts, 'ready': False, 'state': 'release_ci_pending_or_failed'}
-    if not already_verified:
-        check_ci_tree(cwd, facts, run)
-    if pr.get('merged') is not True:
-        return {**facts, 'ready': False, 'state': 'authorized_publisher_required'}
+    return _finish_landing(stage, candidate, plan, pr, run)
+
+
+def _finish_landing(stage, candidate, plan, pr, run):
+    root, snapshot, cwd, facts = stage.root, stage.snapshot, stage.cwd, candidate.facts
+    pending = landing_gate.landing_ci_status(candidate, pr, run, _matches_ci_tree)
+    if pending is not None:
+        return pending
+    merged = _verified_merge(cwd, plan, facts, pr, stage.revisions)
+    fixed = tag_commit(cwd, plan['version'])
+    if pending := landing_gate.fixed_tag_status(snapshot, facts, merged, plan['version'], fixed):
+        return pending
+    gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
+    return train_rollback.complete_landing(root, snapshot, cwd, (facts, merged, plan),
+                                           (stage.raw_authorize, approval, tag_commit))
+
+
+def _verified_merge(cwd, plan, facts, pr, revisions):
+    """Verify the exact merge tree and ordered parents before checking its fixed tag."""
+    head, base = facts['head_sha'], facts['base_sha']
     merged = pr.get('merge_commit_sha')
     if not isinstance(merged, str) or not gh._OID.fullmatch(merged):
         raise WorkspaceError('Missing exact merge commit.')
@@ -799,9 +803,4 @@ def execute(root, snapshot, cwd, tool, args, authorize, *, store=None):
                 'Merge commit does not reproduce the tested tree and ordered parents.')
     _check_superseded_landing(cwd, revisions, facts, pr, merged)
     check_source(cwd, plan)
-    fixed = tag_commit(cwd, plan['version'])
-    if fixed is None:
-        return {**facts, 'ready': False, 'state': 'fixed_tag_pending', 'merge_sha': merged}
-    gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
-    return train_rollback.complete_landing(root, snapshot, cwd, (facts, merged, plan),
-                                           (raw_authorize, approval, tag_commit))
+    return merged

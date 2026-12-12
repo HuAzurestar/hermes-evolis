@@ -21,6 +21,7 @@ class AwaitState:
     started: bool = False
     errors: tuple[dict[str, str], ...] = ()
     readback: AwaitReadback | None = None
+    identity: dict[str, str] = field(default_factory=dict[str, str])
 
     @property
     def phase(self) -> str:

@@ -15,7 +15,8 @@ from .config.environment import generic_child_env
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import stalled_event, stalled_receipt
 from .continuation_budget import continuation_budget_exhausted
-from .continuation_guidance import BRIDGE_GUIDE, continuation_exit_guidance, external_review_guidance
+from .continuation_guidance import (BRIDGE_GUIDE, continuation_exit_guidance, external_release_guidance,
+                                    external_review_guidance)
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
 from .continuation_recovery import ContinuationRecovery, latest_offer, offer_scope_current, retry_input, same_scope
 from ..workflows.development.development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
@@ -34,11 +35,10 @@ CLARIFY_WAKE = 'clarify_wake'
 _IDLE_LIMIT = 2
 _OFFER_LIMIT = 120
 _BUDGET_EXHAUSTED = 'automation_budget_exhausted'
-_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'child_result'))
+_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'external_release', 'child_result'))
 _BOOKKEEPING = BUDGET_RECORDS | frozenset(('continuation_offer', 'continuation_suspended',
     'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared', 'task_tool_started'))
 _HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
-
 
 def _heat_approval_phase(snapshot: Any, candidate: Any):
     if (snapshot['definition']['id'] != 'evolis-development'
@@ -48,7 +48,6 @@ def _heat_approval_phase(snapshot: Any, candidate: Any):
     if scope.get('review_only') is True:
         return 'review_only'
     return _heat_claim_phase(snapshot, candidate)
-
 
 def _heat_claim_phase(snapshot: Any, candidate: Any) -> str | None:
     if candidate['action'] == 'claim':
@@ -73,7 +72,6 @@ def _heat_claim_phase(snapshot: Any, candidate: Any) -> str | None:
         if is_handoff and row.get('status') == 'ok' and row.get('result', {}).get('ready') is True:
             handoff = True
     return 'form_missing' if handoff else 'handoff_missing'
-
 
 def _message(delivery_id: Any) -> str:
     return f'{PREFIX}{delivery_id}]'
@@ -260,7 +258,7 @@ def _candidate(snapshot, caller, observed=(), *, detached_external=False):
                                if d['kind'] == 'task_tool_finished' and not d.get('late_after_stop')
                                and 'experiment_result' in d})
     # Only a verified external completion can reconnect a detached session.
-    if detached and action not in ('external_review', 'external_role', 'child_result'):
+    if detached and action not in _WAIT_ACTIONS:
         return None, None
     candidate = {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
                  'action': action, 'progress': _fingerprint(progress)}
@@ -493,6 +491,8 @@ class Continuation:
                 smoke_merge=lambda: smoke_merge_enabled(self.binding.profile_root, snapshot))
         elif action == 'external_role' and draft is not None:
             text = role_wake_guidance(draft)
+        elif action == 'external_release' and draft is not None:
+            text = external_release_guidance(draft)
         elif action == 'child_result' and draft is not None:
             args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
             text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '

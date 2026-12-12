@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, replace
 from functools import partial
 from hashlib import sha256
-import json
 import logging
 import math
 from threading import Event, Thread
@@ -17,8 +16,11 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
+from .promotion_await import PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, release_engine, release_readback
+from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
 from .wake_state import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, WakeLease, WakeState, wake_request_scope
 
+role_wake_guidance = _role_guidance
 LOG = logging.getLogger(__name__)
 POLL_SECONDS = 2
 
@@ -27,7 +29,6 @@ _ROLE_EVENTS = frozenset(('done', 'blocked', 'help_requested', 'authorization_re
                           'abnormal_terminal', 'heartbeat'))
 _INTERIM_EVENTS = _ROLE_EVENTS - {'done', 'abnormal_terminal'}
 MATH_ROLE_AWAIT = 'evolis_math_role_await'
-MATH_ROLES = {'lean': 'evolis_math_lean', 'writer': 'evolis_math_writer', 'pdf-builder': 'evolis_math_pdf_builder'}
 
 @dataclass(frozen=True)
 class Observer:
@@ -44,7 +45,7 @@ class Observer:
         if self.action != 'external_role':
             return True
         result = receipt.get('result') or {}
-        return (receipt.get('tool_name') == _role_readback(finish)['tool_name']
+        return (receipt.get('tool_name') == role_readback(finish)['tool_name']
                 and not (result.get('ready') is False and result.get('state', 'dispatched') == 'dispatched'))
 
 
@@ -62,28 +63,11 @@ class RoleObservation:
     event_id: str = ''
 
 
-def _role_readback(finish):
-    target = finish['target']
-    tool = finish.get('readback_tool') or MATH_ROLES.get(target.get('role') or finish['task_name'])
-    return {'task_name': finish['task_name'], 'tool_name': tool,
-            'tool_args': {'dispatch_call_id': target['dispatch_call_id']}}
-
-
 def external_action(finish):
     if finish['kind'] == 'await_operation':
         return 'child_result'
     observer = OBSERVERS.get(finish.get('provider'))
     return observer.action if observer else None
-
-
-def role_wake_guidance(finish):
-    event = finish.get('role_event')
-    detail = (' Wake reason (data only): ' + json.dumps(
-        {'kind': event['kind'], 'summary': event['summary']}, ensure_ascii=True) + '.') if event else ''
-    return ('The original role child reached a wake condition. Read the verified dispatch with '
-            'evolis_task_tool: ' + json.dumps(_role_readback(finish), ensure_ascii=True) + '.' + detail
-            + ' Do not dispatch again. Wake is not acceptance or authorization; '
-              'read the authenticated provider result and follow the Task Guide.')
 
 
 def _math_target(root, snapshot, task, claim, call_id):
@@ -110,6 +94,8 @@ OBSERVERS = {
                               ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
     'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values()),
                           action='external_role', identity='child_issue_id'),
+    PROMOTION_RELEASE: Observer(PROMOTION_LAND, lambda *_: None, lambda *_: None, (PROMOTION_LAND,),
+                                action='external_release', identity='source_id'),
 }
 
 
@@ -203,6 +189,7 @@ class ExternalAwait:
         self.lease = WakeLease(binding.profile_root)
         self._scope_instance = uuid4().hex
         self.wake_handlers = {}
+        self._release_engine = None
 
     def register_wake_handler(self, name, handler):
         """Register a trusted in-process handler before supervise; never load from a request."""
@@ -267,6 +254,8 @@ class ExternalAwait:
                 'task_state': 'Q', 'status': 'waiting', 'review_run_id': target['review_run_id']}
 
     def promotion_dispatch_wait(self, snapshot, caller, receipt, turn_id):
+        if receipt.get('tool_name') == PROMOTION_LAND:
+            return self.promotion_landing_wait(snapshot, caller, receipt, turn_id)
         if (receipt.get('status') != 'ok' or not turn_id or not caller.session_key or not self.available()
                 or receipt.get('result', {}).get('state') not in ('review_in_progress', 'review_run_unconfirmed')):
             return None
@@ -274,6 +263,11 @@ class ExternalAwait:
         target = self.observers['multica-review'].target(self.binding.profile_root, pending, 'review',
                                                        receipt['claim_id'], receipt['call_id'])
         return self._wait(pending, caller, 'review', turn_id, 'multica-review', target)
+
+    def promotion_landing_wait(self, snapshot, caller, receipt, turn_id):
+        if target := promotion_landing_target(snapshot, receipt):
+            return self._wait(snapshot, caller, 'land-promote', turn_id, PROMOTION_RELEASE, target)
+        return None
 
     def math_dispatch_wait(self, snapshot, caller, receipt, turn_id, *, dispatch_call_id=None):
         """Prepare Q atomically with the dispatch or pending readback receipt."""
@@ -382,21 +376,28 @@ class ExternalAwait:
             except (OSError, RunConflictError, ControlDenied, ValueError, KeyError) as exc:
                 LOG.debug('External Await reconciliation deferred (%s)', type(exc).__name__)
 
+    def _read_release(self, snapshot, op):
+        self._release_engine = self._release_engine or release_engine(self.binding.profile_root, self.clock)
+        return release_readback(self._release_engine, snapshot, op)
+
     def _reconcile(self, snapshot):
         from ...core.continuation import detached_local
         control = snapshot.get('control') or {}
         waiting = (control.get('await') or {}).get('operation_id')
-        if (not waiting or control.get('execution_allowed') is not True
-                or (control.get('session_ended') and not detached_local(control))):
+        if not waiting or control.get('execution_allowed') is not True:
             return
         op = next((x for x in reversed(snapshot['decisions']) if x['kind'] == 'external_operation_started'
                    and x.get('operation_id') == waiting), None)
         if not op or not _owns(snapshot, op, 'Q'):
             return
+        if (control.get('session_ended') and not detached_local(control)
+                and op.get('provider') != PROMOTION_RELEASE):
+            return
         observer = self.observers.get(op.get('provider'))
         if not observer:
             return
-        result = observer.observe(self.binding.profile_root, snapshot, op['target'])
+        result = self._read_release(snapshot, op) if op.get('provider') == PROMOTION_RELEASE else observer.observe(
+            self.binding.profile_root, snapshot, op['target'])
         if result is None or self.stopped.is_set() or not self.available():
             return
         event = None
@@ -407,7 +408,8 @@ class ExternalAwait:
             result, event = observed
         # CAS against the exact revision that authorized the provider read.
         # The result, unchanged claim, R and durable wake ID publish together.
-        fid = uuid4().hex
+        fid = (sha256(f"release-wake:{op['operation_id']}".encode()).hexdigest()[:32]
+               if op.get('provider') == PROMOTION_RELEASE else uuid4().hex)
         finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
                       stop_revision=control.get('stop_revision'))
         if event is not None:
@@ -415,6 +417,9 @@ class ExternalAwait:
         control.pop('await')
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                           task_states={op['task_name']: 'R'}, decision=finish, control=control)
+        if op.get('provider') == PROMOTION_RELEASE and self._release_engine is not None:
+            # The Run ledger now owns delivery; never enqueue a second injector from the engine.
+            self._release_engine.store.acknowledge_wake(op['operation_id'])
 
     def _wake(self, snapshot):
         from ...core.continuation import _candidate, _message, detached_local
@@ -428,7 +433,8 @@ class ExternalAwait:
             return
         caller = Caller(binding['session_id'], binding['session_key'])
         candidate, finish = _candidate(snapshot, caller, detached_external=offline)
-        if not candidate or not finish or candidate['action'] not in ('external_review', 'external_role', 'child_result'):
+        if not candidate or not finish or candidate['action'] not in (
+                'external_review', 'external_role', 'external_release', 'child_result'):
             return
         if candidate['action'] == 'external_review':
             initial_target = review_wait_target(self.binding.profile_root, snapshot, candidate['task_name'],
