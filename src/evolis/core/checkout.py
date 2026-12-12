@@ -488,7 +488,8 @@ def _builtin_registry() -> WorkflowRegistry:
     })
     self_test = cast('Callable[[Row, Row], list[str]]', builtin.verify_self_test)
     for workflow in pipeline.WORKFLOWS:
-        registry.register(workflow, WorkflowHooks(revise_policy=_revise_development, self_test=self_test))
+        registry.register(workflow, WorkflowHooks(revise_policy=_revise_development, self_test=self_test,
+                                                  success_gate=pipeline.review_materials.check_review_receipt))
     registry.register(promotion.WORKFLOW, WorkflowHooks(revise_policy=_revise_promotion))
     registry.register(math_workflow.paper.WORKFLOW,
                       WorkflowHooks(revise_policy=_revise_paper, success_gate=_paper_success_gate))

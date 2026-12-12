@@ -83,7 +83,14 @@ class NativeReviewHostTest(_DevelopmentFixture):
                     yield page
 
     def test_native_child_receives_every_byte_through_real_host_dispatch(self):
+        self._exercise(truncate=False)
+
+    def test_native_child_cannot_verify_when_request_middleware_truncates_a_page(self):
+        self._exercise(truncate=True)
+
+    def _exercise(self, *, truncate):
         from agent.subagent_lifecycle import SubagentLifecycleService
+        from hermes_cli import middleware
         from hermes_cli.plugins import PluginContext, PluginManifest, get_plugin_manager
         from persistence_assembly import open_persistence, profile_scope
         from run_agent import AIAgent
@@ -92,8 +99,26 @@ class NativeReviewHostTest(_DevelopmentFixture):
 
         self.enterContext(patch.dict(os.environ, {'HERMES_HOME': str(self.profile)}))
         brief = review_materials.build(self.cwd, self.facts, self.related, {
-            'head_sha': self.head, 'checkout': 'accepted', 'exit_code': 0})
+            'head_sha': self.head, 'checkout': 'accepted', 'exit_code': 0}, preflight_id=self.facts['call_id'])
         self.assertGreater(sum(map(len, brief.pages)), 203_212)
+        if truncate:
+            apply = middleware.apply_llm_request_middleware
+
+            def cut(request, **kwargs):
+                # After the reader returned a complete serialized envelope, before the provider.
+                result = apply(request, **kwargs)
+                messages = [dict(m) for m in result.payload['messages']]
+                for msg in messages:
+                    for page in self._responses([msg]):
+                        if page.get('page') == 1:
+                            page['untrusted_data'] = page['untrusted_data'][:-1]
+                            msg['content'] = json.dumps(page)
+                result.payload = {**result.payload, 'messages': messages}
+                return result
+
+            request_patch = patch.object(middleware, 'apply_llm_request_middleware', side_effect=cut)
+            request_patch.start()
+            self.addCleanup(request_patch.stop)
         observed = {}
         rejected = set()
         integrity = {}
@@ -172,6 +197,12 @@ class NativeReviewHostTest(_DevelopmentFixture):
             self.assertEqual(terminal.get('child_state'), 'SUCCEEDED', terminal)
             self.assertEqual(tool.call(self.caller, 'review', 'large-fixture', 'Start native review'), terminal)
             self.assertIn('Review material page is outside the manifest.', rejected)
+            if truncate:
+                self.assertEqual(set(observed), set(range(len(brief.pages))))
+                self.assertEqual(observed[1], brief.pages[1][:-1])
+                self.assertFalse(integrity['verified'])
+                self.assertFalse(self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')['ready'])
+                return
             self.assertEqual(tuple(observed.get(i) for i in range(len(brief.pages))), brief.pages)
             ref, manifest = read_manifest(observed)
             self.assertTrue(integrity['verified'])
@@ -179,7 +210,12 @@ class NativeReviewHostTest(_DevelopmentFixture):
             self.assertGreater(ref['last'], ref['first'])
             self.assertGreater(ref['utf8_bytes'], 6000)
             self.assertEqual({s['name'] for s in manifest['sections']}, {'diff', *self.changed, *self.related})
-            self.assertTrue(self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')['ready'])
+            approved = self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')
+            self.assertTrue(approved['ready'])
+            later = self.call('review', pipeline.REVIEW, pr_number=4, source_paths=[*self.related, 'extra.py'])
+            self.assertEqual(later['state'], 'hermes_review_required')
+            self.submit('review', 'success', {'call_id': approved['call_id']}, accepted=False)
+            self.assertFalse(self.call('review', pipeline.REVIEW, pr_number=4, operation_id='large-fixture')['ready'])
             print(f'Hermes child entered page 0 before launch returned and read {len(observed)} pages, '
                   f'{sum(map(len, observed.values()))} characters; '
                   f'18 changed, 11 related, manifest pages {ref["first"]}–{ref["last"]}, {ref["utf8_bytes"]} bytes; '

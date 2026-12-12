@@ -8,13 +8,15 @@ import subprocess
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from ...connectors.git.workspace import WorkspaceError, run_local_git_bytes  # noqa: TID252 - relocatable Hermes payload
 from ...core.config import git_child_env  # noqa: TID252 - relocatable Hermes payload
 
-__all__ = ['TOOL', 'Brief', 'build', 'source_paths', 'from_receipts', 'verdict']
+__all__ = ['TOOL', 'Brief', 'build', 'source_paths', 'from_receipts', 'verdict', 'check_review_receipt']
 
 TOOL = 'evolis_read_review_materials'
+_REVIEW = 'evolis_development_collaborate'
 OID = re.compile(r'[0-9a-f]{40}')
 MAX_BYTES = 2_000_000
 PAGE_BYTES = 6_000
@@ -161,8 +163,10 @@ def _pack(candidate, tested, diff, sources):
     return Brief(goal, {**candidate, 'sha256': digest}, (bootstrap, *pages))
 
 
-def build(cwd, facts, related, tested):
+def build(cwd, facts, related, tested, *, preflight_id=None):
     candidate = _identity(facts)
+    if preflight_id is not None:
+        candidate['preflight'] = _selection(preflight_id, related)
     head, base = candidate['head_sha'], candidate['base_sha']
     _require(tested['head_sha'] == head, 'self-test evidence is not for this head.')
     for oid in (head, base):
@@ -182,14 +186,37 @@ def _scoped(snapshot, row):
             and row.get('claim_id') == control['claims']['review']['claim_id'])
 
 
+def _selection(call_id, related):
+    _require(isinstance(call_id, str) and bool(call_id.strip()), 'missing preflight call ID.')
+    paths = json.dumps(source_paths(related), ensure_ascii=True, separators=(',', ':'))
+    return {'call_id': call_id, 'source_paths_sha256': sha256(paths.encode()).hexdigest()}
+
+
+def _latest_preflight(snapshot, tool):
+    return next((row for row in reversed(snapshot['decisions'])
+                 if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == tool
+                 and _scoped(snapshot, row) and row.get('status') == 'ok'
+                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))
+                 and row.get('result', {}).get('state') == 'hermes_review_required'), None)
+
+
+def _matches_preflight(snapshot, facts, pin):
+    row = _latest_preflight(snapshot, _REVIEW)
+    if not row:
+        return False
+    result = row['result']
+    try:
+        return (_identity(result) == _identity(facts)
+                and pin.get('preflight') == _selection(row.get('call_id'), result.get('source_paths', [])))
+    except (WorkspaceError, KeyError, TypeError):
+        return False
+
+
 def from_receipts(cwd, snapshot, tool, head, resolve):
-    receipt = next((row['result'] for row in reversed(snapshot['decisions'])
-                    if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == tool
-                    and _scoped(snapshot, row) and row.get('status') == 'ok'
-                    and not (row.get('late_after_stop') or row.get('late_after_takeover'))
-                    and row.get('result', {}).get('state') == 'hermes_review_required'), None)
-    if receipt is None:
+    preflight = _latest_preflight(snapshot, tool)
+    if not preflight or not preflight.get('call_id'):
         raise WorkspaceError('Review materials require a current native PR preflight receipt.')
+    receipt = preflight['result']
     facts = resolve(receipt['pr_number'])
     _require(_identity(facts) == _identity(receipt), 'the current PR preflight pins a different candidate.')
     tested = any(row.get('kind') == 'checkout' and row.get('task_name') == 'develop'
@@ -199,7 +226,7 @@ def from_receipts(cwd, snapshot, tool, head, resolve):
                  for row in snapshot['decisions'])
     _require(tested, 'accepted verification evidence for this head is required.')
     evidence = {'head_sha': head, 'checkout': 'accepted', 'exit_code': 0}
-    return build(cwd, facts, receipt.get('source_paths', []), evidence)
+    return build(cwd, facts, receipt.get('source_paths', []), evidence, preflight_id=preflight['call_id'])
 
 
 def verdict(snapshot, facts, operation_id):
@@ -211,7 +238,8 @@ def verdict(snapshot, facts, operation_id):
     digest = pin.get('sha256')
     materials = [line for line in lines if line.lower().startswith('materials:')]
     passes = [line for line in lines if re.match(r'(?i)^PASS\b', line)]
-    ready = (row.get('review_materials_complete') is True and row.get('review_materials_verified') is True
+    ready = (_matches_preflight(snapshot, facts, pin)
+             and row.get('review_materials_complete') is True and row.get('review_materials_verified') is True
              and isinstance(digest, str) and re.fullmatch(r'[a-f0-9]{64}', digest) is not None
              and all(pin.get(k) == v for k, v in _identity(facts).items())
              and materials == [f'Materials: {digest}']
@@ -220,3 +248,18 @@ def verdict(snapshot, facts, operation_id):
              and not any(x.startswith(('FAIL', 'BLOCKED')) for x in lines))
     return {**facts, 'ready': ready, 'state': 'approved' if ready else 'review_not_approved',
             'review_operation_id': operation_id}
+
+
+def check_review_receipt(_root: Path, snapshot: dict[str, Any], task: str, claim: str,
+                         metadata: dict[str, Any]) -> list[str]:
+    """A previously ready call must not bypass a newer preflight at Checkout."""
+    if task != 'review':
+        return []
+    receipt = next((row.get('result') for row in reversed(snapshot['decisions'])
+                    if row.get('kind') == 'task_tool_finished' and row.get('tool_name') == _REVIEW
+                    and row.get('claim_id') == claim and row.get('call_id') == metadata.get('call_id')
+                    and _scoped(snapshot, row)), None)
+    if (receipt and receipt.get('ready') is True and 'review_operation_id' in receipt
+            and not verdict(snapshot, receipt, receipt['review_operation_id'])['ready']):
+        return ['The independent review no longer matches the current preflight.']
+    return []  # StageVerifier still requires a current ready receipt, including for Multica.

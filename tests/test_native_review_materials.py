@@ -190,6 +190,48 @@ class NativeReviewMaterialsTests(unittest.TestCase):
         reader.discard(scope)
         self.assertFalse(reader.complete(scope))
 
+    @staticmethod
+    def _exchange(reader, *outputs, session='child', response='req', codex=False):
+        messages = [({'type': 'function_call_output', 'output': data} if codex else
+                     {'role': 'tool', 'content': data}) for data in outputs]
+        reader._observe(False, session_id=session, api_request_id='req', request_messages=messages)
+        reader._observe(True, session_id=session, api_request_id=response)
+
+    def test_only_successful_provider_requests_can_supply_delivery_evidence(self):
+        reader, scope, _ = self._pending_reader()
+        reader.attach(scope, {'parent_session_id': 'parent', 'subagent_id': 'child'})
+        delivery = reader.deliveries[scope['correlation_id']]
+        scope = {**scope, 'review_materials': delivery.brief.pin}
+        with patch.object(review_reader, '_confirmed_child', return_value=('parent', 'child')):
+            def verify():
+                return reader.handle({'verify': True}, session_id='child')
+
+            raw = [reader.handle({'page': i}, session_id='child') for i in range(len(delivery.brief.pages))]
+            self.assertFalse(json.loads(verify())['verified'])
+            self._exchange(reader, *raw, session='foreign')
+            self._exchange(reader, *raw, response='unrelated')
+            self.assertFalse(reader.complete(scope))
+            self._exchange(reader, raw[0], raw[1][:-1], raw[0], *raw[2:])
+            self.assertFalse(json.loads(verify())['verified'])
+            self._exchange(reader, raw[1], codex=True)
+            result = verify()
+            self.assertTrue(json.loads(result)['verified'])
+            self._exchange(reader, result[:-1])
+            self.assertFalse(reader.verified(scope))
+            self._exchange(reader, result, codex=True)
+            self.assertTrue(reader.verified(scope))
+            latest = verify()
+            self._exchange(reader, result, latest[:-1])
+            self.assertFalse(reader.verified(scope))
+            self._exchange(reader, latest, response='unrelated')
+            self.assertFalse(reader.verified(scope))
+            self._exchange(reader, latest)
+            self.assertTrue(reader.verified(scope))
+            forged = {**json.loads(raw[1]), 'untrusted_data': 'altered after serialization'}
+            self._exchange(reader, json.dumps(forged))
+            self.assertFalse(reader.verified(scope))
+            self.assertFalse(json.loads(verify())['verified'])
+
     def test_verify_only_reads_this_childs_delivered_pages(self):
         reader, scope, control = self._pending_reader()
         reader.attach(scope, {'parent_session_id': 'parent', 'subagent_id': 'child'})
@@ -198,14 +240,18 @@ class NativeReviewMaterialsTests(unittest.TestCase):
         ref, manifest = read_manifest(delivery.brief.pages)
 
         def verify(**extra):
-            return json.loads(reader.handle({'verify': True, **extra}, session_id='child'))
+            output = reader.handle({'verify': True, **extra}, session_id='child')
+            self._exchange(reader, output)
+            return json.loads(output)
 
         with patch.object(review_reader, '_confirmed_child', return_value=('parent', 'child')):
             self.assertIn('error', verify(page=1))
             self.assertIn('error', verify(sha256=ref['sha256']))
             for i in reversed(range(len(delivery.brief.pages))):
                 self.assertFalse(verify()['verified'])
-                self.assertIn('untrusted_data', json.loads(reader.handle({'page': i}, session_id='child')))
+                data = reader.handle({'page': i}, session_id='child')
+                self.assertIn('untrusted_data', json.loads(data))
+                self._exchange(reader, data)
             self.assertTrue(reader.complete(scope))
             self.assertFalse(reader.verified(scope))
             result = verify()
@@ -304,19 +350,37 @@ class NativeReviewMaterialsTests(unittest.TestCase):
                 self.assertIn('error', json.loads(reader.handle({'page': 0}, session_id='reader')))
 
     def test_verdict_rejects_incomplete_material_and_old_or_wrong_candidate(self):
-        pin = self.brief().pin
+        pin = review_materials.build(self.repo, self.facts, [], self.tested, preflight_id='check').pin
         scope = {'task_name': 'review', 'claim_id': 'claim', 'binding_id': 'binding'}
         result = {**scope, 'kind': 'await_operation', 'status': 'finished', 'operation_id': 'review-op',
                   'child_state': 'SUCCEEDED', 'review_materials': pin, 'review_materials_complete': True,
                   'review_materials_verified': True,
                   'summary': f'PASS {pin["head_sha"]}\nEvidence: fixture\nMaterials: {pin["sha256"]}'}
-        snapshot = {'decisions': [result], 'control': {'claims': {'review': scope}, 'binding': scope}}
-        self.assertTrue(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
+        pre = {**scope, 'kind': 'task_tool_finished', 'status': 'ok', 'call_id': 'check',
+               'tool_name': 'evolis_development_collaborate',
+               'result': {**self.facts, 'state': 'hermes_review_required', 'source_paths': []}}
+        snapshot = {'decisions': [pre, result], 'control': {'claims': {'review': scope}, 'binding': scope}}
+        approved = review_materials.verdict(snapshot, self.facts, 'review-op')
+        self.assertTrue(approved['ready'])
+        receipt = {**pre, 'call_id': 'accepted', 'result': approved}
+        snapshot['decisions'].append(receipt)
+        args = (self.repo, snapshot, 'review', 'claim', {'call_id': 'accepted'})
+        self.assertEqual(review_materials.check_review_receipt(*args), [])
+        for ignored in ({'late_after_takeover': True}, {'late_after_stop': True}, {'claim_id': 'old'},
+                        {'binding_id': 'foreign'}, {'status': 'error'}):
+            snapshot['decisions'] = [pre, result, receipt, {**pre, 'call_id': 'other', **ignored}]
+            self.assertTrue(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
+        for later in ({'call_id': 'other'}, {'result': {**pre['result'], 'source_paths': ['helper[1].py']}}):
+            snapshot['decisions'] = [pre, result, receipt, {**pre, **later}]
+            self.assertFalse(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
+            self.assertTrue(review_materials.check_review_receipt(*args))
+        snapshot['decisions'] = [result]
+        self.assertFalse(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'])
         for change in ({'review_materials_verified': False}, {'review_materials_complete': False}, {'review_materials': {}}, {'claim_id': 'old'},
                        {'binding_id': 'other'}, {'review_materials': {**pin, 'base_sha': 'a' * 40}},
                        {'summary': result['summary'] + '\nBLOCKED: lost page'},
                        {'summary': result['summary'] + f'\nPASS {pin["base_sha"]}'},
                        {'summary': f'Materials: {"0" * 64}\n' + result['summary']},
                        {'summary': result['summary'] + f'\nMaterials: {pin["sha256"]}'}):
-            snapshot['decisions'] = [{**result, **change}]
+            snapshot['decisions'] = [pre, {**result, **change}]
             self.assertFalse(review_materials.verdict(snapshot, self.facts, 'review-op')['ready'], change)
