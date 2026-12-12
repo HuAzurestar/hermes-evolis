@@ -75,8 +75,14 @@ class WorkbenchBrowserTests(TestCase):
                         self.assertEqual(response.status if response else None, 200)
                         approve = page.get_by_role('button', name='Approve', exact=True)
                         expect(approve).to_be_enabled()
+                        if route.startswith('runs/'):
+                            detail = page.get_by_role('complementary', name='Run details')
+                            expect(detail.get_by_text('Approval required', exact=True)).to_be_visible()
                         page.clock.fast_forward('00:00:16')
                         expect(page.get_by_text('Approval offer expired.', exact=False)).to_be_visible()
+                        if route.startswith('runs/'):
+                            expect(detail.get_by_text('Approval expired', exact=True)).to_be_visible()
+                            expect(detail.get_by_text('Approval required', exact=True)).to_have_count(0)
                         expect(approve).to_have_count(0)
                         self.assertFalse(posts)
                         self.assertEqual(case.read()['revision'], waiting['revision'])

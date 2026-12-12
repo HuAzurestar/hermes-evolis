@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { RunAttention } from "./RunAttention.js";
 import { RunHeading } from "./RunHeading.js";
+import { OpenSession } from "./OpenSession.js";
 import { useRunWorkset, worksetRows, worksetSearch } from "./RunWorkset.js";
 import type { components } from "../api.js";
 import {
@@ -29,10 +30,14 @@ export function RunRail({
   profile,
   root,
   runId,
+  showSessions,
+  liveRun,
 }: {
   profile: string;
   root: string;
   runId: string;
+  showSessions: boolean;
+  liveRun: Schema["RunDetail"] | null;
 }) {
   const search = worksetSearch(window.location.search);
   const back = new URLSearchParams(search);
@@ -63,16 +68,26 @@ export function RunRail({
           railScroll.set(key, event.currentTarget.scrollTop);
         }}
       >
-        {rows.map((row) => (
-          <li key={row.run_id} className="rounded border border-slate-200 p-2">
-            <RunHeading
-              run={row}
-              href={`${root}/runs/${encodeURIComponent(row.run_id)}${search}`}
-              current={row.run_id === runId}
-            />
-            <RunAttention run={row} compact />
-          </li>
-        ))}
+        {rows.map((summary) => {
+          const selected = summary.run_id === runId;
+          const row = selected && liveRun ? liveRun : summary;
+          return (
+            <li
+              key={row.run_id}
+              className="rounded border border-slate-200 p-2"
+            >
+              <RunHeading
+                run={row}
+                href={`${root}/runs/${encodeURIComponent(row.run_id)}${search}`}
+                current={row.run_id === runId}
+              />
+              <RunAttention run={row} compact />
+              {showSessions && (!selected || liveRun) && (
+                <OpenSession {...row} profile={profile} compact />
+              )}
+            </li>
+          );
+        })}
       </ul>
       {query.hasNextPage && (
         <button

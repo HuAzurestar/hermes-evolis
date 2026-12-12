@@ -10,25 +10,58 @@ import System from "./System.js";
 
 it("opens validated web targets and offers resume copy", () => {
   const id = `local-${"a".repeat(64)}`;
+  const binding = {
+    profile: "evolis",
+    session_id: id,
+    host_kind: "hermes",
+  } as const;
   const html = renderToStaticMarkup(
     <OpenSession
-      session_url={`https://hermes.example/chat?profile=evolis&resume=${id}`}
-      resume_command={`hermes --tui --resume ${id}`}
+      {...binding}
+      session_url={`https://hermes.example/agent/chat?profile=evolis&resume=${id}`}
+      resume_command={`hermes --profile evolis --tui --resume ${id}`}
     />,
   );
   expect(html).toContain(`resume=${id}`);
   expect(html).toContain('target="_blank" rel="noopener noreferrer"');
   expect(html).toContain("Copy resume command");
+  expect(html).toContain("Viewing does not resume the Run");
+  const query = `profile=evolis&resume=${id}`;
   for (const session_url of [
     null,
     "data:text/html,unsafe",
-    "https://user@example.test/chat",
-  ])
-    expect(
-      renderToStaticMarkup(
-        <OpenSession session_url={session_url} resume_command={null} />,
-      ),
-    ).toBe("");
+    `https://user@example.test/chat?${query}`,
+    `http://example.test/chat?${query}`,
+    `https://example.test/chat?profile=another&resume=${id}`,
+    `https://example.test/chat?profile=evolis&resume=local-${"b".repeat(64)}`,
+    `https://example.test/chat?${query}&profile=evil`,
+    `https://example.test/chat?${query}&redirect=/`,
+    `https://example.test/chat?${query}#fragment`,
+    `https://example.test/../chat?${query}`,
+    `https://example.test/other?${query}`,
+  ]) {
+    const result = renderToStaticMarkup(
+      <OpenSession
+        {...binding}
+        session_url={session_url}
+        resume_command={`hermes --profile other --tui --resume ${id}`}
+      />,
+    );
+    expect(result).toContain("No verified Session link");
+    expect(result).not.toContain("href=");
+    expect(result).not.toContain("Copy resume command");
+  }
+  for (const host_kind of [null, "hermes"] as const) {
+    const result = renderToStaticMarkup(
+      <OpenSession
+        {...binding}
+        host_kind={host_kind}
+        session_url={`http://127.0.0.1:8000/chat?${query}`}
+        resume_command={null}
+      />,
+    );
+    expect(result.includes("href=")).toBe(host_kind === "hermes");
+  }
 });
 
 const profile = "stage";

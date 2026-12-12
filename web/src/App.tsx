@@ -6,6 +6,8 @@ import {
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { listProfiles, subscribe } from "./api/client.js";
+import { Disclosure } from "./Disclosure.js";
+import { CurrentSession } from "./pages/OpenSession.js";
 import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
 import { ThemePicker } from "./ThemePicker.js";
@@ -187,6 +189,20 @@ export default function App() {
               </a>
             ))}
           </nav>
+          <Disclosure
+            className="text-sm"
+            title="Hermes Dashboard · Session history"
+          >
+            <p className="max-w-sm py-2">
+              No verified Dashboard home or history index for this Profile. Use
+              Open Session on a Run with a verified link to view its
+              conversation. Viewing does not resume the Run.
+            </p>
+            {page === "trace" &&
+              !new URLSearchParams(window.location.search).has("revision") && (
+                <CurrentSession profile={profile} runId={route.runId} />
+              )}
+          </Disclosure>
           <ReleaseNotice profile={profile} />
         </div>
       </header>

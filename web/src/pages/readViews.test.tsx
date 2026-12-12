@@ -6,6 +6,7 @@ import type { components } from "../api.js";
 import { getInsights } from "../api/client.js";
 import Insights from "./Insights.js";
 import Runs from "./Runs.js";
+import { RunAttention } from "./RunAttention.js";
 import Trace from "./Trace.js";
 import { IndexUnavailable, indexUnavailable } from "./readViews.js";
 
@@ -80,6 +81,96 @@ it("announces the possible index migration and automatic refresh", () => {
   const html = renderToStaticMarkup(<IndexUnavailable />);
   expect(html).toContain('role="status"');
   expect(html).toContain("页面将自动刷新");
+});
+
+it("keeps filter membership independent of a verified execution lease", () => {
+  const active = {
+    ...run,
+    activity: "active",
+    control_state: "active",
+    state: "R",
+    queued_delegation: null,
+    wait_cause: null,
+    execution_state: "active",
+    execution_reason: "execution_lease",
+  } as const;
+  const renderStatus = (until: string | null) =>
+    renderToStaticMarkup(
+      <RunAttention run={{ ...active, execution_observed_until: until }} />,
+    );
+  for (const until of [null, "2000-01-01T00:00:00Z"]) {
+    expect(renderStatus(until)).toContain(">Active<");
+    expect(renderStatus(until)).toContain("Execution unverified");
+  }
+  expect(renderStatus(new Date(Date.now() + 60_000).toISOString())).toContain(
+    "Execution lease verified",
+  );
+  expect(
+    renderToStaticMarkup(
+      <RunAttention
+        run={{ ...active, activity: "inactive", control_state: "completed" }}
+      />,
+    ),
+  ).not.toContain(">Inactive<");
+});
+
+it("does not infer session end from a pending wake or execution from its receipt", () => {
+  const waiting = {
+    ...run,
+    control_state: "active",
+    wait_cause: null,
+    queued_delegation: null,
+  } as const;
+  const pending = renderToStaticMarkup(<RunAttention run={waiting} />);
+  expect(pending).toContain("Pending wake");
+  expect(pending).not.toContain("session ended");
+  const consumed = renderToStaticMarkup(
+    <RunAttention
+      run={{
+        ...waiting,
+        state: "R",
+        activity: "active",
+        wake_delivery: {
+          state: "consumed",
+          reason: null,
+          backoff_seconds: null,
+          retry_at: null,
+        },
+      }}
+    />,
+  );
+  expect(consumed).toContain("Wake consumed");
+  expect(consumed).toContain("Execution unverified");
+});
+
+it("prioritizes answerable input over session end and stale wake facts", () => {
+  const waiting = {
+    ...run,
+    activity: "awaiting_human",
+    state: "B",
+    answerable: true,
+    interaction_kind: "input",
+    execution_state: "needs_human",
+    wait_cause: null,
+    queued_delegation: null,
+    status_label: "会话已结束（待恢复/接管）",
+    wake_delivery: {
+      state: "rejected",
+      reason: "session_not_local",
+      backoff_seconds: null,
+      retry_at: null,
+    },
+  } as const;
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(
+      <RunAttention compact={compact} run={waiting} />,
+    );
+    expect(html).toContain(">Inactive<");
+    expect(html).toContain("<strong>Input required</strong>");
+    expect(html.indexOf("Host session ended")).toBeGreaterThan(
+      html.indexOf("Input required"),
+    );
+  }
 });
 
 it("reads Runs filters from the URL and renders observed activity separately from control state", () => {
