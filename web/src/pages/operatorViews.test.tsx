@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { components } from "../api.js";
 import Approvals from "./Approvals.js";
+import { InteractionForm } from "./InteractionForm.js";
 import { OpenSession } from "./OpenSession.js";
 import System from "./System.js";
 
@@ -113,6 +114,36 @@ function systemPage(panel?: components["schemas"]["SystemPanel"]) {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it("withholds approval controls from a cached offer past its deadline", () => {
+  const offer = {
+    kind: "approval" as const,
+    task_name: "Review",
+    reason: "Release decision",
+    claim_id: "claim-1",
+    interaction_id: "offer-1",
+    expires_at: "2000-01-01T00:00:00Z",
+  };
+  function markup(expires_at: string | null) {
+    return renderToStaticMarkup(
+      <InteractionForm
+        profile={profile}
+        runId={runId}
+        revision={7}
+        interaction={{ ...offer, expires_at }}
+        csrf="fixture"
+        onReceipt={() => undefined}
+      />,
+    );
+  }
+  const expired = markup(offer.expires_at);
+  expect(expired).toContain("Approval offer expired");
+  expect(expired).not.toContain('value="approve"');
+  expect(markup(new Date(Date.now() + 60_000).toISOString())).toContain(
+    'value="approve"',
+  );
+  expect(markup(null)).toContain('value="approve"');
 });
 
 describe("Approvals", () => {
