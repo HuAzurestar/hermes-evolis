@@ -4,6 +4,7 @@ import {
   sorts,
   states,
   statuses,
+  statusLabels,
   useRunWorkset,
   worksetRows,
   worksetSearch,
@@ -74,6 +75,35 @@ export default function Runs({
   return (
     <section className="space-y-4">
       <h1 className="text-2xl font-semibold">Runs</h1>
+      <nav
+        aria-label="Quick Run filters"
+        className="flex flex-wrap items-center gap-2 text-sm"
+      >
+        {(["", ...statuses] as const).map((status) => {
+          const params = new URLSearchParams(search);
+          if (status) params.set("status", status);
+          else params.delete("status");
+          return (
+            <a
+              key={status}
+              className="rounded-full border border-slate-500/40 px-3 py-1 hover:underline aria-[current=page]:bg-blue-700 aria-[current=page]:text-white"
+              aria-current={
+                (filters.status ?? "") === status ? "page" : undefined
+              }
+              href={`${root}/runs${worksetSearch(params.toString())}`}
+            >
+              {status ? statusLabels[status] : "All"}
+            </a>
+          );
+        })}
+        <a className={linkClass} href={`${root}/approvals`}>
+          Pending approvals &amp; input
+        </a>
+      </nav>
+      <p className="text-sm">
+        Active is a Run filter, not proof of model execution. Inactive Runs may
+        still need your input. Completed Runs are separate.
+      </p>
       <WorkbenchShell
         railLabel="Run filters"
         contextLabel="Run totals"
@@ -109,7 +139,7 @@ export default function Runs({
                   <option value="">All</option>
                   {statuses.map((status) => (
                     <option key={status} value={status}>
-                      {status === "active" ? "Execution eligible" : status}
+                      {statusLabels[status]}
                     </option>
                   ))}
                 </select>
@@ -166,22 +196,11 @@ export default function Runs({
                 {items.length.toLocaleString()} of{" "}
                 {totals.total.toLocaleString()} matching Runs
                 {totals.active != null &&
-                  ` · ${totals.active.toLocaleString()} eligible under the activity filter`}
+                  ` · ${totals.active.toLocaleString()} Active`}
                 {totals.awaiting_human != null &&
                   ` · ${totals.awaiting_human.toLocaleString()} awaiting human input`}
               </p>
             )}
-            <nav
-              aria-label="Quick Run filters"
-              className="flex flex-wrap gap-3 text-sm"
-            >
-              <a className={linkClass} href={`${root}/runs?status=active`}>
-                Execution-eligible Runs
-              </a>
-              <a className={linkClass} href={`${root}/approvals`}>
-                Pending approvals
-              </a>
-            </nav>
           </div>
         }
       >
@@ -271,7 +290,7 @@ export default function Runs({
                             );
                           }}
                         />
-                        <OpenSession {...run} />
+                        <OpenSession {...run} profile={profile} />
                       </th>
                       <td className={`${cellClass} hidden lg:table-cell`}>
                         {run.workflow_id}

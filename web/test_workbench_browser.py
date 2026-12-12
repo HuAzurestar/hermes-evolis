@@ -1,8 +1,10 @@
 """Run with the CI Playwright Python: PYTHONPATH=tests python web/test_workbench_browser.py."""
 import os
 from contextlib import closing
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
+from time import time
 from unittest import TestCase, main
 from unittest.mock import patch
 
@@ -12,6 +14,11 @@ from evolis.storage.blob_store import ProfileBlobStore
 from evolis.surfaces.dashboard import dashboard_react
 import test_dashboard_api_runtime as runtime  # pyright: ignore[reportMissingImports]
 from test_pola240_disclosure import _attach  # pyright: ignore[reportMissingImports]
+
+
+def bundle_root():
+    path = os.environ.get('EVOLIS_TEST_DASHBOARD_BUNDLE')
+    return Path(path).resolve() if path else runtime.fixtures.PACKAGED_BUNDLE
 
 
 class DisclosureProxy(runtime.OperatorProxy):
@@ -40,11 +47,54 @@ class DisclosureProxy(runtime.OperatorProxy):
 
 
 class WorkbenchBrowserTests(TestCase):
+    def test_open_approval_controls_expire_without_an_answer(self):
+        fixture = runtime.CombinedDashboardTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        recovery = runtime.recovery_fixtures.RecoveryTests()
+        self.addCleanup(recovery.doCleanups)
+        issued_at = int(time())
+        case, _, offer, _, waiting = recovery.protected_wait(issued_at=issued_at)
+        bundle = patch.object(dashboard_react, 'BUNDLE_ROOT', bundle_root())
+        bundle.start()
+        fixture.addCleanup(bundle.stop)
+        site = fixture.browser_site(case.binding.profile_root, True)
+        deadline = offer['authorization']['expires']
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch()
+            try:
+                for route in (f'runs/{case.run_id}', f'approvals?run={case.run_id}'):
+                    with self.subTest(route=route):
+                        page = browser.new_page()
+                        page.set_default_timeout(3500)
+                        page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': site + '/'}])
+                        page.clock.install(time=datetime.fromtimestamp(deadline - 15, timezone.utc))
+                        posts = []
+                        page.on('request', lambda req: posts.append(req.url) if req.method == 'POST' else None)
+                        response = page.goto(f'{site}/p/default/{route}')
+                        self.assertEqual(response.status if response else None, 200)
+                        approve = page.get_by_role('button', name='Approve', exact=True)
+                        expect(approve).to_be_enabled()
+                        if route.startswith('runs/'):
+                            detail = page.get_by_role('complementary', name='Run details')
+                            expect(detail.get_by_text('Approval required', exact=True)).to_be_visible()
+                        page.clock.fast_forward('00:00:16')
+                        expect(page.get_by_text('Approval offer expired.', exact=False)).to_be_visible()
+                        if route.startswith('runs/'):
+                            expect(detail.get_by_text('Approval expired', exact=True)).to_be_visible()
+                            expect(detail.get_by_text('Approval required', exact=True)).to_have_count(0)
+                        expect(approve).to_have_count(0)
+                        self.assertFalse(posts)
+                        self.assertEqual(case.read()['revision'], waiting['revision'])
+                        page.close()
+            finally:
+                browser.close()
+
     def test_three_viewports_and_explicit_disclosure(self):
         fixture = runtime.CombinedDashboardTests()
         self.addCleanup(fixture.doCleanups)
         fixture.setUp()
-        bundle = patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE)
+        bundle = patch.object(dashboard_react, 'BUNDLE_ROOT', bundle_root())
         bundle.start()
         fixture.addCleanup(bundle.stop)
         profile = fixture.root / 'profiles' / 'evolis'
