@@ -379,6 +379,36 @@ class ExternalWakeCliTests(unittest.TestCase):
                 self.assertEqual(self.resume(session_id)['status'], 'scheduled')
                 self.assertEqual(self.calls[-1][1]['session_id'], session_id)
 
+    def test_orphaned_main_with_workers_verifies_and_resumes_only_the_owner(self):
+        self.make_db(self.home, LOCAL_ID, 'local', 'ws_orphan_reap', chat_id=LOCAL_ID)
+        self.make_db(self.home, OTHER, 'subagent', 'completed', parent=LOCAL_ID)
+        self.assertEqual(self.gateway.session_info(LOCAL_ID)['status'], 'ready')
+        worker = 'local-' + 'cd' * 32
+        self.make_db(self.home, worker, 'subagent', parent=LOCAL_ID)
+        self.assertEqual(self.resume(worker)['reason'], 'session_not_local')
+        self.assertEqual(self.resume(LOCAL_ID)['status'], 'scheduled')
+        self.assertEqual(self.resume(LOCAL_ID)['reason'], 'cooldown')
+        self.assertEqual([method for method, _ in self.calls],
+                         ['session.info', 'session.resume', 'prompt.submit', 'prompt.receipt'])
+        self.assertTrue(all(params['session_id'] == LOCAL_ID for _, params in self.calls))
+
+    def test_worker_does_not_override_gateway_identity_checks(self):
+        self.make_db(self.home, OTHER, 'subagent', parent=SID)
+        respond = self.respond
+
+        def mismatch(method, params):
+            reply: dict[str, Any] = dict(respond(method, params))
+            if method == 'session.info':
+                reply['source'] = 'telegram'
+            else:
+                reply['info']['profile_id'] = str(self.root)
+            return reply
+
+        with patch.object(self, 'respond', mismatch):
+            self.assertEqual(self.gateway.session_info(SID)['reason'], 'session_identity_changed')
+            self.assertEqual(self.resume()['reason'], 'session_identity_changed')
+        self.assertEqual([method for method, _ in self.calls], ['session.info', 'session.resume'])
+
     def test_refuses_canonical_owner_remapping_and_history_redirect(self):
         child = 'local-' + 'cd' * 32
         self.make_db(self.home, LOCAL_ID, 'tui', chat_id=LOCAL_ID)
