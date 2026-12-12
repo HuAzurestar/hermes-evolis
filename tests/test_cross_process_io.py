@@ -22,6 +22,138 @@ def sites(source: str, path: str = PRODUCTION):
 
 
 class CrossProcessScannerTests(unittest.TestCase):
+    def check_sites(self, found, expected, fields=('kind', 'api')):
+        actual = [tuple(getattr(site, field) for field in fields) for site in found]
+        if actual != expected:
+            locations = [(s.line, s.owner, s.kind, s.api) for s in found]
+            self.fail(f'Expected {fields}: {expected!r}; got {actual!r}. Source sites: {locations!r}')
+
+    def test_loader_resolution_is_shared_by_aliases_and_guard(self):
+        prefix = 'from importlib import import_module as load\n'
+        for args, api in [("'.client', 'http'", 'http.client'),
+                          ("package='urllib', name='.request'", 'urllib.request'),
+                          ("name='http.client'", 'http.client'),
+                          ("'..client', package='http.server'", 'http.client')]:
+            with self.subTest(args=args):
+                method = 'urlopen' if api == 'urllib.request' else 'HTTPConnection'
+                found = sites(prefix + f'lib = load({args})\nlib.{method}(target)')
+                self.check_sites(found, [('dynamic-import', api), ('call', f'{api}.{method}')])
+        for args in ("'.client', pkg_var", "'.client'", "'.client', package=None", "'..client', 'http'",
+                     "'.client', __package__, extra=True", "name='.client', **options", 'name=dynamic'):
+            with self.subTest(args=args):
+                self.check_sites(sites(prefix + f'load({args})'), [('dynamic-code', True)], ('kind', 'hard'))
+        for args in ("'.helper', __package__", "name='.helper', package=__package__", "'evolis.core.query'"):
+            self.check_sites(sites(prefix + f'load({args})'), [])
+        for args in ("'.helper', package='tests'", "name='scripts.h'", "'.fixture', 'scripts'",
+                     "package='tests', name='.helper'", "name='evolis', package='scripts'"):
+            with self.subTest(args=args):
+                self.check_sites(sites(prefix + f'load({args})', GATEWAY),
+                                 [('fixture-reference', True)], ('kind', 'hard'))
+
+    def test_scope_shadowing_and_live_handles_only(self):
+        code = '''import subprocess as sp
+import socket
+def launch():
+    result = sp.run(argv)
+    result.stdout.strip().splitlines()
+    sp.check_output(argv).decode()
+    child = sp.Popen(argv)
+    def wait():
+        child.wait()
+    return wait
+def exchange(conn: socket.socket):
+    reader = conn.makefile('rb')
+    data = reader.readline()
+    return data.decode()
+def unrelated(result, child, data, conn):
+    result.append(1); result.get('test'); data.endswith(b'x'); child.wait(); conn.recv(1)
+class A:
+    def first(self):
+        import http.client as lib
+        return lib.HTTPConnection(host)
+    def second(self, lib):
+        return lib.get(1)
+def shadow(sp):
+    sp.run(1)
+'''
+        self.check_sites([s for s in sites(code) if s.kind == 'call'], [
+            ('launch', 'subprocess.run'), ('launch', 'subprocess.check_output'),
+            ('launch', 'subprocess.Popen'), ('launch.wait', 'subprocess.Popen.wait'),
+            ('exchange', 'socket.socket.makefile'), ('exchange', 'socket.socket.makefile.readline'),
+            ('A.first', 'http.client.HTTPConnection'),
+        ], ('owner', 'api'))
+
+    def test_default_loader_aliases_use_the_enclosing_scope(self):
+        code = '''from importlib import import_module as load
+def first(loader=load):
+    loader('.helper', package='scripts')
+def second(*, load=load):
+    load(name='.fixture', package='tests')
+def unrelated(load):
+    load('.fixture', package='tests')
+class C:
+    from importlib import import_module as local
+    def method(self, loader=local):
+        loader('.fixture', package='scripts')
+def forward(fn):
+    sink(loader=fn)
+def sink(loader):
+    loader(name='.helper', package='tests')
+forward(load)
+'''
+        self.check_sites(sites(code, GATEWAY), [(name, 'fixture-reference', True)
+                                               for name in ('first', 'second', 'C.method', 'sink')],
+                         ('owner', 'kind', 'hard'))
+
+    def test_scoped_reader_handoff_and_comprehension_shadowing(self):
+        code = '''import socket
+from importlib import import_module as load
+def read(stream):
+    return stream.readline().decode()
+def unrelated(stream):
+    return stream.readline().strip()
+def relay():
+    [load('innocent') for load in callbacks]
+    load('.client', package='http')
+    with socket.socket() as conn, conn.makefile('rb') as reader:
+        return read(stream=reader)
+def shadow(__package__):
+    load('.helper', __package__)
+'''
+        found = sites(code)
+        self.check_sites([s for s in found if 'readline' in s.api],
+                         [('read', 'socket.socket.makefile.readline')], ('owner', 'api'))
+        self.check_sites([s for s in found if s.kind == 'dynamic-import'], [('relay', 'http.client')], ('owner', 'api'))
+        self.check_sites([s for s in found if s.hard], [('shadow', 'dynamic-code')], ('owner', 'kind'))
+
+    def test_event_loop_factories_and_bound_methods(self):
+        for getter in ('get_running_loop', 'get_event_loop'):
+            for method in ('create_connection', 'create_server', 'create_unix_connection',
+                           'create_unix_server', 'subprocess_exec', 'subprocess_shell'):
+                with self.subTest(getter=getter, method=method):
+                    code = (f'from asyncio import {getter} as current\nloop = current()\n'
+                            f'execute = loop.{method}\nexecute(arg)\ncurrent().{method}(arg)\nloop.time()')
+                    family = 'process' if method.startswith('subprocess') else 'socket'
+                    self.check_sites(sites(code), [(f'asyncio.BaseEventLoop.{method}', family)] * 2,
+                                     ('api', 'transport'))
+
+    def test_platform_keychain_factory_and_direct_backend(self):
+        code = '''def factory():
+    from keyring.backends.macOS import Keyring as Backend
+    return Backend()
+def use():
+    backend = factory()
+    backend.get_password(service, user)
+    backend.set_password(service, user, value)
+    backend.delete_password(service, user)
+def unrelated(backend):
+    backend.get_password()
+'''
+        backend = 'keyring.backends.macOS.Keyring'
+        self.check_sites([s for s in sites(code) if s.transport == 'keychain'],
+                         [('import', backend), ('call', backend), ('call', backend + '.get_password'),
+                          ('call', backend + '.set_password'), ('call', backend + '.delete_password')])
+
     def test_frozen_fingerprints_across_python_versions(self):
         # Fixed 3.14 digests, deliberately not computed with the running ast.dump.
         examples = {
@@ -141,6 +273,40 @@ class CrossProcessGateTests(unittest.TestCase):
         self.assert_gate(1, 'cross_process_io fixture-reference scripts.fixture_helper')
         self.put(PRODUCTION, dangerous)
         self.assert_gate(1, 'cross_process_io call subprocess.run')
+
+    def test_relative_and_keyword_loader_gate(self):
+        prefix = 'from importlib import import_module\n__all__ = []\n'
+        self.put(PRODUCTION, prefix + "import_module('.helper', __package__)\n")
+        self.freeze()
+        self.assert_gate(0, 'Architecture OK')
+        for args, message in [("'.fixture_helper', package='tests'", 'fixture-reference'),
+                              ("name='.fixture_helper', package='scripts'", 'fixture-reference'),
+                              ("'.client', 'http'", 'dynamic-import http.client'),
+                              ("'.request', package='urllib'", 'dynamic-import urllib.request'),
+                              ("'.client', pkg_var", 'dynamic-code')]:
+            with self.subTest(args=args):
+                self.put(PRODUCTION, prefix + f'import_module({args})\n')
+                self.assert_gate(1, f'cross_process_io {message}')
+
+    def test_recursive_handle_growth_cannot_hang_or_silently_pass(self):
+        self.freeze()
+        self.put(PRODUCTION, 'import socket\ndef relay(conn): relay(conn.makefile())\nrelay(socket.socket())')
+        self.assert_gate(1, 'cross_process_io recursive handle propagation did not converge')
+
+    def test_new_keychain_and_event_loop_calls_cannot_buy_baseline_slots(self):
+        self.put(PRODUCTION, '__all__ = []\n')
+        self.freeze()
+        old = self.commit()
+        self.put(PRODUCTION, '''import asyncio
+import keyring
+__all__ = []
+keyring.get_password(service, user)
+asyncio.get_running_loop().create_server(factory)
+''')
+        self.assert_gate(1, 'cross_process_io call keyring.get_password', '--base-ref', old)
+        self.assert_gate(1, 'cross_process_io call asyncio.BaseEventLoop.create_server', '--base-ref', old)
+        self.freeze()
+        self.assert_gate(1, 'cross_process_io: new baseline entry', '--base-ref', old)
 
     def test_bootstrap_from_trusted_source_and_nonrenewable_prune(self):
         original = 'from os import kill\nkill(1, 0)\n'
