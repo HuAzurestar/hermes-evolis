@@ -96,6 +96,7 @@ class NativeReviewHostTest(_DevelopmentFixture):
         self.assertGreater(sum(map(len, brief.pages)), 203_212)
         observed = {}
         rejected = set()
+        integrity = {}
 
         def read_pages(numbers):
             first, *rest = numbers[:8]
@@ -106,6 +107,8 @@ class NativeReviewHostTest(_DevelopmentFixture):
             for page in self._responses(request['body']['messages']):
                 if 'untrusted_data' in page and page['page'] == page['end_page']:
                     observed[page['page']] = page['untrusted_data']
+                elif 'verified' in page:
+                    integrity.update(page)
                 elif 'error' in page:
                     rejected.add(page['error'])
             if 0 not in observed:
@@ -123,6 +126,10 @@ class NativeReviewHostTest(_DevelopmentFixture):
                 return read_pages(missing)
             if not rejected:
                 return read_pages([bootstrap['page_count']])
+            if not integrity:
+                return ToolCall(review_materials.TOOL, {'verify': True})
+            if not integrity.get('verified') or integrity['manifest']['sha256'] != ref['sha256']:
+                return Text('BLOCKED: host integrity check failed')
             read_manifest(observed)
             return Text(f'PASS {self.head}\nEvidence: fixture readback\nMaterials: {ref["sha256"]}')
 
@@ -167,6 +174,8 @@ class NativeReviewHostTest(_DevelopmentFixture):
             self.assertIn('Review material page is outside the manifest.', rejected)
             self.assertEqual(tuple(observed.get(i) for i in range(len(brief.pages))), brief.pages)
             ref, manifest = read_manifest(observed)
+            self.assertTrue(integrity['verified'])
+            self.assertEqual([x['sha256'] for x in integrity['sections']], [x['sha256'] for x in manifest['sections']])
             self.assertGreater(ref['last'], ref['first'])
             self.assertGreater(ref['utf8_bytes'], 6000)
             self.assertEqual({s['name'] for s in manifest['sections']}, {'diff', *self.changed, *self.related})

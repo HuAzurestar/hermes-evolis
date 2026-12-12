@@ -277,7 +277,8 @@ class AwaitTool:
     def _material_result(self, existing, operation):
         if 'review_materials' not in existing:
             return {}
-        return {'review_materials_complete': bool(self.reader and self.reader.complete(operation))}
+        return {'review_materials_complete': bool(self.reader and self.reader.complete(operation)),
+                'review_materials_verified': bool(self.reader and self.reader.verified(operation))}
 
     def _release_materials(self, operation, status):
         if status == 'finished' and self.reader:
