@@ -1,12 +1,18 @@
 import { WorkbenchShell } from "../WorkbenchShell.js";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import {
+  readFilters,
+  sorts,
+  states,
+  statuses,
+  useRunWorkset,
+  worksetRows,
+  worksetSearch,
+} from "./RunWorkset.js";
+import { useEffect, useLayoutEffect, useRef } from "react";
+import { RunAttention } from "./RunAttention.js";
 import { OpenSession } from "./OpenSession.js";
 import { RunHeading } from "./RunHeading.js";
-import { listRuns } from "../api/client.js";
-import type { operations } from "../api.js";
 import {
-  Activity,
   ReadError,
   Timestamp,
   TaskStateLabel,
@@ -16,33 +22,8 @@ import {
   linkClass,
 } from "./readViews.js";
 
-type Filters = Omit<
-  NonNullable<operations["listRuns"]["parameters"]["query"]>,
-  "cursor" | "limit"
->;
-const statuses = ["active", "completed", "inactive"] as const;
-const states = ["C", "P", "R", "Q", "B", "E", "F", "S"] as const;
-const sorts = {
-  active_first: "Active first",
-  created_desc: "Newest created",
-  updated_desc: "Recently updated",
-} as const;
-
-function readFilters(): Filters {
-  const params = new URLSearchParams(window.location.search);
-  const status = statuses.find((value) => value === params.get("status"));
-  const state = states.find((value) => value === params.get("state"));
-  const sort = (Object.keys(sorts) as (keyof typeof sorts)[]).find(
-    (value) => value === params.get("sort"),
-  );
-  const workflow_id = params.get("workflow_id")?.trim();
-  return {
-    ...(status && { status }),
-    ...(state && { state }),
-    ...(sort && { sort }),
-    ...(workflow_id && { workflow_id }),
-  };
-}
+// Keep the main-list scroll separate from the detail and rail scroll.
+const listScroll = new Map<string, number>();
 
 export default function Runs({
   profile,
@@ -51,18 +32,22 @@ export default function Runs({
   profile: string;
   root: string;
 }) {
-  const [filters] = useState(readFilters);
+  const search = worksetSearch(window.location.search);
+  const filters = readFilters(search);
   const end = useRef<HTMLDivElement>(null);
-  const runs = useInfiniteQuery({
-    queryKey: [profile, "runs", "infinite", filters],
-    initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      listRuns(profile, { ...filters, cursor: pageParam }),
-    getNextPageParam: (last, _pages, _param, used) =>
-      last.next_cursor !== null && !used.includes(last.next_cursor)
-        ? last.next_cursor
-        : undefined,
-  });
+  const runs = useRunWorkset(profile, search);
+  const listKey = `${root}/runs${search}`;
+  const selected = new URLSearchParams(window.location.search).get("selected");
+  useLayoutEffect(() => {
+    window.scrollTo(0, listScroll.get(listKey) ?? 0);
+    const remember = () => {
+      listScroll.set(listKey, window.scrollY);
+    };
+    window.addEventListener("scroll", remember);
+    return () => {
+      window.removeEventListener("scroll", remember);
+    };
+  }, [listKey]);
   const { fetchNextPage, hasNextPage, isFetching, isFetchNextPageError } = runs;
   const canAutoLoad = hasNextPage && !isFetching && !runs.isError;
   useEffect(() => {
@@ -84,15 +69,7 @@ export default function Runs({
   }, [canAutoLoad, fetchNextPage]);
 
   const totals = runs.data?.pages[0];
-  const seen = new Set<string>();
-  const items =
-    runs.data?.pages.flatMap((page) =>
-      page.items.filter((item) => {
-        if (seen.has(item.run_id)) return false;
-        seen.add(item.run_id);
-        return true;
-      }),
-    ) ?? [];
+  const items = worksetRows(runs.data?.pages);
 
   return (
     <section className="space-y-4">
@@ -132,7 +109,7 @@ export default function Runs({
                   <option value="">All</option>
                   {statuses.map((status) => (
                     <option key={status} value={status}>
-                      {status}
+                      {status === "active" ? "Execution eligible" : status}
                     </option>
                   ))}
                 </select>
@@ -189,7 +166,7 @@ export default function Runs({
                 {items.length.toLocaleString()} of{" "}
                 {totals.total.toLocaleString()} matching Runs
                 {totals.active != null &&
-                  ` · ${totals.active.toLocaleString()} active`}
+                  ` · ${totals.active.toLocaleString()} eligible under the activity filter`}
                 {totals.awaiting_human != null &&
                   ` · ${totals.awaiting_human.toLocaleString()} awaiting human input`}
               </p>
@@ -199,7 +176,7 @@ export default function Runs({
               className="flex flex-wrap gap-3 text-sm"
             >
               <a className={linkClass} href={`${root}/runs?status=active`}>
-                Active Runs
+                Execution-eligible Runs
               </a>
               <a className={linkClass} href={`${root}/approvals`}>
                 Pending approvals
@@ -224,9 +201,12 @@ export default function Runs({
               }}
             />
           )}
-          {runs.isSuccess && items.length === 0 && (
-            <p>No runs match these filters.</p>
+          {totals?.complete === false && (
+            <p role="status">The Run index is still catching up.</p>
           )}
+          {runs.isSuccess &&
+            totals?.complete !== false &&
+            items.length === 0 && <p>No runs match these filters.</p>}
           {items.length > 0 && (
             <div className="overflow-x-auto">
               <table aria-label="Runs" className="w-full text-left text-sm">
@@ -260,11 +240,36 @@ export default function Runs({
                 </thead>
                 <tbody>
                   {items.map((run) => (
-                    <tr key={run.run_id}>
+                    <tr
+                      key={run.run_id}
+                      data-selected={
+                        run.run_id === selected ? "true" : undefined
+                      }
+                      className="data-[selected=true]:bg-slate-500/10"
+                    >
                       <th scope="row" className={`${cellClass} font-normal`}>
                         <RunHeading
                           run={run}
-                          href={`${root}/runs/${encodeURIComponent(run.run_id)}`}
+                          href={`${root}/runs/${encodeURIComponent(run.run_id)}${search}`}
+                          current={run.run_id === selected}
+                          onOpen={(event) => {
+                            if (
+                              event.button !== 0 ||
+                              event.metaKey ||
+                              event.ctrlKey ||
+                              event.shiftKey ||
+                              event.altKey
+                            )
+                              return;
+                            listScroll.set(listKey, window.scrollY);
+                            const params = new URLSearchParams(search);
+                            params.set("selected", run.run_id);
+                            window.history.replaceState(
+                              null,
+                              "",
+                              `${root}/runs?${params}`,
+                            );
+                          }}
                         />
                         <OpenSession {...run} />
                       </th>
@@ -272,12 +277,7 @@ export default function Runs({
                         {run.workflow_id}
                       </td>
                       <td className={cellClass}>
-                        <span className="inline-block rounded-full bg-slate-100 px-2 py-1 text-xs">
-                          <Activity value={run.activity} />
-                        </span>
-                        <div className="mt-1 text-xs text-slate-600">
-                          {run.control_state.replaceAll("_", " ")}
-                        </div>
+                        <RunAttention run={run} />
                       </td>
                       <td className={`${cellClass} hidden sm:table-cell`}>
                         {run.current_task ?? "—"}{" "}

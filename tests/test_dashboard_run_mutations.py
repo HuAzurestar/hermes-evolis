@@ -62,6 +62,44 @@ class RunMutationTests(TestCase):
         self.assertEqual([row['note'] for row in entries],
                          [f'feedback {i}' for i in range(10, 0, -1)])
 
+    def test_host_approval_routes_are_operator_only_and_keep_the_bound_revision(self):
+        from evolis.surfaces.dashboard_api import run_actions
+
+        revision = self.case.read()['revision']
+        identity = dict(request_id='fixture-prompt', instance_id='fixture-owner', authority_epoch=2)
+        offer = dict(identity, choices=['once', 'always', 'deny'])
+        proposals = [offer]
+
+        class FixtureBridge:
+            def __init__(self, root, *, approval_fence=None):
+                self.fence = approval_fence
+
+            def pending_approvals(self, session_id):
+                return dict(status='ready', approvals=proposals[:])
+
+            def respond_approval(self, session_id, **response):
+                assert self.fence is not None
+                with self.fence():
+                    if response != dict(identity, choice='once') or not proposals:
+                        return dict(status='refused')
+                    proposals.pop()
+                    return dict(status='resolved')
+
+        inspect = {'expected_revision': revision}
+        answer = dict(inspect, **identity, choice='once')
+        with patch.object(run_actions, 'GatewayBridge', FixtureBridge):
+            self.assertEqual(self.post('host-approvals/inspect', inspect, {**self.headers, 'X-Evolis-CSRF': ''})[0], 403)
+            self.assertEqual(self.post('host-approvals/respond', answer, {**self.headers, 'Origin': 'https://other.test'})[0], 403)
+            self.assertEqual(self.post('host-approvals/respond', dict(answer, choice='always'))[0], 400)
+            self.assertEqual(self.post('host-approvals/respond', dict(answer, expected_revision=revision - 1))[0], 409)
+            self.assertEqual(self.post('host-approvals/inspect', inspect),
+                             (200, dict(status='ready', approvals=[dict(offer, choices=['once', 'deny'])])))
+            self.assertEqual(len(proposals), 1)
+            self.assertEqual(self.post('host-approvals/respond', answer), (200, {'status': 'resolved'}))
+            self.assertEqual(self.post('host-approvals/inspect', inspect), (200, {'status': 'ready', 'approvals': []}))
+            self.assertEqual(self.post('host-approvals/respond', answer), (200, {'status': 'refused'}))
+        self.assertEqual(self.case.read()['revision'], revision)
+
     def test_cancel_requires_operator_origin_csrf_confirmation_and_current_revision(self):
         revision = self.waiting['revision']
         payload = {'expected_revision': revision, 'confirm': 'cancel', 'reason': 'fixture'}
@@ -177,13 +215,13 @@ class RunMutationTests(TestCase):
             page.set_default_timeout(5000)
             page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': self.site}])
             page.goto(f'{self.site}/p/default/runs/{self.case.run_id}')
-            pause = page.get_by_role('button', name='Pause Run', exact=True)
+            pause = page.get_by_role('button', name='Pause new execution', exact=True)
             pause.click()
             page.get_by_role('button', name='Keep current state').click()
             self.assertEqual(self.case.read(), self.waiting)
             pause.click()
             page.get_by_role('button', name='Confirm pause', exact=True).click()
-            resume = page.get_by_role('button', name='Resume Run', exact=True)
+            resume = page.get_by_role('button', name='Resume execution permission', exact=True)
             expect(resume).to_be_visible()
             paused = self.case.read()
             self.assertFalse(paused['control']['execution_allowed'])

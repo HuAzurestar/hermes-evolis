@@ -102,7 +102,7 @@ class DashboardLayoutTests(TestCase):
         root = fixture.root / 'profiles' / 'evolis'
         (root / 'config.yaml').write_text('dashboard:\n  public_url: https://hermes.example/agent\n')
         session = 'local-' + 'a' * 64
-        caller = Caller(session, 'browser-fixture')
+        caller = Caller(session, 'agent:evolis:local:dm:browser-fixture')
         binding = SessionBinding(root)
         run_id = binding.run(caller, {'workflow_name': 'demo'}, CapabilityRegistry({}, {}))['run_id']
         self.assertTrue(Checkout(binding, {}).submit(caller, 'A', 'claim')['accepted'])

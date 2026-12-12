@@ -7,8 +7,8 @@ from pydantic import AwareDatetime, Field
 from .dashboard_mutations import Count, NonEmpty, RunId, WireModel
 
 __all__ = ['ControlState', 'DailyInsights', 'HotspotRuns', 'RollupDimension', 'RunActivity', 'RunLite', 'RunLitePage',
-           'RunRevisionRef', 'TaskState', 'TurnLease', 'DAILY_MEDIA', 'HOTSPOT_MEDIA', 'RUN_LITE_MEDIA',
-           'rollup_parameters', 'with_rollup_responses']
+           'RunRevisionRef', 'RunWakeStatus', 'TaskState', 'TurnLease', 'DAILY_MEDIA', 'HOTSPOT_MEDIA',
+           'RUN_LITE_MEDIA', 'rollup_parameters', 'with_rollup_responses']
 
 TaskState = Literal['C', 'P', 'R', 'Q', 'B', 'E', 'F', 'S']
 ControlState = Literal['active', 'paused', 'logged_out', 'session_ended', 'reconnect_required',
@@ -24,6 +24,13 @@ Amount = Annotated[float, Field(ge=0)]
 
 class TurnLease(WireModel):
     expires_at: AwareDatetime
+
+
+class RunWakeStatus(WireModel):
+    state: Literal['pending', 'scheduled', 'backoff', 'rejected', 'consumed']
+    reason: Annotated[str, Field(max_length=64)] | None = None
+    retry_at: AwareDatetime | None = None
+    backoff_seconds: Annotated[int, Field(gt=0, le=86400)] | None = None
 
 
 class RunLite(WireModel):

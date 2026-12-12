@@ -3,7 +3,9 @@
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
+from typing import cast
 from uuid import uuid4
 
 from .run_store import _publish, _writer_lock
@@ -56,6 +58,38 @@ def record_delivery(store, snapshot, offer, kind, turn_id):
             return False
         _publish(path, event)
         return True
+
+
+def read_delivery_observations(profile_root: Path, run_id: str, revision: int,
+                               delivery_id: str) -> list[dict[str, object]]:
+    """Read only a known delivery's receipts, never enumerate the observation directory."""
+    if not re.fullmatch(r'[0-9a-f]{32}', run_id):
+        raise ValueError('invalid Run ID')
+    directory = profile_root / 'evolis' / 'runs' / run_id / 'events'
+    result: list[dict[str, object]] = []
+    for kind in ('delivery_accepted', 'delivery_consumed', 'delivery_rejected'):
+        key = sha256(f'{delivery_id}:{kind}'.encode('ascii')).hexdigest()[:32]
+        path = directory / f'{key}.json'
+        try:
+            decoded: object = json.loads(path.read_bytes().decode('utf-8'))
+        except FileNotFoundError:
+            continue
+        if not isinstance(decoded, dict):
+            continue
+        event = cast('dict[str, object]', decoded)
+        observed_revision = event.get('revision')
+        if (event.get('kind') != kind or event.get('source') != 'hermes' or event.get('delivery_id') != delivery_id
+                or type(observed_revision) is not int or not 0 <= observed_revision <= revision):
+            continue
+        required = ('binding_id', 'turn_id') if kind == 'delivery_consumed' else ('binding_id',)
+        if not all(_confirmed_id(event.get(name)) for name in required):
+            continue
+        result.append({name: event.get(name) for name in ('kind', 'delivery_id', 'binding_id', 'task_name')})
+    return result
+
+
+def _confirmed_id(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip()) and value != 'unknown'
 
 
 def continuation_revoked(snapshot, observation):

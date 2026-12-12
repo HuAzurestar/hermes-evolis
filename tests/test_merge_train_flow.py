@@ -163,6 +163,9 @@ class TrainScenario(unittest.TestCase):
         assert git(self.repo, 'rev-parse', 'develop') == self.base
         live = 'evolis.workflows.merge_train.dispatch'
         with (patch(live + '.source_repository', return_value=self.repo),
+              patch('evolis.workflows.merge_train.reconciliation._run_pin',
+                    side_effect=lambda _root, run_id: (cars[selected.index(run_id)].branch,
+                                                       cars[selected.index(run_id)].head)),
               patch(live + '.GitHubTrainVcs', return_value=self.vcs)):
             reservation = reserve_dispatch(self.root, fleet, result.revision, pack.pack_id)
         assert reservation['head_sha'] == candidate.head
@@ -211,7 +214,9 @@ class TrainScenario(unittest.TestCase):
         manifest = DispatchIndex(Database.for_profile(self.root)).pack(pack_id)
         assert manifest is not None and manifest['head_sha'] == head
         dispatch_module = 'evolis.workflows.merge_train.dispatch'
+        pins = {row['run_id']: (row['branch'], row['head_sha']) for row in manifest['sources']}
         with (patch(dispatch_module + '.source_repository', return_value=self.repo),
+              patch('evolis.workflows.merge_train.reconciliation._run_pin', side_effect=lambda _root, run_id: pins[run_id]),
               patch(dispatch_module + '.GitHubTrainVcs', return_value=self.vcs)):
             first = reserve_dispatch(self.root, fleet, 2, pack_id)
             assert first == reserve_dispatch(self.root, fleet, 2, pack_id)

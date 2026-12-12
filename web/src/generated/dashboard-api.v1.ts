@@ -416,6 +416,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/runs/{run_id}/host-approvals/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Inspect bounded host approval offers for the current binding. Operator, Origin and CSRF required. */
+        post: operations["inspectHostApprovals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/runs/{run_id}/host-approvals/respond": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Answer one exact host prompt once or deny it. Operator, Origin and CSRF required. */
+        post: operations["respondHostApproval"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/runs/{run_id}/interaction-recover": {
         parameters: {
             query?: never;
@@ -1488,6 +1522,51 @@ export interface components {
             /** Waste Rate */
             waste_rate: number | null;
         };
+        /** HostApprovalList */
+        HostApprovalList: {
+            /** Approvals */
+            approvals: components["schemas"]["HostApprovalOffer"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ready" | "unavailable";
+        };
+        /** HostApprovalOffer */
+        HostApprovalOffer: {
+            /** Authority Epoch */
+            authority_epoch: number;
+            /** Choices */
+            choices: ("once" | "deny")[];
+            /** Instance Id */
+            instance_id: string;
+            /** Request Id */
+            request_id: string;
+        };
+        /** HostApprovalRequest */
+        HostApprovalRequest: {
+            /** Authority Epoch */
+            authority_epoch: number;
+            /**
+             * Choice
+             * @enum {string}
+             */
+            choice: "once" | "deny";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Instance Id */
+            instance_id: string;
+            /** Request Id */
+            request_id: string;
+        };
+        /** HostApprovalResult */
+        HostApprovalResult: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "resolved" | "unconfirmed" | "refused";
+        };
         /** Hotspot */
         Hotspot: {
             /** Count */
@@ -2154,8 +2233,38 @@ export interface components {
             created_at: string | null;
             /** Current Task */
             current_task: string | null;
+            /**
+             * Execution Observed Until
+             * @default null
+             */
+            execution_observed_until: string | null;
+            /**
+             * Execution Reason
+             * @default null
+             */
+            execution_reason: string | null;
+            /**
+             * Execution State
+             * @default null
+             */
+            execution_state: ("active" | "paused_ghost" | "awaiting" | "needs_human" | "stale_degraded" | "terminal") | null;
+            /**
+             * Host Kind
+             * @default null
+             */
+            host_kind: "hermes" | null;
+            /**
+             * Interaction Kind
+             * @default null
+             */
+            interaction_kind: ("approval" | "input") | null;
             /** @default null */
             issue: components["schemas"]["RunIssue"] | null;
+            /**
+             * Observation Reason
+             * @default null
+             */
+            observation_reason: ("session_not_local" | "host_read_unavailable" | "lease_unverified") | null;
             /** Pending Interaction */
             pending_interaction: (components["schemas"]["Approval"] | components["schemas"]["InputRequest"]) | null;
             /**
@@ -2168,6 +2277,16 @@ export interface components {
              * @default null
              */
             pr_url: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: string | null;
+            /**
+             * Project Label
+             * @default null
+             */
+            project_label: string | null;
             queued_delegation: components["schemas"]["QueuedDelegation"] | null;
             /**
              * Repository
@@ -2222,6 +2341,8 @@ export interface components {
              * @default null
              */
             waiting_since: string | null;
+            /** @default null */
+            wake_delivery: components["schemas"]["RunWakeStatus"] | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2324,6 +2445,12 @@ export interface components {
              * @default null
              */
             awaiting_human: number | null;
+            /**
+             * Complete
+             * @description Completeness of the indexed workbench, if requested.
+             * @default null
+             */
+            complete: boolean | null;
             /** Items */
             items: components["schemas"]["RunSummary"][];
             /** Next Cursor */
@@ -2378,8 +2505,38 @@ export interface components {
             created_at: string | null;
             /** Current Task */
             current_task: string | null;
+            /**
+             * Execution Observed Until
+             * @default null
+             */
+            execution_observed_until: string | null;
+            /**
+             * Execution Reason
+             * @default null
+             */
+            execution_reason: string | null;
+            /**
+             * Execution State
+             * @default null
+             */
+            execution_state: ("active" | "paused_ghost" | "awaiting" | "needs_human" | "stale_degraded" | "terminal") | null;
+            /**
+             * Host Kind
+             * @default null
+             */
+            host_kind: "hermes" | null;
+            /**
+             * Interaction Kind
+             * @default null
+             */
+            interaction_kind: ("approval" | "input") | null;
             /** @default null */
             issue: components["schemas"]["RunIssue"] | null;
+            /**
+             * Observation Reason
+             * @default null
+             */
+            observation_reason: ("session_not_local" | "host_read_unavailable" | "lease_unverified") | null;
             /**
              * Pr Number
              * @default null
@@ -2390,6 +2547,16 @@ export interface components {
              * @default null
              */
             pr_url: string | null;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: string | null;
+            /**
+             * Project Label
+             * @default null
+             */
+            project_label: string | null;
             /**
              * Repository
              * @default null
@@ -2437,6 +2604,8 @@ export interface components {
              * @default null
              */
             waiting_since: string | null;
+            /** @default null */
+            wake_delivery: components["schemas"]["RunWakeStatus"] | null;
             /** Workflow Id */
             workflow_id: string;
         };
@@ -2455,6 +2624,29 @@ export interface components {
             submission_revision: number | null;
             /** Task Name */
             task_name: string;
+        };
+        /** RunWakeStatus */
+        RunWakeStatus: {
+            /**
+             * Backoff Seconds
+             * @default null
+             */
+            backoff_seconds: number | null;
+            /**
+             * Reason
+             * @default null
+             */
+            reason: string | null;
+            /**
+             * Retry At
+             * @default null
+             */
+            retry_at: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "pending" | "scheduled" | "backoff" | "rejected" | "consumed";
         };
         /** SubprocessStatus */
         SubprocessStatus: {
@@ -5135,8 +5327,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Maximum number of items. */
                 limit?: number;
-                /** @description Indexed L0 projection. */
-                view?: "lite";
+                /** @description Indexed L0 or bounded rich Run workbench projection. */
+                view?: "lite" | "workbench";
             };
             header?: never;
             path: {
@@ -5593,6 +5785,256 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunMutationReceipt"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    inspectHostApprovals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunRevisionRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostApprovalList"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    respondHostApproval: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Run identifier. */
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HostApprovalRequest"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostApprovalResult"];
                 };
             };
             /** @description Invalid input, query or cursor. */

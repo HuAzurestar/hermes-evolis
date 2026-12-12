@@ -53,6 +53,10 @@ def session_fields(binding, context):
     profile, public_url = context
     if not session_id or not _HERMES_SESSION.fullmatch(session_id) or not valid_name(profile):
         return {'session_id': session_id}
+    key = binding.get('session_key')
+    if not isinstance(key, str) or not key.startswith(f'agent:{profile}:'):
+        return {'session_id': session_id}
     query = urlencode({'profile': profile, 'resume': session_id})
-    return {'session_id': session_id, 'session_url': f'{public_url}/chat?{query}' if public_url else None,
+    return {'session_id': session_id, 'host_kind': 'hermes',
+            'session_url': f'{public_url}/chat?{query}' if public_url else None,
             'resume_command': f'hermes --profile {profile} --tui --resume {session_id}'}

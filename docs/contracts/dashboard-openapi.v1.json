@@ -1676,6 +1676,135 @@
         "title": "HealthMetrics",
         "type": "object"
       },
+      "HostApprovalList": {
+        "additionalProperties": false,
+        "properties": {
+          "approvals": {
+            "items": {
+              "$ref": "#/components/schemas/HostApprovalOffer"
+            },
+            "maxItems": 16,
+            "title": "Approvals",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "ready",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "approvals"
+        ],
+        "title": "HostApprovalList",
+        "type": "object"
+      },
+      "HostApprovalOffer": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_epoch": {
+            "minimum": 0,
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "choices": {
+            "items": {
+              "enum": [
+                "once",
+                "deny"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 1,
+            "title": "Choices",
+            "type": "array"
+          },
+          "instance_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "authority_epoch",
+          "instance_id",
+          "choices"
+        ],
+        "title": "HostApprovalOffer",
+        "type": "object"
+      },
+      "HostApprovalRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_epoch": {
+            "minimum": 0,
+            "title": "Authority Epoch",
+            "type": "integer"
+          },
+          "choice": {
+            "enum": [
+              "once",
+              "deny"
+            ],
+            "title": "Choice",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "instance_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Instance Id",
+            "type": "string"
+          },
+          "request_id": {
+            "pattern": "^[A-Za-z0-9_.:-]{1,128}$",
+            "title": "Request Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "request_id",
+          "authority_epoch",
+          "instance_id",
+          "choice"
+        ],
+        "title": "HostApprovalRequest",
+        "type": "object"
+      },
+      "HostApprovalResult": {
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "enum": [
+              "resolved",
+              "unconfirmed",
+              "refused"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HostApprovalResult",
+        "type": "object"
+      },
       "Hotspot": {
         "additionalProperties": false,
         "properties": {
@@ -3573,6 +3702,81 @@
             ],
             "title": "Current Task"
           },
+          "execution_observed_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Observed Until"
+          },
+          "execution_reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Reason"
+          },
+          "execution_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "paused_ghost",
+                  "awaiting",
+                  "needs_human",
+                  "stale_degraded",
+                  "terminal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution State"
+          },
+          "host_kind": {
+            "anyOf": [
+              {
+                "const": "hermes",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host Kind"
+          },
+          "interaction_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "input"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interaction Kind"
+          },
           "issue": {
             "anyOf": [
               {
@@ -3583,6 +3787,23 @@
               }
             ],
             "default": null
+          },
+          "observation_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session_not_local",
+                  "host_read_unavailable",
+                  "lease_unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observation Reason"
           },
           "pending_interaction": {
             "anyOf": [
@@ -3634,6 +3855,32 @@
             ],
             "default": null,
             "title": "Pr Url"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "project_label": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Label"
           },
           "queued_delegation": {
             "anyOf": [
@@ -3806,6 +4053,17 @@
             "default": null,
             "description": "Start of the current answerable wait.",
             "title": "Waiting Since"
+          },
+          "wake_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWakeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "workflow_id": {
             "minLength": 1,
@@ -4185,6 +4443,19 @@
             "default": null,
             "title": "Awaiting Human"
           },
+          "complete": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Completeness of the indexed workbench, if requested.",
+            "title": "Complete"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/RunSummary"
@@ -4353,6 +4624,81 @@
             ],
             "title": "Current Task"
           },
+          "execution_observed_until": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Observed Until"
+          },
+          "execution_reason": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution Reason"
+          },
+          "execution_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "active",
+                  "paused_ghost",
+                  "awaiting",
+                  "needs_human",
+                  "stale_degraded",
+                  "terminal"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Execution State"
+          },
+          "host_kind": {
+            "anyOf": [
+              {
+                "const": "hermes",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Host Kind"
+          },
+          "interaction_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "approval",
+                  "input"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interaction Kind"
+          },
           "issue": {
             "anyOf": [
               {
@@ -4363,6 +4709,23 @@
               }
             ],
             "default": null
+          },
+          "observation_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session_not_local",
+                  "host_read_unavailable",
+                  "lease_unverified"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Observation Reason"
           },
           "pr_number": {
             "anyOf": [
@@ -4389,6 +4752,32 @@
             ],
             "default": null,
             "title": "Pr Url"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "project_label": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Label"
           },
           "repository": {
             "anyOf": [
@@ -4519,6 +4908,17 @@
             "description": "Start of the current answerable wait.",
             "title": "Waiting Since"
           },
+          "wake_delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunWakeStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "workflow_id": {
             "minLength": 1,
             "title": "Workflow Id",
@@ -4594,6 +4994,67 @@
           "evidence"
         ],
         "title": "RunTask",
+        "type": "object"
+      },
+      "RunWakeStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "backoff_seconds": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0,
+                "maximum": 86400,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backoff Seconds"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "retry_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retry At"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "scheduled",
+              "backoff",
+              "rejected",
+              "consumed"
+            ],
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "RunWakeStatus",
         "type": "object"
       },
       "SubprocessStatus": {
@@ -9677,12 +10138,15 @@
             }
           },
           {
-            "description": "Indexed L0 projection.",
+            "description": "Indexed L0 or bounded rich Run workbench projection.",
             "in": "query",
             "name": "view",
             "required": false,
             "schema": {
-              "const": "lite",
+              "enum": [
+                "lite",
+                "workbench"
+              ],
               "type": "string"
             }
           }
@@ -10450,6 +10914,420 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RunMutationReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/host-approvals/inspect": {
+      "post": {
+        "description": "Inspect bounded host approval offers for the current binding. Operator, Origin and CSRF required.",
+        "operationId": "inspectHostApprovals",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunRevisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostApprovalList"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/runs/{run_id}/host-approvals/respond": {
+      "post": {
+        "description": "Answer one exact host prompt once or deny it. Operator, Origin and CSRF required.",
+        "operationId": "respondHostApproval",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Run identifier.",
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostApprovalRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostApprovalResult"
                 }
               }
             },

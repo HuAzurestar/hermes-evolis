@@ -348,6 +348,86 @@ class ClarifyContinuationTests(unittest.TestCase):
         self.assertEqual(control['binding']['session_key'], resumed.session_key)
         self.assertNotIn('session_ended', control)
 
+    def test_dashboard_projects_the_current_detached_wake_not_history_or_execution(self):
+        from time import time
+
+        from evolis.contracts.dashboard import RunPage
+        from evolis.storage.rollups import refresh, stop_index
+        from evolis.surfaces.dashboard.dashboard_runs import RunViews
+        from evolis.surfaces.dashboard_api.read_common import safe_identifier
+        from evolis.surfaces.dashboard_api.read_runs import get_run, list_runs, project_indexed_run
+
+        original = Caller(self.caller.session_id, 'agent:evolis:local:dm:original')
+        self.binding.run(original, {'run_id': self.run_id}, CAPABILITIES)
+        self.caller = original
+        _, result, states = self.form_result()
+        self.binding.finalize_session(original.session_id, reason='ws_orphan_reap')
+        snap = self.read()
+        offer = clarify_wake_offer(snap, result)
+        assert offer is not None
+        self.store.commit(self.run_id, expected_revision=snap['revision'], task_states=states,
+                          decision=result, followup=offer)
+        views = RunViews(self.root, profile='evolis')
+        self.addCleanup(stop_index, self.root)
+
+        path_iterdir = Path.iterdir
+
+        def bounded_iterdir(path):
+            self.assertNotEqual(path.name, 'events', 'paged wake lookup scanned the observation directory')
+            return path_iterdir(path)
+
+        def check(expected, reason=None, delay=None):
+            refresh(self.root, project_indexed_run, safe_identifier)
+            detail = get_run(views, self.run_id, {})
+            with patch.object(Path, 'iterdir', bounded_iterdir):
+                pages = (list_runs(views, {}), list_runs(views, {'view': 'workbench'}))
+            for page in pages:
+                assert isinstance(page, RunPage)
+                row = next(item for item in page.items if item.run_id == self.run_id)
+                self.assertEqual(row.revision, detail.revision)
+                self.assertEqual(row.wake_delivery, detail.wake_delivery)
+            self.assertIsNone(detail.pending_interaction)
+            self.assertNotEqual(detail.execution_state, 'active')
+            if expected is None:
+                self.assertIsNone(detail.wake_delivery)
+                return
+            assert detail.wake_delivery is not None
+            self.assertEqual((detail.wake_delivery.state, detail.wake_delivery.reason,
+                              detail.wake_delivery.backoff_seconds), (expected, reason, delay))
+            if delay is not None:
+                assert detail.wake_delivery.retry_at is not None
+                self.assertGreater(detail.wake_delivery.retry_at.timestamp(), time())
+            self.assertNotIn(str(offer['delivery_id']), detail.wake_delivery.model_dump_json())
+
+        def attempt(state, reason, delay=None, *, retry_at=None):
+            from uuid import uuid4
+
+            latest = self.read()
+            self.store.commit(self.run_id, expected_revision=latest['revision'], task_states={}, decision={
+                'kind': ATTEMPT, 'attempt_id': uuid4().hex, 'delivery_id': offer['delivery_id'],
+                'task_name': 'intake', 'status': state, 'reason': reason, 'at': time(), 'channel': 'cli_resume',
+                'backoff_seconds': delay, 'next_retry_at': retry_at or (time() + delay if delay else None),
+            })
+
+        check('pending')
+        attempt('scheduled', 'gateway_admitted')
+        check('scheduled', 'gateway_admitted')
+        attempt('refused', 'gateway_connect_failed', 120)
+        check('backoff', 'gateway_connect_failed', 120)
+        for delay in (120, 240, 480, 960):
+            attempt('refused', 'session_not_local', delay)
+        check('rejected', 'session_not_local', 960)
+        attempt('refused', 'session_not_local', 960, retry_at=time() - 1)
+        expired = get_run(views, self.run_id, {}).wake_delivery
+        assert expired is not None
+        self.assertEqual(expired.state, 'rejected')
+        self.assertIsNone(expired.retry_at)
+        resumed = Caller(original.session_id, 'agent:evolis:local:dm:resumed')
+        self.assertIn('context', self.cont.consume(resumed, 'isolated-consumer', _message(offer['delivery_id'])))
+        check('consumed')
+        self.store.set_execution(self.run_id, allowed=False, expected_revision=self.read()['revision'])
+        check(None)
+
     def test_plugin_supervisor_uses_consent_and_original_route_then_stops_on_unload(self):
         message = self.publish()
         hooks = {}

@@ -1,6 +1,7 @@
 """Apply typed operator requests through the established Run action handlers."""
 
 from contextlib import contextmanager
+from typing import Any
 
 from evolis.adapters.hermes.clarify_wake import wake_diagnostics
 from evolis.adapters.hermes.gateway_bridge import GatewayBridge, GatewayBridgeError
@@ -117,7 +118,7 @@ def budget_reset(views, _dashboard, params, payload):
     return _receipt(run_id, committed)
 
 
-def host_approval_action(store, profile_root, run_id, *, expected_revision, response=None):
+def host_approval_action(store, profile_root, run_id, *, expected_revision, response=None) -> dict[str, Any]:
     """Resolve one offered approval as a local operator, fenced to the current binding."""
     def current_session():
         snapshot = store.read(run_id)
@@ -149,16 +150,24 @@ def host_approval_action(store, profile_root, run_id, *, expected_revision, resp
 
 def approval_pending(views, _dashboard, params, payload):
     _require_integrations(views)
-    return host_approval_action(views.queries.store, views.queries.root, params['run_id'],
-                                expected_revision=payload.expected_revision)
+    result = host_approval_action(views.queries.store, views.queries.root, params['run_id'],
+                                  expected_revision=payload.expected_revision)
+    if result['status'] != 'ready':
+        return dict(status='unavailable', approvals=[])
+    offers = []
+    for row in result['approvals'][:16]:
+        if choices := [choice for choice in row['choices'] if choice in ('once', 'deny')]:
+            offers.append({**row, 'choices': choices})
+    return dict(status='ready', approvals=offers)
 
 
 def approval_respond(views, _dashboard, params, payload):
     _require_integrations(views)
     response = {'request_id': payload.request_id, 'authority_epoch': payload.authority_epoch,
                 'instance_id': payload.instance_id, 'choice': payload.choice}
-    return host_approval_action(views.queries.store, views.queries.root, params['run_id'],
-                                expected_revision=payload.expected_revision, response=response)
+    result = host_approval_action(views.queries.store, views.queries.root, params['run_id'],
+                                  expected_revision=payload.expected_revision, response=response)
+    return dict(status={'resolved': 'resolved', 'uncertain': 'unconfirmed'}.get(result['status'], 'refused'))
 
 
 def _fields(run_id, payload):

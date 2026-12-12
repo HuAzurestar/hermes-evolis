@@ -120,8 +120,8 @@ function useDashboardLocation() {
       const next = url.pathname + url.search;
       if (next !== currentLocation()) {
         window.history.pushState(null, "", next);
-        setLocation(next);
         window.scrollTo(0, 0);
+        setLocation(next);
         document
           .getElementById("dashboard-main")
           ?.focus({ preventScroll: true });

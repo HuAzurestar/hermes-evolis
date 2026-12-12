@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ...connectors.git.merge_train import landing_in_history  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.git.workspace import run_git  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
 from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
@@ -11,13 +12,21 @@ from ...core.session_binding import terminal_state  # noqa: TID252 - relocatable
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
+from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
-from .fleet import Fleet, QueueChanged
+from .fleet import Fleet, QueueChanged, QueueSnapshot
+from .reconciliation import check_source_landing
 from .sources import source_repository
 
-__all__ = ['check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch', 'verify_candidate']
+__all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
+           'verify_candidate']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
+
+
+class LandingBlocked(QueueChanged):
+    """The live landing gate rejected a tested pack; message is operator-safe."""
+
 
 
 def release_cancelled(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:
@@ -62,9 +71,52 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
 
 
 def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[str, ...]) -> None:
-    repo = source_repository(root, accepted)
-    vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
-    verify_candidate(vcs, repo, manifest)
+    target = manifest['target']
+    fleet = Fleet(QueueStorage(Database.for_profile(root), target))
+    snapshot = fleet.read()
+    _check_manifest_sources(manifest, accepted, snapshot)
+    try:
+        repo = source_repository(root, accepted)
+        vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
+        verify_candidate(vcs, repo, manifest)
+        for source in manifest['sources']:
+            proof, _ = check_source_landing(root, repo, vcs, source, manifest['base_sha'])
+            if proof.landing_sha:
+                raise LandingBlocked(f"Dispatch blocked: {source['run_id']} already landed at {proof.landing_sha}; "
+                                     'review train reconcile before preparing a fresh pack')
+            if proof.method != 'disjoint_delivery_history':
+                raise LandingBlocked(f"Dispatch blocked: {source['run_id']} landing is unverified ({proof.method})")
+        _check_reconciled_prerequisites(snapshot, accepted, repo, manifest['base_sha'])
+        if vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY) != manifest['base_sha']:
+            raise LandingBlocked('Train target advanced during landing checks; prepare a fresh pack')
+    except (OSError, ValueError, KeyError) as exc:
+        raise LandingBlocked('Dispatch blocked: exact train or landing evidence is unavailable') from exc
+
+
+def _check_manifest_sources(manifest: dict[str, Any], selected: tuple[str, ...], snapshot: QueueSnapshot) -> None:
+    if (snapshot.revision != manifest['queue_revision'] or snapshot.state.paused
+            or snapshot.plan.ready[:len(selected)] != selected):
+        raise QueueChanged('Train queue changed before the live landing gate')
+    nodes = {node.run_id: node for node in snapshot.state.nodes}
+    for source in manifest['sources']:
+        car = nodes[source['run_id']].pinned_car()
+        if (car.branch, car.head, car.fixed_tag) != (source['branch'], source['head_sha'], source['tag']):
+            raise LandingBlocked('Dispatch blocked: tested source does not match the exact queued car')
+
+
+def _check_reconciled_prerequisites(snapshot: QueueSnapshot, selected: tuple[str, ...], repo: Path, base: str) -> None:
+    nodes = {node.run_id: node for node in snapshot.state.nodes}
+    pending = list(selected)
+    seen: set[str] = set()
+    while pending:
+        run_id = pending.pop()
+        if run_id in seen:
+            continue
+        seen.add(run_id)
+        node = nodes[run_id]
+        if node.external_landing and not landing_in_history(repo, node.external_landing.landing_sha, base):
+            raise LandingBlocked(f'Dispatch blocked: reconciled prerequisite {run_id} is absent from target history')
+        pending.extend(node.after)
 
 
 def live_train_base(root: Path, source_ids: tuple[str, ...]) -> str:

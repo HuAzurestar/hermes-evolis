@@ -47,7 +47,8 @@ class DashboardContractTests(unittest.TestCase):
                                         'dispatchTrainPack', 'releaseTrainDispatch', 'reconcileTrainRollback',
                                         'saveWorkflowConfiguration', 'saveIntegrationConfiguration',
                                         'installUpdate', 'pauseRun', 'resumeRun', 'testMulticaConnection',
-                                        'discoverMulticaWorkspaces', 'discoverMulticaAgents'})
+                                        'discoverMulticaWorkspaces', 'discoverMulticaAgents',
+                                        'inspectHostApprovals', 'respondHostApproval'})
                     self.assertEqual(operation['security'], [{'DashboardCsrf': []}])
                     self.assertIn('409', operation['responses'])
                 if key == 'restartDaemon':
@@ -66,6 +67,7 @@ class DashboardContractTests(unittest.TestCase):
             'listProfiles', 'listRuns', 'getRun', 'getTrajectoryTree', 'listTrajectoryEvents', 'getInsights',
             'getRunTask', 'getEvidencePreview', 'answerInteraction', 'getSystem', 'restartDaemon', 'getReleaseNotice', 'getRunActions',
             'subscribeInvalidations', 'requestRunWake', 'retryRunReady', 'cancelRun', 'recoverRunInteraction',
+            'inspectHostApprovals', 'respondHostApproval',
             'listProjects', 'getUpdates', 'checkUpdates', 'getIntegrations', 'listAssets', 'getAssetDefinition',
             'recordFeedback', 'getFeedbackHistory', 'getBenchmark', 'previewAssetUpgrade', 'applyAssetUpgrade',
             'getProjectEditor', 'editProject', 'projectResources',

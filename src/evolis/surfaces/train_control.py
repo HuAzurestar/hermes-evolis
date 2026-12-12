@@ -24,6 +24,7 @@ from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapsho
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.projections import assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode
+from evolis.workflows.merge_train.reconciliation import reconcile_car
 from evolis.workflows.merge_train.recovery import reconcile_rollback
 from evolis.workflows.merge_train.sources import read_source_state, register_source
 
@@ -88,6 +89,9 @@ class TrainControl:
         return {**{key: reserved[key] for key in ('target', 'pack_id', 'base_sha', 'head_sha', 'tree_sha', 'version')},
                 'revision': reserved['queue_revision'], 'status': reserved['phase'],
                 'run_ids': [source['run_id'] for source in reserved['sources']]}
+
+    def reconcile(self, run_id: str, revision: int, plan_id: str | None) -> dict:
+        return reconcile_car(self.root, self.fleet, run_id, revision, plan_id)
 
     def release(self, request: ReleaseDispatch) -> dict:
         if request.confirm == 'release-cancelled':

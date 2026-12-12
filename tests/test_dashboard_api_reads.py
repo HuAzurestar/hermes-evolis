@@ -43,7 +43,8 @@ class DashboardReadTests(TestCase):
         local.write_text('dashboard:\n  public_url: https://credential@example.test\n')
         binding = SessionBinding(root)
         for session_id in ('local-' + 'a' * 64, '20261208_123456_abcdef'):
-            run_id = binding.run(Caller(session_id, session_id), {'workflow_name': 'demo'}, self.registry)['run_id']
+            caller = Caller(session_id, f'agent:evolis:local:dm:{session_id}')
+            run_id = binding.run(caller, {'workflow_name': 'demo'}, self.registry)['run_id']
             data = reads.get_run(views, run_id, {})
             listed = next(row for row in reads.list_runs(views, {}).items if row.run_id == run_id)
             for row in (data, listed):
@@ -54,6 +55,14 @@ class DashboardReadTests(TestCase):
         row = reads.get_run(views, run_id, {})
         self.assertIsNone(row.session_url)
         self.assertIsNotNone(row.resume_command)
+        foreign_id = 'local-' + 'b' * 64
+        foreign = binding.run(Caller(foreign_id, 'external:other-host'),
+                              {'workflow_name': 'demo'}, self.registry)['run_id']
+        row = reads.get_run(views, foreign, {})
+        self.assertEqual(row.session_id, foreign_id)
+        self.assertIsNone(row.host_kind)
+        self.assertIsNone(row.session_url)
+        self.assertIsNone(row.resume_command)
 
     def test_run_identity_matches_committed_receipts_on_list_and_detail(self):
         _, run_id = self.create(1)

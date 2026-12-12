@@ -9,3 +9,19 @@
 - SQLite records phase transitions and write reservations. A stale or uncertain reservation blocks replay; inspect the last committed state and reconcile the external outcome before opening another proposal. Serializing landings across trains is a host responsibility.
 
 The isolated tests use real Git commits and SQLite, with an in-process PR transport for the three-car and rollback scenarios and mocked GitHub HTTPS for the concrete adapter. They do not establish live GitHub ruleset enforcement, reviewer or CI provenance, or a production landing.
+
+## Reconcile a car delivered outside the train
+
+`train queue` and `train graph show` are read-only. A completed delivery stays in the queue until an operator reviews **one** external landing and applies its exact plan. Do not dispatch or eject a suspect car to work around the queue.
+
+```sh
+evolis train queue --target develop --profile-root "$PROFILE" --output json
+evolis train reconcile "$RUN_ID" --target develop --profile-root "$PROFILE" --revision "$REVISION" --output json
+# Only after reviewing a `reviewable` result for this exact car:
+evolis train reconcile "$RUN_ID" --target develop --profile-root "$PROFILE" --revision "$REVISION" --apply "$PLAN_ID" --output json
+evolis train graph show --target develop --profile-root "$PROFILE" --output json
+```
+
+Review the repository, source Run, heat branch, fixed tag, exact source commit, target tip, proof method and landing commit; compare them with the approved change and Git history, not a PR number or package version. For a native receipt, also review the named promotion Run. The plan binds the Profile, target tip and queue revision. A successful apply archives the car as `landed`, keeps its graph edges, and writes the proof and new revision in the same transaction. If the response was lost, repeat the **same** apply to read the committed receipt without another write. A new car needs a fresh queue revision and plan. If a revision, pin or target moved, re-plan and review again; do not recycle the prior plan. If a reservation already exists, reconcile its original outcome via the normal release/recovery flow first. No direct database edit or bulk deletion is needed.
+
+The landing check accepts a verified point of entry on the target history with the source changes present, an exact Git tree delta for a cherry-pick or squash with the resulting paths still present, or a checkout-backed native promotion receipt verified against the landed parents, integration tree and published fixed tag. Version-only packaging churn is ignored; substantive packaging edits are not. `dispatch` (CLI and HTTP) and native promotion binding share the check. A non-ancestor alone is not clearance: the gate checks the target’s first-parent history in common-fork line coordinates, so unrelated edits to the same file do not block dispatch. It treats non-text and structural changes conservatively. Partial or overlapping edits (even if later reverted), a history limit, changed or missing pins and unavailable evidence block dispatch. A `blocked` preview does not authorize a state change. Keep the car queued while resolving the evidence. If the target is rewritten, a dispatch also rechecks any externally reconciled prerequisites against the new history. A provider ref read and a local transaction are not atomic with each other; dispatch and the existing protected promotion checks read the target again rather than inheriting proof from an old plan.
