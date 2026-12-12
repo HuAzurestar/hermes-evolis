@@ -263,8 +263,8 @@ def _register_run_tools(ctx):
                      or getattr(manager, 'has_tui_message_injector', False))
                 and callable(consent) and consent() is True)
 
-    await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None), wake_available=external_available)
-
+    await_tool = AwaitTool(service, getattr(ctx, 'subagent_lifecycle', None),
+                           wake_available=external_available, review_host=ctx)
     class WakeSupervisor(ExternalAwait):
         """Offer both durable wake sources on the existing supervisor tick."""
 

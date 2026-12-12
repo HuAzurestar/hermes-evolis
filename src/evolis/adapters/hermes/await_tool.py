@@ -12,6 +12,8 @@ from uuid import uuid4
 
 from ...core import run_store, session_binding
 from ...ports import delegation
+from ...workflows.development.builtin_pipeline import native_review_brief  # noqa: TID252 - relocatable Hermes payload
+from .review_reader import ReviewReader
 
 __all__ = ['TOOL', 'AwaitTool', 'HostSubagentDelegation']
 
@@ -67,11 +69,13 @@ def _check_identity(operation, task_name, binding_id, goal_hash):
 
 
 class AwaitTool:
-    def __init__(self, binding, lifecycle, *, wake_available=lambda: False):
+    def __init__(self, binding, lifecycle, *, wake_available=lambda: False, review_host=None):
         self.binding = binding
         self.store = binding.store
         self.lifecycle = lifecycle
         self.wake_available = wake_available
+        self.reader = (ReviewReader(self.store, self._authorized, binding.profile_root, review_host)
+                       if review_host is not None else None)
 
     def call(self, caller: session_binding.Caller, task_name: str, operation_id: str,
              goal: str | None = None, *, turn_id: str | None = None) -> dict[str, Any]:
@@ -127,8 +131,9 @@ class AwaitTool:
             raise session_binding.ControlDenied('This Hermes host does not expose the subagent lifecycle API.')
         stop_revision = snapshot['control'].get('stop_revision')
         if operation is None:
+            brief = native_review_brief(self.binding.profile_root, snapshot, scope.task_name)
             try:
-                operation = self._reserve(snapshot, scope, operation_id, goal_hash)
+                operation = self._reserve(snapshot, scope, operation_id, goal_hash, brief)
             except run_store.RunConflictError:
                 if not submit_only:
                     raise
@@ -138,7 +143,7 @@ class AwaitTool:
                     raise
                 _check_identity(existing, scope.task_name, snapshot['control']['binding']['binding_id'], goal_hash)
                 return _receipt(latest, existing)
-            return self._launch(operation, scope.caller, goal, stop_revision, submit_only=submit_only)
+            return self._launch(operation, scope.caller, (goal, brief), stop_revision, submit_only=submit_only)
         handle = (snapshot['control'].get('await') or {}).get('handle')
         if handle is None:
             # 'launching' alone cannot prove a process still owns the launch.
@@ -146,7 +151,7 @@ class AwaitTool:
         receipt = self._poll(operation, handle, stop_revision)
         return receipt if receipt is not None else self._update(operation, 'waiting', stop_revision)
 
-    def _reserve(self, snapshot, scope, operation_id, goal_hash):
+    def _reserve(self, snapshot, scope, operation_id, goal_hash, brief):
         control = snapshot['control']
         task_name = scope.task_name
         operation = dict(kind='await_operation', operation_id=operation_id, run_id=snapshot['run_id'],
@@ -156,20 +161,39 @@ class AwaitTool:
         if scope.caller.session_key and scope.turn_id and self.wake_available():
             operation.update(session_id=scope.caller.session_id, origin_turn_id=scope.turn_id,
                              stop_revision=control.get('stop_revision'))
+        reader = self.reader if brief is not None else None
+        # Capacity denial must not commit a Q wait without a child.
+        if brief is not None:
+            if reader is None:
+                raise ValueError('The Hermes review material reader is unavailable.')
+            operation['review_materials'] = brief.pin  # Only pin + digest; never the candidate bytes.
+            reader.reserve(brief, operation, control.get('stop_revision'), parent_id=scope.caller.session_id)
         # Q is the exclusive reservation. No lock spans the host side effect, and a CAS loser never launches.
         control['await'] = {'operation_id': operation_id}
-        self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
-                          control=control, decision=operation)
+        try:
+            self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={task_name: 'Q'},
+                              control=control, decision=operation)
+        except BaseException:
+            if reader is not None:
+                reader.discard(operation)
+            raise
         return operation
 
-    def _launch(self, operation, caller, goal, stop_revision, *, submit_only):
+    def _launch(self, operation, caller, request, stop_revision, *, submit_only):
+        goal, brief = request
         confirmed = self.store.read(operation['run_id'])
         if not self._authorized(confirmed, operation, stop_revision):
+            if brief is not None and self.reader is not None:
+                self.reader.discard(operation)
             return self._update(operation, 'unknown', stop_revision)
         try:
-            handle = self._launch_handle(operation, caller, goal)
+            handle = self._launch_handle(operation, caller, brief.goal if brief else goal)
+            if brief is not None and self.reader is not None:
+                self.reader.attach(operation, handle)
         except Exception:
             # A lost response may mean the child started. Never replay launch, including after restart.
+            if brief is not None and self.reader is not None:
+                self.reader.discard(operation)
             return self._update(operation, 'unknown', stop_revision)
         receipt = self._update(operation, 'waiting', stop_revision, handle=handle)
         if receipt['status'] == 'waiting' and not submit_only:
@@ -246,8 +270,19 @@ class AwaitTool:
     @classmethod
     def _authorized(cls, snapshot, operation, stop_revision):
         control = snapshot['control']
-        return (cls._matches(snapshot, operation) and control.get('execution_allowed') is True
+        return (snapshot['run_id'] == operation['run_id'] and cls._matches(snapshot, operation)
+                and control.get('execution_allowed') is True
                 and control.get('stop_revision') == stop_revision)
+
+    def _material_result(self, existing, operation):
+        if 'review_materials' not in existing:
+            return {}
+        return {'review_materials_complete': bool(self.reader and self.reader.complete(operation)),
+                'review_materials_verified': bool(self.reader and self.reader.verified(operation))}
+
+    def _release_materials(self, operation, status):
+        if status == 'finished' and self.reader:
+            self.reader.discard(operation)
 
     def _update(self, operation, status, stop_revision, *, handle=None, receipt=None, audit_only=False):
         for _ in range(8):
@@ -280,6 +315,7 @@ class AwaitTool:
                 if handle is not None:
                     control['await']['handle'] = handle  # Never put the capability in public receipts.
                 if status == 'finished':
+                    update.update(self._material_result(existing, operation))
                     changes[operation['task_name']] = 'R'
                     del control['await']
                     if auto:
@@ -289,6 +325,7 @@ class AwaitTool:
             try:
                 snapshot = self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                                              task_states=changes, control=control, decision=event)
+                self._release_materials(operation, status)
                 return {**_receipt(snapshot, update), **({'status': 'late'} if event is not update else {})}
             except run_store.RunConflictError:
                 continue
