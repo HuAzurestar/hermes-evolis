@@ -135,10 +135,14 @@ class GatewayClient:
         revision, finish = completion
         _verify_journal(self.root, op, finish)
         self.ledger.advance(key, 'READY')
-        if receipt := _receipt(self.runs, run, op, revision, start['origin_turn_id']):
+        # A terminal receipt survives owner loss. Admission alone never does.
+        receipt = _receipt(self.runs, run, op, revision, start['origin_turn_id'])
+        if receipt in ('CONSUMED', 'REJECTED', 'FENCED'):
             self.ledger.advance(key, receipt)
         elif not _owned(run, start, op.owner, 'R'):
             self.ledger.advance(key, 'FENCED')
+        elif receipt == 'ADMITTED':
+            self.ledger.advance(key, receipt)
 
     def dispatch(self, operation_id: str, message: str, *, current: Callable[[dict, dict], bool],
                  submit: Callable[[dict, str], Submission]) -> Projection:

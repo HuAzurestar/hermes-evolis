@@ -232,11 +232,94 @@ class DeliveryTests(GatewayCase):
             case.service.store.set_execution(case.rid, allowed=False, expected_revision=run['revision'])
             return current(run, finish)
 
-        self.client.dispatch(self.key, self.message, current=stop, submit=send)
+        view = self.client.dispatch(self.key, self.message, current=stop, submit=send)
+        if view.events[-2:] != ('SUBMIT_INTENT', 'FENCED') or view.state != 'FENCED' or self.client.pending():
+            self.fail(f'Stopped reservation leaked: {view.events}')
         self.restart()
         self.case.external.sweep()
         send.assert_not_called()
         case.deliver.assert_not_called()
+        self.check_terminal('FENCED')
+
+    def check_terminal(self, expected):
+        self.restart()
+        view = self.client.reconcile(self.key)
+        if view.state != expected or self.client.pending() or view.events.count(expected) != 1:
+            self.fail(f'Expected a single terminal {expected}, got {view.events}')
+        send = Mock(return_value=Submission.ADMITTED)
+        if self.client.dispatch(self.key, self.message, current=current, submit=send) != view:
+            self.fail('Restart or retry changed the terminal projection')
+        send.assert_not_called()
+        if self.client.ledger.advance(self.key, 'ADMITTED'):
+            self.fail('Late admission reopened a terminal delivery')
+
+    def admitted(self):
+        self.case.observe_ready()
+        events = read_observations(self.case.service.store, self.case.read())
+        if not any(e['kind'] == 'delivery_accepted' and e.get('delivery_id') == self.did for e in events):
+            self.fail('Missing original admission receipt')
+        if self.client.reconcile(self.key).state != 'ADMITTED':
+            self.fail('Expected admission before owner change')
+
+    def test_stop_after_admission_fences_despite_accepted_receipt(self):
+        self.admitted()
+        case = self.case
+        case.service.store.set_execution(case.rid, allowed=False, expected_revision=case.read()['revision'])
+        self.check_terminal('FENCED')
+
+    def test_cancel_after_admission_fences_despite_accepted_receipt(self):
+        self.admitted()
+        self.case.service.store.cancel(self.case.rid, expected_revision=self.case.read()['revision'])
+        self.check_terminal('FENCED')
+
+    def test_takeover_after_unknown_fences_late_acceptance(self):
+        self.case.deliver.side_effect = TimeoutError
+        self.case.observe_ready()
+        self.record('delivery_accepted', self.start['origin_turn_id'])
+        self.case.service.takeover(self.case.rid, 'successor', expected_revision=self.case.read()['revision'])
+        self.check_terminal('FENCED')
+
+    def record(self, kind, turn, *, snapshot=None, **fields):
+        offer = {'delivery_id': self.did, 'candidate': {**self.start, **fields}}
+        if not record_delivery(self.case.service.store, snapshot or self.case.read(), offer, kind, turn):
+            self.fail('Receipt was not written')
+
+    def test_unknown_quarantines_mismatched_binding(self):
+        self.case.deliver.side_effect = TimeoutError
+        self.case.observe_ready()
+        if self.client.reconcile(self.key).state != 'OUTCOME_UNKNOWN':
+            self.fail('Expected an uncertain submit')
+        self.record('delivery_consumed', 'other', binding_id='stale')
+        self.check_terminal('FENCED')
+
+    def test_admitted_quarantines_wrong_task(self):
+        self.admitted()
+        self.record('delivery_consumed', 'other', task_name='review')
+        self.check_terminal('FENCED')
+
+    def test_admitted_quarantines_stale_revision(self):
+        before_finish = self.case.read()
+        self.admitted()
+        self.record('delivery_consumed', 'other', snapshot=before_finish)
+        self.check_terminal('FENCED')
+
+    def test_admitted_quarantines_origin_turn_consumption(self):
+        self.admitted()
+        self.record('delivery_consumed', self.start['origin_turn_id'])
+        self.check_terminal('FENCED')
+
+    def test_consumption_before_stop_survives_delayed_reconciliation(self):
+        self.admitted()
+        case = self.case
+        Continuation(case.service, case.deliver).consume(case.caller, 'wake', self.message)
+        case.service.store.set_execution(case.rid, allowed=False, expected_revision=case.read()['revision'])
+        self.check_terminal('CONSUMED')
+
+    def test_rejection_before_cancel_survives_delayed_reconciliation(self):
+        self.admitted()
+        self.record('delivery_rejected', 'other')
+        self.case.service.store.cancel(self.case.rid, expected_revision=self.case.read()['revision'])
+        self.check_terminal('REJECTED')
 
     def test_late_admission_cannot_overwrite_consumed(self):
         self.ready_without_dispatch()
