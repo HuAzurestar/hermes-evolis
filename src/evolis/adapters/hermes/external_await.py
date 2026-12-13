@@ -442,10 +442,9 @@ class ExternalAwait:
                                                 candidate['claim_id'], finish['target']['request_call_id'])
             if initial_target != finish['target']:
                 return
-        did = finish['delivery_id']
+        did, release = finish['delivery_id'], finish.get('provider') == PROMOTION_RELEASE
         offer = {'candidate': candidate, 'delivery_id': did}
-        received = {'delivery_consumed', 'delivery_accepted'} if finish.get('provider') == PROMOTION_RELEASE else {
-            'delivery_consumed'}
+        received = {'delivery_consumed', 'delivery_accepted'} if release else {'delivery_consumed'}
         if any(e.get('delivery_id') == did and e['kind'] in received
                for e in run_events.read_observations(self.store, snapshot)):
             return
@@ -464,17 +463,18 @@ class ExternalAwait:
                     and _candidate(current, caller, run_events.read_observations(self.store, current),
                                    detached_external=offline)[0] == candidate)
 
-        scheduled, channel, failure = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        scheduled, channel, reason = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        if scheduled and (channel == 'native' or (release and reason == 'gateway_admitted')):
+            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
         now = self.clock()
         delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
         facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
                  'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
                  'provider': finish.get('provider'), 'channel': channel,
-                 'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
+                 'status': 'scheduled' if scheduled else 'refused', 'reason': reason,
                  'backoff_seconds': delay, 'next_retry_at': now + delay, 'transport_scope': scope}
         self.wake_state.record(snapshot['run_id'], did, scope, facts)
-        if scheduled and channel == 'native':
-            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
+
     def _deliver_external(self, snapshot, binding, did, message, still_current):
         rid = snapshot['run_id']
         route = wake_request_scope(snapshot)

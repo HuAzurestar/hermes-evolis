@@ -6,6 +6,7 @@ from typing import Any, Literal, Protocol
 
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import stalled_receipt
+from .continuation_external import ReleaseResult, pending_release
 from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
 from .session_binding import local_route_profile, terminal_state  # pyright: ignore[reportUnknownVariableType]
 from .work_budget import BUDGET_PAUSE, hard_budget_receipt
@@ -165,12 +166,22 @@ def _diagnostic(snapshot: dict[str, Any], scope: dict[str, Any]) -> StateProject
     return None
 
 
+def _release_wait(result: ReleaseResult | None, delivery: tuple[ReleaseResult, bool] | None) -> StateProjection | None:
+    if result is None:
+        return None
+    if delivery is None or delivery[0] != result:
+        return StateProjection('paused_ghost', 'external_result_pending_readback')
+    if not delivery[1]:
+        return StateProjection('paused_ghost', 'external_result_unconsumed')
+    return None  # Consumption removes a wait, never grants a lease.
+
+
 class StateReconciler:
     """One canonical execution state; never reinterprets it as authorization."""
 
     @staticmethod
     def project(snapshot: dict[str, Any], observation: ExecutionObservation | None = None, *,
-                now: datetime | None = None) -> StateProjection:
+                now: datetime | None = None, delivery: tuple[ReleaseResult, bool] | None = None) -> StateProjection:
         """Reconcile a single committed snapshot; no I/O and no inferred lease."""
         if terminal := terminal_state(snapshot):
             return StateProjection('terminal', terminal)
@@ -184,11 +195,11 @@ class StateReconciler:
             return StateProjection('stale_degraded', 'no_executable_task')
         if wait := _committed_wait(snapshot, task, control):
             return wait
-        return StateReconciler._runnable(snapshot, task, observation, now or datetime.now(timezone.utc))
+        return StateReconciler._runnable(snapshot, task, observation, now or datetime.now(timezone.utc), delivery)
 
     @staticmethod
     def _runnable(snapshot: dict[str, Any], task: str, observation: ExecutionObservation | None,
-                  now: datetime) -> StateProjection:
+                  now: datetime, delivery: tuple[ReleaseResult, bool] | None) -> StateProjection:
         control: dict[str, Any] = snapshot.get('control') or {}
         binding: dict[str, Any] = control.get('binding') or {}
         claims: dict[str, dict[str, Any]] = control.get('claims') or {}
@@ -197,11 +208,12 @@ class StateReconciler:
         if observation is not None and (observation.run_id, observation.revision, observation.binding_id) != (
                 snapshot['run_id'], snapshot['revision'], binding_id):
             observation = None  # Stale evidence never becomes a positive lease.
-        if control.get('session_ended'):
+        release = _release_wait(pending_release(snapshot, task), delivery)
+        if control.get('session_ended') and release is None:
             return StateProjection('stale_degraded', 'session_ended')
         scope = dict(task_name=task, claim_id=claim.get('claim_id'), binding_id=binding_id,
                      stop_revision=control.get('stop_revision'))
-        if diagnostic := _observed_block(observation) or _diagnostic(snapshot, scope):
+        if diagnostic := _observed_block(observation) or _diagnostic(snapshot, scope) or release:
             return diagnostic
         if not binding or control.get('execution_allowed') is not True:
             return (StateProjection('paused_ghost', 'logged_out') if not binding else
