@@ -7,7 +7,7 @@ import { linkClass } from "./readViews.js";
 type Target = Pick<
   components["schemas"]["RunSummary"],
   "host_kind" | "session_id" | "session_url" | "resume_command"
-> & { profile: string; compact?: boolean; icon?: boolean };
+> & { profile: string; compact?: boolean; icon?: boolean; allowCopy?: boolean };
 
 // Validate the exact read_session target. Never derive a Dashboard root,
 // a history index, or another Run's destination from a deep link.
@@ -65,6 +65,7 @@ export function OpenSession({
   resume_command,
   compact = false,
   icon = false,
+  allowCopy = false,
 }: Target) {
   const [message, setMessage] = useState("");
   const bound =
@@ -128,7 +129,7 @@ export function OpenSession({
           )}
         </span>
       )}
-      {!compact && command && (
+      {(!compact || (!icon && allowCopy)) && command && (
         <>
           <button
             type="button"

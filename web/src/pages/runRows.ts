@@ -100,7 +100,7 @@ export function rowView(run: Row) {
       : attention.status;
   const values = {
     Status: buckets.indexOf(status),
-    Title: title,
+    Title: title || "Untitled run",
     Issue: issue?.identifier ?? "",
     Project: run.project_label ?? run.project_id ?? "",
     WF: run.workflow_id,

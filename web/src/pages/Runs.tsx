@@ -252,7 +252,11 @@ export default function Runs({
             <p role="status">The Run index is still catching up.</p>
           )}
           {runs.isSuccess && !rows.length && (
-            <p>No matching Runs on loaded pages.</p>
+            <p>
+              {hasNextPage
+                ? "No matching Runs on loaded pages."
+                : "No runs match these filters."}
+            </p>
           )}
           {items.length > 0 && (
             <RunTable

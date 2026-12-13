@@ -246,7 +246,9 @@ it("uses the issue title and short Run ID, and links only a matching pull reques
   });
   expect(html).toContain("Migrate Dashboard");
   expect(html).toContain(`title="${runId}">${runId.slice(0, 5)}</code>`);
-  expect(html).toContain(`>ID ${runId.slice(0, 8)}</code>`);
+  expect(html).toContain(
+    `ID <code title="${runId}">${runId.slice(0, 8)}</code>`,
+  );
   expect(html).toContain(`href="${issueUrl}"`);
   expect(html).toContain(`href="${candidate.pr_url}"`);
   const mismatched = render(page, key, {

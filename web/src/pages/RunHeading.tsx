@@ -25,7 +25,7 @@ export function runIdentity(run: Run) {
   return {
     issue,
     issueHref,
-    title: title || issue?.identifier || "Untitled run",
+    title: title || issue?.identifier,
     repo,
     pr,
     prHref,
@@ -96,10 +96,10 @@ export function RunHeading({
             PR #{pr}
           </a>
         )}
-        <code title={run.run_id}>
+        <span>
           {labelId && "ID "}
-          {run.run_id.slice(0, 8)}
-        </code>
+          <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
+        </span>
       </div>
     </div>
   );

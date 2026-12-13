@@ -297,7 +297,7 @@ export function RunPane({
         </button>
       </div>
       <RunHeading run={run} labelId />
-      <OpenSession {...run} profile={profile} compact />
+      <OpenSession {...run} profile={profile} compact allowCopy />
       <div className="run-reason">
         {expired ? (
           <strong>Approval expired</strong>
