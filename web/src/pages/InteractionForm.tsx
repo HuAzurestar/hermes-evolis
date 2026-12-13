@@ -1,5 +1,5 @@
 import { Disclosure } from "../Disclosure.js";
-import { useState, type SubmitEvent } from "react";
+import { useEffect, useState, type SubmitEvent } from "react";
 import type { components } from "../api.js";
 import { answerInteraction } from "../api/client.js";
 import { buttonClass } from "./readViews.js";
@@ -141,10 +141,41 @@ export function InteractionForm({
 }) {
   const [status, setStatus] = useState<"ready" | "sending" | "review">("ready");
   const [message, setMessage] = useState("");
+  const [checkedAt, setCheckedAt] = useState(() => Date.now());
+  const deadline =
+    interaction.kind === "approval" && interaction.expires_at !== null
+      ? Date.parse(interaction.expires_at)
+      : Infinity;
+  const expired = deadline <= checkedAt;
+
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    let timer: number;
+    function checkDeadline() {
+      const now = Date.now();
+      const remaining = deadline - now;
+      if (remaining <= 0) setCheckedAt(now);
+      else
+        timer = window.setTimeout(
+          checkDeadline,
+          Math.min(remaining, 2147483647),
+        );
+    }
+    checkDeadline();
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [deadline]);
 
   async function submit(event: SubmitEvent<HTMLFormElement>) {
     event.preventDefault();
     if (status !== "ready") return;
+    // Background tabs can delay timers; recheck before sending any answer.
+    const now = Date.now();
+    if (deadline <= now) {
+      setCheckedAt(now);
+      return;
+    }
     const submitter = event.nativeEvent.submitter;
     const base = {
       expected_revision: revision,
@@ -192,6 +223,15 @@ export function InteractionForm({
     } finally {
       setStatus("review");
     }
+  }
+
+  if (expired && status === "ready") {
+    return (
+      <p role="status">
+        Approval offer expired. Refresh the Run to check for a new request or an
+        available recovery action.
+      </p>
+    );
   }
 
   return (

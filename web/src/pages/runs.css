@@ -1,0 +1,289 @@
+@layer components {
+  .workbench.run-desk {
+    grid-template-columns: minmax(0, 1fr) clamp(350px, 31vw, 475px);
+    gap: 14px;
+    font-size: 13px;
+  }
+  .workbench.run-desk[data-closed="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .run-controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    font-size: 12px;
+    color: var(--dashboard-muted);
+  }
+  .run-controls select,
+  .run-controls input {
+    max-width: min(100%, 14rem);
+    background: var(--dashboard-surface);
+  }
+  .run-controls button {
+    padding: 3px 9px;
+    border: 1px solid var(--dashboard-line);
+    border-radius: 20px;
+    cursor: pointer;
+  }
+  .run-controls button[aria-pressed="true"],
+  .run-list tr[aria-selected="true"] {
+    background: color-mix(
+      in srgb,
+      var(--dashboard-action) 10%,
+      var(--dashboard-surface)
+    );
+    color: var(--dashboard-ink);
+  }
+  .run-controls button[aria-pressed="false"] {
+    opacity: 0.63;
+  }
+  .run-desk [data-bucket] {
+    --dot: var(--dashboard-muted);
+    white-space: nowrap;
+  }
+  .run-desk [data-bucket="Running"] {
+    --dot: var(--dashboard-success);
+  }
+  .run-desk [data-bucket="Queued"] {
+    --dot: var(--dashboard-action);
+  }
+  .run-desk [data-bucket="Blocked"] {
+    --dot: var(--dashboard-warning);
+  }
+  .run-desk :is([data-bucket="Failed"], [data-bucket="Stalled"]) {
+    --dot: var(--dashboard-danger);
+  }
+  .run-desk [data-bucket="Succeeded"] {
+    --dot: color-mix(
+      in srgb,
+      var(--dashboard-success) 65%,
+      var(--dashboard-muted)
+    );
+  }
+  .run-desk [data-bucket]::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--dot);
+    border-radius: 50%;
+    margin-right: 5px;
+  }
+  .run-list {
+    overflow: auto;
+    max-height: calc(100dvh - 14rem);
+    min-height: 8rem;
+    scroll-padding-top: 34px;
+  }
+  .run-list table {
+    table-layout: fixed;
+    border-collapse: collapse;
+    width: 100%;
+    min-width: 815px;
+  }
+  .run-list :is(th, td) {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 6px 5px;
+    text-align: left;
+    font-size: 12px;
+    font-weight: 400;
+    border-bottom: 1px solid var(--dashboard-line);
+    color: var(--dashboard-muted);
+  }
+  .run-list thead th {
+    position: sticky;
+    top: 0;
+    background: var(--dashboard-canvas);
+    z-index: 1;
+  }
+  .run-list th button {
+    border: 0;
+    background: transparent;
+    padding: 2px 0;
+    text-align: left;
+    font-weight: 500;
+    cursor: pointer;
+    width: 100%;
+    text-align: left;
+  }
+  .run-list th[aria-sort],
+  .run-list td a,
+  .run-pane a {
+    color: var(--dashboard-action);
+  }
+  .run-list tbody tr {
+    cursor: pointer;
+  }
+  .run-list tr:hover {
+    background: var(--dashboard-surface);
+  }
+  .run-list tr[aria-selected="true"] td:first-child {
+    box-shadow: inset 3px 0 var(--dashboard-action);
+  }
+  .run-list tbody th {
+    font-size: 13px;
+    color: var(--dashboard-ink);
+  }
+  .run-list tbody a:hover {
+    text-decoration: underline;
+  }
+  .run-list td strong {
+    color: var(--dot);
+    font-weight: 600;
+  }
+  .run-list td small {
+    margin-left: 5px;
+    font-size: 11px;
+  }
+  .run-list th:nth-child(1) {
+    width: 155px;
+  }
+  .run-list th:nth-child(3) {
+    width: 78px;
+  }
+  .run-list th:nth-child(4) {
+    width: 70px;
+  }
+  .run-list th:nth-child(5) {
+    width: 52px;
+  }
+  .run-list th:nth-child(6) {
+    width: 83px;
+  }
+  .run-list th:nth-child(7) {
+    width: 48px;
+  }
+  .run-list th:nth-child(8) {
+    width: 42px;
+  }
+  .run-list th:nth-child(9) {
+    width: 78px;
+  }
+  .run-list th:nth-child(10) {
+    width: 75px;
+  }
+  .run-pane {
+    overflow: auto;
+    max-height: calc(100dvh - 9rem);
+    position: sticky;
+    top: 1rem;
+    overflow-wrap: anywhere;
+    min-width: 0;
+  }
+  .run-pane h1 {
+    margin-bottom: 5px;
+    font-size: 16px;
+    line-height: 1.35;
+  }
+  .run-pane button {
+    cursor: pointer;
+  }
+  .run-pane button:disabled {
+    cursor: not-allowed;
+  }
+  .run-pane select {
+    max-width: 100%;
+  }
+  .run-pane .dashboard-panel {
+    padding: 10px;
+  }
+  .run-pane li {
+    font-size: 12px;
+  }
+  .run-pane ol {
+    max-height: 12rem;
+    overflow: auto;
+  }
+  .run-reason {
+    border-left: 3px solid var(--dashboard-action);
+    background: var(--dashboard-canvas);
+    padding: 8px 10px;
+    border-radius: 4px;
+  }
+  .run-cards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .run-cards div {
+    border: 1px solid var(--dashboard-line);
+    border-radius: 7px;
+    padding: 6px 9px;
+  }
+  .run-cards dt {
+    color: var(--dashboard-muted);
+    font-size: 11px;
+  }
+  .step-strip {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+  .step-strip button {
+    padding-inline: 1px;
+    flex: 1 1 47px;
+    min-width: 0;
+    font-size: 11px;
+    border-top: 5px solid var(--dashboard-line);
+    padding: 4px 0;
+    border-radius: 3px;
+  }
+  .step-strip [data-state="S"] {
+    border-color: var(--dashboard-success);
+  }
+  .step-strip [data-state="B"] {
+    border-color: var(--dashboard-warning);
+  }
+  .step-strip [data-state="F"] {
+    border-color: var(--dashboard-danger);
+  }
+  .step-strip [data-state="R"],
+  .step-strip [data-state="Q"] {
+    border-color: var(--dashboard-action);
+  }
+  .step-strip [aria-pressed="true"] {
+    background: var(--dashboard-canvas);
+    outline: 1px solid var(--dashboard-action);
+  }
+  @media (max-width: 70rem) {
+    .workbench.run-desk {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .run-pane {
+      position: static;
+      max-height: none;
+    }
+    .run-desk[data-closed="false"] .run-list {
+      max-height: 34dvh;
+    }
+  }
+  @media (max-width: 40rem) {
+    .run-list table {
+      min-width: 0;
+    }
+    .run-list th:nth-child(1) {
+      width: 100px;
+    }
+    .run-list tr > :nth-child(n + 3):not(:nth-child(9)) {
+      display: none;
+    }
+    .run-list th:nth-child(9) {
+      width: 69px;
+    }
+    .run-list td small {
+      display: block;
+      margin: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .run-pane {
+      padding: 10px;
+    }
+    .run-pane > div:first-child {
+      flex-wrap: wrap;
+    }
+  }
+}
