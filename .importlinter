@@ -8,7 +8,7 @@ containers = evolis
 layers =
     surfaces
     adapters : _plugin
-    workflows
+    workflows : train
     connectors
     core : ports : contracts : storage : assets
 unmatched_ignore_imports_alerting = error

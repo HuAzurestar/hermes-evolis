@@ -37,6 +37,8 @@ class RunNode:
     workflow_id: str = WORKFLOW
     placeholder: bool = False
     external_landing: ExternalLanding | None = None
+    promotion_run_id: str | None = None
+    landing_sha: str | None = None
 
     def pinned_car(self) -> Car:
         if self.car is None:
@@ -64,6 +66,9 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
     index = {node.run_id: node for node in nodes}
     if len(index) != len(nodes) or '' in index:
         raise ValueError('Each train node needs a unique Run ID')
+    consumed = {(n.car.head, n.car.fixed_tag) for n in nodes if n.car and n.status == 'landed'}
+    if any(n.car and (n.car.head, n.car.fixed_tag) in consumed and n.status in {'pending', 'completed'} for n in nodes):
+        raise ValueError('Fixed train source was already consumed')
     active_branches = [n.car.branch for n in nodes if n.car is not None and n.status in {'pending', 'completed'}]
     if len(set(active_branches)) != len(active_branches):
         raise ValueError('Each active train node needs a unique source branch')

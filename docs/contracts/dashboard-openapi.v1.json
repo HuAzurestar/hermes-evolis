@@ -188,6 +188,248 @@
         "title": "ApprovalAnswer",
         "type": "object"
       },
+      "AssemblyBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked_by": {
+            "items": {
+              "enum": [
+                "slot_busy",
+                "paused",
+                "native_workflow_required"
+              ],
+              "type": "string"
+            },
+            "title": "Blocked By",
+            "type": "array"
+          },
+          "cars": {
+            "items": {
+              "$ref": "#/components/schemas/AssemblyCar"
+            },
+            "title": "Cars",
+            "type": "array"
+          },
+          "dispatchable": {
+            "const": false,
+            "title": "Dispatchable",
+            "type": "boolean"
+          },
+          "plan_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "split_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split Reason"
+          }
+        },
+        "required": [
+          "plan_id",
+          "cars",
+          "split_reason",
+          "dispatchable",
+          "blocked_by"
+        ],
+        "title": "AssemblyBatch",
+        "type": "object"
+      },
+      "AssemblyCar": {
+        "additionalProperties": false,
+        "properties": {
+          "fixed_tag": {
+            "title": "Fixed Tag",
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "head_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "source_run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Source Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "generation",
+          "source_run_id",
+          "fixed_tag",
+          "head_sha",
+          "no_pack"
+        ],
+        "title": "AssemblyCar",
+        "type": "object"
+      },
+      "AssemblyPreview": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "preview",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "expected_target_epoch": {
+            "minimum": 0,
+            "title": "Expected Target Epoch",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "ordered_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/BoardPin"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "title": "Ordered Nodes",
+            "type": "array"
+          },
+          "plan_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "action",
+          "expected_target_epoch",
+          "plan_id",
+          "ordered_nodes"
+        ],
+        "title": "AssemblyPreview",
+        "type": "object"
+      },
+      "AssemblyView": {
+        "additionalProperties": false,
+        "properties": {
+          "batches": {
+            "items": {
+              "$ref": "#/components/schemas/AssemblyBatch"
+            },
+            "title": "Batches",
+            "type": "array"
+          },
+          "blocked": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Blocked",
+            "type": "array"
+          },
+          "deferred_source_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Deferred Source Run Ids",
+            "type": "array"
+          },
+          "dispatch_slot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DispatchSlot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "preview_only": {
+            "const": true,
+            "title": "Preview Only",
+            "type": "boolean"
+          },
+          "queue_revision": {
+            "minimum": 0,
+            "title": "Queue Revision",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_id": {
+            "const": "train.assembly.v1",
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "target": {
+            "const": "develop",
+            "title": "Target",
+            "type": "string"
+          },
+          "target_epoch": {
+            "minimum": 0,
+            "title": "Target Epoch",
+            "type": "integer"
+          },
+          "unlinked_source_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Unlinked Source Run Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "revision",
+          "target",
+          "target_epoch",
+          "queue_revision",
+          "paused",
+          "schema_id",
+          "dispatch_slot",
+          "deferred_source_run_ids",
+          "unlinked_source_run_ids",
+          "batches",
+          "blocked",
+          "preview_only"
+        ],
+        "title": "AssemblyView",
+        "type": "object"
+      },
       "AssetChange": {
         "additionalProperties": false,
         "properties": {
@@ -429,6 +671,51 @@
         "title": "BenchmarkPreview",
         "type": "object"
       },
+      "BindDelivery": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "bind",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "node_id",
+          "generation",
+          "action",
+          "run_id"
+        ],
+        "title": "BindDelivery",
+        "type": "object"
+      },
       "BlobPreview": {
         "additionalProperties": false,
         "properties": {
@@ -573,6 +860,173 @@
           "reason"
         ],
         "title": "BlockedRun",
+        "type": "object"
+      },
+      "BoardEdge": {
+        "additionalProperties": false,
+        "properties": {
+          "predecessor": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Predecessor",
+            "type": "string"
+          },
+          "successor": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Successor",
+            "type": "string"
+          }
+        },
+        "required": [
+          "predecessor",
+          "successor"
+        ],
+        "title": "BoardEdge",
+        "type": "object"
+      },
+      "BoardNode": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "definition_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Definition Digest",
+            "type": "string"
+          },
+          "eligibility": {
+            "$ref": "#/components/schemas/NodeEligibility"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "issue_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Issue Id",
+            "type": "string"
+          },
+          "landing_receipt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Landing Receipt"
+          },
+          "lifecycle": {
+            "enum": [
+              "declared",
+              "bound",
+              "ready",
+              "reserved",
+              "landed",
+              "unavailable"
+            ],
+            "title": "Lifecycle",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "priority": {
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "project_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
+          "workflow_id": {
+            "enum": [
+              "evolis-development",
+              "evolis-release-promote"
+            ],
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "generation",
+          "project_id",
+          "issue_id",
+          "workflow_id",
+          "definition_digest",
+          "run_id",
+          "source_run_id",
+          "lifecycle",
+          "after",
+          "priority",
+          "no_pack",
+          "eligibility",
+          "landing_receipt"
+        ],
+        "title": "BoardNode",
+        "type": "object"
+      },
+      "BoardPin": {
+        "additionalProperties": false,
+        "properties": {
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "generation"
+        ],
+        "title": "BoardPin",
         "type": "object"
       },
       "CancelRunRequest": {
@@ -838,6 +1292,66 @@
         "title": "DaemonStatus",
         "type": "object"
       },
+      "DagView": {
+        "additionalProperties": false,
+        "properties": {
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/BoardEdge"
+            },
+            "title": "Edges",
+            "type": "array"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/BoardNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "queue_revision": {
+            "minimum": 0,
+            "title": "Queue Revision",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_id": {
+            "const": "train.dag.v1",
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "target": {
+            "const": "develop",
+            "title": "Target",
+            "type": "string"
+          },
+          "target_epoch": {
+            "minimum": 0,
+            "title": "Target Epoch",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "target",
+          "target_epoch",
+          "queue_revision",
+          "paused",
+          "schema_id",
+          "nodes",
+          "edges"
+        ],
+        "title": "DagView",
+        "type": "object"
+      },
       "DailyBucket": {
         "additionalProperties": false,
         "properties": {
@@ -946,6 +1460,76 @@
           "hotspots"
         ],
         "title": "DailyInsights",
+        "type": "object"
+      },
+      "DeclareWorkflow": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "declare",
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "issue_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Issue Id",
+            "type": "string"
+          },
+          "no_pack": {
+            "default": false,
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "priority": {
+            "default": 0,
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "project_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "workflow_id": {
+            "enum": [
+              "evolis-development",
+              "evolis-release-promote"
+            ],
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "action",
+          "workflow_id",
+          "project_id",
+          "issue_id",
+          "after"
+        ],
+        "title": "DeclareWorkflow",
         "type": "object"
       },
       "DefinitionDetail": {
@@ -1072,6 +1656,122 @@
           "status"
         ],
         "title": "DispatchReceipt",
+        "type": "object"
+      },
+      "DispatchSlot": {
+        "additionalProperties": false,
+        "properties": {
+          "approval_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Ref"
+          },
+          "await_state": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Await State"
+          },
+          "base_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Sha"
+          },
+          "integration_test": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Integration Test"
+          },
+          "manifest_digest": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Manifest Digest"
+          },
+          "pack_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Run Id"
+          },
+          "phase": {
+            "title": "Phase",
+            "type": "string"
+          },
+          "promotion_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion Run Id"
+          },
+          "source_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Source Run Ids",
+            "type": "array"
+          },
+          "train_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "train_id",
+          "promotion_run_id",
+          "pack_run_id",
+          "phase",
+          "source_run_ids",
+          "base_sha",
+          "manifest_digest",
+          "approval_ref",
+          "await_state",
+          "integration_test"
+        ],
+        "title": "DispatchSlot",
         "type": "object"
       },
       "DispatchTrain": {
@@ -2377,6 +3077,63 @@
         "title": "NewRelease",
         "type": "object"
       },
+      "NodeEligibility": {
+        "additionalProperties": false,
+        "properties": {
+          "actions": {
+            "items": {
+              "enum": [
+                "bind",
+                "remove",
+                "set_policy",
+                "set_deps"
+              ],
+              "type": "string"
+            },
+            "title": "Actions",
+            "type": "array"
+          },
+          "blocked_by": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Blocked By",
+            "type": "array"
+          },
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "waiting_for_landing",
+                  "awaiting_pin",
+                  "already_bound",
+                  "paused",
+                  "landed",
+                  "unavailable"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "eligible",
+          "blocked_by",
+          "reason",
+          "actions"
+        ],
+        "title": "NodeEligibility",
+        "type": "object"
+      },
       "PackReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -3145,6 +3902,51 @@
           "newer"
         ],
         "title": "ReleaseStatus",
+        "type": "object"
+      },
+      "RemoveIntent": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "remove",
+            "title": "Action",
+            "type": "string"
+          },
+          "confirm": {
+            "const": "remove-unstarted",
+            "title": "Confirm",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "node_id",
+          "generation",
+          "action",
+          "confirm"
+        ],
+        "title": "RemoveIntent",
         "type": "object"
       },
       "RemoveRun": {
@@ -5057,6 +5859,106 @@
         "title": "RunWakeStatus",
         "type": "object"
       },
+      "SetDependencies": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "set_deps",
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "node_id",
+          "generation",
+          "action",
+          "after"
+        ],
+        "title": "SetDependencies",
+        "type": "object"
+      },
+      "SetPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "set_policy",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "priority": {
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "node_id",
+          "generation",
+          "action",
+          "priority",
+          "no_pack"
+        ],
+        "title": "SetPolicy",
+        "type": "object"
+      },
       "SubprocessStatus": {
         "additionalProperties": false,
         "properties": {
@@ -5675,6 +6577,60 @@
           "after"
         ],
         "title": "TrainNode",
+        "type": "object"
+      },
+      "TrainOperation": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "declare",
+              "set_deps",
+              "set_policy",
+              "bind",
+              "remove",
+              "preview"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "committed_revision": {
+            "minimum": 0,
+            "title": "Committed Revision",
+            "type": "integer"
+          },
+          "operation_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "resource_ref": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              }
+            ],
+            "title": "Resource Ref"
+          },
+          "status": {
+            "const": "succeeded",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "committed_revision",
+          "action",
+          "resource_ref",
+          "status"
+        ],
+        "title": "TrainOperation",
         "type": "object"
       },
       "TrainPlan": {
@@ -14516,6 +15472,348 @@
         ]
       }
     },
+    "/api/v1/profiles/{profile}/train/assembly": {
+      "get": {
+        "description": "Read slot and preview, not live approval.",
+        "operationId": "getTrainAssembly",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only develop is available.",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "const": "develop",
+              "default": "develop",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssemblyView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      },
+      "post": {
+        "description": "Record exact preview only; never dispatch.",
+        "operationId": "previewTrainAssembly",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only develop is available.",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "const": "develop",
+              "default": "develop",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssemblyPreview"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainOperation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
     "/api/v1/profiles/{profile}/train/config": {
       "get": {
         "description": "Read the train policy for this Profile and target.",
@@ -14699,6 +15997,352 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TrainConfig"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/dag": {
+      "get": {
+        "description": "Workflow intents, bindings and hard dependencies.",
+        "operationId": "getTrainDag",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DagView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      },
+      "post": {
+        "description": "Edit local intents, never launch a Run.",
+        "operationId": "editTrainDag",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "bind": "#/components/schemas/BindDelivery",
+                    "declare": "#/components/schemas/DeclareWorkflow",
+                    "remove": "#/components/schemas/RemoveIntent",
+                    "set_deps": "#/components/schemas/SetDependencies",
+                    "set_policy": "#/components/schemas/SetPolicy"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/DeclareWorkflow"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetDependencies"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetPolicy"
+                  },
+                  {
+                    "$ref": "#/components/schemas/BindDelivery"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RemoveIntent"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainOperation"
                 }
               }
             },
@@ -15662,6 +17306,141 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/operations/{operation_id}": {
+      "get": {
+        "description": "Read local operation.",
+        "operationId": "getTrainOperation",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Committed local operation.",
+            "in": "path",
+            "name": "operation_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrainOperation"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/train/pack": {

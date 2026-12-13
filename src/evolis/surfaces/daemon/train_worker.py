@@ -56,10 +56,10 @@ def _job(root: Path, fleet: Fleet, snapshot: QueueSnapshot) -> tuple[tuple[str, 
 
 def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
     snapshot = fleet.read()
-    if snapshot.state.paused or DispatchIndex(fleet.storage.database).current('develop'):
+    if snapshot.state.paused:
         return snapshot
     for node in snapshot.state.nodes:
-        if node.status != 'pending':
+        if node.status != 'pending' or node.placeholder or node.run_id in snapshot.deferred:
             continue
         try:
             pinned = register_source(root, 'develop', node.run_id)

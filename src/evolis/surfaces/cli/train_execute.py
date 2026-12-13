@@ -23,6 +23,7 @@ from evolis.contracts.dashboard_train import (
     ReplaceRun,
     Resume,
 )
+from evolis.surfaces.train_board import TrainBoard
 from evolis.surfaces.train_control import TrainControl
 from evolis.workflows.merge_train.fleet import QueueChanged
 
@@ -32,8 +33,19 @@ _GRAPH_EDITS = {'add': AddRun, 'plan': PlanRun, 'attach': AttachRun, 'dep': AddD
                 'replace': ReplaceRun}
 
 
+def _board(control, args):
+    if args.target != 'develop':
+        raise ValueError('Only develop supports the train board')
+    board = TrainBoard(control.root)
+    if args.train_operation == 'operations':
+        return board.operation(args.operation_id)
+    return board.dag() if args.train_operation == 'dag' else board.assembly()
+
+
 def _command(control, args: argparse.Namespace) -> dict:
     operation = args.train_operation
+    if operation in {'dag', 'assembly', 'operations'}:
+        return _board(control, args)
     if operation in {'graph', 'queue', 'plan', 'config'}:
         return control.read(operation)
     values = vars(args)
@@ -50,12 +62,12 @@ def _command(control, args: argparse.Namespace) -> dict:
         return control.pause(model.model_validate(payload))
     if operation == 'eject':
         return control.eject(EjectTrain(revision=args.revision, run_id=args.run_id, confirm=args.confirm))
-    if operation == 'pack':
-        return control.pack(PackTrain(revision=args.revision, run_ids=args.run_ids))
     return _configure_or_dispatch(control, args)
 
 
 def _configure_or_dispatch(control, args):
+    if args.train_operation == 'pack':
+        return control.pack(PackTrain(revision=args.revision, run_ids=args.run_ids))
     if args.train_operation == 'reconcile':
         return control.reconcile(args.run_id, args.revision, args.apply)
     if args.train_operation == 'rollback':

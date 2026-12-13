@@ -26,6 +26,7 @@ class QueueSnapshot:
     revision: int
     state: FleetState
     plan: QueuePlan
+    deferred: tuple[str, ...] = ()
 
 
 _STATE = TypeAdapter(FleetState)
@@ -36,13 +37,16 @@ class Fleet:
         self.storage = storage
 
     def read(self) -> QueueSnapshot:
-        row = self.storage.read()
+        view = self.storage.snapshot()
+        return self.decode(view['queue'], view['inbox'])
+
+    def decode(self, row, inbox) -> QueueSnapshot:
         if row is None:
             revision, state = 0, FleetState()
         else:
             revision, payload = row
             state = _STATE.validate_json(payload, strict=True)
-        return QueueSnapshot(revision, state, self._plan(state))
+        return QueueSnapshot(revision, state, self._plan(state), tuple(inbox.get('cars', {})))
 
     def _plan(self, state: FleetState) -> QueuePlan:
         return plan_queue(state.nodes, target=self.storage.target, max_pack_size=state.max_pack_size)
@@ -106,13 +110,22 @@ class Fleet:
 
     def complete(self, expected: int, run_id: str, *, car: Car | None = None) -> QueueSnapshot:
         """The caller must match a verified completion to the pinned source."""
-        state = self._read_at(expected)
+        snapshot = self.read()
+        state = snapshot.state
         node = _node(state, run_id)
+        if node.status in {'completed', 'landed'} and node.car is not None and car in (None, node.car):
+            return snapshot
+        if snapshot.revision != expected:
+            raise QueueChanged('Stale source completion')
         if node.status != 'pending' or node.placeholder:
             raise ValueError('Only a pending Run can complete')
         if node.car is not None and car is not None and node.car != car:
             raise ValueError('Completed delivery does not match the existing pin')
-        return self._change(expected, state, run_id, replace(node, status='completed', car=car or node.car), 'complete')
+        ready = replace(node, status='completed', car=car or node.car)
+        updated = replace(state, nodes=tuple(ready if item is node else item for item in state.nodes))
+        self._plan(updated)
+        self.storage.write(expected, _STATE.dump_json(updated).decode(), 'complete', proof={'run_id': run_id})
+        return self.read()
 
     def eject(self, expected: int, run_id: str) -> QueueSnapshot:
         return self.eject_batch(expected, (run_id,))
@@ -160,7 +173,9 @@ class Fleet:
         state = current.state
         if smoke['status'] == 'passed':
             accepted = set(expected)
-            nodes = tuple(replace(node, status='landed') if node.run_id in accepted else node for node in state.nodes)
+            nodes = tuple(replace(node, status='landed', promotion_run_id=dispatch['promotion_run_id'],
+                                  landing_sha=smoke.get('merge_sha')) if node.run_id in accepted else node
+                          for node in state.nodes)
             state = replace(state, nodes=nodes)
         else:
             state = replace(state, paused=True, pause_reason='The landed train failed the fixed-tag installation smoke')

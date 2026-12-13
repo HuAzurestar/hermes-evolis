@@ -6,7 +6,7 @@ from typing import Any
 
 from .database import Database
 from .state import append_audit, load_run, save_run
-from .train_queue import QueueChanged
+from .train_queue import QueueChanged, drain_admissions
 
 __all__ = ['DispatchIndex']
 
@@ -59,14 +59,17 @@ class DispatchIndex:
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if active is not None and active['phase'] not in {'completed', 'released'}:
-                if active['pack_id'] == manifest['pack_id'] and active['queue_revision'] == revision:
+                pinned = load_run(conn, 'train-pack:' + manifest['pack_id'])
+                if (pinned == manifest and active['pack_id'] == manifest['pack_id']
+                        and active['queue_revision'] == revision and active['phase'] == 'pending_promotion'):
                     return active
                 raise QueueChanged('A different promotion dispatch is still reserved for this target')
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (target,)).fetchone()
             if row is None or row[0] != revision:
                 raise QueueChanged('Train queue changed before dispatch reservation')
             pinned = load_run(conn, 'train-pack:' + manifest['pack_id'])
-            if pinned != manifest or manifest['target'] != target:
+            if (pinned != manifest or manifest['target'] != target or manifest.get('queue_revision') != revision
+                    or load_run(conn, 'train-outcome:' + manifest['pack_id'])):
                 raise QueueChanged('Train pack manifest changed before dispatch reservation')
             snapshot = {**manifest, 'queue_revision': revision, 'phase': 'pending_promotion'}
             sequence = active['revision'] + 1 if active else 0
@@ -86,8 +89,11 @@ class DispatchIndex:
                     or active.get('promotion_run_id') != owner):
                 raise QueueChanged('Only the exact unbound reservation or verified cancelled owner can be released')
 
-            updated = conn.execute('UPDATE train_queue SET revision = revision + 1 WHERE target = ? AND revision = ?',
-                                   (target, revision))
+            row = conn.execute('SELECT state_json FROM train_queue WHERE target = ?', (target,)).fetchone()
+            updated = conn.execute(
+                'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
+                (drain_admissions(conn, target, row[0]), target, revision),
+            )
             if updated.rowcount != 1:
                 raise QueueChanged('Train queue changed before dispatch release')
             return _record(conn, identity, {**active, 'phase': 'released', 'queue_revision': revision + 1},
@@ -132,7 +138,7 @@ class DispatchIndex:
                 raise QueueChanged('Train reservation changed before landing completion')
             changed = conn.execute(
                 'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
-                (queue_state, target, active['queue_revision']),
+                (drain_admissions(conn, target, queue_state), target, active['queue_revision']),
             )
             if changed.rowcount != 1:
                 raise QueueChanged('Train queue changed before landing completion')
@@ -150,7 +156,7 @@ class DispatchIndex:
                 raise QueueChanged('Failed dispatch changed before rollback reconciliation')
             changed = conn.execute(
                 'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
-                (queue_state, target, revision),
+                (drain_admissions(conn, target, queue_state), target, revision),
             )
             if changed.rowcount != 1:
                 raise QueueChanged('Train queue changed before rollback reconciliation')

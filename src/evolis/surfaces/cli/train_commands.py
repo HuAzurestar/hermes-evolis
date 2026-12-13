@@ -39,6 +39,12 @@ def add_train_parser(commands, scope):
     train = commands.add_parser('train', help='Manage the manual release train')
     actions = train.add_subparsers(required=True)
     _graph(actions, scope)
+    for name in ('dag', 'assembly', 'operations'):
+        group = actions.add_parser(name, help='Read the local train ' + name).add_subparsers(required=True)
+        command = _leaf(group, 'show', 'Read committed local state', scope)
+        command.set_defaults(train_operation=name)
+        if name == 'operations':
+            command.add_argument('operation_id')
     _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)
     plan = _leaf(actions, 'plan', 'Preview the batch plan without writing', scope)
     plan.add_argument('--dry-run', action='store_true')
