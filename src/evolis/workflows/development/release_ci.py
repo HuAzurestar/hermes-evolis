@@ -24,13 +24,17 @@ def _confirmed_empty(payload, rows):
     return not rows and type(count) is int and count == 0
 
 
-def read_release_ci(read, facts, *, verify_unlinked=None, require_triggered=False):
+def read_release_ci(read, facts, *, verify_unlinked=None, require_triggered=False, ready=None):
     policy, number = facts['policy'], facts['pr_number']
     repo, head, base = policy['repository'], facts['head_sha'], facts['base_sha']
-    query = urlencode({'event': 'pull_request', 'head_sha': head, 'per_page': 50})
+    query = urlencode({'event': 'pull_request', 'head_sha': head, 'per_page': 100 if ready else 50})
     payload = read(f'repos/{repo}/actions/workflows/release-ci.yml/runs?{query}')
     if not isinstance(payload, dict) or not isinstance(rows := payload.get('workflow_runs'), list):
         raise WorkspaceError('GitHub did not return the Release CI Runs.')
+    if ready:
+        if payload.get('total_count') != len(rows):
+            raise WorkspaceError('Incomplete Ready CI history; cannot verify the selected attempt.')
+        return ready(rows) or {}
     if require_triggered and _confirmed_empty(payload, rows):
         raise ReleaseCINotTriggered('Release CI did not start for this candidate. Inspect its GitHub workflow '
                                     'and trigger configuration, then recheck CI. No write was attempted.')

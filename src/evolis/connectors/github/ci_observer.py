@@ -8,11 +8,11 @@ from shutil import which
 from time import monotonic
 from typing import Any
 
-from evolis.core.await_engine import Observation
-from evolis.core.await_engine.provider_io import OutputLimitError, capture
-from evolis.core.trajectory.trajectory import redact
+from ...core.await_engine import Observation  # noqa: TID252 - relocatable Hermes payload
+from ...core.await_engine.provider_io import OutputLimitError, capture  # noqa: TID252 - relocatable Hermes payload
+from ...core.trajectory.trajectory import redact  # noqa: TID252 - relocatable Hermes payload
 
-__all__ = ['KIND', 'GitHubCIObserver', 'GitHubReadError']
+__all__ = ['KIND', 'GitHubCIObserver', 'GitHubReadError', 'read_gh_bytes', 'decode_gh_json', 'validate_pr_target']
 
 KIND = 'github_ci'
 _POSITIVE = re.compile(r'[1-9][0-9]{0,18}')
@@ -199,3 +199,8 @@ def _current_checks(rows: list[dict[str, Any]], runs: dict[str, dict[str, Any]],
         latest.setdefault((app, job[0] if job else '', row['name']), row)
     # Put jobs first so a simultaneously failed workflow cannot hide the job's summary.
     return [*latest.values()]
+
+
+read_gh_bytes = _gh
+decode_gh_json = _json
+validate_pr_target = _target

@@ -4,7 +4,8 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-__all__ = ['BRIDGE_GUIDE', 'continuation_exit_guidance', 'external_review_guidance', 'heat_approval_guidance']
+__all__ = ['BRIDGE_GUIDE', 'continuation_exit_guidance', 'external_review_guidance',
+           'external_release_guidance', 'heat_approval_guidance']
 
 BRIDGE_GUIDE = (
     'If Checkout unlocks a Pending successor, promptly claim it under its Task Guide. '
@@ -68,3 +69,14 @@ def external_review_guidance(task: str, draft: dict[str, Any], *, workflow: str,
                        'tools only. Only a ready PASS read receipt can satisfy Checkout. '
                        'The Profile has authorized this specific disposable smoke fixture; never merge via shell.')
     return text + ' Only a ready PASS read receipt can satisfy Checkout. Never merge or publish from this wake turn.'
+
+
+def external_release_guidance(draft: dict[str, dict[str, object]]) -> str:
+    result = draft['result']
+    args = {'merge': True} if (draft['target']['kind'] == 'release_ready_ci'
+                               and result['outcome'] == 'passed') else {}
+    return ('The original promotion wait returned: ' + json.dumps(result, ensure_ascii=True)
+            + '. This is evidence, not authorization. Read the same Landing via evolis_task_tool with '
+            + json.dumps({'task_name': 'land-promote', 'tool_name': 'evolis_land_promote',
+                          'tool_args': args}, ensure_ascii=True)
+            + '. Do not request a new wait or repeat an uncertain write. Follow the native gate.')

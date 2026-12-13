@@ -32,11 +32,14 @@ class AwaitEngine:
 
     def trigger(self, spec: AwaitSpec) -> AwaitState:
         """Persist before provider I/O. Repeating the same trigger reuses the original wait."""
+        self.register(spec, started_at=self.clock())
+        return self.poll(spec.await_id)
+
+    def register(self, spec: AwaitSpec, *, started_at: float) -> AwaitState:
+        """Import an admission already committed in the host ledger, without provider I/O."""
         if spec.kind not in self.observers:
             raise ValueError(f'Unregistered await kind: {spec.kind}')
-        now = self.clock()
-        self.store.create(AwaitState(spec, now, now))
-        return self.poll(spec.await_id)
+        return self.store.create(AwaitState(spec, started_at, started_at))
 
     def poll(self, await_id: str) -> AwaitState:
         state = self.store.read(await_id)
@@ -49,11 +52,19 @@ class AwaitEngine:
         nxt = replace(state, revision=state.revision + 1)
         if now >= limit:
             return self.store.commit(self._expired(nxt))
-        obs = self.observers[state.spec.kind].observe(MappingProxyType(state.spec.target), budget=min(15, limit - now))
+        target: Mapping[str, str] = MappingProxyType(state.spec.target | state.identity)
+        obs = self.observers[state.spec.kind].observe(target, budget=min(15, limit - now))
         ended = self.clock()
+        if any(k in state.spec.target or (k in state.identity and state.identity[k] != v)
+               for k, v in obs.identity.items()):
+            obs = Observation('mid_failed', 'external_identity_changed',
+                              'Observer returned a different identity.',
+                              suggested_action='Reconcile the pinned external run before continuing.')
         return self.store.commit(self._advance(nxt, obs, ended, limit, deadline))
 
     def _advance(self, state: AwaitState, obs: Observation, now: float, limit: float, deadline: float) -> AwaitState:
+        if obs.identity:
+            state = replace(state, identity={**state.identity, **obs.identity})
         if obs.status == 'passed':
             return _finish(state, 'passed', obs, 'completed')
         if obs.status == 'mid_failed':
@@ -84,7 +95,11 @@ class AwaitEngine:
             return _finish(state, 'degraded', Observation('retryable', last['cause'], last['summary'],
                            suggested_action='Check provider availability before retrying.'), 'provider_unavailable')
         if not state.started:
-            cause = 'ci_not_triggered' if state.spec.kind == 'github_ci' else 'not_started'
+            cause = 'not_started'
+            if state.spec.kind in ('github_ci', 'release_ready_ci'):
+                cause = 'ci_not_triggered'
+            elif state.spec.kind == 'release_fixed_cd':
+                cause = 'cd_not_triggered'
             obs = Observation('not_started', cause, 'No start observed before probe deadline.',
                               suggested_action='Check trigger and exact target before retrying.')
             return _finish(state, 'failed', obs, cause)
@@ -94,5 +109,5 @@ class AwaitEngine:
 
 def _finish(state: AwaitState, outcome: Outcome, obs: Observation, fallback: str) -> AwaitState:
     readback = AwaitReadback(outcome, obs.cause or fallback, obs.evidence_summary, obs.logs_ref,
-                             obs.suggested_action, state.errors if outcome == 'degraded' else ())
+                             obs.suggested_action, state.errors if outcome == 'degraded' else (), state.identity)
     return replace(state, readback=readback)

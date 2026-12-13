@@ -349,15 +349,12 @@ def milestones(model):
 def run_diagnostics(run, scope, params, *, ready_reason=None):
     from .dashboard_layout import STATE
 
-    task = run['current_task']
-    state = run['state']
-    current = (link(with_run_filters(scope + task_path(run['run_id'], task), params), task)
-               if task is not None else '全部步骤通过')
+    task, state = run['current_task'], run['state']
+    current = link(with_run_filters(scope + task_path(run['run_id'], task), params), task) if task else '全部步骤通过'
     decisions = list(reversed(run['decisions']))
     latest = next((row for row in decisions if row['kind'] == 'checkout'), None)
-    if latest is None:
-        checkout = '尚未记录 Checkout'
-    else:
+    checkout = '尚未记录 Checkout'
+    if latest is not None:
         outcome = ' · 未通过校验' if latest.get('missing') or latest.get('error') else ''
         checkout = (f"{latest['task_name']} · {latest['action']} · {latest['from']} → {latest['to']}"
                     f" · r{latest['revision']}{outcome}")
@@ -371,10 +368,13 @@ def run_diagnostics(run, scope, params, *, ready_reason=None):
     elif state == 'Q':
         wait = next((row for row in decisions if row.get('task_name') == task
                      and row['kind'] in ('external_operation_started', 'await_operation')), {})
-        reason = ('等待 Multica 独立评审' if wait.get('provider') == 'multica-review' else
-                  '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因')
+        target = wait.get('target') or {}
+        reason = '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因'
+        if wait.get('provider') == 'promotion-release':
+            reason = {'release_ready_ci': '等待 Release CI（Ready 后）',
+                      'release_fixed_cd': '等待 Release CD（固定标签）'}.get(str(target.get('kind')), reason)
         if wait.get('provider') == 'multica-review':
-            target = wait.get('target') or {}
+            reason = '等待 Multica 独立评审'
             if type(target.get('pr_number')) is int and isinstance(target.get('head_sha'), str):
                 reason += f" · PR #{target['pr_number']} · {target['head_sha']}"
     elif run.get('stalled_alert') or run.get('wait_cause'):

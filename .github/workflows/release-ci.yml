@@ -1,4 +1,5 @@
 name: Release CI
+run-name: 'Evolis Release CI: ${{ github.event.action }}'
 
 on:
   pull_request:
