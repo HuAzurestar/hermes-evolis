@@ -1,7 +1,10 @@
 """Replay development questions against real claims, without a live host or remote writes."""
 
+import json
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
@@ -10,6 +13,7 @@ import test_continuation_host_signals as signals
 from evolis.core.assets.asset_install import CAPABILITIES, AssetManager
 from evolis.core.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.core.continuation import Continuation, pending_clarify_wake
+from evolis.core.continuation_alerts import stalled_receipt
 from evolis.core.interaction import StaleInteraction, begin_interaction, resolve_interaction
 from evolis.core.query import Queries
 from evolis.core.session_binding import Caller, SessionBinding
@@ -95,6 +99,89 @@ class DevelopmentQuestions(TestCase):
         self.assertEqual(waiting['task_states']['review'], 'B')
         self.assertNotEqual(answered['decisions'][-1]['interaction_id'], waiting['decisions'][-1]['interaction_id'])
         self.assertNotIn('development_approval_call', waiting['decisions'][-1])
+
+    def test_hermes_idle_clear_is_not_a_new_decision(self):
+        self.start('develop')
+        before = self.read()
+        scope = dict(task_name=self.task, claim_id=self.claim, binding_id=before['control']['binding']['binding_id'],
+                     stop_revision=before['control'].get('stop_revision'))
+        self.store.commit(self.run_id, expected_revision=before['revision'], task_states={},
+                          decision=dict(scope, kind='stalled_alert', stalled_alert={'consecutive_idle_turns': 2}))
+        answered = self.answer('hermes')
+        self.assertEqual(answered['decisions'][-1]['kind'], 'stalled_alert_cleared')
+        with self.assertRaisesRegex(StaleInteraction, 'already answered'):
+            self.ask()
+        self.assertEqual(self.read(), answered)
+
+    def test_dashboard_answer_after_session_end_cannot_resurrect_a_guard(self):
+        self.start('review')
+        self.cont.recovery.approval_block(self.read(), self.caller, 'guard', ('timeout', 'a' * 64))
+        revision = self.read()['revision']
+        wait = self.ask()['decisions'][-1]
+        self.binding.finalize_session('original', reason='ws_orphan_reap')
+        self.assertEqual(self.read()['decisions'][-1]['kind'], 'session_ended')
+        answered = resolve_interaction(self.store, self.run_id, expected_revision=self.read()['revision'],
+                                       claim_id=self.claim, interaction_id=wait['interaction_id'],
+                                       source='evolis_dashboard', answers=['Local'])
+        self.assertEqual(answered['decisions'][-1]['kind'], 'continuation_offer')
+        self.assertNotIn('retained_host_alert_revision', answered['decisions'][-2])
+        self.binding.run(self.caller, {'run_id': self.run_id}, CAPABILITIES)
+        rows = self.read()['decisions']
+        self.assertEqual(rows[-1]['kind'], 'route_refresh')
+        self.assertNotIn('stalled_alert', Queries(self.root).run_show(self.run_id))
+        # Also defend reads of a pre-fix journal, without changing the store.
+        rows[-3]['retained_host_alert_revision'] = revision
+        self.assertIsNone(stalled_receipt(rows, self.task, wait))
+
+    host = signals.HostSignalsTests.host
+    capture_supervisor = signals.HostSignalsTests.capture_supervisor
+
+    def native(self, host, surface, *, race=False):
+        tool = dict(tool_name='clarify', session_id='original', turn_id='turn', tool_call_id='native')
+        args = {'questions': [{'question': 'Local or remote?', 'choices': ['Local', 'Remote']}]}
+
+        def normalize(rows):
+            return [dict(q, qid='q0', choices_offered=q['choices'], multi_select=False) for q in rows], None
+
+        def downstream():
+            [action] = [v for cb in host.hooks['pre_tool_call'] if (v := cb(args=args, **tool)) is not None]
+            if race:
+                self.store.commit(self.run_id, expected_revision=self.read()['revision'], task_states={},
+                                  decision={'kind': 'work_budget_sample'})
+            if action['action'] == 'block':
+                return json.dumps({'error': action['message']})
+            if race:
+                for callback in host.hooks['on_human_input_request']:
+                    callback(session_id='original', kind='clarify', request_id='native-request')
+            return json.dumps({'outcome': 'untracked'})
+
+        route = ('original', 'agent:main:local:dm:original')
+        with (patch('evolis._plugin._host_caller', return_value=route),
+              patch('evolis._plugin.ask.foreground', return_value=surface),
+              patch.dict(sys.modules, {'tools.clarify_tool': SimpleNamespace(_normalize_questions=normalize)})):
+            return json.loads(host.middleware['tool_execution'](next_call=downstream, **tool))
+
+    def test_native_duplicate_blocked_before_presentation_or_deferral(self):
+        self.start('review')
+        host, _ = self.host()
+        waiting = self.native(host, None)
+        self.assertEqual(waiting['outcome'], 'deferred_to_dashboard')
+        answered = resolve_interaction(self.store, self.run_id, expected_revision=self.read()['revision'],
+                                       claim_id=self.claim, interaction_id=waiting['interaction_id'],
+                                       source='evolis_dashboard', answers=['Local'])
+        for surface in (Mock(), None):
+            with self.subTest(foreground=bool(surface)):
+                self.assertIn('already answered', self.native(host, surface).get('error', ''))
+                self.assertEqual(self.read(), answered)
+
+    def test_native_revision_race_returns_error_not_an_untracked_answer(self):
+        self.start('develop')
+        host, _ = self.host()
+        for surface in (None, Mock()):
+            with self.subTest(foreground=bool(surface)):
+                self.assertIn('revision changed', self.native(host, surface, race=True).get('error', ''))
+                self.assertEqual(self.read()['task_states']['develop'], 'R')
+                self.assertFalse(any(d['kind'] == 'interaction_wait' for d in self.read()['decisions']))
 
     def test_business_reply_does_not_release_host_hold_or_queue_retry(self):
         for task, source in (('develop', 'evolis_dashboard'), ('review', 'hermes')):
