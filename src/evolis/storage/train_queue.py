@@ -5,61 +5,10 @@ import sqlite3
 from contextlib import closing
 
 from .database import Database
-from .state import append_audit, load_run, save_run
+from .state import append_audit, load_run
+from .train_dispatch import QueueChanged, admissions, commit_board, defer_admission
 
-__all__ = ['QueueChanged', 'QueueStorage', 'drain_admissions']
-
-
-class QueueChanged(RuntimeError):
-    """The operator was looking at a superseded queue revision."""
-
-
-def _inbox(conn, target):
-    key = 'train-admission:' + target
-    return load_run(conn, key) or {'run_id': key, 'revision': 0, 'cars': {}}
-
-
-def _save(conn, inbox):
-    if not save_run(conn, {**inbox, 'revision': inbox['revision'] + 1}):
-        raise QueueChanged('Concurrent train admission')
-
-
-def _defer(conn, target, dispatch, node):
-    inbox = _inbox(conn, target)
-    cars = inbox['cars']
-    key = node['run_id']
-    if key in {source['run_id'] for source in dispatch['sources']}:
-        raise QueueChanged('Cannot replace a reserved source')
-    if key in cars:
-        if cars[key] != node:
-            raise QueueChanged('Conflicting delivery for a deferred source')
-        return
-    car = node['car']
-    if any(saved['car']['branch'] == car['branch'] for saved in cars.values()):
-        raise QueueChanged('Duplicate deferred branch')
-    cars[key] = node
-    _save(conn, inbox)
-    append_audit(conn, 'merge_train.admitted', actor='merge-train', details={
-        'target': target, 'source': key, 'tag': car['fixed_tag'], 'head': car['head'], 'pack_id': dispatch['pack_id'],
-    })
-
-
-def drain_admissions(conn: sqlite3.Connection, target: str, payload: str) -> str:
-    """Apply accepted pins in the same transaction as retirement, never before it."""
-    inbox = _inbox(conn, target)
-    if not inbox['cars']:
-        return payload
-    state = json.loads(payload)
-    nodes = {node['run_id']: node for node in state['nodes']}
-    for key, completed in inbox['cars'].items():
-        old = nodes.get(key)
-        if not old or old['status'] != 'pending' or old['placeholder']:
-            raise QueueChanged('Deferred source changed')
-        if old['car'] is not None and old['car'] != completed['car']:
-            raise QueueChanged('Deferred pin changed')
-        old.update(status='completed', car=completed['car'])
-    _save(conn, {**inbox, 'cars': {}})
-    return json.dumps(state, allow_nan=False)
+__all__ = ['QueueChanged', 'QueueStorage']
 
 
 def _empty():
@@ -68,7 +17,7 @@ def _empty():
 
 def _snapshot(conn, target):
     row = conn.execute('SELECT revision, state_json FROM train_queue WHERE target = ?', (target,)).fetchone()
-    inbox = _inbox(conn, target)
+    inbox = admissions(conn, target)
     dispatch = load_run(conn, 'train-dispatch:' + target)
     key = 'train-board:' + target
     board = load_run(conn, key) or {'run_id': key, 'revision': 0, 'nodes': []}
@@ -114,10 +63,7 @@ class QueueStorage:
             if view['revision'] != expected:
                 raise QueueChanged('stale_revision')
             board = view['board']
-            _save(conn, {**board, 'nodes': nodes})
-            if not save_run(conn, record):
-                raise QueueChanged('idempotency_conflict')
-            append_audit(conn, 'merge_train.board_changed', actor=record['actor'], details=record['receipt'])
+            commit_board(conn, {**board, 'nodes': nodes}, record)
             return record['receipt']
 
     def snapshot(self, *, require_schema: bool = False) -> dict:
@@ -132,13 +78,13 @@ class QueueStorage:
             return False
         if event == 'complete':
             node = next(item for item in json.loads(state)['nodes'] if item['run_id'] == proof['run_id'])
-            _defer(conn, self.target, dispatch, node)
+            defer_admission(conn, self.target, dispatch, node)
             return True
         if event == 'resume' and dispatch['phase'] == 'post_smoke_failed':
             raise QueueChanged('Review the failed landing before resuming this train')
         if event in {'background_eject', 'external_landing'}:
             raise QueueChanged('A reserved dispatch takes precedence over queue reconciliation')
-        if event != 'pause' and _inbox(conn, self.target)['cars']:
+        if event != 'pause' and admissions(conn, self.target)['cars']:
             raise QueueChanged('Retire the reservation before editing deferred sources')
         return False
 

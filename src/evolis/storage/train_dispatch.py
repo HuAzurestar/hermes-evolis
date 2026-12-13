@@ -1,14 +1,76 @@
 """Atomic local handoff from a prepared train pack to native promotion."""
 
+import json
 import sqlite3
 from contextlib import closing
 from typing import Any
 
 from .database import Database
 from .state import append_audit, load_run, save_run
-from .train_queue import QueueChanged, drain_admissions
 
-__all__ = ['DispatchIndex']
+__all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_board', 'defer_admission']
+
+
+class QueueChanged(RuntimeError):
+    """The operator was looking at a superseded queue revision."""
+
+
+def admissions(conn, target):
+    key = 'train-admission:' + target
+    return load_run(conn, key) or {'run_id': key, 'revision': 0, 'cars': {}}
+
+
+def _save(conn, inbox):
+    if not save_run(conn, {**inbox, 'revision': inbox['revision'] + 1}):
+        raise QueueChanged('Concurrent train admission')
+
+
+def defer_admission(conn, target, dispatch, node):
+    inbox = admissions(conn, target)
+    cars = inbox['cars']
+    key = node['run_id']
+    if key in {source['run_id'] for source in dispatch['sources']}:
+        raise QueueChanged('Cannot replace a reserved source')
+    if key in cars:
+        if cars[key] != node:
+            raise QueueChanged('Conflicting delivery for a deferred source')
+        return
+    car = node['car']
+    if any(saved['car']['branch'] == car['branch'] for saved in cars.values()):
+        raise QueueChanged('Duplicate deferred branch')
+    cars[key] = node
+    _save(conn, inbox)
+    append_audit(conn, 'merge_train.admitted', actor='merge-train', details={
+        'target': target, 'source': key, 'tag': car['fixed_tag'], 'head': car['head'], 'pack_id': dispatch['pack_id'],
+    })
+
+
+def _drain_admissions(conn: sqlite3.Connection, target: str, payload: str) -> str:
+    """Apply accepted pins in the same transaction as retirement, never before it."""
+    inbox = admissions(conn, target)
+    if not inbox['cars']:
+        return payload
+    state = json.loads(payload)
+    nodes = {node['run_id']: node for node in state['nodes']}
+    for key, completed in inbox['cars'].items():
+        old = nodes.get(key)
+        if not old or old['status'] != 'pending' or old['placeholder']:
+            raise QueueChanged('Deferred source changed')
+        if old['car'] is not None and old['car'] != completed['car']:
+            raise QueueChanged('Deferred pin changed')
+        old.update(status='completed', car=completed['car'])
+    _save(conn, {**inbox, 'cars': {}})
+    return json.dumps(state, allow_nan=False)
+
+
+def commit_board(conn, board, record):
+    """The train snapshot owner publishes board and operation in the caller's transaction."""
+    if not board['run_id'].startswith('train-board:') or not record['run_id'].startswith('train-operation:'):
+        raise ValueError('Invalid train record identity')
+    _save(conn, board)
+    if not save_run(conn, record):
+        raise QueueChanged('idempotency_conflict')
+    append_audit(conn, 'merge_train.board_changed', actor=record['actor'], details=record['receipt'])
 
 
 class DispatchIndex:
@@ -92,7 +154,7 @@ class DispatchIndex:
             row = conn.execute('SELECT state_json FROM train_queue WHERE target = ?', (target,)).fetchone()
             updated = conn.execute(
                 'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
-                (drain_admissions(conn, target, row[0]), target, revision),
+                (_drain_admissions(conn, target, row[0]), target, revision),
             )
             if updated.rowcount != 1:
                 raise QueueChanged('Train queue changed before dispatch release')
@@ -138,7 +200,7 @@ class DispatchIndex:
                 raise QueueChanged('Train reservation changed before landing completion')
             changed = conn.execute(
                 'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
-                (drain_admissions(conn, target, queue_state), target, active['queue_revision']),
+                (_drain_admissions(conn, target, queue_state), target, active['queue_revision']),
             )
             if changed.rowcount != 1:
                 raise QueueChanged('Train queue changed before landing completion')
@@ -156,7 +218,7 @@ class DispatchIndex:
                 raise QueueChanged('Failed dispatch changed before rollback reconciliation')
             changed = conn.execute(
                 'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
-                (drain_admissions(conn, target, queue_state), target, revision),
+                (_drain_admissions(conn, target, queue_state), target, revision),
             )
             if changed.rowcount != 1:
                 raise QueueChanged('Train queue changed before rollback reconciliation')
