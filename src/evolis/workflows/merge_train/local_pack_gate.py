@@ -25,16 +25,26 @@ from ...ports import (  # noqa: TID252 - relocatable Hermes payload
 __all__ = ['LocalPackGate']
 
 _TIMEOUT_SECONDS = 900
+_DARWIN_SUN_PATH_BYTES = 104
 _CLI_SMOKE = 'from evolis.surfaces.cli.cli import main; raise SystemExit(main())'
 _SUITE_COUNT = re.compile(rb'^Ran ([1-9][0-9]*) tests? in ', re.MULTILINE)
 _LOG_TAIL_BYTES = 32768
 _Verdict = Literal['pending', 'succeeded', 'failed']
 
 
-def _test_environment(root: Path) -> dict[str, str]:
-    home, scratch = root / 'home', root / 'tmp'
+def _scratch_parent(root: Path) -> Path:
+    if sys.platform != 'darwin':
+        return root
+    # Keep child TMPDIR beside, not inside, evpack-*. Darwin's sun_path has 104 bytes
+    # including NUL; leave room for the random directory and a nested daemon Profile.
+    parent = root.resolve().parent
+    endpoint = parent / 'ev-XXXXXXXX/ed-XXXXXXXX/p/evolis/daemon/rpc.sock'
+    return parent if len(os.fsencode(endpoint)) < _DARWIN_SUN_PATH_BYTES else Path('/private/tmp')
+
+
+def _test_environment(root: Path, scratch: Path) -> dict[str, str]:
+    home = root / 'home'
     home.mkdir(mode=0o700)
-    scratch.mkdir(mode=0o700)
     env = selected_environment(('PATH', 'LANG', 'LC_ALL', 'SystemRoot', 'WINDIR', 'SYSTEMDRIVE'))
     env['PATH'] = os.pathsep.join(entry for entry in os.get_exec_path(env) if Path(entry).is_absolute())
     return {**env, 'HOME': str(home), 'USERPROFILE': str(home), 'TMPDIR': str(scratch), 'TEMP': str(scratch),
@@ -66,9 +76,9 @@ def _suite_ran(log: Path) -> bool:
         return _SUITE_COUNT.search(stream.read(_LOG_TAIL_BYTES)) is not None
 
 
-def _checks(root: Path, source: Path, evidence: Path,
+def _checks(root: Path, source: Path, evidence: Path, scratch: Path,
             fixed_tag: str | None) -> tuple[_Verdict, list[dict[str, object]]]:
-    env = _test_environment(root)
+    env = _test_environment(root, scratch)
     venv = root / 'venv'
     python = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python')
     outcomes: list[dict[str, object]] = []
@@ -125,7 +135,9 @@ class LocalPackGate:
                 shutil.copytree(tree.path, source, symlinks=True, ignore=shutil.ignore_patterns('.git'))
             finally:
                 self.vcs.remove_worktree(tree, repo_key=PRIMARY_REPO_KEY)
-            status, outcomes = _checks(root, source, probe, fixed_tag if isinstance(fixed_tag, str) else None)
+            with TemporaryDirectory(prefix='ev-', dir=_scratch_parent(root)) as scratch:
+                tag = fixed_tag if isinstance(fixed_tag, str) else None
+                status, outcomes = _checks(root, source, probe, Path(scratch), tag)
         (probe / 'report.json').write_text(json.dumps({**facts, 'status': status, 'steps': outcomes}) + '\n',
                                           encoding='utf-8')
         return NodeResult(status, {**facts, 'report': str(probe.name + '/report.json')})
