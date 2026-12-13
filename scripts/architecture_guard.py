@@ -6,16 +6,23 @@ from __future__ import annotations
 import argparse
 import ast
 import configparser
+
 import json
 import os
 import subprocess
 import sys
 import tokenize
+import zipfile
 from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from importlib.util import resolve_name
 from pathlib import Path
+
+if __package__:
+    from . import cross_process_io
+else:
+    import cross_process_io
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = Path('src/evolis')
@@ -61,6 +68,7 @@ class Findings:
     reverse_sites: int = 0
     private_sites: int = 0
     linter_edges: set[str] = field(default_factory=set)
+    io_sites: list[cross_process_io.Site] = field(default_factory=list)
 
     def baseline(self) -> dict:
         return {
@@ -69,13 +77,21 @@ class Findings:
             'missing_all': sorted(self.missing_all),
             'oversized_files': dict(sorted(self.oversized.items())),
             'underscore_paths': sorted(self.underscore_paths),
+            'cross_process_io': sorted(cross_process_io.baseline(self.io_sites)),
         }
 
 
 def read_modules(root: Path) -> dict[str, Module]:
     modules = {}
-    for path in sorted((root / SOURCE).rglob('*.py')):
+    source_root = root / SOURCE
+    if source_root.is_symlink() or source_root.parent.is_symlink():
+        raise ValueError(f'{SOURCE}: symlinked production source root')
+    for path in sorted(source_root.rglob('*')):
         relative = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            raise ValueError(f'{relative}: symlink in production source tree')
+        if path.suffix != '.py' or not path.is_file():
+            continue
         parts = path.relative_to(root / SOURCE.parent).with_suffix('').parts
         is_package = parts[-1] == '__init__'
         name = '.'.join(parts[:-1] if is_package else parts)
@@ -132,6 +148,8 @@ def shim_target(module: Module, modules: dict[str, Module]) -> str | None:
 
 
 def layer(name: str) -> int:
+    if name == 'evolis.gateway' or name.startswith('evolis.gateway.'):
+        return 1  # AST-only boundary; keep the existing import-linter contract unchanged.
     return LAYER_BY_PACKAGE.get(name.split('.')[1], 0) if name.startswith('evolis.') else 0
 
 
@@ -216,6 +234,7 @@ def scan(root: Path) -> Findings:
     shims = {}
     for name, module in modules.items():
         check_module(module, found)
+        found.io_sites.extend(cross_process_io.scan_source(module.path, module.tree))
         if name == 'evolis':
             if module.tree.body[int(ast.get_docstring(module.tree) is not None):]:
                 found.invalid.append(f'{module.path}: keep the root package initializer inert')
@@ -234,9 +253,10 @@ def scan(root: Path) -> Findings:
 
 def load_baseline(text: str, *, legacy: bool = False) -> dict:
     baseline = json.loads(text)
-    lists = ('reverse_imports', 'private_imports', 'missing_all', 'underscore_paths')
+    lists = ('reverse_imports', 'private_imports', 'missing_all', 'underscore_paths', 'cross_process_io')
     if legacy and isinstance(baseline, dict):
         baseline.setdefault('underscore_paths', [])
+        baseline.setdefault('cross_process_io', [])
     if not isinstance(baseline, dict) or baseline.keys() != {*lists, 'oversized_files'}:
         raise ValueError('invalid architecture baseline keys')
     for key in lists:
@@ -252,8 +272,11 @@ def load_baseline(text: str, *, legacy: bool = False) -> dict:
 
 def check_current(found: Findings, baseline: dict) -> list[str]:
     errors = list(found.invalid)
+    errors.extend(f'{site.path}:{site.line}: cross_process_io {site.kind} {site.api}'
+                  for site in found.io_sites if site.hard)
     for key, actual in (('reverse_imports', found.reverse), ('private_imports', found.private),
-                        ('missing_all', found.missing_all), ('underscore_paths', found.underscore_paths)):
+                        ('missing_all', found.missing_all), ('underscore_paths', found.underscore_paths),
+                        ('cross_process_io', cross_process_io.baseline(found.io_sites))):
         allowed = set(baseline[key])
         errors.extend(actual[name] for name in sorted(actual.keys() - allowed))
         errors.extend(f'{key}: remove stale baseline entry {name}' for name in sorted(allowed - actual.keys()))
@@ -328,6 +351,11 @@ def check_linter_edges(found: Findings, exceptions: set[str]) -> list[str]:
     ]
 
 
+def trusted_io_entries(root: Path, commit: str) -> set[str]:
+    """Bootstrap only from immutable source, not from the candidate's scan."""
+    return set(cross_process_io.baseline(cross_process_io.archived_sites(root, commit)))
+
+
 def check_base(
     root: Path, ref: str, baseline: dict, config: tuple[dict[str, str], set[str]],
 ) -> tuple[list[str], list[str]]:
@@ -349,6 +377,11 @@ def check_base(
         for path, ceiling in sorted(baseline['oversized_files'].items()):
             if ceiling > previous['oversized_files'].get(path, MAX_LINES):
                 errors.append(f'{path}: baseline ceiling grew vs {ref} to {ceiling}')
+    if baseline['cross_process_io']:
+        allowed_io = (set(previous['cross_process_io']) if old is not None and 'cross_process_io' in json.loads(old)
+                      else trusted_io_entries(root, commit))
+        errors.extend(f'cross_process_io: new baseline entry vs {ref}: {entry}'
+                      for entry in sorted(set(baseline['cross_process_io']) - allowed_io))
     old = git_file(root, commit, LINTER)
     if old is None:
         notes.append(f'{LINTER} absent at {ref}; bootstrap (no prior import-linter exceptions)')
@@ -376,7 +409,8 @@ def main() -> int:
             errors.extend(regressions)
             for message in notes:
                 sys.stdout.write(f'architecture: {message}\n')
-    except (OSError, SyntaxError, ValueError, ImportError, configparser.Error, KeyError) as exc:
+    except (OSError, SyntaxError, ValueError, ImportError, configparser.Error, KeyError,
+            subprocess.CalledProcessError, zipfile.BadZipFile) as exc:
         sys.stderr.write(f'architecture: {exc}\n')
         return 1
     for error in errors:
