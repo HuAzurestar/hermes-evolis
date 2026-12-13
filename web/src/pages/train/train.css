@@ -1,0 +1,78 @@
+.train-desk .workbench {
+  grid-template-columns: minmax(0, 1fr);
+  font-size: 0.875rem;
+}
+.train-desk .workbench-rail {
+  grid-column: 1/-1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--dashboard-gap);
+  max-height: none;
+}
+.train-desk h3 {
+  font-weight: 650;
+}
+.train-canvas {
+  overflow: auto;
+  max-height: 55dvh;
+  min-height: 12rem;
+  padding: 0.5rem;
+  border-radius: var(--dashboard-radius);
+  background-color: var(--dashboard-canvas);
+  background-image: radial-gradient(var(--dashboard-line) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.train-node {
+  position: absolute;
+  width: 192px;
+  height: 106px;
+  display: grid;
+  align-content: center;
+  gap: 0.375rem;
+  text-align: left;
+  border-radius: var(--dashboard-radius);
+}
+.train-node[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--dashboard-action);
+}
+.train-node [data-life="ready_to_board"],
+.train-node [data-life="landed"] {
+  color: var(--dashboard-success);
+}
+.train-node [data-life="failed"],
+.train-node [data-life="ejected"] {
+  color: var(--dashboard-danger);
+}
+.train-warn,
+.train-node [data-life="waiting_for_predecessors"] {
+  color: var(--dashboard-warning);
+}
+.train-fields {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.5rem 1rem;
+}
+.train-fields dt {
+  color: var(--dashboard-muted);
+}
+.train-batch,
+.train-confirm {
+  padding: 0.75rem;
+  border: 1px solid var(--dashboard-line);
+  border-radius: var(--dashboard-radius);
+  background: var(--dashboard-canvas);
+}
+.train-confirm {
+  border-color: var(--dashboard-action);
+}
+@media (min-width: 56rem) {
+  .train-desk .workbench {
+    grid-template-columns: minmax(0, 1.85fr) minmax(20rem, 1fr);
+  }
+  .train-desk .workbench-context {
+    max-height: max(26rem, calc(100dvh - 9rem));
+    overflow: auto;
+  }
+}
