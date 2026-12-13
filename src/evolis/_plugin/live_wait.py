@@ -1,6 +1,7 @@
 """Adapters for Hermes' session-local prompts. Never route by a question alone."""
 import json
 import sys
+from importlib import import_module
 from threading import Event, Thread
 from uuid import uuid4
 
@@ -23,7 +24,8 @@ class Surface:
         answers = [r['user_response'] for r in receipt.get('responses', ())]
         wire = [json.dumps(a, ensure_ascii=False) if isinstance(a, list) else a for a in answers]
         if self.events is not None:
-            from gateway import session_server_requests as requests
+            # Hermes owns the top-level module, not the sibling evolis.gateway.
+            requests = import_module('gateway.session_server_requests')
             frames = requests.open_requests(self.events, self.sid)
         elif self.tui is not None:
             frames = self.tui.open_requests(self.sid)

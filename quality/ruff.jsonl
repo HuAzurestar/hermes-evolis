@@ -67,7 +67,7 @@
 ["src/evolis/_plugin/live_wait.py", "E501", "Line too long (128 > 120)", "", 1]
 ["src/evolis/_plugin/live_wait.py", "E501", "Line too long (132 > 120)", "", 1]
 ["src/evolis/_plugin/live_wait.py", "I001", "Import block is un-sorted or un-formatted", "", 1]
-["src/evolis/_plugin/live_wait.py", "PLC0415", "`import` should be at the top-level of a file", "", 5]
+["src/evolis/_plugin/live_wait.py", "PLC0415", "`import` should be at the top-level of a file", "", 4]
 ["src/evolis/_plugin/live_wait.py", "PLR0912", "Too many branches (13 > 12)", "", 1]
 ["src/evolis/_plugin/live_wait.py", "PLR0913", "Too many arguments in function definition (6 > 5)", "", 1]
 ["src/evolis/adapters/hermes/await_tool.py", "C901", "`_update` is too complex (13 > 10)", "", 1]

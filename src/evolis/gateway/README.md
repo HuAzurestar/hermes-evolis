@@ -1,0 +1,51 @@
+# CI wake handoff (local slice, not an installed dispatcher)
+
+```
+GitHub -- GET --> ReleaseObserver / AwaitEngine (239)
+                      | terminal result + wake_requests
+                      v
+ExternalAwait (251, sole WakeLease) -- Q -> R + stable delivery ID --> RunStore
+                      | after CAS, acknowledge only the engine outbox
+                      v
+GatewayClient -- durable send intent --> one Hermes transport
+                      |                        |
+                      |      Continuation.consume on the original Turn route
+                      |                        v
+                      +--- reconcile <--- Run delivery_consumed
+```
+
+| Existing owner | Gateway boundary | What stays with that owner |
+| --- | --- | --- |
+| GitHub connector | `GitHubRead` as the observer `run` port for public CI GETs | exact PR, head, check attempt, business result; no writes or driver fallback |
+| Promotion adapter | `GatewayClient.watch(operation_id, delivery_id, owner=...)` on committed Q, before polling | use `release_delivery_id(op)`, frozen issue URL and Profile; start and deadline remain with AwaitEngine |
+| ExternalAwait | `dispatch(operation_id, message, current=..., submit=...)` inside the existing lease | select only this operation via `external_candidate`, check route/consent; both native and local resume must use the same gate |
+| Hermes bridge | `submit` takes the current binding and opaque token, returns `Submission`; only a confirmed admission is accepted | session identity, opt-in and WS receipt validation, no approval response |
+| Run / storage | `pending()` then `reconcile(operation_id)` at startup and after host events | Run owns consumption; do not ACK the engine, mutate a Run, or start another injector here |
+
+`HermesWake(client, operation_id, current=..., inject=..., resume=...)` supplies
+both `deliver` and `resume` to the selected operation. `current(run, finish)`
+must recheck lease, host consent and `external_candidate(run, task) == finish`.
+Use the Profile-pinned local resume callback, not a new unguarded CLI call.
+Pass `GitHubRead(GitHubReadError)` to the selected observer only for explicit
+public REST reads. Unsupported endpoints and partial pages fail closed.
+The projection's `run_path` is relative to the Dashboard mount; resolve it
+under the configured prefix. `owner.issue_url` is the trusted binding link.
+
+The adapter must enroll the wait before its first poll. Do not adopt historical R
+records or run an unguarded fallback. Only the lease holder may invoke dispatch;
+the durable reservation also fences concurrent calls across restarts. A crash
+before reservation leaves ready work for the owner; after reservation, even a
+lost submit receipt permits **readback only**. A missing receipt cannot prove
+non-delivery. Never use an admission or journal ACK as proof of consumption.
+This is an outbox handoff, not a transaction spanning SQLite and Run JSON.
+
+Not switched here: plugin/daemon assembly, removal of legacy I/O, numbered
+storage migration coordination with POLA-234, authenticated driver selection,
+status API/UI and real isolated Ready PR plus live Hermes acceptance. Cut over
+all wake routes for a given claim together under the existing owner lease.
+
+With the candidate installed, `python -m unittest discover -s tests -p test_gateway_delivery.py`
+uses isolated fixtures. `python tests/gateway_ci_probe.py` additionally makes
+public GETs to the pinned PR #225. This checks historical CI and the closed-PR
+refusal separately; only the refusal is handed to the loopback Hermes peer.
+Neither probe demonstrates a live Ready transition or real Hermes admission.
