@@ -8,7 +8,7 @@ from unittest.mock import patch
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueChanged, QueueStorage
-from evolis.workflows.merge_train.dispatch import release_cancelled
+from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.planning import Car
 from evolis.workflows.merge_train.queue import RunNode
@@ -112,6 +112,9 @@ class TrainLandingTests(TestCase):
         assert view.state.paused and view.plan.ready == self.car_ids
         current = self.index.current('develop')
         assert current and current['phase'] == 'post_smoke_failed'
+        with self.assertRaises(QueueChanged):
+            reserve_dispatch(self.root, self.fleet, view.revision, self.pack_id)
+        assert self.index.current('develop') == current
         with self.assertRaisesRegex(QueueChanged, 'before resuming'):
             self.fleet.set_pause(4, paused=False)
 

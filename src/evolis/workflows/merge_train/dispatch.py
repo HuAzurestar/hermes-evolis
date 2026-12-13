@@ -55,9 +55,9 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
         raise ValueError('Stable promotion uses the existing single-car native workflow')
     active = index.current(target)
     if active:
-        if (active['pack_id'], active['queue_revision']) == (pack_id, revision):
-            return active
-        raise QueueChanged('A different promotion dispatch is still reserved for this target')
+        if (active['pack_id'], active['queue_revision']) != (pack_id, revision):
+            raise QueueChanged('A different promotion dispatch is still reserved for this target')
+        return _current_receipt(fleet, revision, active)
     manifest = index.pack(pack_id)
     if manifest is None or manifest['target'] != target:
         raise FileNotFoundError('No prepared pack for this train target')
@@ -67,7 +67,16 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
             or not accepted or snapshot.plan.ready[:len(accepted)] != accepted):
         raise QueueChanged('Dispatch requires the exact current unpaused queue head and pack revision')
     check_dispatch_live(root, manifest, accepted)
-    return index.dispatch(target, revision, manifest)
+    # This can also return a concurrent reservation created during the live checks.
+    return _current_receipt(fleet, revision, index.dispatch(target, revision, manifest))
+
+
+def _current_receipt(fleet: Fleet, revision: int, reserved: dict[str, Any]) -> dict[str, Any]:
+    # A reservation survives a pause for explicit recovery, not as a fresh dispatch receipt.
+    snapshot = fleet.read()
+    if reserved['phase'] != 'pending_promotion' or snapshot.revision != revision or snapshot.state.paused:
+        raise QueueChanged('Train queue or dispatch changed; reload before continuing')
+    return reserved
 
 
 def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[str, ...]) -> None:
