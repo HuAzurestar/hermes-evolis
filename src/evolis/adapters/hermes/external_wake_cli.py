@@ -1,6 +1,7 @@
 """Local Hermes discovery and compatibility entry point for external wakes."""
 
 import ipaddress
+import json
 import os
 import re
 import shutil
@@ -68,6 +69,61 @@ def local_gateway_profile(home):
     return home.name
 
 
+def _markers(raw):
+    if raw is None or raw == '':
+        return {}
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _independent_worker(row, owner):
+    # Hermes is_delegate_child_row: peer refresh can relabel source, but not
+    # created_source. Never exempt an adopted, reset or conflicting edge.
+    markers = _markers(row['model_config'])
+    if markers is None or any(k in markers for k in ('_chat_adopted', '_reset_from', '_branched_from')):
+        return False
+    delegate = markers.get('_delegate_from')
+    if delegate is not None and delegate != owner:
+        return False
+    return (row['created_source'] == 'subagent' or delegate == owner
+            or (not row['created_source'] and row['source'] == 'subagent'))
+
+
+def _owner_state(conn, session_id):
+    conn.row_factory = sqlite3.Row
+    conn.execute('BEGIN')  # Read the root and its immediate edges in one snapshot.
+    columns = {row['name'] for row in conn.execute('PRAGMA table_info(sessions)')}
+    # Older stores lack immutable surface provenance. Only a positively
+    # identified worker may be ignored; unknown descendants still fence resume.
+    if 'created_source' in columns:
+        query = '''SELECT id, source, end_reason, chat_id, parent_session_id, created_source, model_config
+                     FROM sessions WHERE id = ? OR parent_session_id = ?'''
+    elif 'model_config' in columns:
+        query = '''SELECT id, source, end_reason, chat_id, parent_session_id, NULL AS created_source, model_config
+                     FROM sessions WHERE id = ? OR parent_session_id = ?'''
+    else:
+        query = '''SELECT id, source, end_reason, chat_id, parent_session_id, NULL AS created_source,
+                          NULL AS model_config FROM sessions WHERE id = ? OR parent_session_id = ?'''
+    owners = (session_id,) if session_id.startswith('local-') else (None, '', session_id)
+    target = None
+    for row in conn.execute(query, (session_id, session_id)):
+        if row['id'] == session_id:
+            target = row
+        elif not _independent_worker(row, session_id):
+            return 'foreign'
+    if (not target or target['parent_session_id'] is not None or target['source'] not in LOCAL_SOURCES
+            or target['chat_id'] not in owners or target['end_reason'] in ('compression', 'session_reset')):
+        return 'foreign'
+    markers = _markers(target['model_config'])
+    if (markers is None or target['created_source'] not in (None, '', *LOCAL_SOURCES)
+            or any(k in markers for k in ('_delegate_from', '_reset_from', '_branched_from'))):
+        return 'foreign'
+    return 'closed' if target['end_reason'] in _CLOSED_SESSIONS else 'owned'
+
+
 def session_ownership(home, session_id):
     db = home / 'state.db'
     if not private_node(db, stat.S_ISREG):
@@ -79,21 +135,8 @@ def session_ownership(home, session_id):
                 return 'foreign'
         except FileNotFoundError:
             pass
-    # Hermes can read a descendant's history and attach its logical owner
-    # instead. Require the canonical row to name itself as owner, and reject
-    # any descendant conservatively rather than copying Hermes's lineage rules.
     with closing(sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True, timeout=0.2)) as conn:
-        row = conn.execute('''
-            SELECT id, source, end_reason, chat_id,
-                   EXISTS (SELECT 1 FROM sessions child WHERE child.parent_session_id = target.id)
-              FROM sessions target WHERE id = ?
-        ''', (session_id,)).fetchone()
-    owners = (session_id,) if session_id.startswith('local-') else (None, '', session_id)
-    owned = bool(row and row[0] == session_id and row[1] in LOCAL_SOURCES and row[2] != 'compression'
-                 and row[3] in owners and not row[4])
-    if not owned:
-        return 'foreign'
-    return 'closed' if row[2] in _CLOSED_SESSIONS else 'owned'
+        return _owner_state(conn, session_id)
 
 
 def _launcher(home):
