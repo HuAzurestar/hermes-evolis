@@ -2,24 +2,27 @@
 
 from typing import Any, cast
 
-__all__ = ['STALLED_EVENTS', 'stalled_clear', 'stalled_event', 'stalled_receipt']
+__all__ = ['HOST_APPROVAL', 'STALLED_EVENTS', 'stalled_clear', 'stalled_event', 'stalled_receipt']
 
+HOST_APPROVAL = 'hermes_host_approval_blocked'
 STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
 _SCOPE = ('claim_id', 'binding_id', 'stop_revision')
 _BOUNDARY = frozenset(('logout', 'run_takeover', 'run_stop', 'run_resume', 'session_ended', 'run_cancel'))
 
 
 def stalled_event(row: dict[str, Any]) -> dict[str, Any] | None:
-    """Unpack a logical clear only from its matching authoritative B -> R result."""
+    """Unpack a logical alert or clear only from its matching authoritative result."""
     if row.get('kind') in STALLED_EVENTS:
         return row
-    embedded = row.get('stalled_alert_cleared')
-    if (row.get('kind') == 'interaction_result' and (row.get('from'), row.get('to')) == ('B', 'R')
-            and isinstance(embedded, dict)):
-        clear = cast('dict[str, Any]', embedded)
-        if clear.get('kind') == 'stalled_alert_cleared' and all(
-                key in clear and clear[key] == row.get(key) for key in ('task_name', *_SCOPE)):
-            return clear
+    if row.get('kind') == 'interaction_result' and (row.get('from'), row.get('to')) == ('B', 'R'):
+        for field, kind in (('stalled_alert_cleared', 'stalled_alert_cleared'),
+                            ('host_approval_wait_retained', 'stalled_alert')):
+            embedded = row.get(field)
+            if isinstance(embedded, dict):
+                event = cast('dict[str, Any]', embedded)
+                if event.get('kind') == kind and all(
+                        key in event and event[key] == row.get(key) for key in ('task_name', *_SCOPE)):
+                    return event
     return None
 
 
@@ -35,8 +38,9 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
 
     ``through`` is the inclusive one-based upper bound. Use the revision before
     a validated wait to inspect an alert that was current on entry into B.
-    Older journals omitted some of the scope keys; preserve their read semantics.
+    Session end alone retires live requests, not the exact claim's terminal host block.
     """
+    ended = False
     for index in range((len(decisions) if through is None else through) - 1, -1, -1):
         row = decisions[index]
         event = stalled_event(row)
@@ -46,8 +50,11 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
             if event['kind'] == 'stalled_alert_cleared' and event_task in (None, task):
                 return None
             if event['kind'] == 'stalled_alert' and event_task == task:
-                return index + 1, event
+                return (index + 1, event) if not ended or alert.get('reason') == HOST_APPROVAL else None
         if _ends_scope(row, task):
+            if row['kind'] == 'session_ended':
+                ended = True
+                continue
             break
     return None
 

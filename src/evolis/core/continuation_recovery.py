@@ -2,21 +2,39 @@
 
 from collections.abc import Callable
 from datetime import datetime, timezone
+from hashlib import sha256
 from time import time
-from typing import Any, cast
+from typing import Any, NamedTuple, TypedDict, cast
 from uuid import uuid4
 
-from .continuation_alerts import stalled_event
+from .continuation_alerts import HOST_APPROVAL
 from .run_events import read_observations, record_delivery  # pyright: ignore[reportUnknownVariableType]
 from .session_binding import Caller, ControlDenied
 
 __all__ = ['ContinuationRecovery', 'HOST_APPROVAL', 'exhausted_model_retry', 'latest_offer',
            'offer_scope_current', 'retry_input', 'same_scope']
 
-HOST_APPROVAL = 'hermes_host_approval_blocked'
+HOST_APPROVAL_LABELS = {'timeout': '宿主审批已过期：工具未执行，重试需重新许可',
+                        'denied': '宿主审批已拒绝：工具未执行，重试需重新许可',
+                        'notify_failed': '宿主审批未能送达：工具未执行，需人工恢复'}
 _SUSPENDED = 'continuation_suspended'
 _RECOVERED = 'continuation_model_recovered'
 _DELAYS = (15, 45, 120)
+
+
+class ApprovalScope(NamedTuple):
+    host: str
+    run: str
+    task: str
+    binding: str
+    claim: str
+    stop: int | None
+
+
+class ApprovalSnapshot(TypedDict):
+    run_id: str
+    revision: int
+    decisions: list[dict[str, object]]
 
 
 def latest_offer(snapshot: Any) -> Any:
@@ -104,24 +122,31 @@ class ContinuationRecovery:
                                     'host': self.host, 'attempt': attempt,
                                     'next_retry_at': time() + _DELAYS[attempt] if attempt < len(_DELAYS) else None})
 
-    def approval_block(self, snapshot: Any, caller: Caller, turn_id: str,
-                       receipt: tuple[str, str | None]) -> Any:
-        outcome, operation_digest = receipt
-        candidate, _ = self.candidate(snapshot, caller, self._observations(snapshot))
+    def approval_scope(self, snapshot: ApprovalSnapshot, caller: Caller) -> ApprovalScope | None:
+        candidate = cast('dict[str, Any] | None', self.candidate(snapshot, caller, self._observations(snapshot))[0])
         if (not candidate or not candidate['claim_id']
                 or candidate['action'] in ('external_review', 'external_role', 'child_result')):
             return None
-        scope = _scope(candidate)
-        last = next((event for row in reversed(snapshot['decisions']) if (event := stalled_event(row))
-                     and scope.items() <= event.items()), None)
-        if last and last.get('origin_turn_id') == turn_id:
-            return None
-        alert = {'task_name': candidate['task_name'], 'reason': HOST_APPROVAL, 'outcome': outcome,
+        return ApprovalScope(self.host, snapshot['run_id'], candidate['task_name'], candidate['binding_id'],
+                             candidate['claim_id'], candidate.get('stop_revision'))
+
+    def approval_block(self, snapshot: ApprovalSnapshot, caller: Caller, ids: tuple[str, str],
+                       receipt: tuple[str, str | None], *, scope: ApprovalScope) -> bool:
+        outcome, operation_digest = receipt
+        turn_id, call_id = ids
+        if self.approval_scope(snapshot, caller) != scope or outcome not in HOST_APPROVAL_LABELS:
+            return False
+        call = sha256(f'{scope.host}\0{turn_id}\0{call_id}'.encode('utf-8', errors='surrogatepass')).hexdigest()
+        if any(row.get('approval_call') == call for row in snapshot['decisions']):
+            return False
+        alert = {'task_name': scope.task, 'reason': HOST_APPROVAL, 'outcome': outcome,
                  'timestamp': datetime.now(timezone.utc).isoformat()}
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'], task_states={},
-                          decision={'kind': 'stalled_alert', **_scope(candidate), 'origin_turn_id': turn_id,
-                                    'stalled_alert': alert, 'approval_operation_digest': operation_digest})
-        return alert
+                          decision={'kind': 'stalled_alert', 'task_name': scope.task, 'binding_id': scope.binding,
+                                    'claim_id': scope.claim, 'stop_revision': scope.stop, 'origin_turn_id': turn_id,
+                                    'stalled_alert': alert, 'approval_operation_digest': operation_digest,
+                                    'approval_call': call})
+        return True
 
     def manual(self, snapshot: Any, caller: Caller, offer: Any, attempt: tuple[str, str],
                observed: Any) -> tuple[Any, Any]:
