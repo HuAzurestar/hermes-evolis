@@ -66,7 +66,7 @@ class BoardTest(discovery.DashboardHTTPCase):
     def intent(self, issue, workflow=HEAT, after=()):
         return self.change('declare', project_id=self.project, issue_id=issue, workflow_id=workflow, after=list(after))
 
-    def fixture(self, issue, number, *, pending=False, key=None):
+    def fixture(self, issue, number, *, pending=False, key=None, no_pack=False):
         run_id = key or f'{number:032x}'
         path = self.root / 'evolis' / 'runs' / run_id / 'run.json'
         path.parent.mkdir(parents=True)
@@ -77,7 +77,7 @@ class BoardTest(discovery.DashboardHTTPCase):
         path.write_text(json.dumps({'schema': 'evolis.run/v1', 'run_id': run_id, 'revision': 1,
                                    'definition': definition, 'decisions': [event],
                                    'task_states': {t['id']: 'S' for t in definition['tasks']}}), encoding='utf-8')
-        node = RunNode(run_id, None) if pending else RunNode(run_id, car(number), status='completed')
+        node = RunNode(run_id, None) if pending else RunNode(run_id, car(number), status='completed', no_pack=no_pack)
         self.fleet.add(self.fleet.read().revision, node)
         return run_id
 
@@ -209,6 +209,40 @@ class BoardTest(discovery.DashboardHTTPCase):
             for node in self.fetch('dag')['nodes'][10::2]:
                 self.assertEqual(node['eligibility']['blocked_by'], waiting[number:])
                 self.assertEqual(node['eligibility']['eligible'], number == 2)
+
+    def test_preview_cannot_weaken_legacy_source_policy_or_skip_a_prerequisite(self):
+        runs = []
+        for number in (1, 2, 3):
+            issue = str(uuid4())
+            heat = self.post(self.intent(issue))['resource_ref']
+            promo = self.post(self.intent(issue, PROMOTE, [heat]))['resource_ref']
+            run = self.fixture(issue, number, no_pack=number == 1)
+            runs.append(run)
+            self.post(self.change('bind', node_id=heat, generation=1, run_id=run))
+        plan = self.fetch('assembly')
+        self.assertEqual([len(batch['cars']) for batch in plan['batches']], [1, 2])
+        self.assertTrue(plan['batches'][0]['cars'][0]['no_pack'])
+        old = self.change('preview', ordered_nodes=[{'node_id': car['node_id'], 'generation': car['generation']}
+                                                   for car in plan['batches'][1]['cars']],
+                          expected_target_epoch=plan['target_epoch'], plan_id=plan['batches'][1]['plan_id'])
+        self.fleet.add_dependency(3, runs[2], runs[0])
+        self.post(old, 'assembly', 409)
+        held = self.fetch('assembly')
+        self.assertIn(promo, held['blocked'])
+        self.assertEqual(self.cli('assembly', 'show'), held)
+        self.assertEqual([len(batch['cars']) for batch in held['batches']], [1, 1])
+        self.assertEqual(self.fetch('dag')['nodes'][-1]['eligibility']['reason'], 'unavailable')
+        index = DispatchIndex(self.fleet.storage.database)
+        pack = 'e' * 32
+        index.record_pack(pack, {'pack_id': pack, 'target': 'develop', 'queue_revision': 4, 'version': '0.3.32',
+                                 'sources': [{'run_id': runs[0]}]})
+        manifest = index.pack(pack)
+        assert manifest is not None
+        index.dispatch('develop', 4, manifest)
+        owner = index.bind('develop', pack, 'a' * 32)
+        self.assertIn(promo, self.fetch('assembly')['blocked'])
+        self.fleet.finish_dispatch(owner, {'status': 'passed', 'fixed_tag': '0.3.32', 'merge_sha': 'c' * 40})
+        self.assertEqual([c['source_run_id'] for c in self.fetch('assembly')['batches'][0]['cars']], runs[1:])
 
     def test_two_editors_cannot_win_same_revision(self):
         commands = [DeclareWorkflow.model_validate(self.intent(str(uuid4()))) for _ in range(2)]

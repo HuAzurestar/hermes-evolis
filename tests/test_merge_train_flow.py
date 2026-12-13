@@ -144,6 +144,8 @@ class TrainScenario(unittest.TestCase):
         service = 'evolis.workflows.merge_train.pack_service'
         with (patch(service + '.source_repository', return_value=self.repo),
               patch(service + '.GitHubTrainVcs', return_value=self.vcs),
+              patch('evolis.workflows.merge_train.reconciliation._run_pin',
+                    side_effect=lambda _root, key: (cars[selected.index(key)].branch, cars[selected.index(key)].head)),
               patch(service + '.LocalPackGate', return_value=self.gate)):
             pack = pack_local(self.root, fleet, 3, selected)
 
@@ -179,7 +181,8 @@ class TrainScenario(unittest.TestCase):
     def test_local_pack_rebuilds_and_retests_after_target_advance_without_remote_write(self):
         fleet = Fleet(QueueStorage(Database.for_profile(self.root), 'develop'))
         selected = ('a' * 32, 'b' * 32)
-        for index, (run_id, car) in enumerate(zip(selected, self.cars()[:2], strict=True)):
+        cars = self.cars()[:2]
+        for index, (run_id, car) in enumerate(zip(selected, cars, strict=True)):
             fleet.add(index, RunNode(run_id, replace(car, changes=()), status='completed'))
         bases = []
 
@@ -196,6 +199,8 @@ class TrainScenario(unittest.TestCase):
         module = 'evolis.workflows.merge_train.pack_service'
         with (patch(module + '.source_repository', return_value=self.repo),
               patch(module + '.GitHubTrainVcs', return_value=self.vcs),
+              patch('evolis.workflows.merge_train.reconciliation._run_pin',
+                    side_effect=lambda _root, key: (cars[selected.index(key)].branch, cars[selected.index(key)].head)),
               patch(module + '.LocalPackGate', return_value=self.gate)):
             result = pack_local(self.root, fleet, 2, selected, background=True)
             self.assertEqual(pack_local(self.root, fleet, 2, selected), result)

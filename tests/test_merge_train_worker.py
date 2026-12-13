@@ -73,7 +73,8 @@ class TrainWorkerTest(IsolatedAsyncioTestCase):
                 finally:
                     finished.set()
 
-            with patch.object(train_worker, 'pack_local', side_effect=pack) as run:
+            with (patch.object(train_worker, 'check_batch', return_value='f' * 40) as checked,
+                  patch.object(train_worker, 'pack_local', side_effect=pack) as run):
                 worker = asyncio.create_task(train_worker.prepack_loop(root))
                 try:
                     observed = await asyncio.wait_for(asyncio.wrap_future(started), 3)
@@ -81,6 +82,8 @@ class TrainWorkerTest(IsolatedAsyncioTestCase):
                     view = await asyncio.wait_for(asyncio.to_thread(fleet.read), 2)
                     assert view.plan.batches[0] == ('0',) and view.revision == 3
                     assert not finished.is_set()
+                    checked.assert_called_once()
+                    self.assertSequenceEqual(tuple(n.run_id for n in checked.call_args.args[1]), ('1', '2'))
                     run.assert_called_once()
                 finally:
                     worker.cancel()

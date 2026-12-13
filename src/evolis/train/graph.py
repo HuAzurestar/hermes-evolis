@@ -75,6 +75,18 @@ def _promotion(source, slot):
     return 'ready', None, None
 
 
+def _source_policy(node, source, sources):
+    """Board policy may tighten a delivery pin, never drop legacy constraints."""
+    if node['workflow_id'] != PROMOTE or not source:
+        return node, False
+    effective = {**node, 'no_pack': node['no_pack'] or source.no_pack}
+    for key in source.after:
+        parent = sources.get(key)
+        if not parent or _promotion(parent, None)[0] != 'landed':
+            return effective, True
+    return effective, False
+
+
 def _actions(node, reason, referenced):
     if node['run_id'] or reason in {'already_bound', 'landed', 'unavailable'}:
         return []
@@ -95,7 +107,11 @@ def project(nodes, sources, slot, *, paused):
         missing = [k for k in node['after'] if projected[k]['lifecycle'] != 'landed']
         heat = node if node['workflow_id'] == HEAT else _source(node, index)[0]
         source_id = heat['run_id']
-        lifecycle, reason, receipt = _state(node, sources.get(source_id), slot, missing)
+        source = sources.get(source_id)
+        node, held = _source_policy(node, source, sources)
+        lifecycle, reason, receipt = _state(node, source, slot, missing)
+        if held and lifecycle == 'ready':
+            lifecycle, reason = 'unavailable', 'unavailable'
         if paused and not reason:
             reason = 'paused'
         eligibility = {'eligible': reason is None, 'reason': reason, 'blocked_by': missing,

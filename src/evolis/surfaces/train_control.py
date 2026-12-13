@@ -19,14 +19,14 @@ from evolis.core.run_store import RunStore
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
-from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dispatch
+from evolis.workflows.merge_train.dispatch import register_source, release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.projections import assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.merge_train.reconciliation import reconcile_car
 from evolis.workflows.merge_train.recovery import reconcile_rollback
-from evolis.workflows.merge_train.sources import read_source_state, register_source
+from evolis.workflows.merge_train.sources import read_source_state
 
 __all__ = ['TrainControl']
 

@@ -15,11 +15,13 @@ from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatabl
 from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from .fleet import Fleet, QueueChanged, QueueSnapshot
+from .queue import RunNode
 from .reconciliation import check_source_landing
+from .sources import register_source as resolve_source
 from .sources import source_repository
 
 __all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
-           'verify_candidate']
+           'verify_candidate', 'check_admission', 'register_source', 'check_batch']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
@@ -27,6 +29,42 @@ _PACK_ID = re.compile(r'[a-f0-9]{32}')
 class LandingBlocked(QueueChanged):
     """The live landing gate rejected a tested pack; message is operator-safe."""
 
+
+def _require_unlanded(root, repo, vcs, source, base):
+    proof, _ = check_source_landing(root, repo, vcs, source, base)
+    if proof.landing_sha:
+        raise LandingBlocked(f"Dispatch blocked: {source['run_id']} already landed at {proof.landing_sha}; "
+                             'review train reconcile before preparing a fresh pack')
+    if proof.method != 'disjoint_delivery_history':
+        raise LandingBlocked(f"Dispatch blocked: {source['run_id']} landing is unverified ({proof.method})")
+
+
+def check_admission(root: Path, repo: Path, vcs: GitHubTrainVcs, nodes: tuple[RunNode, ...]) -> str:
+    """Fence a single develop tip before admission, scheduling or preparation. Never acknowledge a landing."""
+    try:
+        base = vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY)
+        for node in nodes:
+            car = node.pinned_car()
+            source = {'run_id': node.run_id, 'branch': car.branch, 'head_sha': car.head, 'tag': car.fixed_tag}
+            _require_unlanded(root, repo, vcs, source, base)
+        if vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY) != base:
+            raise LandingBlocked('Train target advanced during admission; recheck the new target')
+        return base
+    except (OSError, ValueError, KeyError) as exc:
+        raise LandingBlocked('Train admission requires exact source and target history') from exc
+
+
+def check_batch(root: Path, nodes: tuple[RunNode, ...]) -> str:
+    repo = source_repository(root, tuple(node.run_id for node in nodes))
+    vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
+    return check_admission(root, repo, vcs, nodes)
+
+
+def register_source(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:
+    node = resolve_source(root, target, run_id, priority=priority, no_pack=no_pack)
+    if target == 'develop' and node.status == 'completed':
+        check_batch(root, (node,))
+    return node
 
 
 def release_cancelled(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:
@@ -89,12 +127,7 @@ def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[st
         vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
         verify_candidate(vcs, repo, manifest)
         for source in manifest['sources']:
-            proof, _ = check_source_landing(root, repo, vcs, source, manifest['base_sha'])
-            if proof.landing_sha:
-                raise LandingBlocked(f"Dispatch blocked: {source['run_id']} already landed at {proof.landing_sha}; "
-                                     'review train reconcile before preparing a fresh pack')
-            if proof.method != 'disjoint_delivery_history':
-                raise LandingBlocked(f"Dispatch blocked: {source['run_id']} landing is unverified ({proof.method})")
+            _require_unlanded(root, repo, vcs, source, manifest['base_sha'])
         _check_reconciled_prerequisites(snapshot, accepted, repo, manifest['base_sha'])
         if vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY) != manifest['base_sha']:
             raise LandingBlocked('Train target advanced during landing checks; prepare a fresh pack')

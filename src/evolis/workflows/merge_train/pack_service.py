@@ -13,7 +13,7 @@ from evolis.storage.train_dispatch import DispatchIndex
 from evolis.workflows.release_promote.release_policy import REPO
 from evolis.workflows.release_promote.release_promotion import select_version
 
-from .dispatch import verify_candidate
+from .dispatch import check_admission, verify_candidate
 from .engine import PreparedBatch, StaleTrainBase, Train
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .gates import Candidate
@@ -42,10 +42,14 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
     repo = source_repository(root, run_ids)
     database = Database.for_profile(root)
     execution = root / 'evolis' / 'train' / 'packs'
-    execution.mkdir(mode=0o700, parents=True, exist_ok=True)
     vcs = GitHubTrainVcs(repo, execution / 'worktrees', REPO)
     key = sha256('\0'.join((fleet.storage.target, str(revision), *run_ids)).encode()).hexdigest()
-    if cached := _cached_pack(DispatchIndex(database).latest_pack(key), snapshot, run_ids, (vcs, repo)):
+    by_id = {node.run_id: node for node in snapshot.state.nodes}
+    nodes = tuple(by_id[key] for key in run_ids)
+
+    base = check_admission(root, repo, vcs, nodes) if fleet.storage.target == 'develop' else None
+    manifest = DispatchIndex(database).latest_pack(key)
+    if cached := _cached_pack(manifest, snapshot, run_ids, (vcs, repo), base):
         if fleet.read().revision != revision:
             raise QueueChanged('Train queue changed during cached pack verification')
         return cached
@@ -53,11 +57,15 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
     def finalize(path: Path, target: str, base: str) -> str:
         return finalize_version(path, select_version(package_version(path, base), target, vcs.fixed_tags()))
 
+    execution.mkdir(mode=0o700, parents=True, exist_ok=True)
     for attempt in range(2):
+        if attempt and base is not None:
+            base = check_admission(root, repo, vcs, nodes)
         pack_id = uuid4().hex
         evidence = execution / pack_id
         evidence.mkdir(mode=0o700)
-        train = Train(vcs, LocalPackGate(vcs, evidence), TrainJournal(database, pack_id), finalize)
+        train = Train(vcs, LocalPackGate(vcs, evidence), TrainJournal(database, pack_id), finalize,
+                      expected_base=base)
         try:
             preparation = prepare_queue_batch(fleet, train, revision, run_ids, background=background)
         except StaleTrainBase:
@@ -74,8 +82,8 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
 
 
 def _cached_pack(manifest, snapshot: QueueSnapshot, run_ids: tuple[str, ...],
-                 host: tuple[GitHubTrainVcs, Path]) -> LocalPack | None:
-    if manifest is None:
+                 host: tuple[GitHubTrainVcs, Path], base: str | None) -> LocalPack | None:
+    if manifest is None or (base and manifest['base_sha'] != base):
         return None
     candidate = Candidate(manifest['target'], manifest['base_sha'], manifest['head_sha'])
     try:

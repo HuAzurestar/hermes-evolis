@@ -38,7 +38,7 @@ _LINES = [f'unique line {i}' for i in range(60)]
 _PROJECT = '[project]\nname = "fixture"\nversion = "0.3.41"\nrequires-python = ">=3.10"\n\ndependencies = []'
 
 
-class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
+class ReconciliationFixture(surfaces.discovery.DashboardHTTPCase):
     browser_site = runtime.CombinedDashboardTests.browser_site
     cli = surfaces.TrainSurfaceTests.cli
 
@@ -98,6 +98,8 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
         self.index.record_pack(_PACK, manifest)
         return manifest
 
+
+class ReconciliationTests(ReconciliationFixture):
     def test_cli_http_gate_and_reconcile_exact_squash(self):
         _git(self.repo, 'merge', '--squash', _BRANCH)
         _git(self.repo, 'commit', '-m', 'Independent squash')

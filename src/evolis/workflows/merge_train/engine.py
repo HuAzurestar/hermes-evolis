@@ -33,11 +33,12 @@ class PreparedBatch:
 
 class Train:
     def __init__(self, vcs: VcsPort, gate: NodeExecutor, journal: TrainJournal,
-                 finalize: Callable[[Path, str, str], str]) -> None:
+                 finalize: Callable[[Path, str, str], str], *, expected_base: str | None = None) -> None:
         self.vcs = vcs
         self.gate = gate
         self.journal = journal
         self.finalize = finalize
+        self.expected_base = expected_base
 
     def plan(self, target: str, cars: Sequence[Car]) -> tuple[tuple[Car, ...], ...]:
         Topology.validate(target, cars)
@@ -77,6 +78,8 @@ class Train:
 
     def _prepare(self, target: str, ordered: tuple[Car, ...]) -> PreparedBatch:
         base = self.vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY)
+        if self.expected_base is not None and base != self.expected_base:
+            raise StaleTrainBase('Train base moved after the landing check')
         self._check_sources(ordered)
         self.journal.begin({'target': target, 'base': base, 'sources': [
             {'branch': car.branch, 'head': car.head, 'tag': car.fixed_tag} for car in ordered

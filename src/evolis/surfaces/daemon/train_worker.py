@@ -9,10 +9,9 @@ from threading import Event, Thread
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
-from evolis.workflows.merge_train.dispatch import live_train_base
+from evolis.workflows.merge_train.dispatch import LandingBlocked, check_batch, live_train_base, register_source
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
-from evolis.workflows.merge_train.sources import register_source
 
 __all__ = ['prepack_loop']
 
@@ -65,6 +64,9 @@ def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
             pinned = register_source(root, 'develop', node.run_id)
             if pinned.status == 'completed':
                 snapshot = fleet.complete(snapshot.revision, node.run_id, car=pinned.pinned_car())
+        except LandingBlocked:
+            # A stale or already landed source must not starve later admissions.
+            continue
         except QueueChanged:
             return fleet.read()
         except (OSError, ValueError):
@@ -82,6 +84,13 @@ async def prepack_loop(root: Path) -> None:
             try:
                 view = await asyncio.to_thread(_refresh, root, fleet)
                 batch, base = await asyncio.to_thread(_job, root, fleet, view)
+                if batch and (view.revision, batch, base) != last:
+                    by_id = {node.run_id: node for node in view.state.nodes}
+                    checked = await asyncio.to_thread(check_batch, root, tuple(by_id[key] for key in batch))
+                    if (base and checked != base) or (await asyncio.to_thread(fleet.read)).revision != view.revision:
+                        batch = ()
+            except LandingBlocked:
+                _LOG.warning('Speculative batch held for source or target reconciliation')
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 _LOG.warning('Could not read the speculative train queue')
             else:
