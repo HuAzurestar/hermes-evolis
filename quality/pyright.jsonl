@@ -74,7 +74,6 @@
 ["src/evolis/_plugin/host_signals.py", "error:reportMissingImports", "Import \"agent.credits_tracker\" could not be resolved", "", 1]
 ["src/evolis/_plugin/host_signals.py", "error:reportMissingImports", "Import \"gateway.session_context\" could not be resolved", "", 1]
 ["src/evolis/_plugin/live_wait.py", "error:reportMissingImports", "Import \"agent.subagent_lifecycle\" could not be resolved", "", 1]
-["src/evolis/_plugin/live_wait.py", "error:reportMissingImports", "Import \"gateway\" could not be resolved", "", 1]
 ["src/evolis/_plugin/live_wait.py", "error:reportMissingImports", "Import \"gateway.session_context\" could not be resolved", "", 1]
 ["src/evolis/_plugin/live_wait.py", "error:reportMissingImports", "Import \"gateway.session_finite\" could not be resolved", "", 1]
 ["src/evolis/_plugin/live_wait.py", "error:reportMissingImports", "Import \"tui_gateway\" could not be resolved", "", 1]
