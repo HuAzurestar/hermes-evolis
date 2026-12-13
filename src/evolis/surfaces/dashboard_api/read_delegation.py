@@ -60,6 +60,9 @@ def _label(start, target):
     if start['kind'] == 'await_operation':
         return 'Hermes subagent'
     provider = start.get('provider')
+    if provider == 'promotion-release':
+        return {'release_ready_ci': 'Release CI (Ready)', 'release_fixed_cd': 'Release CD (fixed tag)'}.get(
+            str(target.get('kind')), 'Release CI/CD')
     if provider == 'math-role' and target.get('role') == start['task_name'] and (
             label := _MATH_LABELS.get(start['task_name'])):
         return f'Multica role: {label}'

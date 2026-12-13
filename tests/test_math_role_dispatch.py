@@ -15,6 +15,7 @@ from evolis.math_role_dispatch import MAX_ATTEMPTS, _request, dispatch, verify_c
 from evolis.multica_intake import BIND
 from evolis.trajectory import TrajectoryStore
 from evolis.workspace import WorkspaceError
+from recipient_fixture import clean_recipient_env
 
 
 def uid(n):
@@ -43,11 +44,8 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.plan = preflight(self.root, self.snapshot, {'repository': 'owner/paper', 'lean_dir': '.', 'tex_entry': 'main.tex'})
         self.parent = {'id': uid(2), 'workspace_id': uid(1), 'project_id': uid(3), 'status': 'in_progress'}
         self.workspace = {'id': uid(1), 'slug': 'papers'}
-        self.children = []
-        self.runs = []
-        self.comments = []
-        self.messages = {}
-        self.transitions = {}
+        self.children, self.runs, self.comments = [], [], []
+        self.messages, self.transitions = {}, {}
         self.agent_rows = {uid(i): {'id': uid(i), 'workspace_id': uid(1), 'archived_at': None} for i in range(4, 7)}
         self.events = []
         self.create_error = False
@@ -206,6 +204,7 @@ class MathRoleDispatchTests(unittest.TestCase):
         self.assertNotIn('mention:', self.children[0]['description'])
         self.assertNotIn('@other', self.children[0]['description'])
 
+    @clean_recipient_env
     def test_new_contract_omits_frozen_identity_and_recovers_exact_v1_cards(self):
         self.config('math-paper', {'repository': 'Owner/Paper', 'lean_dir': '.', 'tex_entry': 'main.tex',
                                    'reviewer_id': uid(70)})
@@ -288,6 +287,7 @@ class MathRoleDispatchTests(unittest.TestCase):
             accept(role, tool, {'deliverable': {'head_sha': 'b' * 40}})
         self.assertEqual(local_config.read_bytes(), original)
 
+    @clean_recipient_env
     def test_recipient_rejects_mismatch_bad_origin_missing_identity_and_env(self):
         plan = {**self.plan, IDENTITY: {'name': 'Math Role', 'email': '123+math@users.noreply.github.com'}}
         body = _request(self.root, self.snapshot, self.cwd, plan, 'lean', 1, 'Accepted paper brief', legacy=True)[6]

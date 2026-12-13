@@ -427,13 +427,13 @@ def _merge_permission(root, workflow, repository):
     return isinstance(slug, str) and slug.casefold() == repository.casefold() and config.get('allow_merge') is True
 
 
-def _release_ci(cwd, facts, *, verify_unlinked=None, require_triggered=False):
+def _release_ci(cwd, facts, *, verify_unlinked=None, require_triggered=False, ready=None):
     return release_ci.read_release_ci(lambda path: gh._gh(cwd, path), facts, verify_unlinked=verify_unlinked,
-                                     require_triggered=require_triggered)
+                                     require_triggered=require_triggered, ready=ready)
 
 
-def _evolis_checks(cwd, facts, *, ready_after):
-    run = _release_ci(cwd, facts)
+def _evolis_checks(cwd, facts, *, ready_after, ready=None):
+    run = _release_ci(cwd, facts, ready=ready)
     if (run.get('id', 0) <= ready_after or run.get('status') != 'completed' or run.get('conclusion') != 'success'):
         return False
     repo, number, head = facts['policy']['repository'], facts['pr_number'], facts['head_sha']

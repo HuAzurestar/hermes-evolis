@@ -191,10 +191,22 @@ export default function Trace({ profile, runId, root }: TraceProps) {
   const interaction =
     revision === undefined ? run.data?.pending_interaction : null;
   const runRevision = run.data?.revision;
+  const liveRun =
+    revision === undefined && run.isSuccess && run.data.run_id === runId
+      ? run.data
+      : null;
   return (
     <section className="space-y-4">
       <WorkbenchShell
-        rail={<RunRail profile={profile} root={root} runId={runId} />}
+        rail={
+          <RunRail
+            profile={profile}
+            root={root}
+            runId={runId}
+            showSessions={revision === undefined}
+            liveRun={liveRun}
+          />
+        }
         railLabel="Run workset"
         contextLabel="Run milestones and evidence"
         context={
@@ -274,7 +286,7 @@ export default function Trace({ profile, runId, root }: TraceProps) {
           )}
           {valid && run.data && (
             <>
-              {revision === undefined && <OpenSession {...run.data} />}
+              {liveRun && <OpenSession {...liveRun} profile={profile} />}
               {revision !== undefined && (
                 <p>Viewing committed revision {revision}.</p>
               )}

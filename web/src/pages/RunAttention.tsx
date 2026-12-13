@@ -1,6 +1,7 @@
 import type { components } from "../api.js";
 import { useEffect, useState } from "react";
 import { Timestamp } from "./readViews.js";
+import { statusLabels, worksetStatus } from "./RunWorkset.js";
 
 type Schema = components["schemas"];
 type Run = Schema["RunSummary"] | Schema["RunDetail"];
@@ -25,6 +26,13 @@ function wakeAttention(run: Run) {
   };
 }
 
+function approvalDeadline(run: Run) {
+  const offer = "pending_interaction" in run && run.pending_interaction;
+  return offer && offer.kind === "approval" && offer.expires_at
+    ? Date.parse(offer.expires_at)
+    : Infinity;
+}
+
 export function runAttention(run: Run): { status: string; next?: string } {
   switch (run.control_state) {
     case "completed":
@@ -37,14 +45,12 @@ export function runAttention(run: Run): { status: string; next?: string } {
         next: "Inspect the failed step and available Run actions.",
       };
   }
-  const wake = wakeAttention(run);
-  if (wake) return wake;
-  if (run.activity === "pending_wake" && !run.wake_delivery)
-    return {
-      status: "Pending wake",
-      next: "The session ended; wake delivery is pending, not execution.",
-    };
   const detail = "pending_interaction" in run ? run : undefined;
+  if (approvalDeadline(run) <= Date.now())
+    return {
+      status: "Approval expired",
+      next: "Refresh the Run to check for a new request or recovery action.",
+    };
   if (detail?.pending_interaction) {
     return detail.pending_interaction.kind === "approval"
       ? {
@@ -56,31 +62,6 @@ export function runAttention(run: Run): { status: string; next?: string } {
           next: "Answer the Input Request in this Run.",
         };
   }
-  if (detail?.wait_cause === "work_budget_exhausted")
-    return {
-      status: "Work budget exhausted",
-      next: "Inspect the Run’s available execution controls.",
-    };
-  if (detail?.wait_cause === "host_approval_timeout")
-    return {
-      status: "Host approval unresolved",
-      next: "Check the bound host session or available recovery actions.",
-    };
-  if (detail?.wait_cause === "ci_not_triggered")
-    return {
-      status: "CI not triggered",
-      next: "Inspect the recorded CI blocker before taking action.",
-    };
-  if (run.control_state === "paused")
-    return {
-      status: "Execution permission paused",
-      next: "Review whether to permit new Run work.",
-    };
-  if (detail?.queued_delegation)
-    return {
-      status: "Waiting on delegation",
-      next: "Check the queued operation in Run details.",
-    };
   if (run.answerable)
     return {
       status:
@@ -91,11 +72,56 @@ export function runAttention(run: Run): { status: string; next?: string } {
             : "Operator response required",
       next: "Open the Run to review the current request.",
     };
+  const wake = wakeAttention(run);
+  if (wake) return wake;
+  if (run.activity === "pending_wake" && !run.wake_delivery)
+    return {
+      status: "Pending wake",
+      next:
+        run.control_state === "session_ended"
+          ? "The session ended; wake delivery is pending, not execution."
+          : "Wake delivery is pending. This does not confirm execution.",
+    };
+  if (detail?.wait_cause === "work_budget_exhausted")
+    return {
+      status: "Work budget exhausted",
+      next: "Inspect the Run’s available execution controls.",
+    };
+  if (detail?.wait_cause === "host_approval_timeout")
+    return {
+      status: "Host approval timeout",
+      next: "Check the bound host session or available recovery actions.",
+    };
+  if (detail?.wait_cause === "ci_not_triggered")
+    return {
+      status: "CI not triggered",
+      next: "Inspect the recorded CI blocker before taking action.",
+    };
+  if (run.control_state === "paused" || run.execution_state === "paused_ghost")
+    return {
+      status: "Execution permission paused",
+      next: "Review whether to permit new Run work.",
+    };
+  if (detail?.queued_delegation)
+    return {
+      status: "Waiting on delegation",
+      next: "Check the queued operation in Run details.",
+    };
+  if (run.control_state === "session_ended")
+    return {
+      status: "Host session ended",
+      next: "Check available recovery controls for the existing binding.",
+    };
   switch (run.execution_reason) {
     case "work_budget_exhausted":
       return {
         status: "Work budget exhausted",
         next: "Inspect the Run’s execution and budget controls.",
+      };
+    case "hermes_host_approval_blocked":
+      return {
+        status: "Host approval unresolved",
+        next: "Verify the current request on the host. A timed-out request is not approval.",
       };
     case "host_approval_pending":
       return {
@@ -134,6 +160,7 @@ export function runAttention(run: Run): { status: string; next?: string } {
   if (
     run.execution_state === "active" &&
     run.execution_reason === "execution_lease" &&
+    !run.observation_reason &&
     run.execution_observed_until &&
     Date.parse(run.execution_observed_until) > Date.now()
   )
@@ -176,26 +203,46 @@ export function RunAttention({
   run: Run;
   compact?: boolean;
 }) {
-  const [, invalidate] = useState(0);
+  const [tick, invalidate] = useState(0);
+  const approval = approvalDeadline(run);
   useEffect(() => {
-    if (!run.execution_observed_until) return;
-    const delay = Date.parse(run.execution_observed_until) - Date.now();
-    if (!(delay > 0)) return;
+    const now = Date.now();
+    const lease = run.execution_observed_until
+      ? Date.parse(run.execution_observed_until)
+      : Infinity;
+    const deadline = Math.min(...[approval, lease].filter((at) => at > now));
+    if (!Number.isFinite(deadline)) return;
     const timer = window.setTimeout(
       () => {
         invalidate((count) => count + 1);
       },
-      Math.min(delay + 5, 2147483647),
+      Math.min(deadline - now + 5, 2147483647),
     );
     return () => {
       window.clearTimeout(timer);
     };
-  }, [run.execution_observed_until]);
+  }, [run.execution_observed_until, approval, tick]);
   const { status, next } = runAttention(run);
   const wake = run.wake_delivery;
+  const bucket = worksetStatus(run);
+  const waiting =
+    run.answerable || ("pending_interaction" in run && run.pending_interaction);
+  const secondary = waiting
+    ? (wakeAttention(run)?.status ??
+      (run.control_state === "session_ended" ? "Host session ended" : null))
+    : null;
   return (
     <div className="space-y-1 text-sm">
-      <strong>{status}</strong>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          title="Run filter category, not evidence of model execution"
+          className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${bucket === "active" ? "border-blue-500/50 bg-blue-500/10" : "border-slate-500/40 bg-slate-500/10"}`}
+        >
+          {bucket ? statusLabels[bucket] : "Activity unknown"}
+        </span>
+        {bucket !== "completed" && <strong>{status}</strong>}
+      </div>
+      {secondary && <p className="text-xs">{secondary}</p>}
       {wake?.state === "consumed" && (
         <p>Wake consumed · this does not confirm execution.</p>
       )}

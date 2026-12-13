@@ -28,9 +28,11 @@ const waitCauses: Record<
 function ApprovalRow({
   run,
   root,
+  profile,
 }: {
   run: components["schemas"]["RunSummary"];
   root: string;
+  profile: string;
 }) {
   return (
     <li className="space-y-2 rounded border border-slate-500/25 p-3">
@@ -44,7 +46,7 @@ function ApprovalRow({
           Waiting since <Timestamp value={run.waiting_since} />
         </p>
       )}
-      <OpenSession {...run} />
+      <OpenSession {...run} profile={profile} />
     </li>
   );
 }
@@ -94,7 +96,12 @@ function RunShortlist({ profile, root }: PageProps) {
       ) : (
         <ul className="space-y-2">
           {pending.map((run) => (
-            <ApprovalRow key={run.run_id} run={run} root={root} />
+            <ApprovalRow
+              key={run.run_id}
+              run={run}
+              root={root}
+              profile={profile}
+            />
           ))}
         </ul>
       )}
@@ -105,7 +112,12 @@ function RunShortlist({ profile, root }: PageProps) {
         >
           <ul className="mt-2 space-y-2">
             {other.map((run) => (
-              <ApprovalRow key={run.run_id} run={run} root={root} />
+              <ApprovalRow
+                key={run.run_id}
+                run={run}
+                root={root}
+                profile={profile}
+              />
             ))}
           </ul>
         </Disclosure>
@@ -171,7 +183,9 @@ function RunApproval({
       <p>
         Revision {run.data.revision} · <Activity value={run.data.activity} />
       </p>
-      <OpenSession {...run.data} />
+      {run.data.run_id === runId && (
+        <OpenSession {...run.data} profile={profile} />
+      )}
       {receipt !== null && (
         <p role="status">Answer recorded at revision {receipt}.</p>
       )}
