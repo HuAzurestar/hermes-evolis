@@ -62,6 +62,7 @@ class AwaitReadback:
     suggested_action: str
     # Snapshots from the consecutive failures that tripped the breaker, in order.
     errors: tuple[dict[str, str], ...] = ()
+    identity: dict[str, str] = field(default_factory=dict[str, str])
 
 
 @dataclass(frozen=True)
@@ -72,6 +73,9 @@ class Observation:
     logs_ref: str | None = None
     suggested_action: str = ''
     facts: dict[str, str] = field(default_factory=dict[str, str])
+    # An observer may discover an exact provider ID on its first successful read.
+    # These values are write-once and never replace fields in the original target.
+    identity: dict[str, str] = field(default_factory=dict[str, str])
 
 
 class AwaitObserver(Protocol):

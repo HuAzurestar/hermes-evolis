@@ -321,7 +321,7 @@
     "src/evolis/workflows/development/builtin_pipeline.py": 667,
     "src/evolis/workflows/math_paper/math_role_dispatch.py": 644,
     "src/evolis/workflows/math_paper/math_workflow.py": 524,
-    "src/evolis/workflows/release_promote/release_promotion.py": 807,
+    "src/evolis/workflows/release_promote/release_promotion.py": 806,
     "tests/test_bundled_pipeline.py": 638,
     "tests/test_dashboard_multica.py": 601,
     "tests/test_external_await_roles.py": 522,

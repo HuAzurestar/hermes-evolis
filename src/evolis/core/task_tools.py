@@ -431,13 +431,14 @@ def dispatch_task_tool(
                     finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
             waiting = None
-            if external is not None and tool_name == promotion.REVIEW:
+            if external is not None and tool_name in (promotion.REVIEW, promotion.LAND):
                 try:
                     waiting = external.promotion_dispatch_wait(latest, caller, finished, turn_id)
                 except (ControlDenied, WorkspaceError):
                     # Keep the verified dispatch receipt when the host cannot await.
                     pass
-            if external is not None and tool_name in math_workflow.ROLES and (not args or args.keys() == {'dispatch_call_id'}):
+            if (external is not None and tool_name in math_workflow.ROLES
+                    and (not args or args.keys() == {'dispatch_call_id'})):
                 # Never lose a valid dispatch receipt just because wake is unavailable.
                 try:
                     waiting = external.math_dispatch_wait(latest, caller, finished, turn_id,

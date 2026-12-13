@@ -109,7 +109,7 @@ class ContinuationRecovery:
         outcome, operation_digest = receipt
         candidate, _ = self.candidate(snapshot, caller, self._observations(snapshot))
         if (not candidate or not candidate['claim_id']
-                or candidate['action'] in ('external_review', 'external_role', 'child_result')):
+                or candidate['action'] in ('external_review', 'external_role', 'external_release', 'child_result')):
             return None
         scope = _scope(candidate)
         last = next((event for row in reversed(snapshot['decisions']) if (event := stalled_event(row))
