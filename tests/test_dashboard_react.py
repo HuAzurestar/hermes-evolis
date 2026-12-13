@@ -69,7 +69,7 @@ class DashboardReactTests(unittest.TestCase):
         self.server = self.start(DashboardServer(0, data_root=self.root))
         self.routes = {
             '': '/platform-preview', '/runs': '/runs', '/runs/' + self.run_id: '/runs/' + self.run_id,
-            '/insights': '/trajectory', '/approvals': '/runs', '/system': '/updates',
+            '/insights': '/trajectory', '/approvals': '/runs', '/system': '/updates', '/train': '/runs',
         }
 
     def enter_tempdir(self):
