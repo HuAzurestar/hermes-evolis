@@ -43,6 +43,9 @@ def _activity(run, pending_wake):
     if run['state'] == 'B':
         return 'awaiting_human'
     if run_is_stalled(run):
+        reason = (run.get('stalled_alert') or {}).get('reason')
+        if reason in (HOST_APPROVAL, 'heat_approval_not_requested'):
+            return 'awaiting_human'
         return 'awaiting_human' if _wait_cause(run) in ('host_approval_timeout', BUDGET_PAUSE) else 'stalled'
     return 'active' if control == 'active' and run['state'] in ('P', 'R') else 'inactive'
 
@@ -62,12 +65,10 @@ def run_summary(run, *, pending_wake=False):
 def _wait_cause(run):
     reason = (run.get('stalled_alert') or {}).get('reason')
     if reason == HOST_APPROVAL:
-        return 'host_approval_timeout'
+        return 'host_approval_timeout' if run['stalled_alert'].get('outcome') == 'timeout' else None
     if run.get('wait_cause') == 'ci_not_triggered':
         return 'ci_not_triggered'
-    if reason in ('heat_approval_not_requested', 'host_approval_timeout'):
-        return 'host_approval_timeout'
-    if reason in ('ci_not_triggered', BUDGET_PAUSE):
+    if reason in ('host_approval_timeout', 'ci_not_triggered', BUDGET_PAUSE):
         return reason
     return None
 

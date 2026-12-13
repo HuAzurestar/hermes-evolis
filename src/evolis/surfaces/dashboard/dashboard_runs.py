@@ -19,7 +19,7 @@ UNKNOWN = 'Unknown — not recorded'
 PAGE_SIZE = 25
 STALL_REASONS = {'heat_approval_not_requested': 'Heat-test merge approval has not been requested.',
                  'ci_not_triggered': 'Release CI did not start. Inspect GitHub Actions and recheck the candidate.',
-                 'hermes_host_approval_blocked': 'Hermes tool approval was denied or timed out.',
+                 'hermes_host_approval_blocked': 'Hermes tool approval did not complete.',
                  'model_retry_exhausted': 'Automatic model retries exhausted. '
                                           'Use /retry in the controlling Hermes session.',
                  'automation_budget_exhausted': 'Automatic continuation budget exhausted.',
@@ -392,19 +392,19 @@ def run_diagnostics(run, scope, params, *, ready_reason=None):
 
 
 def stalled_reason(run):
+    if outcome := (run.get('stalled_alert') or {}).get('outcome'):
+        return f'Hermes tool approval: {outcome}.'
     reason = run.get('wait_cause') or (run.get('stalled_alert') or {}).get('reason')
     return STALL_REASONS.get(reason) if isinstance(reason, str) else None
 
 def stalled_notice(run, scope, profile, params):
     if not (alert := run.get('stalled_alert')):
         return ''
-    task = alert['task_name']
-    target = link(with_run_filters(scope + task_path(run['run_id'], task), params), task)
+    target = link(with_run_filters(scope + task_path(run['run_id'], task := alert['task_name']), params), task)
     reason = stalled_reason(run)
     if reason == STALL_REASONS['heat_approval_not_requested']:
-        guidance = ('If you want to proceed toward the heat-test merge, ask the controlling Hermes TUI session '
-                    'to open the required approval form. Review and submit the decision yourself; '
-                    'resuming the session does not approve the merge.')
+        guidance = ('Ask the controlling Hermes TUI session to open the required approval form. '
+                    'Review and submit it yourself; resuming the session does not approve the merge.')
     else:
         guidance = '' if alert.get('reason') == 'work_budget_exhausted' else ('In the controlling Hermes TUI session, '
                     'send a message to continue or give a specific next step, or stop the Run to pause execution.')

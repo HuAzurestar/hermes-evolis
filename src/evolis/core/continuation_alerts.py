@@ -39,14 +39,22 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
     """
     for index in range((len(decisions) if through is None else through) - 1, -1, -1):
         row = decisions[index]
-        event = stalled_event(row)
+        # A business answer can retain the original alert across R -> B -> R.
+        # Resolve the existing receipt, without counting a second host request.
+        revision = index + 1
+        retained = row.get('retained_host_alert_revision')
+        if row['kind'] == 'interaction_result' and row.get('task_name') == task and type(retained) is int:
+            if not 0 < retained <= index or any(row.get(key) != scope.get(key) for key in _SCOPE):
+                break
+            revision = retained
+        event = stalled_event(decisions[revision - 1])
         if event is not None and not any(key in event and event[key] != scope.get(key) for key in _SCOPE):
             alert: dict[str, Any] = event.get('stalled_alert') or {}
             event_task = alert.get('task_name', event.get('task_name'))
             if event['kind'] == 'stalled_alert_cleared' and event_task in (None, task):
                 return None
             if event['kind'] == 'stalled_alert' and event_task == task:
-                return index + 1, event
+                return revision, event
         if _ends_scope(row, task):
             break
     return None

@@ -255,7 +255,8 @@ class HostRecovery:
 
     def approval_response(self, **facts):
         turn, call, choice = _main_turn(facts), facts.get('tool_call_id'), facts.get('choice')
-        if not turn or not call or call == 'unknown' or choice not in ('deny', 'timeout', 'once', 'session', 'always'):
+        outcomes = ('deny', 'timeout', 'cancelled', 'interrupted', 'once', 'session', 'always')
+        if not turn or not call or call == 'unknown' or choice not in outcomes:
             return
         with suppress(PermissionError):
             caller = self.caller(facts.get('session_id'))
@@ -288,7 +289,7 @@ class HostRecovery:
         turn, call = ids
         tool, args, status = operation
         choices = self.approvals.take(caller, (turn, call))
-        blocked = next((choice for choice in choices if choice in ('denied', 'timeout')), None)
+        blocked = next((c for c in choices if c in ('denied', 'timeout', 'cancelled', 'interrupted')), None)
         if blocked := blocked or approval_block(tool, result):
             receipt = (blocked, _operation_digest(tool, args))
             if self.core.approval_block(self.service.bound_run(caller), caller, turn, receipt):
