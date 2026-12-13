@@ -3,17 +3,7 @@ import { linkClass, safeIssueLink } from "./readViews.js";
 
 type Run = components["schemas"]["RunSummary"];
 
-export function RunHeading({
-  run,
-  href,
-  current,
-  onOpen,
-}: {
-  run: Run;
-  href?: string;
-  current?: boolean;
-  onOpen?: React.MouseEventHandler<HTMLAnchorElement>;
-}) {
+export function runIdentity(run: Run) {
   const issue = run.issue;
   const issueHref = safeIssueLink(issue?.url);
   const summaryPrefix = issue ? `${issue.identifier}: ` : undefined;
@@ -32,6 +22,30 @@ export function RunHeading({
     run.pr_url === `https://github.com/${repo}/pull/${String(pr)}`
       ? run.pr_url
       : null;
+  return {
+    issue,
+    issueHref,
+    title: title || issue?.identifier || "Untitled run",
+    repo,
+    pr,
+    prHref,
+  };
+}
+
+export function RunHeading({
+  run,
+  href,
+  current,
+  onOpen,
+  labelId = false,
+}: {
+  run: Run;
+  href?: string;
+  current?: boolean;
+  labelId?: boolean;
+  onOpen?: React.MouseEventHandler<HTMLAnchorElement>;
+}) {
+  const { issue, issueHref, title, repo, pr, prHref } = runIdentity(run);
   return (
     <div className="space-y-1 wrap-anywhere">
       {href ? (
@@ -82,7 +96,10 @@ export function RunHeading({
             PR #{pr}
           </a>
         )}
-        <code title={run.run_id}>{run.run_id.slice(0, 8)}</code>
+        <code title={run.run_id}>
+          {labelId && "ID "}
+          {run.run_id.slice(0, 8)}
+        </code>
       </div>
     </div>
   );

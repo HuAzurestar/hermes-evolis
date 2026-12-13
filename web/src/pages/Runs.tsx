@@ -1,27 +1,22 @@
-import { WorkbenchShell } from "../WorkbenchShell.js";
+import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
-  readFilters,
-  sorts,
-  states,
-  statuses,
   useRunWorkset,
   worksetRows,
   worksetSearch,
+  readFilters,
 } from "./RunWorkset.js";
-import { useEffect, useLayoutEffect, useRef } from "react";
-import { RunAttention } from "./RunAttention.js";
-import { OpenSession } from "./OpenSession.js";
-import { RunHeading } from "./RunHeading.js";
+import { RunPane } from "./RunPane.js";
+import { RunFilters } from "./RunFilters.js";
+import { RunTable } from "./RunTable.js";
 import {
-  ReadError,
-  Timestamp,
-  TaskStateLabel,
-  buttonClass,
-  cellClass,
-  fieldClass,
-  linkClass,
-} from "./readViews.js";
-
+  buckets,
+  rowView,
+  compareRows,
+  type Sort,
+  type Bucket,
+} from "./runRows.js";
+import { ReadError, fieldClass, buttonClass } from "./readViews.js";
+import "./runs.css";
 // Keep the main-list scroll separate from the detail and rail scroll.
 const listScroll = new Map<string, number>();
 
@@ -33,11 +28,25 @@ export default function Runs({
   root: string;
 }) {
   const search = worksetSearch(window.location.search);
-  const filters = readFilters(search);
+
   const end = useRef<HTMLDivElement>(null);
   const runs = useRunWorkset(profile, search);
   const listKey = `${root}/runs${search}`;
-  const selected = new URLSearchParams(window.location.search).get("selected");
+  const [selected, setSelected] = useState(() =>
+    new URLSearchParams(window.location.search).get("selected"),
+  );
+  const [hidden, hide] = useState(false);
+  const [notes, setNotes] = useState<
+    Record<string, { id: string; text: string }[]>
+  >({});
+  const [term, searchFor] = useState("");
+  const [project, setProject] = useState("");
+  const [workflow, setWorkflow] = useState("");
+  const [statuses, setStatuses] = useState<Bucket[]>([...buckets]);
+  const [sort, setSort] = useState<Sort | undefined>(() =>
+    readFilters(search).sort ? undefined : { key: "Status", dir: 1 },
+  );
+  const [now, tick] = useState(() => new Date());
   useLayoutEffect(() => {
     window.scrollTo(0, listScroll.get(listKey) ?? 0);
     const remember = () => {
@@ -52,7 +61,15 @@ export default function Runs({
   const canAutoLoad = hasNextPage && !isFetching && !runs.isError;
   useEffect(() => {
     const target = end.current;
-    if (!target || !canAutoLoad || typeof IntersectionObserver === "undefined")
+    if (
+      !target ||
+      !canAutoLoad ||
+      term ||
+      workflow ||
+      project ||
+      statuses.length !== buckets.length ||
+      typeof IntersectionObserver === "undefined"
+    )
       return;
     const observer = new IntersectionObserver(
       (entries) => {
@@ -60,132 +77,162 @@ export default function Runs({
           void fetchNextPage({ cancelRefetch: false });
         }
       },
-      { rootMargin: "240px" },
+      { root: target.parentElement, rootMargin: "0px 0px 60px" },
     );
     observer.observe(target);
     return () => {
       observer.disconnect();
     };
-  }, [canAutoLoad, fetchNextPage]);
+  }, [canAutoLoad, fetchNextPage, term, project, workflow, statuses]);
 
   const totals = runs.data?.pages[0];
   const items = worksetRows(runs.data?.pages);
 
+  useEffect(() => {
+    const next = Math.min(
+      ...items
+        .map((x) => Date.parse(x.execution_observed_until ?? ""))
+        .filter((t) => t > now.getTime()),
+    );
+    const timer = setTimeout(
+      () => {
+        tick(new Date());
+      },
+      Math.min(60000, Math.max(10, next - Date.now() + 5)),
+    );
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [items, now]);
+  const views = items.map(rowView);
+  const query = term.trim().toLowerCase();
+  const rows = views.filter(
+    ({ values: v, status }) =>
+      statuses.includes(status) &&
+      (!project || v.Project === project) &&
+      (!workflow || v.WF === workflow) &&
+      [v.Title, v.Issue, v.ID].some((value) =>
+        value.toLowerCase().includes(query),
+      ),
+  );
+  if (sort) rows.sort((a, b) => compareRows(sort, a, b));
+  const current = (rows.find((row) => row.values.ID === selected) ?? rows.at(0))
+    ?.run;
+  function select(id: string) {
+    setSelected(id);
+    hide(false);
+    const url = new URL(window.location.href);
+    url.searchParams.set("selected", id);
+    window.history.replaceState(null, "", url);
+  }
+  const href = (id: string) =>
+    `${root}/runs/${encodeURIComponent(id)}${search}`;
   return (
-    <section className="space-y-4">
-      <h1 className="text-2xl font-semibold">Runs</h1>
-      <WorkbenchShell
-        railLabel="Run filters"
-        contextLabel="Run totals"
-        rail={
-          <div className="space-y-3">
-            <h2>Filters</h2>{" "}
-            <form
-              method="get"
-              action={`${root}/runs`}
-              className="grid gap-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const params = new URLSearchParams();
-                for (const [key, value] of new FormData(event.currentTarget)) {
-                  if (typeof value === "string" && value.trim())
-                    params.set(key, value.trim());
-                }
-                window.history.pushState(
-                  null,
-                  "",
-                  `${root}/runs${params.size ? `?${params}` : ""}`,
-                );
-                window.dispatchEvent(new PopStateEvent("popstate"));
+    <section className="space-y-2">
+      <RunFilters root={root} search={search} />
+      <div className="workbench run-desk" data-closed={hidden || !current}>
+        <div className="min-w-0 space-y-2">
+          <div
+            className="run-controls"
+            role="group"
+            aria-label="Execution status"
+          >
+            {buckets.map((s) => {
+              const count = views.filter((x) => x.status === s).length;
+              return count ? (
+                <button
+                  type="button"
+                  key={s}
+                  aria-pressed={statuses.includes(s)}
+                  data-bucket={s}
+                  onClick={() => {
+                    setStatuses(
+                      statuses.includes(s)
+                        ? statuses.filter((x) => x !== s)
+                        : [...statuses, s],
+                    );
+                  }}
+                >
+                  {s} {count}
+                </button>
+              ) : null;
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setStatuses([...buckets]);
               }}
             >
-              <label className="grid gap-1">
-                Status
-                <select
-                  className={fieldClass}
-                  name="status"
-                  defaultValue={filters.status ?? ""}
-                >
-                  <option value="">All</option>
-                  {statuses.map((status) => (
-                    <option key={status} value={status}>
-                      {status === "active" ? "Execution eligible" : status}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="grid gap-1">
-                Task state
-                <select
-                  className={fieldClass}
-                  name="state"
-                  defaultValue={filters.state ?? ""}
-                >
-                  <option value="">All</option>
-                  {states.map((state) => (
-                    <option key={state}>{state}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="grid gap-1">
-                Workflow
-                <input
-                  className={fieldClass}
-                  name="workflow_id"
-                  defaultValue={filters.workflow_id ?? ""}
-                />
-              </label>
-              <label className="grid gap-1">
-                Sort
-                <select
-                  className={fieldClass}
-                  name="sort"
-                  defaultValue={filters.sort ?? "active_first"}
-                >
-                  {Object.entries(sorts).map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {label}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button className={buttonClass} type="submit">
-                Apply filters
-              </button>
-              <a className={linkClass} href={`${root}/runs`}>
-                Clear
-              </a>
-            </form>
-          </div>
-        }
-        context={
-          <div className="space-y-3">
-            <h2>Run overview</h2>{" "}
-            {totals?.total != null && (
-              <p className="text-sm" role="status">
-                {items.length.toLocaleString()} of{" "}
-                {totals.total.toLocaleString()} matching Runs
-                {totals.active != null &&
-                  ` · ${totals.active.toLocaleString()} eligible under the activity filter`}
-                {totals.awaiting_human != null &&
-                  ` · ${totals.awaiting_human.toLocaleString()} awaiting human input`}
-              </p>
-            )}
-            <nav
-              aria-label="Quick Run filters"
-              className="flex flex-wrap gap-3 text-sm"
+              All
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStatuses([
+                  "Blocked",
+                  "Stalled",
+                  "Running",
+                  "Queued",
+                  "Paused",
+                ]);
+              }}
             >
-              <a className={linkClass} href={`${root}/runs?status=active`}>
-                Execution-eligible Runs
-              </a>
-              <a className={linkClass} href={`${root}/approvals`}>
-                Pending approvals
-              </a>
-            </nav>
+              Open only
+            </button>
           </div>
-        }
-      >
-        <div className="space-y-4">
+          <div className="run-controls">
+            <input
+              type="search"
+              aria-label="Search Runs"
+              placeholder="Title, issue or Run ID"
+              className={fieldClass}
+              value={term}
+              onChange={(e) => {
+                searchFor(e.target.value);
+              }}
+            />
+            {(["Project", "WF"] as const).map((key) => (
+              <select
+                key={key}
+                aria-label={key === "WF" ? "Filter workflow" : "Filter project"}
+                value={key === "WF" ? workflow : project}
+                className={fieldClass}
+                onChange={(e) => {
+                  (key === "WF" ? setWorkflow : setProject)(e.target.value);
+                }}
+              >
+                <option value="">
+                  {key === "WF" ? "All workflows" : "All projects"}
+                </option>
+                {[
+                  ...new Set(
+                    views.map((row) => row.values[key]).filter(Boolean),
+                  ),
+                ]
+                  .sort()
+                  .map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
+              </select>
+            ))}
+            <span>
+              {rows.length} shown · {items.length} loaded
+              {totals?.total != null ? ` / ${totals.total}` : ""}
+            </span>
+            {hasNextPage && (
+              <span>Filters & sorting apply to loaded rows.</span>
+            )}
+            {hidden && current && (
+              <button
+                type="button"
+                onClick={() => {
+                  hide(false);
+                }}
+              >
+                Show details
+              </button>
+            )}
+          </div>
           {runs.isPending && <p role="status">Loading runs…</p>}
           {runs.isError && (
             <ReadError
@@ -204,95 +251,26 @@ export default function Runs({
           {totals?.complete === false && (
             <p role="status">The Run index is still catching up.</p>
           )}
-          {runs.isSuccess &&
-            totals?.complete !== false &&
-            items.length === 0 && <p>No runs match these filters.</p>}
-          {items.length > 0 && (
-            <div className="overflow-x-auto">
-              <table aria-label="Runs" className="w-full text-left text-sm">
-                <thead>
-                  <tr>
-                    <th scope="col" className={cellClass}>
-                      Run
-                    </th>
-                    <th
-                      scope="col"
-                      className={`${cellClass} hidden lg:table-cell`}
-                    >
-                      Workflow
-                    </th>
-                    <th scope="col" className={cellClass}>
-                      Status
-                    </th>
-                    <th
-                      scope="col"
-                      className={`${cellClass} hidden sm:table-cell`}
-                    >
-                      Task
-                    </th>
-                    <th
-                      scope="col"
-                      className={`${cellClass} hidden md:table-cell`}
-                    >
-                      Updated
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((run) => (
-                    <tr
-                      key={run.run_id}
-                      data-selected={
-                        run.run_id === selected ? "true" : undefined
-                      }
-                      className="data-[selected=true]:bg-slate-500/10"
-                    >
-                      <th scope="row" className={`${cellClass} font-normal`}>
-                        <RunHeading
-                          run={run}
-                          href={`${root}/runs/${encodeURIComponent(run.run_id)}${search}`}
-                          current={run.run_id === selected}
-                          onOpen={(event) => {
-                            if (
-                              event.button !== 0 ||
-                              event.metaKey ||
-                              event.ctrlKey ||
-                              event.shiftKey ||
-                              event.altKey
-                            )
-                              return;
-                            listScroll.set(listKey, window.scrollY);
-                            const params = new URLSearchParams(search);
-                            params.set("selected", run.run_id);
-                            window.history.replaceState(
-                              null,
-                              "",
-                              `${root}/runs?${params}`,
-                            );
-                          }}
-                        />
-                        <OpenSession {...run} />
-                      </th>
-                      <td className={`${cellClass} hidden lg:table-cell`}>
-                        {run.workflow_id}
-                      </td>
-                      <td className={cellClass}>
-                        <RunAttention run={run} />
-                      </td>
-                      <td className={`${cellClass} hidden sm:table-cell`}>
-                        {run.current_task ?? "—"}{" "}
-                        <TaskStateLabel value={run.state} />
-                      </td>
-                      <td className={`${cellClass} hidden md:table-cell`}>
-                        <Timestamp value={run.updated_at} />
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          {runs.isSuccess && !rows.length && (
+            <p>No matching Runs on loaded pages.</p>
           )}
-          <div ref={end} className="flex flex-wrap items-center gap-3">
+          {items.length > 0 && (
+            <RunTable
+              {...{
+                profile,
+                rows,
+                end,
+                listKey,
+                sort,
+                setSort,
+                select,
+                href,
+                now,
+              }}
+              selected={current?.run_id}
+            />
+          )}
+          <div className="flex flex-wrap items-center gap-3">
             {runs.isFetchingNextPage && (
               <span role="status">Loading more runs…</span>
             )}
@@ -310,7 +288,28 @@ export default function Runs({
             )}
           </div>
         </div>
-      </WorkbenchShell>
+        {!hidden && current && (
+          <RunPane
+            key={`${profile}:${current.run_id}:${current.revision}`}
+            run={current}
+            profile={profile}
+            href={href(current.run_id)}
+            notes={notes[current.run_id] ?? []}
+            add={(text) => {
+              setNotes((old) => ({
+                ...old,
+                [current.run_id]: [
+                  ...(old[current.run_id] ?? []),
+                  { id: crypto.randomUUID(), text },
+                ],
+              }));
+            }}
+            close={() => {
+              hide(true);
+            }}
+          />
+        )}
+      </div>
     </section>
   );
 }

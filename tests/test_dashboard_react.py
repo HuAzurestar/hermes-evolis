@@ -255,8 +255,8 @@ class DashboardReactTests(unittest.TestCase):
                 page.route('**/api/v1/**', api)
                 root = self.server.url + '/p/evolis/next'
                 page.goto(root + '/runs')
-                expect(page.get_by_text('Execution permission paused', exact=True)).to_be_visible()
-                page.locator(f'a[href="/p/evolis/next{detail}"]').click()
+                expect(page.locator('.run-pane').get_by_text('Execution permission paused', exact=True)).to_be_visible()
+                page.locator(f'.run-pane a[href="/p/evolis/next{detail}"]').click()
                 nodes_view = page.get_by_role('region', name='Narrated nodes')
                 turn_details = page.get_by_role('button', name='Inspect Turn details', exact=True)
                 expect(turn_details).to_have_attribute('aria-expanded', 'false')
@@ -323,7 +323,7 @@ class DashboardReactTests(unittest.TestCase):
         with patch.object(dashboard_react, 'BUNDLE_ROOT', PACKAGED_BUNDLE), sync_playwright() as browser_api:
             browser = browser_api.chromium.launch()
             try:
-                page = browser.new_page(viewport={'width': 1440, 'height': 900})
+                page = browser.new_page(viewport={'width': 1440, 'height': 400})
                 page.route('**/api/v1/**', api)
                 root = self.server.url + '/p/evolis/next'
                 page.goto(root + '/runs?sort=updated_desc&workflow_id=delivery')
@@ -332,10 +332,11 @@ class DashboardReactTests(unittest.TestCase):
                 refused = 'Host session ended · Wake delivery refused'
                 expect(table.get_by_text(refused, exact=True)).to_be_visible()
                 page.evaluate('window.__runWorkbenchSentinel = 42')
-                page.evaluate('window.scrollTo(0, document.body.scrollHeight)')
-                scroll_y = page.evaluate('window.scrollY')
+                page.locator('.run-list').evaluate('el => { el.scrollTop = el.scrollHeight }')
+                scroll_y = page.locator('.run-list').evaluate('el => el.scrollTop')
                 self.assertGreater(scroll_y, 0)
                 table.get_by_role('link', name='Work item 9', exact=True).click()
+                page.locator('.run-pane').get_by_role('link', name='Full trace', exact=False).click()
                 rail = page.get_by_role('navigation', name='Switch Run')
                 expect(rail.get_by_role('link', name='Work item 9')).to_have_attribute('aria-current', 'page')
                 self.assertEqual(rail.get_by_role('list').get_by_role('link').all_text_contents(),
@@ -355,7 +356,7 @@ class DashboardReactTests(unittest.TestCase):
                 rail.get_by_role('link', name='Back to runs').click()
                 expect(table.get_by_role('link', name='Work item 7')).to_have_attribute('aria-current', 'page')
                 self.assertEqual(page.evaluate('window.__runWorkbenchSentinel'), 42)
-                self.assertGreaterEqual(page.evaluate('window.scrollY'), scroll_y - 2)
+                self.assertGreaterEqual(page.locator('.run-list').evaluate('el => el.scrollTop'), scroll_y - 2)
                 self.assertEqual(list_reads, ['sort=updated_desc&workflow_id=delivery&view=workbench'])
             finally:
                 browser.close()
