@@ -2,6 +2,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
 import { RunAttention } from "./RunAttention.js";
 import { RunHeading } from "./RunHeading.js";
+import { OpenSession } from "./OpenSession.js";
 import { useRunWorkset, worksetRows, worksetSearch } from "./RunWorkset.js";
 import type { components } from "../api.js";
 import {
@@ -29,10 +30,14 @@ export function RunRail({
   profile,
   root,
   runId,
+  showSessions,
+  liveRun,
 }: {
   profile: string;
   root: string;
   runId: string;
+  showSessions: boolean;
+  liveRun: Schema["RunDetail"] | null;
 }) {
   const search = worksetSearch(window.location.search);
   const back = new URLSearchParams(search);
@@ -63,16 +68,26 @@ export function RunRail({
           railScroll.set(key, event.currentTarget.scrollTop);
         }}
       >
-        {rows.map((row) => (
-          <li key={row.run_id} className="rounded border border-slate-200 p-2">
-            <RunHeading
-              run={row}
-              href={`${root}/runs/${encodeURIComponent(row.run_id)}${search}`}
-              current={row.run_id === runId}
-            />
-            <RunAttention run={row} compact />
-          </li>
-        ))}
+        {rows.map((summary) => {
+          const selected = summary.run_id === runId;
+          const row = selected && liveRun ? liveRun : summary;
+          return (
+            <li
+              key={row.run_id}
+              className="rounded border border-slate-200 p-2"
+            >
+              <RunHeading
+                run={row}
+                href={`${root}/runs/${encodeURIComponent(row.run_id)}${search}`}
+                current={row.run_id === runId}
+              />
+              <RunAttention run={row} compact />
+              {showSessions && (!selected || liveRun) && (
+                <OpenSession {...row} profile={profile} compact />
+              )}
+            </li>
+          );
+        })}
       </ul>
       {query.hasNextPage && (
         <button
@@ -90,11 +105,13 @@ export function RunRail({
 }
 
 export function Milestones({
+  task,
   profile,
   runId,
 }: {
   profile: string;
   runId: string;
+  task?: string;
 }) {
   const [stage, setStage] = useState<(typeof stages)[number]>();
   const query = useInfiniteQuery({
@@ -112,6 +129,9 @@ export function Milestones({
     query.data?.pages.flatMap((page) =>
       page.items.map((row) => [row.revision, row] as const),
     ),
+  );
+  const visible = [...rows.values()].filter(
+    (row) => !task || row.task_name === task,
   );
   return (
     <section className="space-y-2" aria-label="Checkout milestones">
@@ -132,11 +152,11 @@ export function Milestones({
       </label>
       {query.isPending && <p role="status">Loading milestones…</p>}
       {query.isError && <p role="alert">Milestones unavailable.</p>}
-      {query.isSuccess && rows.size === 0 && (
-        <p>No milestones for this stage.</p>
+      {query.isSuccess && visible.length === 0 && (
+        <p>No matching milestones on loaded pages.</p>
       )}
       <ol className="space-y-2">
-        {[...rows.values()].map((row) => (
+        {visible.map((row) => (
           <li className="border-t border-slate-200 pt-2" key={row.revision}>
             <strong>{row.stage}</strong> · {row.task_name} · r{row.revision}
             <br />

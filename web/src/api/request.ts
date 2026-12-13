@@ -28,12 +28,14 @@ export async function readJson<T>(
   path: string,
   query: Query = {},
   media = "application/json",
+  signal?: AbortSignal,
 ): Promise<T> {
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) params.set(name, String(value));
   }
   const response = await fetch(`${path}${params.size ? `?${params}` : ""}`, {
+    signal,
     headers: { Accept: media },
     credentials: "same-origin",
     redirect: "error",
@@ -52,6 +54,11 @@ export async function readJson<T>(
   return (await response.json()) as T;
 }
 
-export function read<T>(profile: string, path: string, query?: Query) {
-  return readJson<T>(`${apiRoot(profile)}${path}`, query);
+export function read<T>(
+  profile: string,
+  path: string,
+  query?: Query,
+  signal?: AbortSignal,
+) {
+  return readJson<T>(`${apiRoot(profile)}${path}`, query, undefined, signal);
 }

@@ -22,10 +22,16 @@ export const listRunsLite = (
     liteMedia,
   );
 
-export const getRunSummary = (profile: string, runId: string) =>
+export const getRunSummary = (
+  profile: string,
+  runId: string,
+  signal?: AbortSignal,
+) =>
   read<ReadJson<operations["getRunSummary"]>>(
     profile,
     `${runPath(runId)}/summary`,
+    undefined,
+    signal,
   );
 export const getRunMilestones = (
   profile: string,

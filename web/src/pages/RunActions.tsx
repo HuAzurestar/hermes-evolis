@@ -8,6 +8,7 @@ interface Props {
   runId: string;
   csrf: string;
   recoveryOnly?: boolean;
+  revision?: number;
 }
 
 type Action =
@@ -22,6 +23,7 @@ export function RunActions({
   profile,
   runId,
   csrf,
+  revision,
   recoveryOnly = false,
 }: Props) {
   const client = useQueryClient();
@@ -35,12 +37,19 @@ export function RunActions({
   const [pruneWorktree, setPruneWorktree] = useState(false);
   const options = useQuery({
     queryKey: [profile, "run", runId, "actions"],
+    refetchOnMount: revision === undefined ? true : "always",
     queryFn: () => getRunActions(profile, runId),
   });
   const mutation = useMutation({
     retry: false,
     mutationFn: async (action: Action) => {
-      if (!options.data) throw new Error("Run actions are unavailable.");
+      if (
+        !options.data ||
+        options.isFetching ||
+        options.isError ||
+        (revision !== undefined && revision !== options.data.expected_revision)
+      )
+        throw new Error("Run actions are unavailable.");
       const { expected_revision, recovery } = options.data;
       switch (action) {
         case "cancel":
@@ -98,7 +107,15 @@ export function RunActions({
       ]);
     },
   });
-  const values = options.data;
+  if (revision !== undefined && options.isFetching)
+    return <p role="status">Checking available actions…</p>;
+  if (
+    revision !== undefined &&
+    options.isSuccess &&
+    options.data.expected_revision !== revision
+  )
+    return <p role="alert">Run changed. Refresh before taking action.</p>;
+  const values = options.isError ? undefined : options.data;
   const confirming =
     confirmCancel !== null && confirmCancel === values?.expected_revision;
   const recovering =

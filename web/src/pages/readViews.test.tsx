@@ -6,6 +6,16 @@ import type { components } from "../api.js";
 import { getInsights } from "../api/client.js";
 import Insights from "./Insights.js";
 import Runs from "./Runs.js";
+import { safeFields } from "./RunPane.js";
+import {
+  bucket,
+  compareRows,
+  rowView,
+  shortWorkflow,
+  shortIds,
+  compactTime,
+} from "./runRows.js";
+import { RunAttention } from "./RunAttention.js";
 import Trace from "./Trace.js";
 import { IndexUnavailable, indexUnavailable } from "./readViews.js";
 
@@ -82,6 +92,96 @@ it("announces the possible index migration and automatic refresh", () => {
   expect(html).toContain("页面将自动刷新");
 });
 
+it("keeps filter membership independent of a verified execution lease", () => {
+  const active = {
+    ...run,
+    activity: "active",
+    control_state: "active",
+    state: "R",
+    queued_delegation: null,
+    wait_cause: null,
+    execution_state: "active",
+    execution_reason: "execution_lease",
+  } as const;
+  const renderStatus = (until: string | null) =>
+    renderToStaticMarkup(
+      <RunAttention run={{ ...active, execution_observed_until: until }} />,
+    );
+  for (const until of [null, "2000-01-01T00:00:00Z"]) {
+    expect(renderStatus(until)).toContain(">Active<");
+    expect(renderStatus(until)).toContain("Execution unverified");
+  }
+  expect(renderStatus(new Date(Date.now() + 60_000).toISOString())).toContain(
+    "Execution lease verified",
+  );
+  expect(
+    renderToStaticMarkup(
+      <RunAttention
+        run={{ ...active, activity: "inactive", control_state: "completed" }}
+      />,
+    ),
+  ).not.toContain(">Inactive<");
+});
+
+it("does not infer session end from a pending wake or execution from its receipt", () => {
+  const waiting = {
+    ...run,
+    control_state: "active",
+    wait_cause: null,
+    queued_delegation: null,
+  } as const;
+  const pending = renderToStaticMarkup(<RunAttention run={waiting} />);
+  expect(pending).toContain("Pending wake");
+  expect(pending).not.toContain("session ended");
+  const consumed = renderToStaticMarkup(
+    <RunAttention
+      run={{
+        ...waiting,
+        state: "R",
+        activity: "active",
+        wake_delivery: {
+          state: "consumed",
+          reason: null,
+          backoff_seconds: null,
+          retry_at: null,
+        },
+      }}
+    />,
+  );
+  expect(consumed).toContain("Wake consumed");
+  expect(consumed).toContain("Execution unverified");
+});
+
+it("prioritizes answerable input over session end and stale wake facts", () => {
+  const waiting = {
+    ...run,
+    activity: "awaiting_human",
+    state: "B",
+    answerable: true,
+    interaction_kind: "input",
+    execution_state: "needs_human",
+    wait_cause: null,
+    queued_delegation: null,
+    status_label: "会话已结束（待恢复/接管）",
+    wake_delivery: {
+      state: "rejected",
+      reason: "session_not_local",
+      backoff_seconds: null,
+      retry_at: null,
+    },
+  } as const;
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(
+      <RunAttention compact={compact} run={waiting} />,
+    );
+    expect(html).toContain(">Inactive<");
+    expect(html).toContain("<strong>Input required</strong>");
+    expect(html.indexOf("Host session ended")).toBeGreaterThan(
+      html.indexOf("Input required"),
+    );
+  }
+});
+
 it("reads Runs filters from the URL and renders observed activity separately from control state", () => {
   const html = render(
     <Runs profile={profile} root={root} />,
@@ -145,7 +245,10 @@ it("uses the issue title and short Run ID, and links only a matching pull reques
     pageParams: [undefined],
   });
   expect(html).toContain("Migrate Dashboard");
-  expect(html).toContain(`>${runId.slice(0, 8)}</code>`);
+  expect(html).toContain(`title="${runId}">${runId.slice(0, 5)}</code>`);
+  expect(html).toContain(
+    `ID <code title="${runId}">${runId.slice(0, 8)}</code>`,
+  );
   expect(html).toContain(`href="${issueUrl}"`);
   expect(html).toContain(`href="${candidate.pr_url}"`);
   const mismatched = render(page, key, {
@@ -179,7 +282,9 @@ it("keeps earlier Run rows, deduplicates shifted entries and offers a manual nex
     },
   );
   expect(
-    html.match(new RegExp(`href="${root}/runs/${runId}"`, "g")),
+    html
+      .split("</table>")[0]
+      .match(new RegExp(`href="${root}/runs/${runId}"`, "g")),
   ).toHaveLength(1);
   expect(html).toContain("First result");
   expect(html).toContain("Second result");
@@ -250,3 +355,59 @@ it.each([
     }
   },
 );
+it("projects only verified live leases as Running and redacts raw fields", () => {
+  const row: Schema["RunDetail"] = {
+    ...run,
+    control_state: "active",
+    state: "R",
+    activity: "active",
+    execution_state: "active",
+    execution_reason: "execution_lease",
+    execution_observed_until: "2099-03-02T00:00:00Z",
+    wait_cause: null,
+    queued_delegation: null,
+    session_id: "private",
+    resume_command: "private",
+    session_url: "private",
+    revision: 0,
+  };
+  expect(bucket(row)).toBe("Running");
+  expect(bucket({ ...row, control_state: "session_ended" })).toBe("Stalled");
+  expect(bucket({ ...row, control_state: "failed" })).toBe("Failed");
+  expect(bucket({ ...row, execution_observed_until: null })).toBe("Stalled");
+  expect(
+    bucket({ ...row, execution_observed_until: "2001-01-01T00:00:00Z" }),
+  ).toBe("Stalled");
+  expect(bucket({ ...row, observation_reason: "lease_unverified" })).toBe(
+    "Stalled",
+  );
+  expect(bucket({ ...row, control_state: "paused" })).toBe("Paused");
+  expect(bucket({ ...row, execution_state: "paused_ghost" })).toBe("Paused");
+  expect(bucket({ ...row, execution_state: "needs_human" })).toBe("Blocked");
+  expect(
+    bucket({ ...row, execution_state: "terminal", control_state: "completed" }),
+  ).toBe("Succeeded");
+  expect(safeFields(row)).toMatchObject({ Revision: 0, Answerable: false });
+  expect(safeFields(row)).not.toHaveProperty("Project");
+  expect(JSON.stringify(safeFields(row))).not.toContain("private");
+  const left = rowView({ ...row, project_label: "Alpha" }),
+    right = rowView({ ...row, project_label: "Beta" });
+  expect(compareRows({ key: "Project", dir: 1 }, left, right)).toBeLessThan(0);
+});
+it("disambiguates IDs and formats the local calendar without changing route keys", () => {
+  const ids = shortIds(["abcde111", "abcde112", "abcde25", "123456"]);
+  expect([...ids.values()]).toEqual([
+    "12345",
+    "abcde111",
+    "abcde112",
+    "abcde2",
+  ]);
+  expect(shortWorkflow("super-ultra-demo-lalala")).toBe("sudl");
+  const now = new Date(2026, 1, 1, 9, 2);
+  expect(compactTime(null, now)).toBe("—");
+  expect(compactTime(now.toISOString(), now)).toBe("09:02");
+  expect(compactTime(new Date(2026, 0, 31).toISOString(), now)).toBe("01-31");
+  expect(compactTime(new Date(2025, 11, 31).toISOString(), now)).toBe(
+    "2025-12-31",
+  );
+});
