@@ -61,6 +61,8 @@ class AwaitStore:
                        'payload TEXT NOT NULL, due_at REAL)')
             db.execute('CREATE TABLE IF NOT EXISTS wake_requests (id TEXT PRIMARY KEY REFERENCES awaits(id), '
                        'acknowledged INTEGER NOT NULL DEFAULT 0)')
+            db.execute('CREATE TABLE IF NOT EXISTS retired_wakes (id TEXT PRIMARY KEY REFERENCES awaits(id), '
+                       'reason TEXT NOT NULL, run_revision INTEGER NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS await_due ON awaits(due_at, id)')
 
     @classmethod
@@ -124,8 +126,32 @@ class AwaitStore:
                 wakes.append(WakeRequest(state.spec.await_id, state.readback, state.spec.scope))
             return wakes
 
+    def pending_states(self) -> Generator[AwaitState, None, None]:
+        """Walk the outbox without holding a lock across handoff or starving later owners."""
+        cursor = 0
+        while True:
+            with self._db() as db:
+                rows = db.execute('SELECT w.rowid, a.payload FROM wake_requests w JOIN awaits a ON w.id = a.id '
+                                  'WHERE w.acknowledged = 0 AND w.rowid > ? ORDER BY w.rowid LIMIT 100',
+                                  (cursor,)).fetchall()
+            if not rows:
+                return
+            cursor = rows[-1][0]
+            for _, payload in rows:
+                yield _decode(payload)
+
+    def retire_wake(self, await_id: str, reason: str, revision: int) -> None:
+        """Archive a fenced request with its ledger revision, never as a successful delivery."""
+        with self._db() as db:
+            if db.execute('DELETE FROM wake_requests WHERE id = ? AND acknowledged = 0', (await_id,)).rowcount:
+                db.execute('INSERT INTO retired_wakes VALUES (?, ?, ?)', (await_id, reason, revision))
+
+    def retirement(self, await_id: str) -> tuple[str, int] | None:
+        with self._db() as db:
+            return db.execute('SELECT reason, run_revision FROM retired_wakes WHERE id = ?', (await_id,)).fetchone()
+
     def acknowledge_wake(self, await_id: str) -> bool:
-        """Call only after the unique host consumer has verified delivery."""
+        """Confirm durable handoff to the unique delivery owner, not host admission or turn consumption."""
         with self._db() as db:
             return bool(db.execute('UPDATE wake_requests SET acknowledged = 1 WHERE id = ? AND acknowledged = 0',
                                    (await_id,)).rowcount)

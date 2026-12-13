@@ -16,7 +16,8 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
-from .promotion_await import PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, release_engine, release_readback
+from .promotion_await import (PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, reconcile_outbox,
+                              release_delivery_id, release_engine, release_readback)
 from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
 from .wake_state import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, WakeLease, WakeState, wake_request_scope
 
@@ -189,7 +190,7 @@ class ExternalAwait:
         self.lease = WakeLease(binding.profile_root)
         self._scope_instance = uuid4().hex
         self.wake_handlers = {}
-        self._release_engine = None
+        self._release_engine = self._journal = None
 
     def register_wake_handler(self, name, handler):
         """Register a trusted in-process handler before supervise; never load from a request."""
@@ -365,6 +366,7 @@ class ExternalAwait:
 
     def _sweep_locked(self):
         self.wake_state.drain(self.store, self.wake_handlers, self.stopped)
+        self._journal = reconcile_outbox(self.binding.profile_root, self.store, _owns, self._journal)
         for snapshot in self.store.list_runs():
             if self.stopped.is_set():
                 break
@@ -390,15 +392,15 @@ class ExternalAwait:
                    and x.get('operation_id') == waiting), None)
         if not op or not _owns(snapshot, op, 'Q'):
             return
-        if (control.get('session_ended') and not detached_local(control)
-                and op.get('provider') != PROMOTION_RELEASE):
+        disconnected = control.get('session_ended') and not detached_local(control)
+        if disconnected and op.get('provider') != PROMOTION_RELEASE:
             return
         observer = self.observers.get(op.get('provider'))
         if not observer:
             return
         result = self._read_release(snapshot, op) if op.get('provider') == PROMOTION_RELEASE else observer.observe(
             self.binding.profile_root, snapshot, op['target'])
-        if result is None or self.stopped.is_set() or not self.available():
+        if disconnected or result is None or self.stopped.is_set() or not self.available():
             return
         event = None
         if observer.action == 'external_role':
@@ -408,8 +410,7 @@ class ExternalAwait:
             result, event = observed
         # CAS against the exact revision that authorized the provider read.
         # The result, unchanged claim, R and durable wake ID publish together.
-        fid = (sha256(f"release-wake:{op['operation_id']}".encode()).hexdigest()[:32]
-               if op.get('provider') == PROMOTION_RELEASE else uuid4().hex)
+        fid = release_delivery_id(op) if op.get('provider') == PROMOTION_RELEASE else uuid4().hex
         finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
                       stop_revision=control.get('stop_revision'))
         if event is not None:
@@ -443,7 +444,9 @@ class ExternalAwait:
                 return
         did = finish['delivery_id']
         offer = {'candidate': candidate, 'delivery_id': did}
-        if any(e.get('delivery_id') == did and e['kind'] == 'delivery_consumed'
+        received = {'delivery_consumed', 'delivery_accepted'} if finish.get('provider') == PROMOTION_RELEASE else {
+            'delivery_consumed'}
+        if any(e.get('delivery_id') == did and e['kind'] in received
                for e in run_events.read_observations(self.store, snapshot)):
             return
         now = self.clock()

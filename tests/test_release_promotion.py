@@ -578,7 +578,7 @@ class ReleasePromotionTests(unittest.TestCase):
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'awaiting_ready_release_ci')
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'github_checks_pending_or_blocked')
             merge.assert_not_called()
-            checks[8].update(id=checks[8]['id'] + 1, display_title=READY_TITLE)
+            checks[8].update(id=checks[8]['id'] + 1, run_attempt=1, display_title=READY_TITLE)
             if not native:  # Old deployments could leave a superseded Draft open.
                 prs[7].update(state='open')
             self.assertEqual(stage(promotion.LAND, merge=True)['state'], 'fixed_tag_pending')
@@ -636,7 +636,7 @@ class ReleasePromotionTests(unittest.TestCase):
             if len(attempts) == 1:
                 raise promotion.gh.TransientNetworkError('fixture connection reset')
             pr.update(draft=False)
-        verified_ci = dict(id=10, status='completed', conclusion='success', display_title=READY_TITLE)
+        verified_ci = dict(id=10, run_attempt=1, status='completed', conclusion='success', display_title=READY_TITLE)
         with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
               patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 8}, {'id': 9}, {'id': 9}, verified_ci]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),

@@ -616,7 +616,6 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     gh._require(validate_head(cwd, facts) == (head, facts['tree_sha']), 'Candidate drifted before landing.')
     def read_pr():
         return pr_facts(cwd, facts, head, number)
-
     def allowed():
         return (validate_head(cwd, facts) == (head, facts['tree_sha'])
                 and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None)
@@ -649,7 +648,8 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     gh._require(approval(snapshot, 'merge', facts) is None, 'Merge authorization expired before merging.')
     authorize(reserve=True, write_key='merge:' + head)
     def retry():
-        gh._require(_evolis_checks(cwd, facts, ready_after=checkpoint) and allowed(), 'Merge retry preconditions changed.')
+        pin = landing_gate.ready_pin(facts, checkpoint, run) if prior else None
+        gh._require(_evolis_checks(cwd, facts, ready_after=checkpoint, ready=pin) and allowed(), 'Merge retry denied.')
         authorize(reserve=True, write_key='merge-retry:' + head)
 
     merge_with_readback(lambda: gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head), read_pr, retry)

@@ -8,12 +8,32 @@ from typing import Any
 from ...core.await_engine import Observation  # noqa: TID252 - relocatable Hermes payload
 from .ci_observer import GitHubReadError, decode_gh_json, read_gh_bytes, validate_pr_target
 
-__all__ = ['READY_CI', 'FIXED_CD', 'READY_TITLE', 'ReleaseObserver']
+__all__ = ['READY_CI', 'FIXED_CD', 'READY_TITLE', 'ReleaseObserver', 'select_ready_run']
 
 READY_CI = 'release_ready_ci'
 FIXED_CD = 'release_fixed_cd'
 READY_TITLE = 'Evolis Release CI: ready_for_review'
 _SHA = re.compile(r'[0-9a-f]{40}')
+
+
+def select_ready_run(rows, target):
+    """Use one selector for observation, landing and merge retry; never substitute an edited run."""
+    def linked(pr):
+        return (str(pr['number']) == target['pr_number'] and pr['head']['sha'] == target['head_sha']
+                and pr['base']['ref'] == target['base_branch'] and pr['base']['sha'] == target['base_sha'])
+
+    candidates = (row for row in rows if row['event'] == 'pull_request' and row['head_sha'] == target['head_sha']
+                  and type(row['id']) is int and row['id'] > int(target['ready_after'])
+                  and row.get('display_title') == READY_TITLE and any(map(linked, row['pull_requests'])))
+    if pinned := target.get('actions_run_id'):
+        selected = next((r for r in candidates if str(r['id']) == pinned), None)
+    else:
+        selected = min(candidates, key=lambda r: r['id'], default=None)
+    if selected is None or type(selected.get('run_attempt')) is not int or selected['run_attempt'] < 1:
+        return None
+    if pinned and str(selected['run_attempt']) != target.get('actions_attempt'):
+        return None
+    return selected
 
 
 class ReleaseObserver:
@@ -67,8 +87,10 @@ class ReleaseObserver:
         rows = payload['workflow_runs']
         if not isinstance(rows, list) or payload['total_count'] != len(rows):
             raise GitHubReadError('incomplete_workflow_history')
+        if self.kind == READY_CI:
+            return select_ready_run(rows, target)
         candidates = [row for row in rows if row['event'] == event and row['head_sha'] == sha
-                      and self._matches(row, target)]
+                      and row['head_branch'] == target['base_branch']]
         if pinned := target.get('actions_run_id'):
             return next((r for r in candidates if (str(r['id']), str(r['run_attempt'])) ==
                          (pinned, target['actions_attempt'])), None)
@@ -91,14 +113,6 @@ class ReleaseObserver:
                                'Inspect the pinned workflow attempt; no write was authorized.', identity=identity)
         return Observation('passed', 'ci_passed' if ci else 'cd_passed', f'{workflow} succeeded for {sha}.', link,
                            'Read back the original landing under its existing approval gates.', identity=identity)
-
-    def _matches(self, row: dict[str, Any], target: Mapping[str, str]) -> bool:
-        if self.kind == FIXED_CD:
-            return row['head_branch'] == target['base_branch']
-        return (row['id'] > int(target['ready_after']) and row['display_title'] == READY_TITLE
-                and any(str(pr['number']) == target['pr_number'] and pr['head']['sha'] == target['head_sha']
-                        and pr['base']['ref'] == target['base_branch'] and pr['base']['sha'] == target['base_sha']
-                        for pr in row['pull_requests']))
 
     @staticmethod
     def _failure(cause: str, detail: str) -> Observation:

@@ -7,10 +7,11 @@ from ...connectors.github.release_observer import (  # noqa: TID252 - relocatabl
     FIXED_CD,
     READY_CI,
     READY_TITLE,
+    select_ready_run,
 )
 
 __all__ = ['CandidateCI', 'PromotionStage', 'draft_ci_status', 'fixed_tag_status', 'landing_ci_status', 'ready_ci',
-           'ready_readback', 'release_wait_result', 'tested_candidate', 'verify_options']
+           'ready_pin', 'ready_readback', 'release_wait_result', 'tested_candidate', 'verify_options']
 
 
 @dataclass(frozen=True)
@@ -57,6 +58,17 @@ def draft_ci_status(snapshot, candidate: CandidateCI, tool):
     return None
 
 
+def _ready_reader(facts, checkpoint, identity):
+    target = {k: str(facts[k]) for k in ('pr_number', 'head_sha', 'base_sha', 'base_branch')}
+    target.update(ready_after=str(checkpoint), **identity)
+    return lambda rows: select_ready_run(rows, target)
+
+
+def ready_pin(facts, checkpoint, run):
+    return _ready_reader(facts, checkpoint, {'actions_run_id': str(run['id']),
+                                             'actions_attempt': str(run['run_attempt'])})
+
+
 def ready_ci(snapshot, candidate: CandidateCI, prior, pr, checks):
     facts, cwd = candidate.facts, candidate.cwd
     checkpoint = prior[-1].get('ready_after', 0) if prior else 0
@@ -64,16 +76,19 @@ def ready_ci(snapshot, candidate: CandidateCI, prior, pr, checks):
                                    ready_after=str(checkpoint)) if prior else None)
     if awaited and awaited['outcome'] != 'passed':
         return None, {**facts, 'ready': False, 'state': 'release_ci_wait_failed', 'external_readback': awaited}
-    run = candidate.read(cwd, facts)
+    selector = _ready_reader(facts, checkpoint, awaited['identity'] if awaited else {}) if prior else None
+    run = candidate.read(cwd, facts, ready=selector)
     if awaited:
         pinned = awaited['identity']
         if (str(run.get('id')), str(run.get('run_attempt'))) != (pinned['actions_run_id'], pinned['actions_attempt']):
             return None, {**facts, 'ready': False, 'state': 'release_ci_attempt_changed', 'external_readback': awaited}
-    if prior and run.get('id', 0) > checkpoint and run.get('display_title') != READY_TITLE:
+    if prior and run.get('id', 0) > checkpoint and (run.get('display_title') != READY_TITLE
+            or type(run.get('run_attempt')) is not int or run['run_attempt'] < 1):
         return None, {**facts, 'ready': False, 'state': 'awaiting_ready_release_ci', 'draft': False}
     if (pr.get('draft') is not False or pr.get('mergeable_state') != 'clean' or pr.get('mergeable') is not True
             or run.get('id', 0) <= checkpoint or run.get('status') != 'completed' or run.get('conclusion') != 'success'
-            or not checks(cwd, facts, ready_after=checkpoint)):
+            or not checks(cwd, facts, ready_after=checkpoint,
+                          ready=ready_pin(facts, checkpoint, run) if prior else None)):
         return None, {**facts, 'ready': False, 'state': 'github_checks_pending_or_blocked', 'draft': pr.get('draft')}
     return run, None
 
