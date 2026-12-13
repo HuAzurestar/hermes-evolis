@@ -1,7 +1,6 @@
-"""Run with PYTHONPATH=src:tests python web/src/pages/train/tests/browser.py BUNDLE OUT.
+"""Exercise the shipped Train route on disposable Dashboard and operator sites.
 
-Only the page mount is substituted. Both HTTP transports, admission and writes
-use the real implementation against the existing disposable Dashboard fixture.
+Run with PYTHONPATH=src:tests python web/src/pages/train/tests/browser.py OUT.
 """
 import os
 import sys
@@ -41,7 +40,7 @@ def check(case, browser, out):
         if operator:
             page.context.add_cookies([{'name': 'operator', 'value': 'fixture', 'url': site + '/'}])
 
-        def observe(response):
+        def observe(response, site=site):
             request = response.request
             path = urlsplit(request.url).path
             if '/train/' in path:
@@ -54,8 +53,29 @@ def check(case, browser, out):
                     reads.append(leaf)
 
         page.on('response', observe)
-        # No product /train route exists on this base. Only replace the test bundle.
-        assert page.goto(site + '/p/default/runs').status == 200
+        train_url = site + '/p/default/train'
+        if operator:
+            assert page.goto(site + '/p/default/runs').status == 200
+            page.evaluate("""() => {
+                window.sameTrainDocument = true;
+                window.trainTimes = {};
+                document.addEventListener('click', () => {
+                    const start = performance.now();
+                    const observer = new MutationObserver(() => {
+                        for (const [key, selector] of Object.entries({shell:'.train-desk', queue:'.train-table tbody tr', batches:'.train-batch'})) {
+                            if (document.querySelector(selector)) window.trainTimes[key] ??= performance.now() - start;
+                        }
+                        if (window.trainTimes.batches) observer.disconnect();
+                    });
+                    observer.observe(document.body, {childList:true, subtree:true});
+                }, {once:true, capture:true});
+            }""")
+            page.get_by_role('link', name='Train', exact=True).click()
+            expect(page).to_have_url(train_url)
+            assert page.evaluate('window.sameTrainDocument')
+        else:
+            assert page.goto(train_url).status == 200
+        expect(page.get_by_role('link', name='Train', exact=True)).to_have_attribute('aria-current', 'page')
         expect(page.locator('.train-node')).to_have_count(4)
         expect(page.locator('.train-batch')).to_have_count(2)
         expect(page.locator('.train-batch').first).to_contain_text(solo[:8])
@@ -65,10 +85,15 @@ def check(case, browser, out):
         expect(page.locator('details')).to_have_count(0)
         if not operator:
             expect(page.get_by_label('Pause reason')).to_be_disabled()
-            expect(page.get_by_role('combobox')).to_be_disabled()
+            expect(page.get_by_label('Predecessor for', exact=False)).to_be_disabled()
             assert not posts
             page.context.close()
             continue
+        print('Operator SPA click to DOM (local ms, one sample):', page.evaluate('window.trainTimes'))
+        page.locator('.train-batch').last.scroll_into_view_if_needed()
+        page.screenshot(path=out / 'train-assembly.png', animations='disabled', scale='css')
+        page.locator('.train-desk h1').scroll_into_view_if_needed()
+        page.evaluate('window.scrollTo(0,0)')
         for width, height, scheme in [(1440, 900, 'light'), (1280, 800, 'dark'), (390, 844, 'light')]:
             page.set_viewport_size({'width': width, 'height': height})
             page.emulate_media(color_scheme=scheme)
@@ -78,55 +103,102 @@ def check(case, browser, out):
             page.screenshot(path=out / f'train-{width}.png', animations='disabled', scale='css')
         page.set_viewport_size({'width': 1440, 'height': 900})
 
-        def button(label):
+        def button(label, page=page):
             return page.get_by_role('button', name=label, exact=True)
 
+        expect(page.locator('.train-membership')).to_have_count(1)
+        button('Dependencies').click()
+        expect(page.locator('.train-membership')).to_have_count(0)
+        button('Batches').click()
+        expect(page.locator('svg path[marker-end]')).to_have_count(0)
+        button('Focus').click()
+        expect(page.locator('.train-node')).to_have_count(2)
+        button('All').click()
         page.get_by_label('Pause reason').fill('Isolated rehearsal')
         button('Pause train').click()
         button('Cancel').click()
         assert control.read('config')['revision'] == 4 and not posts
         button('Pause train').click()
         button('Confirm change').click()
-        expect(page.get_by_role('status')).to_contain_text('Verified at revision 5')
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Verified at revision 5')
         assert control.read('config')['paused']
         button('Resume train').click()
         button('Confirm change').click()
-        expect(page.get_by_role('status')).to_contain_text('Verified at revision 6')
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Verified at revision 6')
         assert not control.read('config')['paused']
         page.get_by_role('button', name=right).click()
-        page.get_by_role('combobox').select_option(solo)
+        page.get_by_label('Predecessor for', exact=False).select_option(solo)
         button('Add dependency').click()
         button('Confirm change').click()
-        expect(page.get_by_role('status')).to_contain_text('Verified at revision 7')
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Verified at revision 7')
         assert control.read('graph')['dag']['nodes'][2]['after'] == [solo]
         expect(page.locator('svg path[marker-end]')).to_have_count(4)
+        button('Group same prerequisites').click()
+        expect(page.locator('.train-table tbody tr')).to_have_count(3)
         page.get_by_label('Pause reason').fill('Stale intent')
         button('Pause train').click()
         control.fleet.set_pause(7, paused=True, reason='Concurrent change')
         button('Confirm change').click()
-        expect(page.get_by_role('status')).to_contain_text('Revision conflict')
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Revision conflict')
         expect(page.get_by_text('Concurrent change')).to_be_visible()
         assert control.read('config')['revision'] == 8
         assert control.read('config')['pause_reason'] == 'Concurrent change'
         assert control.read('plan')['batches'] == [[solo], [left, right]]
+        button('Policy').click()
+        page.get_by_label('Maximum batch size').fill('2')
+        button('Review limit').click()
+        button('Confirm change').click()
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Verified at revision 9')
+        assert control.read('config')['max_pack_size'] == 2
+        button('Plan node').click()
+        page.get_by_label('Planned node ID').fill('d' * 32)
+        page.get_by_label('Priority', exact=False).fill('20')
+        page.get_by_label('no_pack · solo only').check()
+        button('Review node').click()
+        button('Confirm change').click()
+        expect(page.locator('.train-desk').get_by_role('status')).to_contain_text('Verified at revision 10')
+        planned = control.read('graph')['dag']['nodes'][-1]
+        assert planned['run_id'] == 'd' * 32 and planned['source_run_id'] is None
+        assert planned['priority'] == 20 and planned['no_pack']
+        # Only external source registration is stubbed for these two actions.
+        for revision, label, key in [(10, 'Add Run', 'e'), (11, 'Bind Run', 'f')]:
+            if label == 'Bind Run':
+                page.get_by_role('button', name='d' * 32).click()
+            button(label).click()
+            page.get_by_label('Source Run ID').fill(key * 32)
+            button('Review node').click()
+            with patch('evolis.surfaces.train_control.register_source',
+                       return_value=RunNode(key * 32, None)) as register:
+                button('Confirm change').click()
+                expect(page.locator('.train-desk').get_by_role('status')).to_contain_text(
+                    f'Verified at revision {revision + 1}')
+                register.assert_called_once()
+                assert register.call_args.args[2] == key * 32
+        bound = control.read('graph')['dag']['nodes']
+        assert not any(node['run_id'] == 'd' * 32 for node in bound)
+        assert any(node['source_run_id'] == 'f' * 32 and node['priority'] == 20 and node['no_pack'] for node in bound)
+        assert page.reload().status == 200
+        expect(page.locator('.train-node')).to_have_count(6)
         blockers = page.get_by_role('heading', name='Blockers')
         blockers.scroll_into_view_if_needed()
         expect(blockers).to_be_in_viewport()
         page.context.close()
-    assert posts == [('pause', 4, 200), ('pause', 5, 200), ('graph', 6, 200), ('pause', 7, 409)], posts
-    assert sorted(reads) == sorted(['graph', 'queue', 'plan', 'config'] * 6), reads
+    assert posts == [('pause', 4, 200), ('pause', 5, 200), ('graph', 6, 200), ('pause', 7, 409),
+                     ('config', 8, 200), ('graph', 9, 200), ('graph', 10, 200), ('graph', 11, 200)], posts
+    assert set(reads) == {'graph', 'queue', 'plan', 'config'}, reads
+    assert min(reads.count(leaf) for leaf in set(reads)) >= 11, reads
     assert not errors, errors
-    print('PASS: direct read-only, operator proxy, 255 | 251+230, cancel, pause/resume, dep, stale conflict')
-    print('GETs:', len(reads), 'POSTs (endpoint, revision, status):', posts, 'final revision: 8')
+    print('PASS: /p/default/train, SPA, reload, direct read-only, operator proxy, 255 | 251+230, cancel, pause/resume, dep, stale conflict, config, plan, add/attach (fixture sources)')
+    print('GETs:', len(reads), 'POSTs (endpoint, revision, status):', posts, 'final revision: 12')
 
 
 if __name__ == '__main__':
-    bundle, output = (Path(arg).resolve() for arg in sys.argv[1:])
+    output = Path(sys.argv[1]).resolve()
     output.mkdir(parents=True, exist_ok=False)
     fixture = runtime.CombinedDashboardTests()
     try:
         fixture.setUp()
-        with (patch.object(dashboard_react, 'BUNDLE_ROOT', bundle),
+        with (patch.object(dashboard_react, 'BUNDLE_ROOT', runtime.fixtures.PACKAGED_BUNDLE),
               patch.object(runtime.updates, 'check_releases', return_value=runtime.RELEASES),
               sync_playwright() as playwright):
             chromium = playwright.chromium.launch(channel=os.getenv('TRAIN_BROWSER_CHANNEL'))

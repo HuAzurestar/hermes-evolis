@@ -1,6 +1,7 @@
 .train-desk .workbench {
   grid-template-columns: minmax(0, 1fr);
   font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
 }
 .train-desk .workbench-rail {
   grid-column: 1/-1;
@@ -75,4 +76,50 @@
     max-height: max(26rem, calc(100dvh - 9rem));
     overflow: auto;
   }
+}
+.train-table {
+  overflow: auto;
+  max-height: 20rem;
+  margin-top: 0.5rem;
+}
+.train-table table {
+  width: 100%;
+  text-align: left;
+  white-space: nowrap;
+}
+.train-table :is(td, th) {
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--dashboard-line);
+}
+.train-table th {
+  color: var(--dashboard-muted);
+  background: var(--dashboard-canvas);
+  position: sticky;
+  top: 0;
+}
+.train-table td button {
+  display: block;
+}
+.train-table td div,
+.train-table td button {
+  min-height: 2rem;
+  line-height: 2rem;
+  padding-block: 0;
+}
+.train-key {
+  color: light-dark(#6d28d9, #c4b5fd);
+}
+.train-membership {
+  stroke: light-dark(#7c3aed, #c4b5fd);
+}
+.train-desk .workbench-context section:first-child {
+  margin-top: 0;
+}
+.train-desk .workbench-context .segment {
+  font-size: 0.8rem;
+}
+.train-desk ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: 0.75rem;
 }

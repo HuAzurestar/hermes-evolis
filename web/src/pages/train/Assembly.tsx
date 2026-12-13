@@ -1,4 +1,4 @@
-import type { Snapshot } from "./control.js";
+import type { Snapshot } from "../../api/train.js";
 import { Id, Ids } from "./Graph.js";
 
 const splitReason = {
@@ -25,7 +25,7 @@ export function Assembly({ graph, queue, plan }: Snapshot) {
         <p>Queue unavailable</p>
       )}
       {plan ? (
-        <ol className="mt-3 space-y-3">
+        <ol className="mt-3">
           {plan.assembly.batches.map((batch, index) => (
             <li
               className="train-batch"

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { Canvas } from "./Graph.js";
 import { Assembly } from "./Assembly.js";
 import {
   coherent,
@@ -9,7 +10,7 @@ import {
   reconcile,
   type Plan,
   type Graph,
-} from "./control.js";
+} from "../../api/train.js";
 
 const [solo, left, right] = ["255", "251", "230"].map((key) =>
   key.padEnd(32, "0"),
@@ -58,6 +59,12 @@ afterEach(() => {
 });
 
 describe("Train snapshots", () => {
+  it("refuses a missing operator token without sending anything", async () => {
+    const send = vi.fn();
+    vi.stubGlobal("fetch", send);
+    expect(await submit("stage", "", pause)).toBe("unavailable");
+    expect(send).not.toHaveBeenCalled();
+  });
   it("keeps 255 solo first and 251 + 230 together, including server landing gates", () => {
     const doc = new DOMParser().parseFromString(
       renderToStaticMarkup(<Assembly {...data} />),
@@ -113,10 +120,11 @@ describe("Train snapshots", () => {
       const send = vi.fn<(req: Request) => Promise<Response>>(() =>
         Promise.resolve(new Response(null, { status })),
       );
+      vi.stubGlobal("fetch", send);
       const back = vi.fn(() => Promise.resolve(data));
       const result = await reconcile(
         pause,
-        () => submit("stage", "fixture", send, pause),
+        () => submit("stage", "fixture", pause),
         back,
       );
       expect(send).toHaveBeenCalledTimes(1);
@@ -137,13 +145,8 @@ describe("Train snapshots", () => {
       pause_reason: pause.reason,
       revision: 8,
     };
-    const write = () =>
-      submit(
-        "stage",
-        "fixture",
-        () => Promise.resolve(Response.json(updated)),
-        pause,
-      );
+    vi.stubGlobal("fetch", () => Promise.resolve(Response.json(updated)));
+    const write = () => submit("stage", "fixture", pause);
     for (const latest of [
       data,
       { ...data, config: updated },
@@ -173,3 +176,47 @@ describe("Train snapshots", () => {
     ).toContain("not verified");
   });
 });
+// Compare memberships, not inferred launch eligibility: both schedules have identical gates.
+it.each([true, false])(
+  "keeps A+B gates on F and G with B/E grouped: %s",
+  (pair) => {
+    const ids = Array.from({ length: 7 }, (_, i) => String(i + 1).repeat(32));
+    const [a, b, c, d, e, f, g] = ids;
+    const nodes: Graph["dag"]["nodes"] = ids.map((id) => ({
+      run_id: id,
+      workflow_id: "evolis-release-promote",
+      no_pack: false,
+      priority: 0,
+      source_run_id: null,
+      lifecycle: "not_created",
+      downstream: [a, b].includes(id) ? [f, g] : [],
+      after: [f, g].includes(id) ? [a, b] : [],
+      unlanded_predecessors: [f, g].includes(id) ? [a, b] : [],
+      admission_wait_for: [],
+    }));
+    const view = { ...graph, dag: { nodes, startable: [] } };
+    const doc = new DOMParser().parseFromString(
+      renderToStaticMarkup(
+        <Canvas
+          graph={view}
+          selected={nodes[0]}
+          select={vi.fn()}
+          batches={pair ? [[a], [b, e], [c, d]] : [[a], [b], [e], [c, d]]}
+        />,
+      ),
+      "text/html",
+    );
+    expect(doc.querySelectorAll("path[marker-end]")).toHaveLength(4);
+    expect(doc.querySelectorAll(".train-membership")).toHaveLength(
+      pair ? 2 : 1,
+    );
+    for (const id of [f, g]) {
+      const row =
+        doc.querySelector(`[title="${id}"]`)?.closest("tr") ??
+        doc.querySelector(`tr [title="${id}"]`)?.closest("tr");
+      expect(row?.cells[2].textContent).toContain(a.slice(0, 8));
+      expect(row?.cells[2].textContent).toContain(b.slice(0, 8));
+      expect(row?.cells[3].textContent).toBe("—");
+    }
+  },
+);

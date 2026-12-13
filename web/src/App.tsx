@@ -11,6 +11,7 @@ import { CurrentSession } from "./pages/OpenSession.js";
 import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
 import { ThemePicker } from "./ThemePicker.js";
+import Train, { trainQuery } from "./pages/Train.js";
 
 const Runs = lazy(() => import("./pages/Runs.js"));
 const Trace = lazy(() => import("./pages/Trace.js"));
@@ -151,8 +152,13 @@ export default function App() {
   const { profile, root, page } = route;
   const scope = profileScope(root);
   const props = { profile, root };
+  const previewTrain = () => {
+    if (page !== "train")
+      void client.query(trainQuery(profile)).catch(() => undefined);
+  };
   const nav = [
     ["runs", "Runs"],
+    ["train", "Train"],
     ["insights", "Insights"],
     ["approvals", "Approvals & input"],
     ["system", "System"],
@@ -173,6 +179,8 @@ export default function App() {
             {nav.map(([key, label]) => (
               <a
                 key={key}
+                onPointerEnter={key === "train" ? previewTrain : undefined}
+                onFocus={key === "train" ? previewTrain : undefined}
                 href={
                   key === "projects"
                     ? `${scope}/next/projects`
@@ -213,6 +221,8 @@ export default function App() {
         >
           {page === "runs" ? (
             <Runs {...props} />
+          ) : page === "train" ? (
+            <Train {...props} />
           ) : page === "trace" ? (
             <Trace {...props} runId={route.runId} />
           ) : page === "insights" ? (

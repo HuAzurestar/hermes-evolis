@@ -24,7 +24,7 @@ __all__ = ['ASSET_PREFIX', 'BUNDLE_ROOT', 'Mount', 'SHELL_CSP', 'asset', 'dispat
 
 BUNDLE_ROOT = Path(__file__).resolve().parent / 'static' / 'react'
 ASSET_PREFIX = '/dashboard-react/assets/'
-_PAGE = r'/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system|/projects'
+_PAGE = r'/runs(?:/[0-9a-f]{32})?|/insights|/approvals|/system|/projects|/train'
 _SCOPE = r'/p/[a-z0-9][a-z0-9_-]{0,63}'
 _ROUTE = re.compile(rf'({_SCOPE})(?:/(next|legacy))?({_PAGE})?')
 _ENTRY_ATTRIBUTE = re.compile(rb'((?:src|href)=")\./assets/')
@@ -32,7 +32,7 @@ _LEGACY_LINK = re.compile(rb'((?:href|action)="/p/[a-z0-9][a-z0-9_-]{0,63})(/run
 # The legacy dashboard has no standalone approvals or system panel. Its Run
 # list leads to the existing approval controls, and Updates covers versioning.
 _LEGACY = {'': '/platform-preview', '/insights': '/trajectory',
-           '/approvals': '/runs', '/system': '/updates'}
+           '/approvals': '/runs', '/system': '/updates', '/train': '/runs'}
 _ASSET = re.compile(r'([A-Za-z0-9_][A-Za-z0-9_.-]*-[A-Za-z0-9_-]{8,})\.([a-z0-9]+)')
 _MEDIA_TYPES = {
     'js': 'text/javascript; charset=utf-8', 'css': 'text/css; charset=utf-8',

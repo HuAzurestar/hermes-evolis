@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, queryOptions } from "@tanstack/react-query";
 import { WorkbenchShell } from "../WorkbenchShell.js";
 import { dashboardMeta } from "../route.js";
 import { Actions } from "./train/Actions.js";
@@ -11,37 +11,41 @@ import {
   reconcile,
   submit,
   type Edit,
-  type Send,
-} from "./train/control.js";
+  type Graph,
+} from "../api/train.js";
 import "./train/train.css";
 
-type Props = { profile: string; root: string; send?: Send };
+type Props = { profile: string; root: string };
+export function trainQuery(profile: string, preview?: (graph: Graph) => void) {
+  return queryOptions({
+    queryKey: [profile, "train", "develop"],
+    queryFn: ({ signal }) => snapshot(profile, signal, preview),
+    retry: false,
+    staleTime: 1000,
+    refetchOnWindowFocus: false,
+  });
+}
 export default function Train(props: Props) {
   return <Desk key={props.profile} {...props} />;
 }
-function Desk({ profile, root, send }: Props) {
+function Desk({ profile, root }: Props) {
+  const [preview, show] = useState<Graph>();
   const [id, select] = useState<string>();
   const [denied, deny] = useState(false);
   const csrf = dashboardMeta("csrf");
-  const query = useQuery({
-    queryKey: [profile, "train", "develop"],
-    queryFn: ({ signal }) => snapshot(profile, signal),
-    retry: false,
-    staleTime: 0,
-    refetchOnWindowFocus: false,
-  });
+  const query = useQuery(trainQuery(profile, show));
   const { data, isFetching, isError } = query;
-  const { graph, config } = data ?? {};
+  const config = data?.config;
+  const graph = data ? data.graph : isFetching ? preview : undefined;
   const selected =
     graph?.dag.nodes.find((n) => n.run_id === id) ?? graph?.dag.nodes[0];
   const consistent = data && coherent(data);
-  const readOnly = !send || !csrf || denied;
+  const readOnly = !csrf || denied;
   const change = useMutation({
     retry: false,
     networkMode: "always",
     mutationFn: async (edit: Edit) => {
       if (
-        !send ||
         readOnly ||
         !consistent ||
         isFetching ||
@@ -51,7 +55,7 @@ function Desk({ profile, root, send }: Props) {
         throw new Error("Review current data first.");
       return reconcile(
         edit,
-        () => submit(profile, csrf, send, edit),
+        () => submit(profile, csrf, edit),
         async () => {
           const result = await query.refetch({ throwOnError: true });
           if (!result.data) throw new Error("Readback unavailable");
@@ -68,7 +72,7 @@ function Desk({ profile, root, send }: Props) {
     <div className="train-desk">
       <WorkbenchShell
         railLabel="Train status"
-        contextLabel="Assembly and operations"
+        contextLabel="Node and operations"
         rail={
           <>
             <div>
@@ -118,17 +122,24 @@ function Desk({ profile, root, send }: Props) {
                 Read only · Operator access unavailable
               </p>
             )}
+            {selected && (
+              <NodeInfo
+                node={selected}
+                root={root}
+                batches={consistent ? data.plan?.batches : undefined}
+              />
+            )}
+            <hr className="my-4 border-slate-200" />
             {graph && (
               <Actions
-                key={`${graph.revision}:${selected?.run_id ?? ""}:${query.dataUpdatedAt}`}
+                key={`${graph.revision}:${selected?.run_id ?? ""}`}
+                config={config}
                 graph={graph}
                 selected={selected}
                 disabled={busy || readOnly || !consistent || isError}
                 apply={change.mutate}
               />
             )}
-            <hr className="my-4 border-slate-200" />
-            {data ? <Assembly {...data} /> : <p>Waiting for train data.</p>}
           </>
         }
       >
@@ -145,18 +156,28 @@ function Desk({ profile, root, send }: Props) {
           </p>
         ) : null}
         <section className="dashboard-panel">
-          <h2>Run dependencies</h2>
+          <h2>Workflow dependencies</h2>
+          <p className="mb-3 text-xs text-slate-600">
+            Delivery Runs and planned nodes · develop
+          </p>
           {graph ? (
-            <>
-              <Canvas graph={graph} selected={selected} select={select} />
-              {selected && <NodeInfo node={selected} root={root} />}
-            </>
+            <Canvas
+              batches={consistent ? data.plan?.batches : undefined}
+              graph={graph}
+              selected={selected}
+              select={select}
+            />
           ) : (
             <p role="status">
               {busy ? "Loading dependencies…" : "Graph unavailable"}
             </p>
           )}
         </section>
+        {data && (
+          <section className="dashboard-panel mt-4">
+            <Assembly {...data} />
+          </section>
+        )}
       </WorkbenchShell>
     </div>
   );

@@ -1,28 +1,40 @@
-import type { operations } from "../../api.js";
-import { apiRoot, read, type ReadJson } from "../../api/request.js";
+import type { operations } from "../api.js";
+import { apiRoot, read, type ReadJson } from "./request.js";
 
 export type Graph = ReadJson<operations["getTrainGraph"]>;
 export type Plan = ReadJson<operations["getTrainPlan"]>;
 type Config = ReadJson<operations["getTrainConfig"]>;
 export type Node = Graph["dag"]["nodes"][number];
-type Input<K extends "editTrainGraph" | "setTrainPause"> =
+type Input<K extends "editTrainGraph" | "setTrainPause" | "setTrainConfig"> =
   operations[K]["requestBody"]["content"]["application/json"];
 export type Edit =
-  Extract<Input<"editTrainGraph">, { action: "dep" }> | Input<"setTrainPause">;
-// The shell supplies transport only when the operator API is mounted.
-export type Send = (request: Request) => Promise<Response>;
+  | Extract<
+      Input<"editTrainGraph">,
+      { action: "dep" | "add" | "plan" | "attach" }
+    >
+  | Input<"setTrainPause">
+  | (Input<"setTrainConfig"> & { action: "config" });
 
 const target = "develop";
 
 // Degrade older or partial projections to unavailable panels, not empty queues.
+function isId(id: unknown) {
+  return typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
+}
 function hasDag(graph: Partial<Graph>) {
   return (
     Array.isArray(graph.nodes) &&
+    graph.nodes.every(
+      (n) => isId(n.run_id) && Array.isArray(n.after) && n.after.every(isId),
+    ) &&
     Array.isArray(graph.dag?.startable) &&
     Array.isArray(graph.dag.nodes) &&
     graph.dag.nodes.every(
       (n) =>
-        typeof n.run_id === "string" &&
+        isId(n.run_id) &&
+        (n.source_run_id === null || isId(n.source_run_id)) &&
+        typeof n.lifecycle === "string" &&
+        typeof n.no_pack === "boolean" &&
         Array.isArray(n.after) &&
         Array.isArray(n.downstream) &&
         Array.isArray(n.admission_wait_for) &&
@@ -32,20 +44,33 @@ function hasDag(graph: Partial<Graph>) {
 }
 function hasAssembly(plan: Partial<Plan>) {
   return (
+    Array.isArray(plan.batches) &&
+    plan.batches.every((ids) => Array.isArray(ids) && ids.every(isId)) &&
     Array.isArray(plan.assembly?.batches) &&
     plan.assembly.batches.every(
       (batch) =>
         typeof batch.can_prepack === "boolean" &&
         Array.isArray(batch.cars) &&
+        batch.cars.every(
+          (c) =>
+            isId(c.run_id) &&
+            typeof c.head_sha === "string" &&
+            typeof c.fixed_tag === "string",
+        ) &&
         Array.isArray(batch.waiting_for_landing) &&
         (!batch.split || Array.isArray(batch.split.related_run_ids)),
     )
   );
 }
-export async function snapshot(profile: string, signal?: AbortSignal) {
+export async function snapshot(
+  profile: string,
+  signal?: AbortSignal,
+  preview?: (graph: Graph) => void,
+) {
   const get = <T extends Omit<Config, "max_pack_size">>(leaf: string) =>
-    read<T>(profile, `/train/${leaf}`, { target }, signal).then(
+    read<T | null>(profile, `/train/${leaf}`, { target }, signal).then(
       (value) =>
+        value &&
         value.target === target &&
         Number.isSafeInteger(value.revision) &&
         value.revision >= 0 &&
@@ -56,13 +81,17 @@ export async function snapshot(profile: string, signal?: AbortSignal) {
       () => null,
     );
   const [graph, queue, plan, config] = await Promise.all([
-    get<Graph>("graph"),
+    get<Graph>("graph").then((view) => {
+      if (!view || !hasDag(view)) return null;
+      if (!signal?.aborted) preview?.(view);
+      return view;
+    }),
     get<ReadJson<operations["getTrainQueue"]>>("queue"),
     get<Plan>("plan"),
     get<Config>("config"),
   ]);
   return {
-    graph: graph && hasDag(graph) ? graph : null,
+    graph,
     queue:
       queue &&
       Array.isArray(queue.ready) &&
@@ -88,6 +117,32 @@ export function coherent({ graph, queue, plan, config }: Snapshot) {
 }
 
 function matches(edit: Edit, view: Graph | Config) {
+  if (edit.action === "config")
+    return "max_pack_size" in view && view.max_pack_size === edit.max_pack_size;
+  if (edit.action === "attach")
+    return (
+      "dag" in view &&
+      !view.dag.nodes.some(
+        (n) => n.run_id === edit.run_id || n.after.includes(edit.run_id),
+      ) &&
+      view.dag.nodes.some(
+        (n) =>
+          n.run_id === edit.replacement && n.source_run_id === edit.replacement,
+      )
+    );
+  if (edit.action === "plan" || edit.action === "add")
+    return (
+      "dag" in view &&
+      view.dag.nodes.some(
+        (n) =>
+          n.run_id === edit.run_id &&
+          n.priority === edit.priority &&
+          n.no_pack === edit.no_pack &&
+          (edit.action === "plan"
+            ? n.lifecycle === "not_created"
+            : n.source_run_id === edit.run_id),
+      )
+    );
   if (edit.action === "dep")
     return (
       "dag" in view &&
@@ -96,22 +151,27 @@ function matches(edit: Edit, view: Graph | Config) {
       )
     );
   return edit.action === "resume"
-    ? !view.paused
+    ? !view.paused && !view.pause_reason
     : view.paused && view.pause_reason === edit.reason;
 }
 
-export async function submit(
-  profile: string,
-  csrf: string,
-  send: Send,
-  edit: Edit,
-) {
-  const leaf = edit.action === "dep" ? "graph" : "pause";
+export async function submit(profile: string, csrf: string, edit: Edit) {
+  if (!csrf) return "unavailable";
+  const leaf =
+    edit.action === "config"
+      ? "config"
+      : edit.action === "pause" || edit.action === "resume"
+        ? "pause"
+        : "graph";
+  const body =
+    edit.action === "config"
+      ? { revision: edit.revision, max_pack_size: edit.max_pack_size }
+      : edit;
   const url = new URL(
     `${apiRoot(profile)}/train/${leaf}?target=${target}`,
     window.location.origin,
   );
-  const response = await send(
+  const response = await fetch(
     new Request(url, {
       method: "POST",
       credentials: "same-origin",
@@ -123,7 +183,7 @@ export async function submit(
         "Content-Type": "application/json",
         "X-Evolis-CSRF": csrf,
       },
-      body: JSON.stringify(edit),
+      body: JSON.stringify(body),
     }),
   );
   if (response.status === 409) return "conflict";
@@ -151,7 +211,7 @@ export async function reconcile(
 ) {
   const result = await write().catch(() => null);
   const latest = await refresh().catch(() => null);
-  const view = edit.action === "dep" ? latest?.graph : latest?.config;
+  const view = "run_id" in edit ? latest?.graph : latest?.config;
   const verified =
     latest &&
     coherent(latest) &&
