@@ -9,11 +9,13 @@ from unittest.mock import patch
 
 import test_dashboard_api_runtime as runtime
 import test_merge_train_flow as fixture
+import test_merge_train_pack_gate as package
 import test_merge_train_surfaces as surfaces
 
 from evolis.connectors.git.merge_train import landing_history
 from evolis.core.run_store import publish_json
 from evolis.storage.database import Database
+from evolis.storage.state import load_run
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
 from evolis.workflows.merge_train.fleet import Fleet
@@ -134,6 +136,80 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
         with self.db.connect() as conn:
             rows = conn.execute("SELECT details_json FROM audit_events WHERE event_type='merge_train.queue_changed'")
             return [row['proof'] for (text,) in rows if (row := json.loads(text))['operation'] == 'external_landing']
+
+    def test_real_gate_ejects_only_bad_car_and_reserves_tested_remainder_once(self):
+        (self.repo / 'tests').mkdir()
+        _commit(self.repo, 'backend.py', package._BACKEND)
+        _commit(self.repo, 'tests/test_gate.py', package._TEST % "not Path('bad').exists()")
+        build = '[build-system]\nrequires=[]\nbuild-backend="backend"\nbackend-path=["."]'
+        base = _commit(self.repo, 'pyproject.toml', _PROJECT + '\n' + build)
+        bad, good = 'd' * 32, 'e' * 32
+        for revision, (run_id, name) in enumerate(((bad, 'bad'), (good, 'good')), 1):
+            branch = f'release-2026121100000{revision}-abc'
+            tag = f'0.3.41.2026121100000{revision}.abc'
+            _git(self.repo, 'switch', '-c', branch, base)
+            head = _commit(self.repo, name, name)
+            _git(self.repo, 'tag', tag)
+            self.write_run(run_id, 'evolis-development', 'landing', 'evolis_development_confirm_landing', {
+                'ready': True, 'merge_sha': head, 'policy': {'repository': REPO, 'base_branch': branch},
+            })
+            self.fleet.add(revision, RunNode(run_id, Car(branch, head, fixed_tag=tag), status='completed'))
+        _git(self.repo, 'switch', 'develop')
+        site = self.browser_site(self.root, True)
+        url = site + '/api/v1/profiles/default/train/dispatch'
+        headers = {'Origin': site.removesuffix(runtime.MOUNT), 'Cookie': 'operator=fixture',
+                   'Sec-Fetch-Site': 'same-origin', 'X-Evolis-CSRF': self.server.run_action_token}
+        vcs = 'evolis.connectors.github.merge_train.GitHubTrainVcs'
+        with (patch(vcs + '.fixed_tags', return_value=frozenset(_git(self.repo, 'tag').splitlines())),
+              patch(vcs + '._remote', side_effect=AssertionError('unexpected network access'))):
+            code, pack = self.cli('pack', '--revision', '3', _RUN, bad, good)
+            self.assertEqual((code, pack.get('status')), (0, 'prepared'), pack)
+            self.assertEqual((pack['accepted'], pack['ejected'], pack['revision']), ([_RUN, good], [bad], 4))
+            self.assertEqual(self.fleet.read().plan.ready, (_RUN, good))
+            pack_id = pack['pack_id']
+            self.assertEqual(runtime.post_json(url, {'revision': 3, 'pack_id': pack_id}, headers)[0], 409)
+            self.assertIsNone(self.index.current('develop'))
+            status, receipt = runtime.post_json(url, {'revision': 4, 'pack_id': pack_id}, headers)
+            self.assertEqual(status, 200, receipt)
+            self.assertEqual(self.cli('dispatch', pack_id, '--revision', '4'), (0, receipt))
+        self.assertEqual(receipt['run_ids'], [_RUN, good])
+        self.assertEqual(receipt['head_sha'], pack['head_sha'])
+        self.assertEqual(receipt['tree_sha'], _git(self.repo, 'rev-parse', pack['head_sha'] + '^{tree}'))
+        self.assertEqual(_git(self.repo, 'rev-parse', 'develop'), base)
+        with self.db.connect() as conn:
+            log = load_run(conn, 'merge-train:' + pack_id)
+            reservations = conn.execute(
+                "SELECT count(*) FROM audit_events WHERE event_type='merge_train.dispatch_reserved'"
+            )
+            self.assertEqual(reservations.fetchone()[0], 1)
+        if log is None:
+            self.fail('No durable train journal')
+        probes = log['details']['probes']
+        suspect = _git(self.repo, 'rev-parse', 'release-20261211000001-abc')
+        failed = next(row for row in probes if row['sources'] == [suspect])
+        evidence = self.root / 'evolis' / 'train' / 'packs' / pack_id
+        report = json.loads((evidence / failed['report']).read_text(encoding='utf-8'))
+        self.assertEqual((report['steps'][-1]['step'], report['steps'][-1]['exit_code']), ('unittest', 1))
+        self.assertEqual((report['head_sha'], report['status']), (failed['head'], 'failed'))
+        self.assertEqual(probes[0]['status'], 'failed')
+        self.assertEqual((probes[-1]['head'], probes[-1]['status']), (pack['head_sha'], 'passed'))
+
+    def test_concurrent_reservation_paused_during_live_checks_is_not_replayed(self):
+        self.pack(self.base)
+
+        def reserve_then_pause(_root, manifest, _accepted):
+            self.index.dispatch('develop', 1, manifest)
+            self.fleet.set_pause(1, paused=True, reason='operator hold')
+
+        with patch('evolis.workflows.merge_train.dispatch.check_dispatch_live', side_effect=reserve_then_pause):
+            code, result = self.cli('dispatch', _PACK, '--revision', '1')
+        self.assertEqual(code, 1)
+        self.assertIn('reload', result['error'])
+        self.assertEqual(self.fleet.read().revision, 2)
+        active = self.index.current('develop')
+        if active is None:
+            self.fail('Operator hold must not release the reservation')
+        self.assertEqual((active['pack_id'], active['queue_revision']), (_PACK, 1))
 
     def test_target_movement_and_concurrent_apply(self):
         _git(self.repo, 'merge', '--no-ff', '--no-edit', _BRANCH)

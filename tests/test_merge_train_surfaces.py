@@ -89,7 +89,12 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         assert parent_plan['dag']['nodes'][0]['source_run_id'] is None
         assert not (profile / 'evolis' / 'runs' / parent).exists()
         assert self.cli('graph', 'plan', '--revision', '1', child, root=profile)[0] == 0
-        _, attached_edge = self.cli('graph', 'dep', '--revision', '2', child, parent, root=profile)
+        dependency = {'action': 'dep', 'revision': 2, 'run_id': child, 'after': parent}
+        status, attached_edge = runtime.post_json(site + base + '/graph', dependency, headers)
+        assert status == 200
+        assert runtime.post_json(site + base + '/graph', dependency, headers)[0] == 409
+        assert self.cli('graph', 'show', root=profile) == (0, attached_edge)
+        assert self.cli('graph', 'dep', '--revision', '2', child, parent, root=profile)[0] == 1
         assert attached_edge['dag']['startable'] == [parent]
         with patch('evolis.surfaces.train_control.register_source', return_value=RunNode(self.run_id, None)):
             status, attached = runtime.post_json(site + base + '/graph', {
@@ -102,6 +107,10 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         assert source['downstream'] == [child] and successor['after'] == [self.run_id]
         status, _, body = self.get(base + '/plan')
         assert status == 200 and json.loads(body)['assembly'] == {'batches': []}
+        tail = 'd' * 32
+        assert self.cli('graph', 'plan', '--revision', '4', tail, root=profile)[0] == 0
+        code, saved = self.cli('graph', 'dep', '--revision', '5', tail, child, root=profile)
+        assert code == 0 and json.loads(self.get(base + '/graph')[2]) == saved
 
     def test_pack_checks_revision_and_batch_before_resolving_git_sources(self):
         site = self.browser_site(self.root, True)
@@ -139,13 +148,20 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
             live.assert_called_once()
         saved = index.current('develop')
         assert saved and saved['pack_id'] == pack_id and 'promotion_run_id' not in saved
+        pause = site + '/api/v1/profiles/default/train/pause'
+        assert runtime.post_json(pause, {'revision': 1, 'action': 'pause', 'reason': 'hold'}, headers)[0] == 200
+        assert runtime.post_json(url, {'revision': 1, 'pack_id': pack_id}, headers)[0] == 409
+        assert self.cli('dispatch', '--revision', '1', pack_id)[0] == 1
+        assert self.cli('resume', '--revision', '2')[0] == 0
+        assert runtime.post_json(url, {'revision': 1, 'pack_id': pack_id}, headers)[0] == 409
+        assert index.current('develop') == saved
         release = site + '/api/v1/profiles/default/train/release'
-        payload = {'revision': 1, 'pack_id': pack_id, 'confirm': 'release-unbound'}
+        payload = {'revision': 3, 'pack_id': pack_id, 'confirm': 'release-unbound'}
         assert runtime.post_json(release, payload, headers | {'X-Evolis-CSRF': ''})[0] == 403
         assert runtime.post_json(release, payload | {'revision': 0}, headers)[0] == 409
         assert self.cli('release', '--revision', '0', pack_id, '--confirm', 'release-unbound')[0] == 1
         status, released = runtime.post_json(release, payload, headers)
-        assert status == 200 and released == {'target': 'develop', 'revision': 2,
+        assert status == 200 and released == {'target': 'develop', 'revision': 4,
                                              'pack_id': pack_id, 'status': 'released'}
         assert index.current('develop') is None
-        assert self.cli('queue')[1]['revision'] == 2
+        assert self.cli('queue')[1]['revision'] == 4
