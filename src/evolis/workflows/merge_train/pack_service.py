@@ -13,7 +13,7 @@ from evolis.storage.train_dispatch import DispatchIndex
 from evolis.workflows.release_promote.release_policy import REPO
 from evolis.workflows.release_promote.release_promotion import select_version
 
-from .dispatch import check_admission, verify_candidate
+from .dispatch import LandingBlocked, check_admission, requires_native_pack, verify_candidate
 from .engine import PreparedBatch, StaleTrainBase, Train
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .gates import Candidate
@@ -32,13 +32,19 @@ class LocalPack:
     version: str | None
 
 
-def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...],
-               *, background: bool = False) -> LocalPack:
-    """Prepare exactly the selected batch; one stale-target retry starts a new journal."""
-    snapshot = fleet.read()
+def _single(snapshot: QueueSnapshot, revision: int, run_ids: tuple[str, ...]) -> None:
     if snapshot.revision != revision:
         raise QueueChanged('Train queue changed; reload and confirm the new revision')
+    if len(run_ids) > 1:
+        raise LandingBlocked('native_pack_required')
     validate_selection(snapshot, run_ids)
+
+
+def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...],
+               *, background: bool = False) -> LocalPack:
+    """Prepare a single car only; multi-car work belongs to the native workflow."""
+    snapshot = fleet.read()
+    _single(snapshot, revision, run_ids)
     repo = source_repository(root, run_ids)
     database = Database.for_profile(root)
     execution = root / 'evolis' / 'train' / 'packs'
@@ -83,7 +89,7 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
 
 def _cached_pack(manifest, snapshot: QueueSnapshot, run_ids: tuple[str, ...],
                  host: tuple[GitHubTrainVcs, Path], base: str | None) -> LocalPack | None:
-    if manifest is None or (base and manifest['base_sha'] != base):
+    if manifest is None or requires_native_pack(manifest) or (base and manifest['base_sha'] != base):
         return None
     candidate = Candidate(manifest['target'], manifest['base_sha'], manifest['head_sha'])
     try:

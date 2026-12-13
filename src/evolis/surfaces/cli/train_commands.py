@@ -48,7 +48,7 @@ def add_train_parser(commands, scope):
     _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)
     plan = _leaf(actions, 'plan', 'Preview the batch plan without writing', scope)
     plan.add_argument('--dry-run', action='store_true')
-    pack = _leaf(actions, 'pack', 'Prepare and test an exact batch without publishing', scope, write=True)
+    pack = _leaf(actions, 'pack', 'Prepare one car; multiple cars require native packing', scope, write=True)
     pack.add_argument('run_ids', nargs='+', help='Run IDs in the order printed by train plan')
     dispatch = _leaf(actions, 'dispatch', 'Reserve a tested pack for native promotion', scope, write=True)
     dispatch.add_argument('pack_id')

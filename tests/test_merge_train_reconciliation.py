@@ -139,7 +139,7 @@ class ReconciliationTests(ReconciliationFixture):
             rows = conn.execute("SELECT details_json FROM audit_events WHERE event_type='merge_train.queue_changed'")
             return [row['proof'] for (text,) in rows if (row := json.loads(text))['operation'] == 'external_landing']
 
-    def test_real_gate_ejects_only_bad_car_and_reserves_tested_remainder_once(self):
+    def test_historical_gate_ejection_cannot_start_a_new_dispatch_but_bound_owner_can_resume(self):
         (self.repo / 'tests').mkdir()
         _commit(self.repo, 'backend.py', package._BACKEND)
         _commit(self.repo, 'tests/test_gate.py', package._TEST % "not Path('bad').exists()")
@@ -164,13 +164,22 @@ class ReconciliationTests(ReconciliationFixture):
         vcs = 'evolis.connectors.github.merge_train.GitHubTrainVcs'
         with (patch(vcs + '.fixed_tags', return_value=frozenset(_git(self.repo, 'tag').splitlines())),
               patch(vcs + '._remote', side_effect=AssertionError('unexpected network access'))):
-            code, pack = self.cli('pack', '--revision', '3', _RUN, bad, good)
-            self.assertEqual((code, pack.get('status')), (0, 'prepared'), pack)
-            self.assertEqual((pack['accepted'], pack['ejected'], pack['revision']), ([_RUN, good], [bad], 4))
+            self.assertEqual(self.cli('pack', '--revision', '3', _RUN, bad, good),
+                             (1, {'error': 'native_pack_required'}))
+            self.assertEqual(self.fleet.read().revision, 3)
+            transport = fixture.pack_service.GitHubTrainVcs(self.repo, self.root / 'worktrees', REPO)
+            old = fixture.historical_pack(self.root, self.fleet, self.repo, transport, (_RUN, bad, good))
+            pack = self.index.pack(old.pack_id)
+            assert pack is not None
+            self.assertEqual((old.preparation.accepted, pack['ejected'], pack['queue_revision']),
+                             ((_RUN, good), [bad], 4))
             self.assertEqual(self.fleet.read().plan.ready, (_RUN, good))
             pack_id = pack['pack_id']
             self.assertEqual(runtime.post_json(url, {'revision': 3, 'pack_id': pack_id}, headers)[0], 409)
+            self.assertEqual(runtime.post_json(url, {'revision': 4, 'pack_id': pack_id}, headers)[0], 409)
             self.assertIsNone(self.index.current('develop'))
+            self.index.dispatch('develop', 4, pack)
+            self.index.bind('develop', pack_id, _PROMOTION)
             status, receipt = runtime.post_json(url, {'revision': 4, 'pack_id': pack_id}, headers)
             self.assertEqual(status, 200, receipt)
             self.assertEqual(self.cli('dispatch', pack_id, '--revision', '4'), (0, receipt))

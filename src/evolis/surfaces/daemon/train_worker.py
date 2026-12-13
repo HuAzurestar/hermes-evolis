@@ -1,4 +1,4 @@
-"""Run at most one speculative tail pack without holding up the daemon."""
+"""Admit completed cars and refresh only a previously reserved single car."""
 
 import asyncio
 import logging
@@ -9,7 +9,13 @@ from threading import Event, Thread
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
-from evolis.workflows.merge_train.dispatch import LandingBlocked, check_batch, live_train_base, register_source
+from evolis.workflows.merge_train.dispatch import (
+    LandingBlocked,
+    check_batch,
+    live_train_base,
+    register_source,
+    requires_native_pack,
+)
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 
@@ -17,17 +23,6 @@ __all__ = ['prepack_loop']
 
 _LOG = logging.getLogger(__name__)
 _INTERVAL = 5
-
-
-def _selection(snapshot: QueueSnapshot) -> tuple[str, ...]:
-    if snapshot.state.paused:
-        return ()
-    nodes = {node.run_id: node for node in snapshot.state.nodes}
-    for batch in snapshot.plan.batches[1:]:
-        if len(batch) > 1 and all(parent in batch or nodes[parent].status == 'landed'
-                                  for run in batch for parent in nodes[run].after):
-            return batch
-    return ()
 
 
 def _pack(root: Path, fleet: Fleet, revision: int, batch: tuple[str, ...], done: Event) -> None:
@@ -43,14 +38,14 @@ def _job(root: Path, fleet: Fleet, snapshot: QueueSnapshot) -> tuple[tuple[str, 
     if not snapshot.state.paused:
         row = DispatchIndex(fleet.storage.database).last_dispatch('develop')
         if row and row['phase'] in {'pending_promotion', 'released'} and not row.get('rollback'):
-            selected = tuple(car['run_id'] for car in row.get('sources', ()))
-            if selected and selected == snapshot.plan.ready[:len(selected)] and (
-                selected in snapshot.plan.batches or len(selected) == 1
-            ):
+            if requires_native_pack(row):
+                return (), ''
+            selected = (row['sources'][0]['run_id'],)
+            if selected == snapshot.plan.ready[:1]:
                 base = live_train_base(root, selected)
                 if base != row['base_sha'] or row['phase'] == 'released':
                     return selected, base
-    return _selection(snapshot), ''
+    return (), ''
 
 
 def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:

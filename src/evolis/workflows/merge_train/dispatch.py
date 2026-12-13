@@ -21,13 +21,18 @@ from .sources import register_source as resolve_source
 from .sources import source_repository
 
 __all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
-           'verify_candidate', 'check_admission', 'register_source', 'check_batch']
+           'verify_candidate', 'check_admission', 'register_source', 'check_batch', 'requires_native_pack']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
 
 class LandingBlocked(QueueChanged):
     """The live landing gate rejected a tested pack; message is operator-safe."""
+
+
+def requires_native_pack(manifest: dict[str, Any]) -> bool:
+    """Even a single survivor from an unreviewed local ejection is not a fresh single-car pack."""
+    return len(manifest['sources']) != 1 or bool(manifest.get('ejected') or manifest.get('ejection_reasons'))
 
 
 def _require_unlanded(root, repo, vcs, source, base):
@@ -95,6 +100,8 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
     if active:
         if (active['pack_id'], active['queue_revision']) != (pack_id, revision):
             raise QueueChanged('A different promotion dispatch is still reserved for this target')
+        if not active.get('promotion_run_id') and requires_native_pack(active):
+            raise LandingBlocked('native_pack_required')
         return _current_receipt(fleet, revision, active)
     manifest = index.pack(pack_id)
     if manifest is None or manifest['target'] != target:
@@ -104,6 +111,8 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
     if (snapshot.revision != revision or manifest['queue_revision'] != revision or snapshot.state.paused
             or not accepted or snapshot.plan.ready[:len(accepted)] != accepted):
         raise QueueChanged('Dispatch requires the exact current unpaused queue head and pack revision')
+    if requires_native_pack(manifest):
+        raise LandingBlocked('native_pack_required')
     check_dispatch_live(root, manifest, accepted)
     # This can also return a concurrent reservation created during the live checks.
     return _current_receipt(fleet, revision, index.dispatch(target, revision, manifest))

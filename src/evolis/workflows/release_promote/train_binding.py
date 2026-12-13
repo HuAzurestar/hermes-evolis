@@ -63,6 +63,11 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
     if not all(isinstance(value, str) and _ID.fullmatch(value) for value in (pack_id, anchor, run_id)):
         raise WorkspaceError('Train promotion requires an exact pack ID and an issue-bound source Run')
     index, manifest = _current(root, pack_id)
+    owner = manifest.get('promotion_run_id')
+    if owner and owner != run_id:
+        raise WorkspaceError('This dispatch already belongs to another promotion Run')
+    if not owner and dispatch.requires_native_pack(manifest):
+        raise WorkspaceError('native_pack_required')
     source_ids = tuple(source['run_id'] for source in manifest['sources'])
     if anchor not in source_ids:
         raise WorkspaceError('The issue-bound source Run is not in this dispatched train')
