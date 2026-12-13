@@ -1,12 +1,18 @@
 """Scoped stalled-alert receipts shared by writers and projections."""
 
+from collections.abc import Sequence
 from typing import Any, cast
 
-__all__ = ['STALLED_EVENTS', 'stalled_clear', 'stalled_event', 'stalled_receipt']
+__all__ = ['STALLED_EVENTS', 'crosses_boundary', 'stalled_clear', 'stalled_event', 'stalled_receipt']
 
 STALLED_EVENTS = frozenset(('stalled_alert', 'stalled_alert_cleared'))
 _SCOPE = ('claim_id', 'binding_id', 'stop_revision')
 _BOUNDARY = frozenset(('logout', 'run_takeover', 'run_stop', 'run_resume', 'session_ended', 'run_cancel'))
+
+
+def crosses_boundary(decisions: Sequence[dict[str, object]], start: int, end: int) -> bool:
+    """Never carry a hold across a session or authority boundary."""
+    return any(decisions[i]['kind'] in _BOUNDARY for i in range(start, end))
 
 
 def stalled_event(row: dict[str, Any]) -> dict[str, Any] | None:
@@ -39,14 +45,23 @@ def stalled_receipt(decisions: list[dict[str, Any]], task: str, scope: dict[str,
     """
     for index in range((len(decisions) if through is None else through) - 1, -1, -1):
         row = decisions[index]
-        event = stalled_event(row)
+        # A business answer can retain the original alert across R -> B -> R.
+        # Resolve the existing receipt, without counting a second host request.
+        revision = index + 1
+        retained = row.get('retained_host_alert_revision')
+        if row['kind'] == 'interaction_result' and row.get('task_name') == task and type(retained) is int:
+            if (not 0 < retained <= index or any(row.get(key) != scope.get(key) for key in _SCOPE)
+                    or crosses_boundary(decisions, retained, index)):
+                break
+            revision = retained
+        event = stalled_event(decisions[revision - 1])
         if event is not None and not any(key in event and event[key] != scope.get(key) for key in _SCOPE):
             alert: dict[str, Any] = event.get('stalled_alert') or {}
             event_task = alert.get('task_name', event.get('task_name'))
             if event['kind'] == 'stalled_alert_cleared' and event_task in (None, task):
                 return None
             if event['kind'] == 'stalled_alert' and event_task == task:
-                return index + 1, event
+                return revision, event
         if _ends_scope(row, task):
             break
     return None

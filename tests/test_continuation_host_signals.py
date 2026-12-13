@@ -273,8 +273,8 @@ class HostSignalsTests(unittest.TestCase):
         self.assertEqual(blocked['control']['claims'], original['control']['claims'])
         self.assertEqual(blocked['decisions'][-1]['stalled_alert']['outcome'], 'denied')
         assert_stall_projection(self, blocked, reason='hermes_host_approval_blocked',
-                                message='Hermes tool approval was denied or timed out.',
-                                activity='awaiting_human', wait_cause='host_approval_timeout')
+                                message='Hermes tool approval: denied.',
+                                activity='awaiting_human', wait_cause=None)
         self.assertNotIn('private args', json.dumps(blocked))
         self.assertEqual([notice.key for notice in self.notices], ['evolis.stalled'])
         self.fire(host, 'post_llm_call', turn_id='tool-turn', user_message=token)

@@ -123,6 +123,11 @@ export function runAttention(run: Run): { status: string; next?: string } {
         status: "Host approval unresolved",
         next: "Verify the current request on the host. A timed-out request is not approval.",
       };
+    case "heat_approval_not_requested":
+      return {
+        status: "Heat-test approval not requested",
+        next: "Ask the bound session to request the heat-test approval form.",
+      };
     case "host_approval_pending":
       return {
         status: "Host approval required",

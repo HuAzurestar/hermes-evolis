@@ -57,6 +57,8 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
                           'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE):
                 result['stalled_alert']['reason'] = reason
+            if reason == HOST_APPROVAL and alert.get('outcome') in ('timeout', 'denied', 'cancelled', 'interrupted'):
+                result['stalled_alert']['outcome'] = alert['outcome']
     return result
 
 

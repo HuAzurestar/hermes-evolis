@@ -219,7 +219,7 @@ class DashboardReadTests(TestCase):
         views = RunViews(self.root, profile='dev')
         detail = reads.get_run(views, run_id, {})
         self.assertEqual((detail.activity, detail.wait_cause, detail.pending_interaction),
-                         ('awaiting_human', 'host_approval_timeout', None))
+                         ('awaiting_human', None, None))
         self.assertEqual(reads.list_runs(views, {'status': 'active'}).items, [])
         health = reads.insights(views, {})
         self.assertEqual(health.silent_false_run_count, 1)

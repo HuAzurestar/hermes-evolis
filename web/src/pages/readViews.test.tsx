@@ -152,6 +152,28 @@ it("does not infer session end from a pending wake or execution from its receipt
   expect(consumed).toContain("Execution unverified");
 });
 
+it("distinguishes a missing heat-test request from host timeouts", () => {
+  const missing = {
+    ...run,
+    state: "R",
+    current_task: "acceptance",
+    activity: "awaiting_human",
+    control_state: "active",
+    execution_state: "needs_human",
+    execution_reason: "heat_approval_not_requested",
+    wait_cause: null,
+    queued_delegation: null,
+  } as const;
+  for (const compact of [false, true]) {
+    const html = renderToStaticMarkup(
+      <RunAttention compact={compact} run={missing} />,
+    );
+    expect(html).toContain("Heat-test approval not requested");
+    expect(html).not.toContain("Host approval timeout");
+    expect(html).not.toContain("Execution unverified");
+  }
+});
+
 it("prioritizes answerable input over session end and stale wake facts", () => {
   const waiting = {
     ...run,

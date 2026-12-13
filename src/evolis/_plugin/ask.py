@@ -5,6 +5,7 @@ from uuid import uuid4
 from .live_wait import LiveWaitBridge, foreground, tag
 
 if __package__ == 'evolis._plugin':
+    from evolis.core.interaction import require_fresh_question
     from ..run_store import RunConflictError
     from ..interaction import begin_interaction, normalize_spec, resolve_interaction
     from ..continuation import pending_clarify_wake
@@ -12,7 +13,7 @@ if __package__ == 'evolis._plugin':
     from ..session_binding import require_execution
 else:
     from .run_store import RunConflictError
-    from .interaction import begin_interaction, normalize_spec, resolve_interaction
+    from .interaction import begin_interaction, normalize_spec, require_fresh_question, resolve_interaction
     from .continuation import pending_clarify_wake
     from .run_events import read_observations
     from .session_binding import require_execution
@@ -53,6 +54,28 @@ class Ask:
         self.marker = '[Evolis ' + uuid4().hex + ']'
         self.bridge = LiveWaitBridge(self.surface, self.winner, self.marker)
         self.wait = None
+        self.native_block = self._native_block(snapshot) if owner is not None else None
+
+    def _native_block(self, snapshot):
+        # Reject a repeat before asking Hermes to present or defer it.
+        control = snapshot['control']
+        spec = normalize_spec(self.args['reason'], self.args['mode'], self.args['questions'])
+        try:
+            require_fresh_question(snapshot['definition']['id'], snapshot['decisions'], dict(
+                task_name=self.args['task_name'], claim_id=self.claim, binding_id=control['binding']['binding_id'],
+                stop_revision=control.get('stop_revision'), interaction_spec=spec))
+        except RunConflictError as exc:
+            return str(exc)
+        return None if self.surface else self.marker + ' deferred to Dashboard.'
+
+    def begin_native(self):
+        try:
+            self.begin()
+        except RunConflictError as exc:
+            return {'error': str(exc)}
+        if self.surface:
+            self.bridge.start()
+        return None
 
     def begin(self):
         snapshot = begin_interaction(self.service.store, self.run, expected_revision=self.revision,

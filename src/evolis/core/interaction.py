@@ -1,8 +1,9 @@
 """Trusted admission and first-answer-wins arbitration for Interaction Spec v1."""
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import time
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from ..workflows.math_paper import builtin_math_paper
@@ -12,7 +13,8 @@ from ..workflows.release_promote import release_promotion
 from .continuation import clarify_wake_offer
 from .secrets.env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
-from .continuation_alerts import stalled_clear, stalled_receipt
+from .continuation_alerts import crosses_boundary, stalled_clear, stalled_receipt
+from .continuation_recovery import HOST_APPROVAL, same_scope
 from .session_binding import active_block, require_current_turn
 
 
@@ -179,6 +181,36 @@ def _wait(snapshot, task, claim, turn, call, spec, **facts):
                 **{'from': 'R', 'to': 'B'}, **facts)
 
 
+def _answered(decisions: Sequence[dict[str, object]], wait: dict[str, object]) -> bool:
+    """Ignore scheduling noise, not new evidence. Never return an earlier grant."""
+    bookkeeping = {'continuation_offer', 'interaction_wake', 'work_budget_sample', 'session_ended', 'route_refresh'}
+    recent = (row for row in reversed(decisions) if row['kind'] not in bookkeeping)
+    result = next(recent, None)
+    # Hermes appends the clear after its answer; Dashboard embeds it instead.
+    if (result and result.get('kind') == 'stalled_alert_cleared' and result.get('source') == 'hermes'
+            and same_scope(result, wait)):
+        result = next(recent, None)
+    if (not result or result.get('kind') != 'interaction_result' or result.get('reason') != 'sufficient'
+            or not same_scope(result, wait) or 'development_approval' in result or 'development_declined' in result):
+        return False
+    previous = next(recent, None)
+    return (previous is not None and previous.get('kind') == 'interaction_wait' and same_scope(previous, wait)
+            and previous.get('interaction_id') == result.get('interaction_id')
+            and previous.get('interaction_spec') == wait['interaction_spec'])
+
+
+def _development_question(workflow: object, wait: Mapping[str, object]) -> bool:
+    return (workflow == 'evolis-development' and wait['task_name'] in ('develop', 'review')
+            and 'development_approval_call' not in wait and 'pdf_review_offer' not in wait)
+
+
+def require_fresh_question(workflow: str, decisions: Sequence[dict[str, object]], wait: dict[str, object]) -> None:
+    """Check before native presentation and again on the revision used for commit."""
+    if _development_question(workflow, wait) and _answered(decisions, wait):
+        raise StaleInteraction('Question already answered on this claim. Check the receipt and scope; '
+                               'do not infer permission or retry a blocked operation.')
+
+
 def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, turn_id, call_id, reason, mode,
                       questions=None, env_vars=None):
     snapshot = _snapshot(store, run_id, expected_revision)
@@ -196,6 +228,9 @@ def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, 
         if math_workflow.review_result(snapshot, task_name, claim_id, offer['identity']):
             raise StaleInteraction('This PDF review offer already has an answer.')
         wait['pdf_review_offer'] = call
+    if mode == 'question':
+        require_fresh_question(cast(str, snapshot['definition']['id']),
+                               cast(Sequence[dict[str, object]], snapshot['decisions']), dict(wait))
     return _commit(store, run_id, expected_revision, decision=wait, task_states={task_name: 'B'})
 
 
@@ -280,8 +315,17 @@ def _answers(questions, answers):
 def _resolution_followup(snapshot: dict[str, Any], wait: dict[str, Any], result: dict[str, Any],
                          wake: Any) -> dict[str, Any] | None:
     decisions: list[dict[str, Any]] = snapshot['decisions']
-    if stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait)) is None:
+    entry = decisions.index(wait)
+    if crosses_boundary(decisions, entry + 1, len(decisions)):
         return wake
+    current = stalled_receipt(decisions, wait['task_name'], wait, through=entry)
+    if current is None:
+        return wake
+    if (wait['interaction_spec']['mode'] == 'question' and _development_question(snapshot['definition']['id'], wait)
+            and current[1].get('stalled_alert', dict[str, object]()).get('reason') == HOST_APPROVAL):
+        # An answer cannot release the guard or schedule another attempt.
+        result['retained_host_alert_revision'] = current[0]
+        return None
     clear = stalled_clear(wait, source=result['source'], observed_at=datetime.now(timezone.utc).isoformat())
     if wake is None:
         return clear
