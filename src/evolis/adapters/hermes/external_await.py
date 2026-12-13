@@ -16,6 +16,7 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
+from .external_wake_cli import wake_guard
 from .promotion_await import (PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, reconcile_outbox,
                               release_delivery_id, release_engine, release_readback)
 from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
@@ -476,9 +477,7 @@ class ExternalAwait:
         self.wake_state.record(snapshot['run_id'], did, scope, facts)
 
     def _deliver_external(self, snapshot, binding, did, message, still_current):
-        rid = snapshot['run_id']
-        route = wake_request_scope(snapshot)
-        offline = route == 'cli_resume'
+        offline = (route := wake_request_scope(snapshot)) == 'cli_resume'
         failure = None
         scheduled = False
         if not offline:
@@ -489,8 +488,9 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if self._may_resume(route) and still_current(self.store.read(rid)):
-                fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            if self._may_resume(route) and still_current(self.store.read(snapshot['run_id'])):
+                with wake_guard(lambda: still_current(self.store.read(snapshot['run_id']))):
+                    fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
                     scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
