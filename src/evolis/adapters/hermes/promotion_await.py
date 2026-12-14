@@ -13,16 +13,19 @@ from ...connectors.github.release_observer import (  # noqa: TID252 - relocatabl
 )
 from ...core.await_engine import AwaitEngine, AwaitSpec, AwaitStore  # noqa: TID252 - relocatable Hermes payload
 from ...core.session_binding import ControlDenied  # noqa: TID252 - relocatable Hermes payload
+from ...train.pack_await import PackObserver, trigger  # noqa: TID252 - relocatable Hermes payload
 
-__all__ = ['PROMOTION_RELEASE', 'PROMOTION_LAND', 'promotion_landing_target', 'release_engine',
+__all__ = ['DURABLE', 'trigger', 'PROMOTION_RELEASE', 'PROMOTION_LAND', 'promotion_landing_target', 'release_engine',
            'release_readback', 'release_delivery_id', 'reconcile_outbox']
 
 PROMOTION_RELEASE = 'promotion-release'
 PROMOTION_LAND = 'evolis_land_promote'
+DURABLE = {PROMOTION_RELEASE: 'land-promote', trigger.PROVIDER: trigger.TASK}
 
 
 def release_engine(root, clock):
-    return AwaitEngine(AwaitStore.for_profile(root), {k: ReleaseObserver(k) for k in (READY_CI, FIXED_CD)},
+    observers = {k: ReleaseObserver(k) for k in (READY_CI, FIXED_CD)}
+    return AwaitEngine(AwaitStore.for_profile(root), {**observers, trigger.KIND: PackObserver()},
                        clock=clock, poll_interval=20)
 
 
@@ -60,7 +63,8 @@ def _spec(snapshot, op):
     kind = op['target']['kind']
     scope = {key: str(op[key]) for key in ('claim_id', 'binding_id', 'session_id', 'stop_revision')}
     scope['run_id'] = snapshot['run_id']
-    return AwaitSpec(op['operation_id'], kind, op['target'], timeout=1800, scope=scope)
+    timeout = int(op['target']['timeout_seconds']) if kind == trigger.KIND else 1800
+    return AwaitSpec(op['operation_id'], kind, op['target'], timeout=timeout, scope=scope)
 
 
 def release_readback(engine, snapshot, op):
@@ -82,6 +86,8 @@ def release_readback(engine, snapshot, op):
 
 
 def release_delivery_id(op):
+    if op.get('provider') == trigger.PROVIDER:
+        return trigger.delivery_id(op)
     return sha256(f"release-wake:{op['operation_id']}".encode()).hexdigest()[:32]
 
 
@@ -89,7 +95,7 @@ def _handoff(journal, state, snapshot, owns):
     key = state.spec.await_id
     rows = [d for d in snapshot['decisions'] if d.get('operation_id') == key]
     op = next((d for d in rows if d['kind'] == 'external_operation_started'), None)
-    if not op or op.get('provider') != PROMOTION_RELEASE or op.get('task_name') != 'land-promote':
+    if not op or op.get('provider') not in DURABLE or op.get('task_name') != DURABLE[op['provider']]:
         return  # Unknown owner: do not claim or acknowledge another consumer's request.
     if _spec(snapshot, op) != state.spec or op['started_at'] != state.started_at:
         journal.retire_wake(key, 'target_or_scope_changed', snapshot['revision'])
@@ -118,7 +124,7 @@ def reconcile_outbox(root, store, owns, journal=None):
     try:
         journal = journal or AwaitStore.for_profile(root)
         for state in journal.pending_states():
-            if state.spec.kind not in (READY_CI, FIXED_CD) or state.readback is None:
+            if state.spec.kind not in (READY_CI, FIXED_CD, trigger.KIND) or state.readback is None:
                 continue
             try:
                 snapshot = store.read(state.spec.scope['run_id'])

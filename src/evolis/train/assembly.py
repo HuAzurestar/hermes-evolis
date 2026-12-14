@@ -20,7 +20,7 @@ from ..workflows.release_promote import release_promotion  # noqa: TID252 - relo
 from . import gate, intake
 from .graph import digest
 
-__all__ = ['TASK', 'TOOL', 'accepted_assembly', 'execute', 'gate', 'intake', 'methods',
+__all__ = ['TASK', 'TOOL', 'accepted_assembly', 'diagnosis', 'execute', 'gate', 'intake', 'methods',
            'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
@@ -29,7 +29,7 @@ TOOL = 'train_pack_assemble'
 
 def methods() -> dict[str, str]:
     return {'evolis.train_pack_intake': intake.TOOL, 'evolis.train_pack_assemble': TOOL,
-            'evolis.train_pack_gate_read': gate.TOOL}
+            'evolis.train_pack_gate_read': gate.TOOL, 'evolis.train_pack_diagnose': gate.DIAGNOSE}
 
 
 def _receipt(snapshot, task, tool, claim, call):
@@ -246,23 +246,43 @@ def accepted_assembly(root, snapshot, call):
     return record, repo
 
 
+def diagnosis(root, snapshot, call):
+    accepted = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'checkout'
+                     and d['task_name'] == gate.TASK), {})
+    if (snapshot['task_states'].get(gate.TASK) != 'S' or accepted.get('action') != 'success'
+            or accepted.get('to') != 'S' or accepted.get('binding_id') != snapshot['control']['binding']['binding_id']
+            or not accepted.get('claim_id') or accepted['metadata'].get('call_id') != call):
+        raise WorkspaceError('missing_accepted_gate')
+    proof = _receipt(snapshot, gate.TASK, gate.TOOL, accepted['claim_id'], call)['gate']
+    prior = next(r for r in reversed(snapshot['decisions'])
+                 if r['kind'] == 'checkout' and r['task_name'] == intake.TASK)
+    selected = _accepted(snapshot, prior['metadata']['call_id'])
+    return gate.diagnose(root, snapshot, accepted, proof, selected['ordered_source_run_ids'])
+
+
 def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
                  metadata: dict[str, Any]) -> list[str]:
     if task == intake.TASK:
         return intake.success_gate(root, snapshot, task, claim, metadata)
-    if task not in (TASK, gate.TASK):
+    if task not in (TASK, gate.TASK, gate.TRIAGE):
         return ['unknown_pack_stage']
     try:
-        if task == gate.TASK:
+        if task == gate.TRIAGE:
+            report = _receipt(snapshot, task, gate.DIAGNOSE, claim, metadata.get('call_id'))['diagnosis']
+            live = diagnosis(root, snapshot, report['gate_call_id'])
+            if live['disposition'] != 'no_ejection' or digest(live) != digest(report):
+                raise WorkspaceError('unresolved_triage')
+        elif task == gate.TASK:
             got = _receipt(snapshot, task, gate.TOOL, claim, metadata.get('call_id'))['gate']
             return gate.verify(root, snapshot, got)
-        receipt = _receipt(snapshot, task, TOOL, claim, metadata.get('call_id'))['assembly']
-        selected = _accepted(snapshot, receipt['intake_call_id'])
-        storage = QueueStorage(Database.for_profile(root), 'develop')
-        saved = storage.read(identity='train-assembly:' + snapshot['run_id'])
-        if not saved or saved['assembly'] != receipt:
-            return ['missing_assembly_checkpoint']
-        _validate(root, selected, _context(snapshot, receipt['intake_call_id'], selected), receipt)
+        else:
+            receipt = _receipt(snapshot, task, TOOL, claim, metadata.get('call_id'))['assembly']
+            selected = _accepted(snapshot, receipt['intake_call_id'])
+            storage = QueueStorage(Database.for_profile(root), 'develop')
+            saved = storage.read(identity='train-assembly:' + snapshot['run_id'])
+            if not saved or saved['assembly'] != receipt:
+                return ['missing_assembly_checkpoint']
+            _validate(root, selected, _context(snapshot, receipt['intake_call_id'], selected), receipt)
     except (KeyError, OSError, ValueError, RuntimeError, StopIteration):
         return ['unverified_assembly']
     return []

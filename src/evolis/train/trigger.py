@@ -1,0 +1,117 @@
+"""Pack dispatch boundary. Only a host-owned, scoped transport can make a write."""
+
+import json
+from datetime import datetime, timezone
+
+from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
+from .graph import digest
+
+__all__ = ['KIND', 'PROVIDER', 'START', 'TASK', 'TOOL', 'begin', 'delivery_id', 'start_time', 'target']
+
+START = 'train_pack_gate_start'
+TASK = 'pack-gate'
+TOOL = 'train_pack_gate_read'
+PROVIDER = 'train-pack-actions'
+KIND = 'pack_actions_ci'
+
+
+def start_time(provider, target, clock):
+    return float(target['started_at']) if provider == PROVIDER else clock()
+
+
+def delivery_id(op):
+    return digest(['pack-wake', op['operation_id'], op['claim_id'], op['target']['source_id']])[:32]
+
+
+def _intent(snapshot, plan):
+    rows = [r for r in snapshot['decisions'] if r['kind'] == 'delivery_write_intent']
+    if any(r['kind'] == 'await_operation' for r in snapshot['decisions']):
+        raise WorkspaceError('unverified_gate_history')
+    if not rows:
+        return None
+    row = rows[0]
+    if (len(rows) != 1 or row.get('tool_name') != START or row.get('write_key') != 'pack:' + plan['trigger_id']
+            or any(row.get(k) != plan[k] for k in ('claim_id', 'binding_id', 'stop_revision', 'task_name'))
+            or row.get('pack_scope', {}).get('trigger_id') != plan['trigger_id']):
+        raise WorkspaceError('stale_pack_intent')
+    return row['pack_scope']
+
+
+def _scope(plan, port, now):
+    branch = 'pack-' + plan['trigger_id']
+    # The host must check the protected staging ref and grant before the CAS and again at send.
+    grant = port.prepare(plan, branch)
+    if (not isinstance(grant, dict) or grant.get('trigger_id') != plan['trigger_id']
+            or grant.get('head_sha') != plan['head_sha'] or grant.get('branch') != branch
+            or type(grant.get('workflow_id')) is not int or grant['workflow_id'] <= 0
+            or type(grant.get('after_run_id')) is not int or grant['after_run_id'] < 0):
+        raise WorkspaceError('pack_dispatch_not_authorized')
+    return dict(trigger_id=plan['trigger_id'], branch=branch, workflow_id=grant['workflow_id'],
+                after_run_id=grant['after_run_id'], started_at=now,
+                not_before=datetime.fromtimestamp(now, timezone.utc).strftime(
+                    '%Y-%m-%dT%H:%M:%SZ'))
+
+
+def _pin(plan, scope, response):
+    rid = response.get('workflow_run_id') if isinstance(response, dict) else None
+    repo = plan['repository']
+    if (type(rid) is not int or rid <= scope['after_run_id']
+            or response.get('run_url') != f'https://api.github.com/repos/{repo}/actions/runs/{rid}'
+            or response.get('html_url') != f'https://github.com/{repo}/actions/runs/{rid}'):
+        raise WorkspaceError('pack_dispatch_reconcile_required')
+    return dict(scope, actions_run_id=rid, actions_attempt=1)
+
+
+def _previous(snapshot, plan):
+    for row in snapshot['decisions']:
+        if row['kind'] == 'external_operation_started':
+            raise WorkspaceError('read_original_pack_await')
+    return next((row['result']['pin'] for row in snapshot['decisions']
+                 if row['kind'] == 'task_tool_finished' and row.get('tool_name') == START
+                 and row.get('status') == 'ok' and not row.get('late_after_stop') and not row.get('late_after_takeover')
+                 and row['result'].get('plan') == plan), None)
+
+
+def begin(snapshot, plan, authorize, host):
+    scope = _intent(snapshot, plan)
+    pin = _previous(snapshot, plan)
+    if (not host or not host.available() or host.stopped.is_set()
+            or not snapshot['control']['binding'].get('session_key')):
+        raise WorkspaceError('pack_await_host_required')
+    if pin is None:
+        port = getattr(host, 'pack_dispatch', None)
+        if port is None:
+            raise WorkspaceError('pack_dispatch_not_authorized')
+        if scope is None:
+            scope = _scope(plan, port, host.clock())
+            authorize(reserve=True, write_key='pack:' + plan['trigger_id'], push_scope=scope)
+            path = f"repos/{plan['repository']}/actions/workflows/{scope['workflow_id']}/dispatches"
+            body = dict(ref=scope['branch'], inputs={'trigger_id': plan['trigger_id']}, return_run_details=True)
+            try:
+                response = port.dispatch(plan, path, body, authorize)
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise WorkspaceError('pack_dispatch_reconcile_required') from exc
+        else:
+            # The only recovery is a trusted response for this exact persisted request. Never POST twice.
+            response = port.lookup(plan, scope)
+        pin = _pin(plan, scope, response)
+    return dict(state='awaiting_pack_actions', plan=plan, pin=pin, ready=False, dispatchable=False)
+
+
+def target(snapshot, receipt):
+    if (receipt.get('status') != 'ok' or receipt.get('tool_name') != START or receipt.get('late_after_stop')
+            or receipt.get('late_after_takeover') or receipt.get('task_name') != TASK):
+        return None
+    result = receipt['result']
+    plan, pin = result['plan'], result['pin']
+    scope = _intent(snapshot, plan)
+    if (not scope or pin != dict(scope, actions_run_id=pin['actions_run_id'], actions_attempt=1)
+            or plan['pack_run_id'] != snapshot['run_id'] or plan['claim_id'] != receipt['claim_id']
+            or plan['binding_id'] != receipt['binding_id']
+            or plan['stop_revision'] != snapshot['control'].get('stop_revision')
+            or plan['trigger_id'] != digest({k: v for k, v in plan.items() if k != 'trigger_id'})):
+        raise WorkspaceError('stale_pack_intent')
+    return dict(kind=KIND, source_id=plan['trigger_id'], assembly_call_id=plan['assembly_call_id'],
+                started_at=str(scope['started_at']),
+                plan=json.dumps(plan, sort_keys=True), pin=json.dumps(pin, sort_keys=True),
+                timeout_seconds=str(plan['timeout_seconds']))

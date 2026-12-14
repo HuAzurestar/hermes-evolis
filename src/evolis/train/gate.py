@@ -1,23 +1,25 @@
-"""Check a conflict or plan a candidate without triggering Actions or issuing a CI verdict."""
+"""Bind an accepted assembly to a host-authorized Pack attempt or an untriggered conflict."""
 
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, assembly
+from . import actions, assembly, pack_await, trigger
 from .graph import digest
 
-__all__ = ['PLAN', 'TASK', 'TOOL', 'execute', 'local_history', 'verify']
+__all__ = ['DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL', 'TRIAGE', 'diagnose', 'execute', 'local_history', 'verify']
 
-TASK = 'pack-gate'
-TOOL = 'train_pack_gate_read'
+TASK, TOOL, START = trigger.TASK, trigger.TOOL, trigger.START
 PLAN = 'train_pack_gate_plan'
+TRIAGE = 'pack-triage'
+DIAGNOSE = 'train_pack_diagnose'
 
 
 def local_history(decisions):
     """Unknown tools and any external intent invalidate the no-trigger proof."""
-    tools = {assembly.intake.TASK: (assembly.intake.TOOL,), assembly.TASK: (assembly.TOOL,), TASK: (TOOL, PLAN)}
+    tools = {assembly.intake.TASK: (assembly.intake.TOOL,), assembly.TASK: (assembly.TOOL,), TASK: (TOOL, PLAN),
+             TRIAGE: (DIAGNOSE,)}
     for row in decisions:
         if row['kind'] in {'await_operation', 'external_operation_started', 'external_operation_finished',
                            'delivery_write_intent'}:
@@ -28,7 +30,10 @@ def local_history(decisions):
     return True
 
 
-def _read(root, snapshot, call):
+def _read(root, snapshot, call, claim=None):
+    if any(r['kind'] == 'external_operation_finished' for r in snapshot['decisions']):
+        record, repo = assembly.accepted_assembly(root, snapshot, call)
+        return pack_await.proof(root, snapshot, actions.plan(repo, snapshot, record, call, claim))
     if not local_history(snapshot['decisions']):
         raise WorkspaceError('unverified_gate_history')
     record, _ = assembly.accepted_assembly(root, snapshot, call)
@@ -37,15 +42,32 @@ def _read(root, snapshot, call):
     return dict(status='not_triggered_conflict', triggered=False, dispatchable=False,
                 pack_run_id=snapshot['run_id'], operation_id=record['operation_id'], base_sha=record['base_sha'],
                 assembly_call_id=call, assembly_digest=digest(record), conflict_digest=record['conflict_digest'],
-                gate_claim_id=snapshot['control']['claims'][TASK]['claim_id'])
+                gate_claim_id=claim or snapshot['control']['claims'][TASK]['claim_id'])
 
 
 def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
-            args: dict[str, Any], authorize: Callable[[], None]) -> dict[str, Any]:
-    if tool not in (TOOL, PLAN) or _cwd is not None or args.keys() != {'assembly_call_id'}:
+            args: dict[str, Any], authorize: Callable[[], None], **context: Any) -> dict[str, Any]:
+    if tool == DIAGNOSE and _cwd is None and args.keys() == {'gate_call_id'}:
+        authorize()
+        report = assembly.diagnosis(root, snapshot, args['gate_call_id'])
+        authorize()
+        return {'ready': report['disposition'] == 'no_ejection', 'diagnosis': report}
+    if tool not in (TOOL, PLAN, START) or _cwd is not None or args.keys() != {'assembly_call_id'}:
         raise WorkspaceError('invalid_gate_request')
     authorize()
     call = args['assembly_call_id']
+    if tool == START:
+        record, repo = assembly.accepted_assembly(root, snapshot, call)
+        plan = actions.plan(repo, snapshot, record, call)
+
+        def checked(**options):
+            if not options:
+                current, path = assembly.accepted_assembly(root, snapshot, call)
+                if actions.plan(path, snapshot, current, call) != plan:
+                    raise WorkspaceError('stale_pack_intent')
+            authorize(**options)
+
+        return trigger.begin(snapshot, plan, checked, context.get('host'))
     if tool == PLAN:
         if not local_history(snapshot['decisions']):
             raise WorkspaceError('unverified_gate_history')
@@ -56,6 +78,21 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
     proof = _read(root, snapshot, call)
     authorize()
     return {'ready': True, 'gate': proof}
+
+
+def diagnose(root, snapshot, accepted, proof, source_ids):
+    """Propose same-base comparisons only; a red job is not proof against any one car."""
+    original = _read(root, snapshot, proof['assembly_call_id'], accepted['claim_id'])
+    if digest(original) != digest(proof):
+        raise WorkspaceError('gate_receipt_changed')
+    green = proof['status'] == 'passed'
+    comparisons = [] if green else [dict(candidate=[key], remainder=[s for s in source_ids if s != key])
+                                    for key in source_ids]
+    return dict(gate_call_id=accepted['metadata']['call_id'], gate_digest=digest(proof),
+                triage_claim_id=snapshot['control']['claims'][TRIAGE]['claim_id'], base_sha=proof['base_sha'],
+                status=proof['status'], operation_id=proof['operation_id'], failed_jobs=proof.get('failed_jobs', []),
+                disposition='no_ejection' if green else 'comparison_required', comparisons=comparisons,
+                ejection_authorized=False, dispatchable=False)
 
 
 def verify(root: Path, snapshot: dict[str, Any], proof: dict[str, Any]) -> list[str]:

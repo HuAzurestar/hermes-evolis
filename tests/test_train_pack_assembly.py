@@ -33,8 +33,10 @@ class AssemblyTests(base.PackFixture):
         self.checkout = Checkout(self.service, BUILTIN_ACCEPTANCE)
 
     def begin_pack(self, *, gate=False):
-        extra = ('train-pack-gate.yaml',) if gate else ()
+        extra = ('train-pack-gate.yaml', 'train-pack-triage.yaml') if gate else ()
         stage = '  - {id: pack-gate, uses: train-pack-gate, rely: [pack-assemble]}\n' if gate else ''
+        if gate and getattr(self, 'with_triage', False):
+            stage += '  - {id: pack-triage, uses: train-pack-triage, rely: [pack-gate]}\n'
         for name in ('train-pack-intake.yaml', 'train-pack-assemble.yaml', *extra):
             (self.root / 'task' / name).write_bytes((files('evolis.assets') / 'tasks' / name).read_bytes())
         (self.root / 'workflow' / 'evolis-train-pack.yaml').write_text(

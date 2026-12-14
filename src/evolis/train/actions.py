@@ -12,7 +12,7 @@ from ..connectors.git.train_policy import pinned_blob  # noqa: TID252 - relocata
 from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 from .graph import digest
 
-__all__ = ['match_attempt', 'plan']
+__all__ = ['match_attempt', 'matches_run', 'plan']
 
 _MAX_CHECKS = 32
 _MAX_TIMEOUT = 3600
@@ -65,7 +65,7 @@ def _workflow(raw, checks):
         raise WorkspaceError('invalid_pack_workflow') from None
 
 
-def plan(repo, snapshot, record, call):
+def plan(repo, snapshot, record, call, claim=None):
     """Only the frozen target can define the workflow and its complete set of static job IDs."""
     if record['status'] != 'assembled':
         raise WorkspaceError('assembly_not_candidate')
@@ -76,7 +76,7 @@ def plan(repo, snapshot, record, call):
     _workflow(workflow, policy['required_checks'])
     control = snapshot['control']
     binding = control['binding']
-    claim = control['claims']['pack-gate']['claim_id']
+    claim = claim or control['claims']['pack-gate']['claim_id']
     target = {key: record[key] for key in ('pack_run_id', 'operation_id', 'base_sha', 'head_sha', 'tree_sha',
                                            'selection_digest')}
     intent = dict(**target, **policy, repository=EVOLIS_REPO, phase='pack', event='workflow_dispatch',
@@ -97,7 +97,7 @@ def _time(value):
     return datetime.fromisoformat(value[:-1] + '+00:00')
 
 
-def _matches_run(plan, pin, run, commit):
+def matches_run(plan, pin, run, commit):
     ids = {'id': 'actions_run_id', 'run_attempt': 'actions_attempt', 'workflow_id': 'workflow_id'}
     if not all(_positive(run[k]) and _positive(pin[v]) and run[k] == pin[v] for k, v in ids.items()):
         return False
@@ -112,7 +112,7 @@ def _matches_run(plan, pin, run, commit):
             and run['path'] == '.github/workflows/' + plan['provider_workflow']
             and run['head_sha'] == plan['head_sha'] == commit['sha'] and commit['tree']['sha'] == plan['tree_sha']
             and type(pin['after_run_id']) is int and 0 <= pin['after_run_id'] < run['id']
-            and _time(run['created_at']) >= _time(pin['not_before']) and run['status'] == 'completed')
+            and _time(run['created_at']) >= _time(pin['not_before']))
 
 
 def _jobs(run, payload, required):
@@ -136,7 +136,7 @@ def _jobs(run, payload, required):
 def match_attempt(plan, pin, run, jobs, commit):
     """Correlate trusted host pins and provider reads. Never grant Checkout or infer failure from missing data."""
     try:
-        if not _matches_run(plan, pin, run, commit):
+        if run['status'] != 'completed' or not matches_run(plan, pin, run, commit):
             return None
         if matched := _jobs(run, jobs, plan['required_checks']):
             return dict(trigger_id=plan['trigger_id'], actions_run_id=run['id'], actions_attempt=run['run_attempt'],

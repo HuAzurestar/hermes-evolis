@@ -90,8 +90,10 @@ def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
     assembly = TaskToolScope((intake.WORKFLOW,), pack.TASK, 'Only native pack assembly can build a selection.')
     registry.register(pack.TOOL, TaskToolRoute(lambda: pack.execute, assembly, needs_git=False))
     gate = TaskToolScope((intake.WORKFLOW,), pack.gate.TASK, 'Only native pack gate can read assembly proof.')
-    for tool in (pack.gate.TOOL, pack.gate.PLAN):
+    for tool in (pack.gate.TOOL, pack.gate.PLAN, pack.gate.START):
         registry.register(tool, TaskToolRoute(lambda: pack.gate.execute, gate, needs_git=False))
+    triage = TaskToolScope((intake.WORKFLOW,), pack.gate.TRIAGE, 'Only native pack triage can diagnose.')
+    registry.register(pack.gate.DIAGNOSE, TaskToolRoute(lambda: pack.gate.execute, triage, needs_git=False))
     scope = TaskToolScope((intake.WORKFLOW,), intake.TASK, 'Only native pack intake can claim a selection.')
     registry.register(intake.TOOL, TaskToolRoute(lambda: intake.execute, scope, needs_git=False))
     _stages(registry, promotion.STAGES, lambda: cast('_Handler', promotion.execute),
@@ -175,6 +177,18 @@ def _failure_kind(exc):
     return 'tool_exec_error'
 
 
+def _scope_field(tool: str) -> str:
+    return 'pack_scope' if tool == promotion.PACK.gate.START else 'push_scope'
+
+
+def _bind_host(handler: _Handler, tool: str, external: object, turn: str | None) -> _Handler:
+    if tool == promotion.PACK.gate.START:
+        if not turn or turn == 'unknown':
+            raise ControlDenied('Pack CI requires a confirmed host turn.')
+        return partial(handler, host=external)
+    return handler
+
+
 def dispatch_task_tool(
     service, caller, task_name, tool_name: str, tool_args, *, turn_id=None, external=None,
 ) -> dict[str, Any]:
@@ -203,7 +217,8 @@ def dispatch_task_tool(
     math_stage = tool_name in math_workflow.STAGES
     paper_land = tool_name == math_landing.LAND
     promote = tool_name in promotion.STAGES
-    delivery = (tool_name in (*DELIVERY_TOOLS, *promotion.PACK.methods().values(), promotion.PACK.gate.PLAN)
+    delivery = (tool_name in (*DELIVERY_TOOLS, *promotion.PACK.methods().values(),
+                              promotion.PACK.gate.PLAN, promotion.PACK.gate.START)
                 or full or bundled or math_stage or paper_land or promote)
 
     args = dict(tool_args)
@@ -259,7 +274,8 @@ def dispatch_task_tool(
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not (full or bundled or math_stage or paper_land or promote) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled or math_stage or paper_land or promote
+                        or tool_name == promotion.PACK.gate.START) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts.update(write_key=write_key, **_promotion_retry_fields(
                     cast('dict[str, Any]', live), cast('dict[str, Any]', call), cast('str', write_key)))
@@ -278,7 +294,7 @@ def dispatch_task_tool(
                 facts['ready_scope'] = ready_scope
                 facts['ready_attempt'] = ready_attempt
             if push_scope is not None:
-                facts['push_scope'] = push_scope
+                facts[_scope_field(tool_name)] = push_scope
             previous = landing.ready_intents(live, tool_name, write_key)
             if ready_scope is not None and ready_attempt != len(previous) + 1:
                 raise ControlDenied('Another Ready attempt was reserved; read back before retrying.')
@@ -321,7 +337,7 @@ def dispatch_task_tool(
     error_kind = None
     result: dict[str, Any]
     try:
-        handler = route.resolve_handler()
+        handler = _bind_host(route.resolve_handler(), tool_name, cast('object', external), cast('str | None', turn_id))
         if secret_check:
             require_live()
             result = handler(service.profile_root, run_id, tool_name, args)
@@ -441,7 +457,7 @@ def dispatch_task_tool(
                     finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
             waiting = None
-            if external is not None and tool_name in (promotion.REVIEW, promotion.LAND):
+            if external is not None and tool_name in (promotion.REVIEW, promotion.LAND, promotion.PACK.gate.START):
                 try:
                     waiting = external.promotion_dispatch_wait(latest, caller, finished, turn_id)
                 except (ControlDenied, WorkspaceError):

@@ -1,12 +1,15 @@
-title: 核验组装冲突或预检合包 CI 计划
+title: 核验组装冲突或精确合包 CI
 guide: |
-  两个工具都只能提交已成功 pack-assemble 的 assembly_call_id。
+  所有工具都只能提交已成功 pack-assemble 的 assembly_call_id。
   已组装时用 train_pack_gate_plan 核对基线声明与候选；只返回未触发计划，不是授权或回执。
+  仅在宿主已有精确触发权限与 staging 分支时使用 train_pack_gate_start。无权限保持阻塞。
+  Q 等待原回执，未知写只对账，禁止重新触发。唤醒后用 train_pack_gate_read 读原结果。
+  passed 仅供后续交接，red_for_triage 仅供对照分诊，禁止自动踢车。超时、网络和陈旧目标均不是 CI 红。
   冲突时用 train_pack_gate_read 核对未触发证据。
   not_triggered_conflict 只允许记录未触发的冲突并交给分诊，不是 CI 成功或失败，不可发车。
   已组装候选缺少精确 GitHub Actions 证明时保持阻塞，不得自行推送、启动 CI 或回填结论。
   只有本次认领的 ready 工具回执 call_id 可以 Checkout。
-tools: [{ref: train_pack_gate_plan}, {ref: train_pack_gate_read}]
+tools: [{ref: train_pack_gate_plan}, {ref: train_pack_gate_start}, {ref: train_pack_gate_read}]
 acceptance: [{method: evolis.train_pack_gate_read}]
 checkout:
   success:

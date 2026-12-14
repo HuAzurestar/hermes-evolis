@@ -1,4 +1,4 @@
-# Pack CI preflight (local only)
+# Pack CI: preflight, scoped dispatch, Await and triage
 
 `train_pack_gate_plan` is a read-only tool for `evolis-train-pack` / `pack-gate`.
 It takes **only** the `assembly_call_id` selected by the successful `pack-assemble`
@@ -48,13 +48,48 @@ progress; no local execution fallback is permitted.
 host plan, a trusted pin for that exact trigger (workflow ID, branch, run ID,
 attempt, pre-trigger high-water run ID and UTC `not_before`), the run detail,
 all jobs for that attempt and the Git commit object (`sha`, `tree.sha`).
-A run name or matching head alone cannot establish a pin. The host must obtain
-and persist the pin independently; no pin or verdict is accepted via tool input.
+A run name or matching head alone cannot establish a pin. The host obtains
+and persists it independently; no pin or verdict is accepted via tool input.
 
 Only the first attempt of a fresh dispatch qualifies. A rerun, even with a
 matching attempt number supplied in all three records, is not a new dispatch.
 The complete distinct job set must agree with the completed run. Exact success
 and failure produce correlation data; absent, inconsistent, pending, cancelled
 or skipped checks produce no match. The caller cannot infer a pass or a failure
-from no match. Synthetic rows exercise this boundary, not an installed observer,
-Await, triage or authorization path. `actions_receipt_required` still applies.
+from no match. `actions_receipt_required` still applies before a verified wait.
+
+## Host boundary and recovery
+
+`train_pack_gate_start` takes only the accepted `assembly_call_id` under a live
+`pack-gate` claim. There is **no default write capability**. An authorized host
+can bind `github_delivery.pack_dispatch(cwd, grant, reconcile)` to the existing
+`ExternalAwait.pack_dispatch`. The grant must verify live, scoped approval for
+the entire plan, protected immutable staging branch and CI policy at each call.
+No credential, transport, permission or approval comes from the task arguments.
+The stock host leaves this unset. This change does not create a branch or
+install a workflow, grant or project policy on any host.
+
+The adapter checks the active workflow ID and path, exact develop and existing
+`pack-<trigger_id>` refs and the prior run watermark. A Run CAS records the
+`pack:<trigger_id>` intent and clock before any POST. A second preflight checks
+refs, grant, assembly, current claim and fence. The only write requests
+`workflow_dispatch` with `return_run_details: true`. Both URLs and the returned
+integer `workflow_run_id` must agree. Uncertain responses stay fenced. A retry
+can only reuse a saved pin or call the host's **read-only** `reconcile(plan,
+scope)` for independently verified original response data. Without that proof,
+remain blocked; never select the latest run by SHA or retry the POST.
+
+The native tool receipt and Q admission share a Run transaction. A host outage
+may leave only the receipt; reattachment uses its exact pin and original clock.
+The existing supervisor and Await journal own polling and wake. The observer
+reads run detail, Git commit/tree, first-attempt jobs and run detail again.
+Neither a startup timeout, elapsed deadline, degraded provider, stale identity,
+nor missing jobs is a CI verdict. `train_pack_gate_read` and Checkout compare
+original claim, accepted assembly, exact intent, op, journal and wake identity.
+
+`train_pack_diagnose` accepts only the successful gate's `gate_call_id` in
+`pack-triage`. Green permits `no_ejection` only. Exact failed jobs or untriggered
+conflicts produce same-base candidate/remainder comparison **requests**, not
+attribution. No exclusion or handoff is authorized. Comparison CI, human
+confirmation and disposition remain separate gates. Tests use isolated native
+Runs and synthetic GitHub transport responses, not a live dispatch.

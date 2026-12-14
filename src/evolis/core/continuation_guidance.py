@@ -73,6 +73,11 @@ def external_review_guidance(task: str, draft: dict[str, Any], *, workflow: str,
 
 def external_release_guidance(draft: dict[str, dict[str, object]]) -> str:
     result = draft['result']
+    if draft['target']['kind'] == 'pack_actions_ci':
+        args_read = {'assembly_call_id': draft['target']['assembly_call_id']}
+        return ('Pack Actions returned: ' + json.dumps(result, ensure_ascii=True)
+                + '. Read the original pack-gate via train_pack_gate_read with ' + json.dumps(args_read)
+                + '. No redispatch, ejection, merge or release is authorized.')
     args = {'merge': True} if (draft['target']['kind'] == 'release_ready_ci'
                                and result['outcome'] == 'passed') else {}
     return ('The original promotion wait returned: ' + json.dumps(result, ensure_ascii=True)
