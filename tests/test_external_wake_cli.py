@@ -165,7 +165,7 @@ class ExternalWakeCliTests(unittest.TestCase):
         with patch.object(service.store, 'read', return_value=snapshot) as read:
             outcome = worker._deliver_external(snapshot, binding, MESSAGE[21:-1], MESSAGE, lambda row: row is snapshot)
         self.assertEqual(outcome, (True, 'cli_resume', 'gateway_admitted'))
-        self.assertEqual(read.call_count, 1)  # Current-route fence, not a consumption check.
+        self.assertEqual(read.call_count, 2)  # Before attach and again after resume, before submit.
         self.assertEqual([method for method, _ in self.calls].count('prompt.submit'), 1)
 
     def test_fence_denial_never_sends_gateway_approval_response(self):
