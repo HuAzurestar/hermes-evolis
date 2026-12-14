@@ -17,20 +17,15 @@ _UNVERIFIED = (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexErro
 
 def _local_only(run, selected, saved):
     intake = assembly.intake
-    tools = {intake.TASK: intake.TOOL, assembly.TASK: assembly.TOOL}
+    local = {intake.TASK, assembly.TASK, assembly.gate.TASK}
     if (run['definition']['id'] != intake.WORKFLOW or run.get('workspace')
             or selected['definition_digest'] != digest(run['definition'])
             or (run.get('execution_scope') or {}).get('review_only')
-            or any(state != 'C' and name not in tools for name, state in run['task_states'].items())):
+            or not assembly.gate.local_history(run['decisions'])
+            or any(state != 'C' and name not in local for name, state in run['task_states'].items())):
         return False
     seen = False
     for row in run['decisions']:
-        if row['kind'] in {'await_operation', 'external_operation_started', 'delivery_write_intent'}:
-            return False
-        if row['kind'] not in {'task_tool_started', 'task_tool_finished'}:
-            continue
-        if tools.get(row['task_name']) != row['tool_name']:
-            return False
         if row['kind'] != 'task_tool_finished' or row.get('status') != 'ok':
             continue
         if (row['tool_name'] == intake.TOOL and row['binding_id'] == selected['binding_id']

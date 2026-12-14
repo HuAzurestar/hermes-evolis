@@ -1,0 +1,11 @@
+title: 核验组装冲突是否未触发 CI
+guide: |
+  只能向 train_pack_gate_read 提交已成功 pack-assemble 的 assembly_call_id。
+  not_triggered_conflict 只允许记录未触发的冲突并交给分诊，不是 CI 成功或失败，不可发车。
+  已组装候选缺少精确 GitHub Actions 证明时保持阻塞，不得自行推送、启动 CI 或回填结论。
+  只有本次认领的 ready 工具回执 call_id 可以 Checkout。
+tools: [{ref: train_pack_gate_read}]
+acceptance: [{method: evolis.train_pack_gate_read}]
+checkout:
+  success:
+    metadata: {call_id: string}

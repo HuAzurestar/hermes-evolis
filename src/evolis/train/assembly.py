@@ -17,17 +17,19 @@ from ..storage.database import Database  # noqa: TID252 - relocatable Hermes pay
 from ..storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train import sources  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
-from . import intake
+from . import gate, intake
 from .graph import digest
 
-__all__ = ['TASK', 'TOOL', 'execute', 'intake', 'methods', 'retirable_tree', 'success_gate']
+__all__ = ['TASK', 'TOOL', 'accepted_assembly', 'execute', 'gate', 'intake', 'methods',
+           'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
 TOOL = 'train_pack_assemble'
 
 
 def methods() -> dict[str, str]:
-    return {'evolis.train_pack_intake': intake.TOOL, 'evolis.train_pack_assemble': TOOL}
+    return {'evolis.train_pack_intake': intake.TOOL, 'evolis.train_pack_assemble': TOOL,
+            'evolis.train_pack_gate_read': gate.TOOL}
 
 
 def _receipt(snapshot, task, tool, claim, call):
@@ -182,10 +184,10 @@ def retirable_tree(root, selected, saved, started):
             and _identity(repo, path) == record['workspace_digest'])
 
 
-def _context(snapshot, call, selected):
+def _context(snapshot, call, selected, claim=None):
     return dict(pack_run_id=snapshot['run_id'], intake_call_id=call, selection_digest=digest(selected),
                 operation_id=selected['operation_id'], base_sha=selected['base_sha'],
-                assembly_claim_id=snapshot['control']['claims'][TASK]['claim_id'], dispatchable=False)
+                assembly_claim_id=claim or snapshot['control']['claims'][TASK]['claim_id'], dispatchable=False)
 
 
 def _validate(root, selected, context, saved):
@@ -224,13 +226,35 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
     return {'ready': True, 'assembly': receipt}
 
 
+def accepted_assembly(root, snapshot, call):
+    """Recover the exact accepted assembly, not another invocation of the same Git checkpoint."""
+    prior = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'checkout'
+                  and d['task_name'] == TASK), {})
+    if (snapshot['task_states'].get(TASK) != 'S' or prior.get('action') != 'success'
+            or prior.get('to') != 'S' or prior.get('binding_id') != snapshot['control']['binding']['binding_id']
+            or not prior.get('claim_id') or prior['metadata'].get('call_id') != call):
+        raise WorkspaceError('missing_accepted_assembly')
+    claim = prior['claim_id']
+    record = _receipt(snapshot, TASK, TOOL, claim, call)['assembly']
+    selected = _accepted(snapshot, record['intake_call_id'])
+    storage = QueueStorage(Database.for_profile(root), 'develop')
+    saved = storage.read(identity='train-assembly:' + snapshot['run_id'])
+    if not saved or saved['assembly'] != record or storage.read(identity='train-pack:' + snapshot['run_id']):
+        raise WorkspaceError('assembly_checkpoint_changed')
+    _validate(root, selected, _context(snapshot, record['intake_call_id'], selected, claim), record)
+    return record
+
+
 def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
                  metadata: dict[str, Any]) -> list[str]:
     if task == intake.TASK:
         return intake.success_gate(root, snapshot, task, claim, metadata)
-    if task != TASK:
+    if task not in (TASK, gate.TASK):
         return ['unknown_pack_stage']
     try:
+        if task == gate.TASK:
+            got = _receipt(snapshot, task, gate.TOOL, claim, metadata.get('call_id'))['gate']
+            return gate.verify(root, snapshot, got)
         receipt = _receipt(snapshot, task, TOOL, claim, metadata.get('call_id'))['assembly']
         selected = _accepted(snapshot, receipt['intake_call_id'])
         storage = QueueStorage(Database.for_profile(root), 'develop')

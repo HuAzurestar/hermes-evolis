@@ -32,13 +32,15 @@ class AssemblyTests(base.PackFixture):
         self.service = SessionBinding(self.root)
         self.checkout = Checkout(self.service, BUILTIN_ACCEPTANCE)
 
-    def begin_pack(self):
-        for name in ('train-pack-intake.yaml', 'train-pack-assemble.yaml'):
+    def begin_pack(self, *, gate=False):
+        extra = ('train-pack-gate.yaml',) if gate else ()
+        stage = '  - {id: pack-gate, uses: train-pack-gate, rely: [pack-assemble]}\n' if gate else ''
+        for name in ('train-pack-intake.yaml', 'train-pack-assemble.yaml', *extra):
             (self.root / 'task' / name).write_bytes((files('evolis.assets') / 'tasks' / name).read_bytes())
         (self.root / 'workflow' / 'evolis-train-pack.yaml').write_text(
             'schema: evolis.workflow/v1\nid: evolis-train-pack\ntasks:\n'
             '  - {id: pack-intake, uses: train-pack-intake, rely: []}\n'
-            '  - {id: pack-assemble, uses: train-pack-assemble, rely: [pack-intake]}\n', encoding='utf-8')
+            '  - {id: pack-assemble, uses: train-pack-assemble, rely: [pack-intake]}\n' + stage, encoding='utf-8')
         self.service.run(self.caller, {'workflow_name': intake.WORKFLOW}, CAPABILITIES)
         self.key = self.service.bound_run(self.caller)['run_id']
         self.assertTrue(self.checkout.submit(self.caller, intake.TASK, 'claim')['accepted'])
