@@ -201,6 +201,7 @@ def _validate(root, selected, context, saved):
     if saved != {**context, **proof, 'workspace_digest': saved['workspace_digest']}:
         raise WorkspaceError('assembly_checkpoint_changed')
     intake.revalidate(root, selected)
+    return repo
 
 
 def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
@@ -241,8 +242,8 @@ def accepted_assembly(root, snapshot, call):
     saved = storage.read(identity='train-assembly:' + snapshot['run_id'])
     if not saved or saved['assembly'] != record or storage.read(identity='train-pack:' + snapshot['run_id']):
         raise WorkspaceError('assembly_checkpoint_changed')
-    _validate(root, selected, _context(snapshot, record['intake_call_id'], selected, claim), record)
-    return record
+    repo = _validate(root, selected, _context(snapshot, record['intake_call_id'], selected, claim), record)
+    return record, repo
 
 
 def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
