@@ -8,7 +8,7 @@ from typing import Any
 from .database import Database
 from .state import append_audit, load_run, save_run
 
-__all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_board', 'defer_admission']
+__all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_board', 'commit_selection', 'defer_admission']
 
 
 class QueueChanged(RuntimeError):
@@ -61,6 +61,26 @@ def _drain_admissions(conn: sqlite3.Connection, target: str, payload: str) -> st
         old.update(status='completed', car=completed['car'])
     _save(conn, {**inbox, 'cars': {}})
     return json.dumps(state, allow_nan=False)
+
+
+def commit_selection(conn, selection):
+    """Commit once in the queue owner's revision-fenced transaction, without reserving dispatch."""
+    key = selection['operation_id']
+    identity = 'train-selection:' + key
+    preview = load_run(conn, 'train-operation:' + key)
+    receipt = (preview or {}).get('receipt', {})
+    if (receipt.get('action') != 'preview' or receipt.get('status') != 'succeeded'
+            or receipt.get('resource_ref') != selection['plan_id']
+            or receipt.get('committed_revision') != selection['revision']):
+        raise QueueChanged('stale_preview')
+    if previous := load_run(conn, identity):
+        if previous['selection'] != selection:
+            raise QueueChanged('selection_conflict')
+        return previous['selection']
+    if not save_run(conn, {'run_id': identity, 'revision': 0, 'selection': selection}):
+        raise QueueChanged('selection_conflict')
+    append_audit(conn, 'merge_train.selection_claimed', actor=selection['pack_run_id'], details=selection)
+    return selection
 
 
 def commit_board(conn, board, record):

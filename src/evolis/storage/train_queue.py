@@ -5,8 +5,8 @@ import sqlite3
 from contextlib import closing
 
 from .database import Database
-from .state import append_audit, load_run, save_run
-from .train_dispatch import QueueChanged, admissions, commit_board, defer_admission
+from .state import append_audit, load_run
+from .train_dispatch import QueueChanged, admissions, commit_board, commit_selection, defer_admission
 
 __all__ = ['QueueChanged', 'QueueStorage']
 
@@ -71,19 +71,13 @@ class QueueStorage:
 
     def claim_preview(self, selection: dict) -> dict:
         """A single owner per committed preview, separate from the promotion slot."""
-        identity = 'train-selection:' + selection['operation_id']
+        if self.target != 'develop' or selection['target'] != self.target:
+            raise QueueChanged('invalid_selection_target')
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             if _snapshot(conn, self.target)['revision'] != selection['revision']:
                 raise QueueChanged('stale_revision')
-            if previous := load_run(conn, identity):
-                if previous['selection'] != selection:
-                    raise QueueChanged('selection_conflict')
-                return previous['selection']
-            if not save_run(conn, {'run_id': identity, 'revision': 0, 'selection': selection}):
-                raise QueueChanged('selection_conflict')
-            append_audit(conn, 'merge_train.selection_claimed', actor=selection['pack_run_id'], details=selection)
-            return selection
+            return commit_selection(conn, selection)
 
     def snapshot(self, *, require_schema: bool = False) -> dict:
         view = self.read(detail=True, require_schema=require_schema)
