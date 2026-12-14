@@ -11,6 +11,7 @@ from .train_dispatch import (
     admissions,
     commit_assembly,
     commit_board,
+    commit_handoff,
     commit_selection,
     defer_admission,
     retire_tail,
@@ -53,7 +54,7 @@ class QueueStorage:
         self.database = database
         self.target = target
 
-    def read(self, *, detail: bool = False, identity: str = '', require_schema: bool = False):
+    def read(self, *, detail: bool = False, identity: str = '', require_schema: bool = False, handoff=None):
         """Read all requested components under one committed SQLite snapshot."""
         path = self.database.path
         if not path.is_file():
@@ -66,6 +67,8 @@ class QueueStorage:
                 if identity or require_schema:
                     raise OSError('migration_required')
                 return _empty() if detail else None
+            if handoff is not None:
+                return self._handoff(conn, *handoff, authorize=None)
             if identity:
                 record = load_run(conn, identity)
                 if detail:
@@ -150,6 +153,40 @@ class QueueStorage:
                     or any(receipt[k] != selection[k] for k in ('pack_run_id', 'operation_id', 'base_sha'))):
                 raise QueueChanged('assembly_superseded')
             commit_assembly(conn, receipt)
+
+    def handoff(self, selection, assembly, manifest, authorize=None):
+        """Without a writer capability, use a single read-only snapshot, including both indexes."""
+        if not self.database.path.is_file():
+            raise QueueChanged('missing_handoff_store')
+        if authorize is None:
+            if not self.read(require_schema=True, handoff=(selection, assembly, manifest)):
+                raise QueueChanged('missing_handoff_store')
+            return
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            self._handoff(conn, selection, assembly, manifest, authorize)
+
+    def _handoff(self, conn, selection, assembly, manifest, authorize):
+        view = _snapshot(conn, self.target)
+        owner = selection['pack_run_id']
+        saved = load_run(conn, 'train-selection:' + selection['operation_id'])
+        checkpoint = load_run(conn, 'train-assembly:' + owner)
+        if (self.target != 'develop' or selection.get('tail') or view['revision'] != selection['revision']
+                or not saved or saved['selection'] != selection or not checkpoint or checkpoint['assembly'] != assembly
+                or load_run(conn, 'train-pack:' + owner)
+                or any(manifest[k] != selection[k] for k in ('pack_run_id', 'operation_id', 'base_sha', 'target'))):
+            raise QueueChanged('handoff_superseded')
+        if authorize is not None:
+            authorize()
+            commit_handoff(conn, manifest)
+        key = 'train-pack:' + manifest['pack_id']
+        index = 'train-handoff:' + owner
+        pointer = {k: manifest[k] for k in ('pack_id', 'target', 'manifest_digest', 'operation_id')}
+        saved_pack = load_run(conn, key)
+        if (saved_pack != dict(manifest, run_id=key, revision=0)
+                or load_run(conn, index) != dict(pointer, run_id=index, revision=0)):
+            raise QueueChanged('unverified_handoff')
+        return saved_pack
 
     def snapshot(self, *, require_schema: bool = False) -> dict:
         view = self.read(detail=True, require_schema=require_schema)

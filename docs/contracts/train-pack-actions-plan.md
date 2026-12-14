@@ -110,6 +110,24 @@ original claim, accepted assembly, exact intent, op, journal and wake identity.
 `train_pack_diagnose` accepts only the successful gate's `gate_call_id` in
 `pack-triage`. Green permits `no_ejection` only. Exact failed jobs or untriggered
 conflicts produce same-base candidate/remainder comparison **requests**, not
-attribution. No exclusion or handoff is authorized. Comparison CI, human
+attribution. Neither a red check nor a conflict authorizes exclusion or handoff. Comparison CI, human
 confirmation and disposition remain separate gates. Tests use isolated native
 Runs and synthetic GitHub transport responses, not a live dispatch.
+
+## Local green handoff
+
+The opt-in `evolis-train-pack` workflow links intake, assembly, gate, triage
+and handoff. It does not install itself or provide a host dispatch grant.
+In `pack-handoff`, both `train_pack_manifest_write` and `train_pack_readback`
+accept only the accepted `triage_call_id`. They recheck the entire accepted
+chain, including ordered pins, Git checkpoint, current base, original journal
+and exact green first attempt. A tail behind a reserved front cannot hand off.
+
+The queue transaction rechecks selection and assembly under its writer lock.
+It commits the manifest and Run index together, without updating the dispatch
+slot or legacy cache. `manifest_digest` covers the body excluding itself,
+`pack_id` (its first 32 hex characters) and SQLite's `run_id` and `revision`.
+On uncertain response, read first. The write receipt is never sufficient for
+Checkout; only a matching readback under the same claim can pass. A changed
+queue blocks reuse without erasing the historical record. Multi-car dispatch
+still refuses `native_pack_required` pending the separate promotion verifier.

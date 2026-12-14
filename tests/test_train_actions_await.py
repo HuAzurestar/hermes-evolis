@@ -10,8 +10,12 @@ from evolis.connectors.github.ci_observer import GitHubReadError
 from evolis.connectors.github.github_delivery import pack_dispatch
 from evolis.core.await_engine import AwaitStore
 from evolis.core.continuation import Continuation
+from evolis.core.session_binding import ControlDenied
 from evolis.core.task_tools import dispatch_task_tool
-from evolis.train import cancellation, gate, trigger
+from evolis.storage.train_dispatch import DispatchIndex
+from evolis.train import cancellation, gate, handoff, trigger
+from evolis.train.graph import digest
+from evolis.workflows.merge_train import dispatch
 
 __all__: list[str] = []
 _MAX_READ = 15
@@ -150,7 +154,106 @@ class PackAwaitTests(fixture.PlanFixture):
         if self.gate()['gate'] != proof or not self.finish(reply):
             self.fail('Expected repeatable local readback and native Checkout')
 
-        self.diagnose(reply, green=True)
+        triage = self.diagnose(reply, green=True)
+        self.complete_handoff(triage, proof)
+
+    def open_handoff(self, triage):
+        claim = self.checkout.submit(self.caller, handoff.TASK, 'claim')
+        if not claim['accepted']:
+            self.fail(claim)
+        self.handoff_args = {'triage_call_id': triage['call_id']}
+        self.index = DispatchIndex(self.fleet.storage.database)
+
+    def local(self, tool, **extra):
+        return dispatch_task_tool(self.service, self.caller, handoff.TASK, tool, {**self.handoff_args, **extra})
+
+    def close_pack(self, receipt):
+        return self.checkout.submit(self.caller, handoff.TASK, 'success', {'call_id': receipt['call_id']})
+
+    def complete_handoff(self, triage, proof):
+        self.open_handoff(triage)
+        for wrong in ({'pack_id': self.key}, {'triage_call_id': triage['diagnosis']['gate_call_id']}):
+            if 'error' not in self.local(handoff.WRITE, **wrong):
+                self.fail('Handoff accepted caller-supplied facts')
+        if 'error' not in self.local(handoff.READ):
+            self.fail('Readback fabricated a missing manifest')
+        write = self.local(handoff.WRITE)
+        if write.get('ready') is not False or self.close_pack(write)['accepted']:
+            self.fail(write)
+        receipt = write['handoff']
+        if self.local(handoff.WRITE).get('handoff') != receipt:
+            self.fail('Replay changed the original handoff')
+        read = self.local(handoff.READ)
+        if read.get('handoff') != receipt or receipt['dispatchable'] or not read['ready']:
+            self.fail(read)
+        saved = self.index.pack(receipt['pack_id']) or {}
+        body = {k: v for k, v in saved.items() if k not in {'run_id', 'revision', 'pack_id', 'manifest_digest'}}
+        if (digest(body) != receipt['manifest_digest'] or receipt['pack_id'] != digest(body)[:32]
+                or saved['gate'] != proof or saved['pack_run_id'] != self.key
+                or [s['run_id'] for s in saved['sources']] != self.ids or self.index.current('develop')):
+            self.fail('Missing evidence or implicit dispatch')
+        final = self.close_pack(read)
+        if not final['accepted'] or set(self.read_run()['task_states'].values()) != {'S'}:
+            self.fail(final)
+        self.port.dispatch.assert_called_once()
+        self.check_no_dispatch(saved, receipt)
+
+    def check_no_dispatch(self, saved, receipt):
+        try:
+            dispatch.reserve_dispatch(self.root, self.fleet, saved['queue_revision'], receipt['pack_id'])
+        except dispatch.LandingBlocked as exc:
+            if str(exc) != 'native_pack_required' or self.index.current('develop'):
+                raise
+        else:
+            self.fail('Local manifest bypassed the promotion gate')
+
+    def green_handoff(self):
+        self.arm()
+        self.host.sweep()
+        self.consume()
+        reply = self.gate()
+        if not self.finish(reply):
+            self.fail(reply)
+        self.open_handoff(self.diagnose(reply, green=True))
+
+    def test_lost_handoff_reply_reopens_without_authorizing_stale_checkout(self):
+        self.green_handoff()
+        storage = type(self.fleet.storage)
+        original = storage.handoff
+
+        def interrupted(db, *args):
+            original(db, *args)
+            raise OSError('reply lost after commit')
+
+        with patch.object(storage, 'handoff', interrupted):
+            if 'error' not in self.local(handoff.WRITE):
+                self.fail('Expected interruption')
+        read = self.local(handoff.READ)
+        if not read.get('ready'):
+            self.fail(read)
+        key = read['handoff']['pack_id']
+        before = self.index.pack(key)
+        self.fleet.set_pause(self.fleet.read().revision, paused=True, reason='stale')
+        if (self.close_pack(read)['accepted'] or 'error' not in self.local(handoff.READ)
+                or self.index.pack(key) != before or self.index.current('develop')):
+            self.fail('Stale handoff authorized or destroyed')
+
+    def test_queue_changed_after_verification_does_not_publish(self):
+        self.green_handoff()
+        storage = type(self.fleet.storage)
+        original = storage.handoff
+        attempted = []
+
+        def race(db, selection, assembly, manifest, authorize):
+            attempted.append(manifest['pack_id'])
+            self.fleet.set_pause(self.fleet.read().revision, paused=True, reason='changed during write')
+            original(db, selection, assembly, manifest, authorize)
+
+        with patch.object(storage, 'handoff', race):
+            result = self.local(handoff.WRITE)
+        if (result.get('error') != 'unverified_handoff' or len(attempted) != 1 or self.index.pack(attempted[0])
+                or self.fleet.storage.read(identity='train-handoff:' + self.key) or self.index.current('develop')):
+            self.fail(result)
 
     def check_tamper(self, proof):
         snapshot = self.read_run()
@@ -183,6 +286,18 @@ class PackAwaitTests(fixture.PlanFixture):
         accepted = self.checkout.submit(self.caller, gate.TRIAGE, 'success', {'call_id': result['call_id']})
         if accepted['accepted'] != green:
             self.fail(accepted)
+        if not green:
+            self.check_blocked()
+        return result
+
+    def check_blocked(self):
+        try:
+            self.checkout.submit(self.caller, handoff.TASK, 'claim')
+        except ControlDenied:
+            if self.read_run()['task_states'][gate.TRIAGE] != 'R':
+                self.fail('Red triage left the active claim')
+        else:
+            self.fail('Red triage unlocked handoff')
 
     def github(self, argv, label, cwd, *, data):
         if argv[:5] != ['gh', 'api', '--hostname', 'github.com', '--method'] or cwd != self.repo or not label:

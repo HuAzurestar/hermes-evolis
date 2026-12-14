@@ -9,7 +9,7 @@ from .database import Database
 from .state import append_audit, load_run, save_run
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'defer_admission', 'retire_tail']
+           'commit_handoff', 'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -109,6 +109,21 @@ def commit_assembly(conn, receipt):
         raise QueueChanged('assembly_already_recorded')
     event = 'merge_train.assembly_conflict' if receipt['status'] == 'conflict_for_triage' else 'merge_train.assembled'
     append_audit(conn, event, actor=receipt['pack_run_id'], run_id=key, details=receipt)
+
+
+def commit_handoff(conn, manifest):
+    """A single content address per native Pack Run; no cache pointer or promotion reservation."""
+    owner = 'train-handoff:' + manifest['pack_run_id']
+    key = 'train-pack:' + manifest['pack_id']
+    pointer = {k: manifest[k] for k in ('pack_id', 'target', 'manifest_digest', 'operation_id')}
+    previous, saved = load_run(conn, owner), load_run(conn, key)
+    if previous is not None or saved is not None:
+        if (previous != dict(pointer, run_id=owner, revision=0)
+                or saved != dict(manifest, run_id=key, revision=0)):
+            raise QueueChanged('handoff_conflict')
+        return
+    _record(conn, key, manifest, 'native_pack_prepared')
+    _record(conn, owner, pointer, 'native_pack_indexed')
 
 
 def commit_board(conn, board, record):

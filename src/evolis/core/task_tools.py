@@ -94,6 +94,9 @@ def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
         registry.register(tool, TaskToolRoute(lambda: pack.gate.execute, gate, needs_git=False))
     triage = TaskToolScope((intake.WORKFLOW,), pack.gate.TRIAGE, 'Only native pack triage can diagnose.')
     registry.register(pack.gate.DIAGNOSE, TaskToolRoute(lambda: pack.gate.execute, triage, needs_git=False))
+    handoff = TaskToolScope((intake.WORKFLOW,), pack.handoff.TASK, 'Only native Pack can finalize a handoff.')
+    for tool in (pack.handoff.WRITE, pack.handoff.READ):
+        registry.register(tool, TaskToolRoute(lambda: pack.handoff.execute, handoff, needs_git=False))
     scope = TaskToolScope((intake.WORKFLOW,), intake.TASK, 'Only native pack intake can claim a selection.')
     registry.register(intake.TOOL, TaskToolRoute(lambda: intake.execute, scope, needs_git=False))
     _stages(registry, promotion.STAGES, lambda: cast('_Handler', promotion.execute),
@@ -218,7 +221,7 @@ def dispatch_task_tool(
     paper_land = tool_name == math_landing.LAND
     promote = tool_name in promotion.STAGES
     delivery = (tool_name in (*DELIVERY_TOOLS, *promotion.PACK.methods().values(),
-                              promotion.PACK.gate.PLAN, promotion.PACK.gate.START)
+                              promotion.PACK.gate.PLAN, promotion.PACK.gate.START, promotion.PACK.handoff.WRITE)
                 or full or bundled or math_stage or paper_land or promote)
 
     args = dict(tool_args)

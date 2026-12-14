@@ -8,7 +8,8 @@ from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocata
 from . import actions, assembly, pack_await, trigger
 from .graph import digest
 
-__all__ = ['DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL', 'TRIAGE', 'diagnose', 'execute', 'local_history', 'verify']
+__all__ = ['DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL', 'TRIAGE', 'diagnose', 'disposition', 'execute',
+           'local_history', 'verify']
 
 TASK, TOOL, START = trigger.TASK, trigger.TOOL, trigger.START
 PLAN = 'train_pack_gate_plan'
@@ -88,11 +89,15 @@ def diagnose(root, snapshot, accepted, proof, source_ids):
     original = _read(root, snapshot, proof['assembly_call_id'], accepted['claim_id'])
     if digest(original) != digest(proof):
         raise WorkspaceError('gate_receipt_changed')
+    return disposition(accepted, proof, source_ids, snapshot['control']['claims'][TRIAGE]['claim_id'])
+
+
+def disposition(accepted, proof, source_ids, claim):
     green = proof['status'] == 'passed'
     comparisons = [] if green else [dict(candidate=[key], remainder=[s for s in source_ids if s != key])
                                     for key in source_ids]
     return dict(gate_call_id=accepted['metadata']['call_id'], gate_digest=digest(proof),
-                triage_claim_id=snapshot['control']['claims'][TRIAGE]['claim_id'], base_sha=proof['base_sha'],
+                triage_claim_id=claim, base_sha=proof['base_sha'],
                 status=proof['status'], operation_id=proof['operation_id'], failed_jobs=proof.get('failed_jobs', []),
                 disposition='no_ejection' if green else 'comparison_required', comparisons=comparisons,
                 ejection_authorized=False, dispatchable=False)
