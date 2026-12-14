@@ -20,7 +20,7 @@ __all__ = ['DURABLE', 'trigger', 'PROMOTION_RELEASE', 'PROMOTION_LAND', 'promoti
 
 PROMOTION_RELEASE = 'promotion-release'
 PROMOTION_LAND = 'evolis_land_promote'
-DURABLE = {PROMOTION_RELEASE: 'land-promote', trigger.PROVIDER: trigger.TASK}
+DURABLE = {PROMOTION_RELEASE: 'land-promote', trigger.PROVIDER: trigger.TASK, trigger.BASE: trigger.TRIAGE}
 
 
 def release_engine(root, clock):
@@ -86,7 +86,7 @@ def release_readback(engine, snapshot, op):
 
 
 def release_delivery_id(op):
-    if op.get('provider') == trigger.PROVIDER:
+    if op.get('provider') in (trigger.PROVIDER, trigger.BASE):
         return trigger.delivery_id(op)
     return sha256(f"release-wake:{op['operation_id']}".encode()).hexdigest()[:32]
 

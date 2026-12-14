@@ -8,12 +8,15 @@ from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocata
 from . import actions, assembly, comparison, pack_await, trigger
 from .graph import digest
 
-__all__ = ['DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL', 'TRIAGE', 'diagnose', 'disposition', 'execute',
+__all__ = ['BASE_READ', 'BASE_START', 'STARTS', 'baseline_plan', 'DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL',
+           'TRIAGE', 'diagnose', 'disposition', 'execute',
            'local_history', 'verify']
 
 TASK, TOOL, START = trigger.TASK, trigger.TOOL, trigger.START
 PLAN = 'train_pack_gate_plan'
-TRIAGE = 'pack-triage'
+TRIAGE = trigger.TRIAGE
+BASE_READ, BASE_START = trigger.BASE_READ, trigger.BASE_START
+STARTS = tuple(trigger.ROUTES)
 DIAGNOSE = 'train_pack_diagnose'
 
 
@@ -46,13 +49,46 @@ def _read(root, snapshot, call, claim=None):
                 gate_claim_id=claim or snapshot['control']['claims'][TASK]['claim_id'])
 
 
-def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
-            args: dict[str, Any], authorize: Callable[[], None], **context: Any) -> dict[str, Any]:
-    if tool == DIAGNOSE and _cwd is None and args.keys() == {'gate_call_id'}:
-        authorize()
-        report = assembly.diagnosis(root, snapshot, args['gate_call_id'])
+def baseline_plan(original, proof, checks, tree):
+    scope = checks['scope']
+    intent = dict(original, phase='baseline', task_name=TRIAGE, claim_id=scope['triage_claim_id'],
+                  original_trigger_id=original['trigger_id'], original_run_id=proof['pin']['actions_run_id'],
+                  original_workflow_id=proof['pin']['workflow_id'], gate_call_id=scope['gate_call_id'],
+                  gate_digest=scope['gate_digest'], probe_id=checks['probes'][0]['probe_id'],
+                  head_sha=original['base_sha'], tree_sha=tree)
+    del intent['trigger_id']
+    return {**intent, 'trigger_id': digest(intent)}
+
+
+def _triage(root, snapshot, tool, args, authorize, **context):
+    if args.keys() != {'gate_call_id'}:
+        raise WorkspaceError('invalid_gate_request')
+    call = args['gate_call_id']
+    authorize()
+    if tool == DIAGNOSE:
+        report = assembly.diagnosis(root, snapshot, call)
         authorize()
         return {'ready': report['disposition'] == 'no_ejection', 'diagnosis': report}
+    plan = assembly.baseline(root, snapshot, call)
+    if tool == BASE_READ:
+        proof = pack_await.proof(root, snapshot, plan)
+        proof['triage'] = 'baseline_only'
+        authorize()
+        return dict(ready=False, dispatchable=False, ejection_authorized=False, probe_id=plan['probe_id'],
+                    baseline=proof, gate_call_id=call, baseline_passed=proof['status'] == 'passed')
+
+    def checked(**options):
+        if not options and assembly.baseline(root, snapshot, call) != plan:
+            raise WorkspaceError('stale_baseline_inputs')
+        authorize(**options)
+
+    return trigger.begin(snapshot, plan, checked, context.get('host'))
+
+
+def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
+            args: dict[str, Any], authorize: Callable[[], None], **context: Any) -> dict[str, Any]:
+    if tool in (BASE_START, BASE_READ, DIAGNOSE) and _cwd is None:
+        return _triage(root, snapshot, tool, args, authorize, **context)
     if tool not in (TOOL, PLAN, START) or _cwd is not None or args.keys() != {'assembly_call_id'}:
         raise WorkspaceError('invalid_gate_request')
     authorize()

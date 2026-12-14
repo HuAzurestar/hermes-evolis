@@ -4,21 +4,30 @@ import json
 from datetime import datetime, timezone
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from ..connectors.github.pack_dispatch import staging_matches  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.github.pack_dispatch import (  # noqa: TID252 - relocatable Hermes payload
+    staging_branch,
+    staging_matches,
+)
 from . import actions
 from .graph import digest
 
-__all__ = ['KIND', 'PROVIDER', 'START', 'TASK', 'TOOL', 'begin', 'delivery_id', 'start_time', 'target']
+__all__ = ['BASE', 'BASE_READ', 'BASE_START', 'ROUTES', 'TRIAGE', 'KIND', 'PROVIDER', 'START', 'TASK',
+           'TOOL', 'begin', 'delivery_id', 'start_time', 'target']
 
 START = 'train_pack_gate_start'
 TASK = 'pack-gate'
 TOOL = 'train_pack_gate_read'
 PROVIDER = 'train-pack-actions'
 KIND = 'pack_actions_ci'
+BASE = 'train-pack-baseline'
+TRIAGE = 'pack-triage'
+BASE_START = 'train_pack_baseline_start'
+BASE_READ = 'train_pack_baseline_read'
+ROUTES = {START: (TASK, PROVIDER, TOOL), BASE_START: (TRIAGE, BASE, BASE_READ)}
 
 
 def start_time(provider, target, clock):
-    return float(target['started_at']) if provider == PROVIDER else clock()
+    return float(target['started_at']) if provider in (PROVIDER, BASE) else clock()
 
 
 def delivery_id(op):
@@ -26,13 +35,15 @@ def delivery_id(op):
 
 
 def _intent(snapshot, plan):
-    rows = [r for r in snapshot['decisions'] if r['kind'] == 'delivery_write_intent']
+    tool = BASE_START if plan['phase'] == 'baseline' else START
+    rows = [r for r in snapshot['decisions'] if r['kind'] == 'delivery_write_intent'
+            and r.get('tool_name') != (START if tool == BASE_START else BASE_START)]
     if any(r['kind'] == 'await_operation' for r in snapshot['decisions']):
         raise WorkspaceError('unverified_gate_history')
     if not rows:
         return None
     row = rows[0]
-    if (len(rows) != 1 or row.get('tool_name') != START or row.get('write_key') != 'pack:' + plan['trigger_id']
+    if (len(rows) != 1 or row.get('tool_name') != tool or row.get('write_key') != 'pack:' + plan['trigger_id']
             or any(row.get(k) != plan[k] for k in ('claim_id', 'binding_id', 'stop_revision', 'task_name'))
             or row.get('pack_scope', {}).get('trigger_id') != plan['trigger_id']):
         raise WorkspaceError('stale_pack_intent')
@@ -40,9 +51,13 @@ def _intent(snapshot, plan):
 
 
 def _scope(plan, port, now):
-    branch = 'pack-' + plan['trigger_id']
+    branch = staging_branch(plan)
     # The host must check the protected staging ref and grant before the CAS and again at send.
     grant = port.prepare(plan, branch)
+    if plan['phase'] == 'baseline' and (not isinstance(grant, dict)
+            or grant.get('workflow_id') != plan['original_workflow_id']
+            or type(grant.get('after_run_id')) is not int or grant['after_run_id'] < plan['original_run_id']):
+        raise WorkspaceError('stale_baseline_watermark')
     if (not isinstance(grant, dict) or grant.get('trigger_id') != plan['trigger_id']
             or grant.get('head_sha') != plan['head_sha'] or grant.get('branch') != branch
             or type(grant.get('workflow_id')) is not int or grant['workflow_id'] <= 0
@@ -79,11 +94,12 @@ def _recover(plan, scope, port):
 
 
 def _previous(snapshot, plan):
+    tool = BASE_START if plan['phase'] == 'baseline' else START
     for row in snapshot['decisions']:
-        if row['kind'] == 'external_operation_started':
+        if row['kind'] == 'external_operation_started' and row.get('task_name') == plan['task_name']:
             raise WorkspaceError('read_original_pack_await')
     return next((row['result']['pin'] for row in snapshot['decisions']
-                 if row['kind'] == 'task_tool_finished' and row.get('tool_name') == START
+                 if row['kind'] == 'task_tool_finished' and row.get('tool_name') == tool
                  and row.get('status') == 'ok' and not row.get('late_after_stop') and not row.get('late_after_takeover')
                  and row['result'].get('plan') == plan), None)
 
@@ -95,7 +111,7 @@ def begin(snapshot, plan, authorize, host):
             or not snapshot['control']['binding'].get('session_key')):
         raise WorkspaceError('pack_await_host_required')
     if pin is None:
-        port = getattr(host, 'pack_dispatch', None)
+        port = getattr(host, 'pack_baseline' if plan['phase'] == 'baseline' else 'pack_dispatch', None)
         if port is None:
             raise WorkspaceError('pack_dispatch_not_authorized')
         if scope is None:
@@ -114,19 +130,22 @@ def begin(snapshot, plan, authorize, host):
 
 
 def target(snapshot, receipt):
-    if (receipt.get('status') != 'ok' or receipt.get('tool_name') != START or receipt.get('late_after_stop')
-            or receipt.get('late_after_takeover') or receipt.get('task_name') != TASK):
+    tool = receipt.get('tool_name')
+    if (receipt.get('status') != 'ok' or tool not in ROUTES or receipt.get('late_after_stop')
+            or receipt.get('late_after_takeover') or receipt.get('task_name') != ROUTES[tool][0]):
         return None
     result = receipt['result']
     plan, pin = result['plan'], result['pin']
     scope = _intent(snapshot, plan)
-    if (not scope or pin != dict(scope, actions_run_id=pin['actions_run_id'], actions_attempt=1)
+    if (plan['task_name'] != receipt['task_name'] or plan['phase'] != ('pack' if tool == START else 'baseline')
+            or not scope or pin != dict(scope, actions_run_id=pin['actions_run_id'], actions_attempt=1)
             or plan['pack_run_id'] != snapshot['run_id'] or plan['claim_id'] != receipt['claim_id']
             or plan['binding_id'] != receipt['binding_id']
             or plan['stop_revision'] != snapshot['control'].get('stop_revision')
             or plan['trigger_id'] != digest({k: v for k, v in plan.items() if k != 'trigger_id'})):
         raise WorkspaceError('stale_pack_intent')
-    return dict(kind=KIND, source_id=plan['trigger_id'], assembly_call_id=plan['assembly_call_id'],
+    extra = {'gate_call_id': plan['gate_call_id']} if tool == BASE_START else {}
+    return dict(**extra, kind=KIND, source_id=plan['trigger_id'], assembly_call_id=plan['assembly_call_id'],
                 started_at=str(scope['started_at']),
                 plan=json.dumps(plan, sort_keys=True), pin=json.dumps(pin, sort_keys=True),
                 timeout_seconds=str(plan['timeout_seconds']))

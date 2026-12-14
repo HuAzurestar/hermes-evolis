@@ -63,7 +63,6 @@ class RoleObservation:
     summary: str
     event_id: str = ''
 
-
 def external_action(finish):
     if finish['kind'] == 'await_operation':
         return 'child_result'
@@ -91,8 +90,8 @@ def _math_observe(root, snapshot, target):
 
 
 OBSERVERS = {
-    trigger.PROVIDER: Observer(trigger.START, trigger.target, lambda *_: None, (trigger.TOOL,),
-                               action='external_release', identity='source_id'),
+    **{p: Observer(t, trigger.target, lambda *_: None, (r,), action='external_release', identity='source_id')
+       for t, (_, p, r) in trigger.ROUTES.items()},
     'multica-review': Observer(REVIEW_AWAIT, review_wait_target, observe_review,
                               ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
     'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values()),
@@ -167,6 +166,7 @@ def resume_profile_session(root, session_id, message, *, config_store=None):
 
 class ExternalAwait:
     pack_dispatch: object | None = None
+    pack_baseline: object | None = None
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
                  resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding, self.store, self.deliver, self.available = binding, binding.store, deliver, available
@@ -254,9 +254,9 @@ class ExternalAwait:
                 'task_state': 'Q', 'status': 'waiting', 'review_run_id': target['review_run_id']}
 
     def promotion_dispatch_wait(self, snapshot, caller, receipt, turn_id):
-        if receipt.get('tool_name') == trigger.START:
+        if route := trigger.ROUTES.get(receipt.get('tool_name')):
             target = trigger.target(snapshot, receipt)
-            return self._wait(snapshot, caller, trigger.TASK, turn_id, trigger.PROVIDER, target) if target else None
+            return self._wait(snapshot, caller, route[0], turn_id, route[1], target) if target else None
         if receipt.get('tool_name') == PROMOTION_LAND:
             return self.promotion_landing_wait(snapshot, caller, receipt, turn_id)
         if (receipt.get('status') != 'ok' or not turn_id or not caller.session_key or not self.available()

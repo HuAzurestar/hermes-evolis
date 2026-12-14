@@ -3,7 +3,10 @@ guide: |
   只提交已成功 pack-gate 的 gate_call_id。只读核对原证据，不接受外部判定或踢车请求。
   只有 no_ejection 的当前认领回执允许 Checkout。comparison_required 是待验证范围，不是归因。
   没有同基线对照与原生确认，保持阻塞；禁止踢车、重发、推送或发布。
-tools: [{ref: train_pack_diagnose}]
+  红灯后仅在宿主另有基线授权时用 train_pack_baseline_start，参数只有 gate_call_id。
+  未知写仅对账；等待原 Q，唤醒后用 train_pack_baseline_read 和原 gate_call_id 回读。
+  基线结果不代表候选通过，也不是踢车依据。
+tools: [{ref: train_pack_diagnose}, {ref: train_pack_baseline_start}, {ref: train_pack_baseline_read}]
 acceptance: [{method: evolis.train_pack_diagnose}]
 checkout:
   success:

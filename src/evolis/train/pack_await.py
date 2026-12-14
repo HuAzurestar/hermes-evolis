@@ -71,7 +71,7 @@ class PackObserver:
         except GitHubReadError as exc:
             status = 'rate_limited' if exc.kind == 'rate_limited' else 'retryable'
             return Observation(status, 'network_unavailable', 'Pack provider read unavailable.')
-        except (ValueError, TypeError, KeyError, RecursionError):
+        except (ValueError, TypeError, KeyError, RecursionError, WorkspaceError):
             return Observation('retryable', 'invalid_response', 'Invalid Pack response or identity.')
 
 
@@ -83,13 +83,15 @@ def _only(rows):
 
 def _readback(root, snapshot, plan):
     rows = snapshot['decisions']
-    op = _only([r for r in rows if r['kind'] == 'external_operation_started'])
-    finish = _only([r for r in rows if r['kind'] == 'external_operation_finished'])
+    provider = trigger.BASE if plan['phase'] == 'baseline' else trigger.PROVIDER
+    owned = [r for r in rows if r.get('provider') == provider]
+    op = _only([r for r in owned if r['kind'] == 'external_operation_started'])
+    finish = _only([r for r in owned if r['kind'] == 'external_operation_finished'])
     receipt = rows[rows.index(op) - 1]
     binding = snapshot['control']['binding']
     if (receipt['kind'] != 'task_tool_finished' or receipt.get('result', {}).get('plan') != plan
             or rows.index(finish) <= rows.index(op) or op.get('status') != 'waiting'
-            or op['provider'] != trigger.PROVIDER or op['target'] != trigger.target(snapshot, receipt)
+            or op['target'] != trigger.target(snapshot, receipt)
             or op['session_id'] != binding['session_id'] or finish['status'] != 'finished'
             or finish.get('delivery_id') != trigger.delivery_id(op)
             or any(op[k] != plan[k] for k in ('claim_id', 'binding_id', 'stop_revision', 'task_name'))

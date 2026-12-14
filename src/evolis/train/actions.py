@@ -10,6 +10,7 @@ from ruamel.yaml.error import YAMLError
 
 from ..connectors.git.train_policy import pinned_blob  # noqa: TID252 - relocatable Hermes payload
 from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.github.pack_dispatch import staging_branch  # noqa: TID252 - relocatable Hermes payload
 from .graph import digest
 
 __all__ = ['match_attempt', 'matches_run', 'plan']
@@ -101,10 +102,10 @@ def matches_run(plan, pin, run, commit):
     ids = {'id': 'actions_run_id', 'run_attempt': 'actions_attempt', 'workflow_id': 'workflow_id'}
     if not all(_positive(run[k]) and _positive(pin[v]) and run[k] == pin[v] for k, v in ids.items()):
         return False
-    if run['run_attempt'] != 1 or pin['branch'] != 'pack-' + plan['trigger_id']:
+    if run['run_attempt'] != 1 or pin['branch'] != staging_branch(plan):
         return False
     trigger = plan['trigger_id']
-    return (plan['provider'] == 'github_actions' and plan['phase'] == 'pack'
+    return (plan['provider'] == 'github_actions' and plan['phase'] in ('pack', 'baseline')
             and trigger == pin['trigger_id'] == digest({k: v for k, v in plan.items() if k != 'trigger_id'})
             and run['repository']['full_name'] == plan['repository'] == EVOLIS_REPO
             and run['event'] == plan['event'] == 'workflow_dispatch'
@@ -141,6 +142,6 @@ def match_attempt(plan, pin, run, jobs, commit):
         if matched := _jobs(run, jobs, plan['required_checks']):
             return dict(trigger_id=plan['trigger_id'], actions_run_id=run['id'], actions_attempt=run['run_attempt'],
                         job_ids=matched, conclusion=run['conclusion'])
-    except (KeyError, TypeError, ValueError, RecursionError):
+    except (KeyError, TypeError, ValueError, RecursionError, WorkspaceError):
         return None
     return None

@@ -93,7 +93,8 @@ def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
     for tool in (pack.gate.TOOL, pack.gate.PLAN, pack.gate.START):
         registry.register(tool, TaskToolRoute(lambda: pack.gate.execute, gate, needs_git=False))
     triage = TaskToolScope((intake.WORKFLOW,), pack.gate.TRIAGE, 'Only native pack triage can diagnose.')
-    registry.register(pack.gate.DIAGNOSE, TaskToolRoute(lambda: pack.gate.execute, triage, needs_git=False))
+    for tool in (pack.gate.DIAGNOSE, pack.gate.BASE_START, pack.gate.BASE_READ):
+        registry.register(tool, TaskToolRoute(lambda: pack.gate.execute, triage, needs_git=False))
     handoff = TaskToolScope((intake.WORKFLOW,), pack.handoff.TASK, 'Only native Pack can finalize a handoff.')
     for tool in (pack.handoff.WRITE, pack.handoff.READ):
         registry.register(tool, TaskToolRoute(lambda: pack.handoff.execute, handoff, needs_git=False))
@@ -181,11 +182,11 @@ def _failure_kind(exc):
 
 
 def _scope_field(tool: str) -> str:
-    return 'pack_scope' if tool == promotion.PACK.gate.START else 'push_scope'
+    return 'pack_scope' if tool in promotion.PACK.gate.STARTS else 'push_scope'
 
 
 def _bind_host(handler: _Handler, tool: str, external: object, turn: str | None) -> _Handler:
-    if tool == promotion.PACK.gate.START:
+    if tool in promotion.PACK.gate.STARTS:
         if not turn or turn == 'unknown':
             raise ControlDenied('Pack CI requires a confirmed host turn.')
         return partial(handler, host=external)
@@ -221,7 +222,8 @@ def dispatch_task_tool(
     paper_land = tool_name == math_landing.LAND
     promote = tool_name in promotion.STAGES
     delivery = (tool_name in (*DELIVERY_TOOLS, *promotion.PACK.methods().values(),
-                              promotion.PACK.gate.PLAN, promotion.PACK.gate.START, promotion.PACK.handoff.WRITE)
+                              promotion.PACK.gate.PLAN, *promotion.PACK.gate.STARTS, promotion.PACK.gate.BASE_READ,
+                              promotion.PACK.handoff.WRITE)
                 or full or bundled or math_stage or paper_land or promote)
 
     args = dict(tool_args)
@@ -277,8 +279,8 @@ def dispatch_task_tool(
                                for row in other['decisions']) for other in store.list_runs()):
                     raise ControlDenied('This issue already has another development Run; continue that Run.')
             if write_key is not None:
-                if not (full or bundled or math_stage or paper_land or promote
-                        or tool_name == promotion.PACK.gate.START) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
+                if not (full or bundled or math_stage or paper_land or promote or tool_name in
+                        promotion.PACK.gate.STARTS) or not re.fullmatch(r'[a-z0-9:-]{1,100}', write_key):
                     raise ControlDenied('Invalid development delivery write key.')
                 facts.update(write_key=write_key, **_promotion_retry_fields(
                     cast('dict[str, Any]', live), cast('dict[str, Any]', call), cast('str', write_key)))
@@ -460,7 +462,7 @@ def dispatch_task_tool(
                     finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
             waiting = None
-            if external is not None and tool_name in (promotion.REVIEW, promotion.LAND, promotion.PACK.gate.START):
+            if external is not None and tool_name in (promotion.REVIEW, promotion.LAND, *promotion.PACK.gate.STARTS):
                 try:
                     waiting = external.promotion_dispatch_wait(latest, caller, finished, turn_id)
                 except (ControlDenied, WorkspaceError):

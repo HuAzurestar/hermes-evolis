@@ -21,7 +21,7 @@ from . import actions, gate, handoff, intake, pack_await
 from .graph import digest
 
 __all__ = ['TASK', 'TOOL', 'accepted_assembly', 'diagnosis', 'execute', 'gate', 'intake', 'methods',
-           'accepted_handoff', 'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
+           'accepted_handoff', 'baseline', 'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
 TOOL = 'train_pack_assemble'
@@ -288,7 +288,27 @@ def green_inputs(root, snapshot, call):
     return selection, record, live, report
 
 
-def diagnosis(root, snapshot, call):
+def baseline(root, snapshot, call):
+    """Derive only the empty probe from the current accepted red gate and local Git objects."""
+    accepted = _checkout(snapshot, gate.TASK, call)
+    proof = _receipt(snapshot, gate.TASK, gate.TOOL, accepted['claim_id'], call)['gate']
+    if proof['status'] != 'red_for_triage':
+        raise WorkspaceError('baseline_requires_red_gate')
+    report = diagnosis(root, snapshot, call)
+    comparison = report['comparison_plan']
+    if comparison['blocked_by'] or comparison['probes'][0]['ordered_source_run_ids']:
+        raise WorkspaceError('baseline_unavailable')
+    record, repo = accepted_assembly(root, snapshot, proof['assembly_call_id'])
+    selected = _accepted(snapshot, record['intake_call_id'])
+    _, path, _ = _workspace(root, selected)
+    tip, tree, _ = git.inspect_commit(path, proof['base_sha'])
+    original = actions.plan(repo, snapshot, record, proof['assembly_call_id'], accepted['claim_id'])
+    if original['trigger_id'] != proof['trigger_id'] or tip != original['head_sha']:
+        raise WorkspaceError('stale_baseline_inputs')
+    return gate.baseline_plan(original, proof, comparison, tree)
+
+
+def diagnosis(root, snapshot, call) -> dict:
     accepted = _checkout(snapshot, gate.TASK, call)
     proof = _receipt(snapshot, gate.TASK, gate.TOOL, accepted['claim_id'], call)['gate']
     prior = next(r for r in reversed(snapshot['decisions'])

@@ -130,10 +130,23 @@ without a version change. Counts `1` and `2` require precisely that many
 ordered merge commits under a version-only tip. The trigger must be fresh
 and distinct from the original Pack trigger. A branch name alone is not proof
 of membership or permission. The normal Pack matcher rejects diagnostic refs
-even if the stored branch and the provider's head branch agree. This is a
-workflow admission rule, not host wiring: the stock Pack dispatcher does not
-create or send probes. Each still needs a protected ref, an authorized intent,
-independent Actions and tree readback, and its own native Await receipt.
+even if the stored branch and the provider's head branch agree. The stock host has no diagnostic grant and creates no refs.
+
+`train_pack_baseline_start` takes only `gate_call_id` in `pack-triage`.
+The server reopens the original accepted red result and the exact assembly,
+reads the base tree locally, and binds the empty probe to the original gate,
+workflow ID, source selection and current triage claim. A host must explicitly
+supply a separate `pack_baseline` capability for the protected ref. The
+original Pack grant does not suffice. The baseline watermark must cover the
+original run. A lost response permits only read-only reconciliation of that
+same intent, never a replacement POST. The native Pack observer and journal
+own both waits, using distinct providers, claims, operation IDs and wakes.
+
+After the baseline wake use `train_pack_baseline_read` with that same
+`gate_call_id`. A `baseline_passed` value describes only the pinned develop
+commit; the response is never ready for Checkout, dispatch or ejection. A
+failed base blocks attribution. Singleton and remainder dispatch are not yet
+wired. Do not start them by supplying a different head or a synthetic verdict.
 
 ## Local green handoff
 
