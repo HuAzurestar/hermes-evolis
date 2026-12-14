@@ -18,7 +18,7 @@ class FinishSignals:
     tool_failures: tuple[str, ...] = ()
     on_stalled: Callable[[dict[str, Any]], None] | None = None
     on_recovered: Callable[[], None] | None = None
-    approved_operations: tuple[str, ...] = ()
+    approved_operations: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,7 +43,11 @@ class FinishState:
     @property
     def approval_recovered(self) -> bool:
         digest = self.alert.get('approval_operation_digest')
-        return bool(digest and digest in self.signals.approved_operations)
+        # Even a matching operation must have been approved against this exact hold.
+        rows: list[dict[str, object]] = self.snapshot['decisions']
+        return bool(digest and self.alert.get('origin_turn_id') != self.signals.turn and any(
+            digest == approved and 0 < revision <= len(rows) and rows[revision - 1] is self.alert
+            for revision, approved in self.signals.approved_operations))
 
     @property
     def message(self) -> str:

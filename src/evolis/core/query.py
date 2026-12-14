@@ -10,7 +10,7 @@ from ..connectors.multica.multica_intake import binding as multica_binding
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import STALLED_EVENTS, stalled_event, stalled_receipt
 from .continuation_external import ReleaseResult, pending_release
-from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
+from .continuation_recovery import HOST_APPROVAL, HOST_APPROVAL_LABELS, exhausted_model_retry
 from .continuation_state import ExecutionObservation, GatewayObservationPort, StateReconciler, gateway_observation
 from .run_events import read_delivery_observations, read_observations
 from .run_store import RunStore
@@ -58,10 +58,13 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
                           'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE):
                 result['stalled_alert']['reason'] = reason
+            outcome = alert.get('outcome')
+            if reason == HOST_APPROVAL and isinstance(outcome, str) and outcome in HOST_APPROVAL_LABELS:
+                result['stalled_alert'].update(outcome=outcome, executed=False, fresh_permission_required=True)
     return result
 
 
-def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, Any] | None:
+def _current_stalled_alert(run: dict[str, Any], task: str | None, reason: str) -> dict[str, Any] | None:
     if task is None or run['task_states'][task] not in ('P', 'R'):
         return None
     control: dict[str, Any] = run.get('control') or {}
@@ -74,7 +77,11 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     if current := stalled_receipt(decisions, task, scope):
         revision, row = current
         if alert := _stalled_record(row, revision).get('stalled_alert'):
+            if reason == 'host_approval_pending' and alert.get('reason') == HOST_APPROVAL:
+                return None  # Mask the expired request, never clear its receipt on read.
             return {**alert, 'revision': revision}
+    if control.get('session_ended'):
+        return None
     if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
         # Project the existing suspension, rather than committing an alert that would revoke manual retry.
         return dict(task_name=task, reason='model_retry_exhausted', timestamp=suspended.get('observed_at'),
@@ -87,7 +94,11 @@ def run_is_stalled(summary: dict[str, Any]) -> bool:
     return bool(summary.get('stalled_alert') or summary.get('wait_cause'))
 
 
-def _external_label(reason: str, control: str) -> str | None:
+def _wait_label(reason: str, control: str, outcome: str) -> str | None:
+    if reason == 'host_approval_pending':
+        return '等待宿主审批'
+    if reason == HOST_APPROVAL:
+        return HOST_APPROVAL_LABELS.get(outcome, '等待宿主审批恢复')
     ended = control == 'session_ended'
     if reason == 'outstanding_operation' and ended:
         return '等待外部结果 · 会话已结束'
@@ -132,9 +143,9 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None, root
             control_state = 'reconnect_required'
         else:
             control_state = 'active'
-    stalled_alert = _current_stalled_alert(run, active)
+    stalled_alert = _current_stalled_alert(run, active, execution.reason)
     wait_cause = current_ci_blocker(run, active)
-    if label := _external_label(execution.reason, control_state):
+    if label := _wait_label(execution.reason, control_state, (stalled_alert or {}).get('outcome', '')):
         display_status = label
     elif control_state == 'active':
         display_status = ('等待人工恢复' if execution.reason == BUDGET_PAUSE else
@@ -167,7 +178,7 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None, root
 
 
 _PRIVATE_DECISION_FIELDS = frozenset((
-    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared'))
+    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared', 'host_approval_wait_retained'))
 _BUDGET_RESET_FIELDS = ('kind', 'task_name', 'source', 'observed_at')
 
 
