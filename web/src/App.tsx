@@ -220,12 +220,10 @@ export default function App() {
           key={location}
           fallback={<p role="status">Loading Dashboard…</p>}
         >
-          {page === "runs" ? (
-            gateway ? (
-              <Gateway {...props} />
-            ) : (
-              <Runs {...props} />
-            )
+          {gateway ? (
+            <Gateway {...props} />
+          ) : page === "runs" ? (
+            <Runs {...props} />
           ) : page === "trace" ? (
             <Trace {...props} runId={route.runId} />
           ) : page === "insights" ? (
