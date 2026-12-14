@@ -12,7 +12,7 @@ from ..workflows.release_promote import release_promotion
 from .continuation import clarify_wake_offer
 from .secrets.env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
-from .continuation_alerts import stalled_clear, stalled_receipt
+from .continuation_alerts import retain_host_wait, stalled_clear, stalled_receipt
 from .session_binding import active_block, require_current_turn
 
 
@@ -280,7 +280,8 @@ def _answers(questions, answers):
 def _resolution_followup(snapshot: dict[str, Any], wait: dict[str, Any], result: dict[str, Any],
                          wake: Any) -> dict[str, Any] | None:
     decisions: list[dict[str, Any]] = snapshot['decisions']
-    if stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait)) is None:
+    prior = stalled_receipt(decisions, wait['task_name'], wait, through=decisions.index(wait))
+    if prior is None or retain_host_wait(decisions, prior, result):
         return wake
     clear = stalled_clear(wait, source=result['source'], observed_at=datetime.now(timezone.utc).isoformat())
     if wake is None:
