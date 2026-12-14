@@ -9,6 +9,8 @@ import test_builtin_development as fixtures
 from evolis.core.assets.asset_install import CAPABILITIES, AssetManager
 from evolis.core.continuation import Continuation
 from evolis.core.interaction import begin_interaction, resolve_interaction
+from evolis.core.session_binding import Caller
+from evolis.core.workflow_registry import WorkflowHooks, WorkflowRegistry
 
 _PREPARE = 'evolis_bundled_prepare'
 _LAND = 'evolis_land_promote'
@@ -109,6 +111,49 @@ class MaterialTests(fixtures._DevelopmentFixture):
         self.record('readback')
         self.adjudicate(True)
 
+    def test_detached_wake_cannot_restore_over_current_file_checkout(self):
+        self.caller = Caller(self.caller.session_id, 'agent:main:local:dm:fixture')
+        self.begin('land-promote')
+        self.finish_tool(tool=_LAND)
+        self.record(evidence=self.report('trace', {'version': 1}))
+        op: dict = dict(operation_id='release', provider='promotion-release', session_id=self.caller.session_id,
+                        started_at='fixture', target={'head_sha': self.base, 'kind': 'release_ready_ci'},
+                        origin_turn_id='origin')
+        self.append('external_operation_started', state='Q', **op)
+        self.binding.finalize_session(self.caller.session_id, reason='tui_close')
+        self.append('external_operation_finished', status='finished', delivery_id='b' * 32,
+                    result={'outcome': 'passed'}, **op)
+        before = self.read()
+        self.assertTrue(before['control']['session_ended']['local_wake'])
+        message = '[Evolis continuation:' + 'b' * 32 + ']'
+        self.assertEqual((self.cont.consume(self.caller, 'wake', message) or {})['action'], 'block')
+        self.assertEqual(self.read(), before)
+        self.report('trace', {'version': 2})
+        self.assertIn('accepted continuation', (self.cont.consume(self.caller, 'eligible', message) or {})['context'])
+        self.assertNotIn('session_ended', self.read()['control'])
+
+    def test_identical_early_proposal_does_not_shadow_later_evidence(self):
+        self.begin()
+        self.record()
+        self.finish_tool()
+        self.record()
+        snap = self.read()
+        snap['decisions'][-3] = deepcopy(snap['decisions'][-1])
+        self.check_plan(True, snap)
+
+    def test_custom_success_gate_is_not_bypassed_or_executed_during_planning(self):
+        self.begin()
+        self.finish_tool()
+        self.record()
+        self.check_plan(True)
+        gate = Mock(return_value=['requires explicit verification'])
+        registry = WorkflowRegistry()
+        registry.register(self.read()['definition']['id'], WorkflowHooks(success_gate=gate))
+        self.binding.registry = registry
+        self.cont = Continuation(self.binding, self.deliver)
+        self.check_plan(False)
+        gate.assert_not_called()
+
     def test_latest_receipt_and_scope_fences(self):
         self.begin()
         self.finish_tool()
@@ -164,6 +209,22 @@ class MaterialTests(fixtures._DevelopmentFixture):
         self.report('validation_plan', dict(plan, features='different'))
         self.check_plan(False)
         self.record(evidence=self.refs)
+        self.adjudicate(True)
+
+    def test_pending_file_drift_is_not_a_second_wake_or_a_consumable_token(self):
+        self.begin()
+        self.finish_tool()
+        self.record(evidence=self.report('trace', {'revision': 1}))
+        self.cont.finish(self.caller, 'initial')
+        token = self.deliver.call_args.args[0]
+        self.report('trace', {'revision': 2})
+        self.check_plan(False)
+        self.cont.finish(self.caller, 'unstaged')
+        self.deliver.assert_called_once()
+        self.assertEqual((self.cont.consume(self.caller, 'stale', token) or {})['action'], 'block')
+        self.record(evidence=self.refs)
+        self.cont.finish(self.caller, 'restaged')
+        self.assertEqual(self.deliver.call_count, 2)
         self.adjudicate(True)
 
     def test_same_reference_new_call_cannot_consume_old_offer(self):

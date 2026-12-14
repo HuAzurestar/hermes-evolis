@@ -18,7 +18,7 @@ from .continuation_budget import continuation_budget_exhausted
 from .continuation_external import current_completion
 from .continuation_guidance import (BRIDGE_GUIDE, continuation_exit_guidance, external_release_guidance,
                                     external_review_guidance)
-from .continuation_material import CheckoutMaterial, Planner, Row
+from .continuation_material import CheckoutMaterial, MaterialFactory, Planner, Row, pending_file_checkout
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
 from .continuation_recovery import ContinuationRecovery, latest_offer, offer_scope_current, retry_input, same_scope
 from ..workflows.development.development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
@@ -210,7 +210,7 @@ def pending_clarify_wake(snapshot, observations):
     return _pending_clarify(snapshot, observations)[0]
 
 class _Planner(NamedTuple):
-    root: Path | None
+    materials: MaterialFactory
 
     def _candidate(self, snapshot, caller, observed=(), *, detached_external=False):
         if terminal_state(snapshot) == 'cancelled':
@@ -241,7 +241,7 @@ class _Planner(NamedTuple):
             history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
             if ready_blocker(snapshot):
                 return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
-            if recorded := _checkout_material(history, node, CheckoutMaterial(cast('Row', snapshot), self.root)):
+            if recorded := _checkout_material(history, node, self.materials(cast('Row', snapshot))):
                 draft = {key: recorded[key] for key in ('metadata', 'evidence')}
                 action, progress = 'checkout', draft['evidence']
                 if (digests := recorded.get('evidence_file_digests')) or draft['metadata']:
@@ -268,7 +268,7 @@ class _Planner(NamedTuple):
 
     __call__ = cast('Planner', _candidate)
 
-_candidate = _Planner(None)
+_candidate = _Planner(CheckoutMaterial)
 
 def _observations(store: Any, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     return cast('list[dict[str, Any]]', read_observations(store, snapshot))
@@ -285,8 +285,8 @@ def _retry_allowed(snapshot: dict[str, Any], candidate: dict[str, Any]) -> bool:
 
 def _finish_authorized(state: FinishState) -> bool:
     decisions: list[dict[str, Any]] = state.snapshot['decisions']
-    consumed = state.consumed
-    if consumed and continuation_revoked(state.snapshot, consumed):
+    if pending_file_checkout(state, _fingerprint) or (
+            state.consumed and continuation_revoked(state.snapshot, state.consumed)):
         return False
     if PREFIX in state.message and not _is_consumed_input(state, decisions):
         return False  # Hermes can finalize a turn that the pre-LLM hook vetoed.
@@ -325,12 +325,12 @@ def _delivery_matches(offer: dict[str, Any], candidate: dict[str, Any], token: t
 class Continuation:
     def __init__(self, binding: Any, deliver: Any) -> None:
         self.binding, self.deliver = binding, deliver
-        self.recovery = ContinuationRecovery(binding.store, _Planner(binding.profile_root), _message, _retry_allowed)
+        planner = _Planner(CheckoutMaterial.for_binding(binding))
+        self.recovery = ContinuationRecovery(binding.store, planner, _message, _retry_allowed)
 
     def finish(self, caller: Caller, turn_id: str, **facts: Any) -> dict[str, Any] | None:
-        if not callable(self.deliver):
-            return None
-        state = self._finish_state(caller, FinishSignals(turn_id, **facts))
+        signals = FinishSignals(turn_id, **facts)
+        state = self._finish_state(caller, signals) if callable(self.deliver) else None
         if state is None or not _finish_authorized(state) or (state := apply_budget(self.binding.store, state)) is None:
             return None
         snapshot, candidate = state.snapshot, state.candidate
@@ -437,8 +437,8 @@ class Continuation:
         turn_id, delivery_id = token
         if not _matches_detached_profile(control, caller.session_key):
             raise ControlDenied('Wrong local Profile.')
-        detached_candidate, original = cast('tuple[Any, Any]',
-                                            _candidate(snapshot, caller, observed, detached_external=True))
+        plan = self.recovery.candidate
+        detached_candidate, original = cast('tuple[Any, Any]', plan(snapshot, caller, observed, detached_external=True))
         if (not detached_candidate or not original or original['delivery_id'] != delivery_id
                 or original['origin_turn_id'] == turn_id
                 or any(e.get('delivery_id') == delivery_id and e['kind'] == 'delivery_rejected' for e in observed)):

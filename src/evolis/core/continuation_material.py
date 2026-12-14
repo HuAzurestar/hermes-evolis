@@ -2,17 +2,43 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Any
 
 from .checkout import BUILTIN_ACCEPTANCE
 from .checkout_evidence import file_digests, validate
-from .workflow_registry import ContextVerifier
+from .continuation_motion import FinishState
+from .continuation_recovery import offer_scope_current, same_scope
+from .session_binding import SessionBinding
+from .workflow_registry import ContextVerifier, WorkflowRegistry
 
-__all__ = ['CheckoutMaterial', 'Planner', 'Row']
+__all__ = ['CheckoutMaterial', 'MaterialFactory', 'Planner', 'Row', 'pending_file_checkout']
 
 Row = dict[str, Any]
 Planner = Callable[..., tuple[Row | None, Row | None]]
+
+
+def pending_file_checkout(state: FinishState, fingerprint: Callable[[object], str]) -> bool:
+    """Uncommitted file drift invalidates consumption, not a new reason to send."""
+    offer, candidate = state.previous, state.candidate
+    previous: Row = offer.get('candidate', {})
+    if (candidate['action'] not in ('execute', 'settle') or previous.get('action') != 'checkout'
+            or not same_scope(previous, candidate) or not offer_scope_current(state.snapshot, offer)):
+        return False
+    if any(row.get('delivery_id') == offer['delivery_id'] and row['kind'] in ('delivery_consumed', 'delivery_rejected')
+           for row in state.observed):
+        return False
+    decisions: list[Row] = state.snapshot['decisions']
+    for row in reversed(decisions):
+        if row.get('claim_id') != candidate['claim_id']:
+            continue
+        if row['kind'] in ('checkout_evidence', 'checkout'):
+            digests = row.get('evidence_file_digests')
+            return bool(digests and previous['progress'] == fingerprint([row['evidence'], row['metadata'], digests]))
+        if row['kind'] in ('task_tool_started', 'task_tool_finished', 'interaction_result'):
+            break  # A new decision can independently warrant a fallback.
+    return False
 
 
 def _current(row: Row, scope: Row, fence: int | None) -> bool:
@@ -38,7 +64,8 @@ def _latest_call(rows: list[Row], record: Row, tools: list[str]) -> bool:
         return False
     last = next(row for row in reversed(rows) if row['kind'] in ('task_tool_started', 'task_tool_finished')
                 and row.get('tool_name') == tool)
-    return last is receipt and rows.index(receipt) < rows.index(record)
+    # Compare journal entries by identity: equivalent proposals may straddle a receipt.
+    return last is receipt and next(row for row in rows if row is receipt or row is record) is receipt
 
 
 def _verified(snapshot: Row, task: Row, scope: Row, record: Row, root: Path | None) -> bool:
@@ -69,7 +96,12 @@ def _verified(snapshot: Row, task: Row, scope: Row, record: Row, root: Path | No
 @dataclass(frozen=True)
 class CheckoutMaterial:
     snapshot: Row
-    profile_root: Path | None
+    profile_root: Path | None = None
+    registry: WorkflowRegistry | None = None
+
+    @classmethod
+    def for_binding(cls, binding: SessionBinding) -> 'MaterialFactory':
+        return partial(cls, profile_root=binding.profile_root, registry=getattr(binding, 'registry', None))
 
     def check(self, node: Row, record: Row) -> bool:
         """Check the newest proposal only; never resurrect a superseded success."""
@@ -98,4 +130,13 @@ class CheckoutMaterial:
         # The PDF review success gate needs live provider state, not just a receipt.
         if self.snapshot['definition']['id'] == 'math-paper' and task_id == 'review':
             return False
+        if self.registry is not None:
+            hooks = self.registry.hooks(self.snapshot['definition']['id'])
+            # No read-only contract exists for arbitrary gate or self-test callbacks.
+            methods = [*task['acceptance'], *dict(task.get('checkout', ())).get('success', {}).get('methods', ())]
+            if hooks.success_gate or (hooks.self_test and 'evolis.verification_passed' in methods):
+                return False
         return _verified(self.snapshot, task, scope, record, self.profile_root)
+
+
+MaterialFactory = Callable[[Row], CheckoutMaterial]
