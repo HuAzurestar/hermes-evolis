@@ -15,6 +15,7 @@ from .config.environment import generic_child_env
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import stalled_event, stalled_receipt
 from .continuation_budget import continuation_budget_exhausted
+from .continuation_external import current_completion
 from .continuation_guidance import (BRIDGE_GUIDE, continuation_exit_guidance, external_release_guidance,
                                     external_review_guidance)
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
@@ -240,17 +241,16 @@ def _candidate(snapshot, caller, observed=(), *, detached_external=False):
         history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
         if ready_blocker(snapshot):
             return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
-        recorded = _checkout_material(history, node)
-        if recorded:
+        if recorded := _checkout_material(history, node):
             draft = {key: recorded[key] for key in ('metadata', 'evidence')}
             action, progress = 'checkout', draft['evidence']
             if digests := recorded.get('evidence_file_digests'):
                 progress = [progress, digests]
-        elif (completion := external_candidate(snapshot, task)) and not any(
-                row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
-                for row in observed):
-            draft, progress = completion, completion['operation_id']
-            action = external_action(completion)
+        elif ((completion := external_candidate(snapshot, task))
+              and current_completion(cast('dict[str, object]', snapshot), cast('dict[str, object]', completion))
+              and not any(row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
+                          for row in observed)):
+            draft, progress, action = completion, completion['operation_id'], external_action(completion)
         else:
             # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
             action = 'execute' if node['hint'] else 'settle'
