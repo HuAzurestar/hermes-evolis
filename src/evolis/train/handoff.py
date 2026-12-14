@@ -34,10 +34,12 @@ def _sources(storage, selected):
     return result
 
 
-def resolve(root, snapshot, call, authorize=None):
+def resolve(root, snapshot, call, authorize=None, *, completed_claim=None):
     selected, record, proof, report = assembly.green_inputs(root, snapshot, call)
     storage = QueueStorage(Database.for_profile(root), 'develop')
-    owner = snapshot['control']['claims'][TASK]['claim_id']
+    if completed_claim and authorize is not None:
+        raise WorkspaceError('closed_pack_claim')
+    owner = completed_claim or snapshot['control']['claims'][TASK]['claim_id']
     scope = {k: selected[k] for k in ('repository', 'target', 'queue_revision', 'operation_id', 'pack_run_id',
                                        'binding_id', 'stop_revision', 'definition_digest', 'workflow_digest')}
     candidate = {k: record[k] for k in ('base_sha', 'head_sha', 'tree_sha', 'version', 'merges', 'changelog_digest')}

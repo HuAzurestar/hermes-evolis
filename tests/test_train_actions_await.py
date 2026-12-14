@@ -192,11 +192,40 @@ class PackAwaitTests(fixture.PlanFixture):
                 or saved['gate'] != proof or saved['pack_run_id'] != self.key
                 or [s['run_id'] for s in saved['sources']] != self.ids or self.index.current('develop')):
             self.fail('Missing evidence or implicit dispatch')
+        self.check_no_dispatch(saved, receipt)
         final = self.close_pack(read)
         if not final['accepted'] or set(self.read_run()['task_states'].values()) != {'S'}:
             self.fail(final)
         self.port.dispatch.assert_called_once()
-        self.check_no_dispatch(saved, receipt)
+        self.check_reservation(saved, receipt)
+
+    def check_reservation(self, saved, receipt):
+        card = self.root / 'task' / 'train-pack-handoff.yaml'
+        original = card.read_bytes()
+        card.write_bytes(original.replace(b'title: ', b'title: changed-'))
+        try:
+            self.check_no_dispatch(saved, receipt)
+        finally:
+            card.write_bytes(original)
+        result = self.cli('dispatch', receipt['pack_id'], '--revision', str(saved['queue_revision']))
+        if result['run_ids'] != self.ids:
+            self.fail(result)
+        reserved = self.index.current('develop') or {}
+        again = dispatch.reserve_dispatch(self.root, self.fleet, saved['queue_revision'], receipt['pack_id'])
+        if (reserved != again or self.index.current('develop') != reserved or reserved.get('promotion_run_id')
+                or reserved['phase'] != 'pending_promotion' or reserved['manifest_digest'] != receipt['manifest_digest']
+                or reserved['pack_checkout']['run_id'] != self.key or self.index.pack(receipt['pack_id']) != saved):
+            self.fail('Explicit reservation must be persistent, idempotent and unbound')
+        try:
+            dispatch.verify_reservation(self.root, self.index, dict(reserved, tree_sha='0' * 40))
+        except dispatch.LandingBlocked:
+            if self.index.current('develop') != reserved:
+                self.fail('A bad readback modified the reservation')
+        else:
+            self.fail('A changed tree was credited as the original reservation')
+        self.index.release_unbound('develop', receipt['pack_id'], saved['queue_revision'])
+        if self.index.current('develop') or self.index.pack(receipt['pack_id']) != saved:
+            self.fail('Release must retain the original immutable manifest')
 
     def check_no_dispatch(self, saved, receipt):
         try:
@@ -215,6 +244,30 @@ class PackAwaitTests(fixture.PlanFixture):
         if not self.finish(reply):
             self.fail(reply)
         self.open_handoff(self.diagnose(reply, green=True))
+
+    def test_new_preview_after_live_verification_stops_reservation(self):
+        self.green_handoff()
+        write = self.local(handoff.WRITE)
+        if not self.close_pack(self.local(handoff.READ))['accepted']:
+            self.fail(write)
+        key = write['handoff']['pack_id']
+        revision = self.fleet.read().revision
+        original = dispatch.check_dispatch_live
+
+        def change(*args):
+            original(*args)
+            later = self.preview()
+            if later['queue_revision'] != revision or later['operation_id'] == self.request['operation_id']:
+                self.fail('Expected board-only revision drift')
+
+        with patch.object(dispatch, 'check_dispatch_live', change):
+            try:
+                dispatch.reserve_dispatch(self.root, self.fleet, revision, key)
+            except dispatch.QueueChanged as exc:
+                if str(exc) != 'native_pack_superseded' or self.index.current('develop'):
+                    raise
+            else:
+                self.fail('Stale preview reserved despite a changed board')
 
     def test_lost_handoff_reply_reopens_without_authorizing_stale_checkout(self):
         self.green_handoff()

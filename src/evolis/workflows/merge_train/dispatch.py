@@ -13,13 +13,15 @@ from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes paylo
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ...train import reservation  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from . import reconciliation, sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .queue import RunNode
 
 __all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
-           'verify_candidate', 'check_admission', 'register_source', 'check_batch', 'requires_native_pack']
+           'verify_candidate', 'check_admission', 'register_source', 'check_batch', 'requires_native_pack',
+           'verify_reservation']
 
 _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
@@ -35,7 +37,8 @@ def source_repository(root: Path, run_ids: tuple[str, ...]) -> Path:
 
 def requires_native_pack(manifest: dict[str, Any]) -> bool:
     """Even a single survivor from an unreviewed local ejection is not a fresh single-car pack."""
-    return len(manifest['sources']) != 1 or bool(manifest.get('ejected') or manifest.get('ejection_reasons'))
+    return (len(manifest['sources']) != 1 or 'pack_run_id' in manifest or 'manifest_digest' in manifest
+            or bool(manifest.get('ejected') or manifest.get('ejection_reasons')))
 
 
 def _require_unlanded(root, repo, vcs, source, base):
@@ -103,8 +106,8 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
     if active:
         if (active['pack_id'], active['queue_revision']) != (pack_id, revision):
             raise QueueChanged('A different promotion dispatch is still reserved for this target')
-        if not active.get('promotion_run_id') and requires_native_pack(active):
-            raise LandingBlocked('native_pack_required')
+        if 'pack_checkout' in active or (not active.get('promotion_run_id') and requires_native_pack(active)):
+            verify_reservation(root, index, active)
         return _current_receipt(fleet, revision, active)
     manifest = index.pack(pack_id)
     if manifest is None or manifest['target'] != target:
@@ -114,11 +117,29 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
     if (snapshot.revision != revision or manifest['queue_revision'] != revision or snapshot.state.paused
             or not accepted or snapshot.plan.ready[:len(accepted)] != accepted):
         raise QueueChanged('Dispatch requires the exact current unpaused queue head and pack revision')
-    if requires_native_pack(manifest):
-        raise LandingBlocked('native_pack_required')
+    stamp = _pack_checkout(root, manifest)
     check_dispatch_live(root, manifest, accepted)
-    # This can also return a concurrent reservation created during the live checks.
-    return _current_receipt(fleet, revision, index.dispatch(target, revision, manifest))
+    reserved = index.dispatch(target, revision, manifest, pack_checkout=stamp,
+                              unchanged=lambda: reservation.unchanged(root, manifest, stamp))
+    if stamp:
+        verify_reservation(root, index, reserved)
+    return _current_receipt(fleet, revision, reserved)
+
+
+def _pack_checkout(root, manifest):
+    if not requires_native_pack(manifest):
+        return None
+    try:
+        return reservation.verify(root, manifest)
+    except (KeyError, AttributeError, OSError, TypeError, RuntimeError, ValueError, StopIteration) as exc:
+        raise LandingBlocked('native_pack_required') from exc
+
+
+def verify_reservation(root, index, active):
+    try:
+        return reservation.check(root, index, active)
+    except (KeyError, AttributeError, OSError, TypeError, RuntimeError, ValueError, StopIteration) as exc:
+        raise LandingBlocked('native_pack_required') from exc
 
 
 def _current_receipt(fleet: Fleet, revision: int, reserved: dict[str, Any]) -> dict[str, Any]:

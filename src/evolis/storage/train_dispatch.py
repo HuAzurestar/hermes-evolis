@@ -136,6 +136,20 @@ def commit_board(conn, board, record):
     append_audit(conn, 'merge_train.board_changed', actor=record['actor'], details=record['receipt'])
 
 
+def _verify_selection(conn, manifest, stamp, epoch):
+    target = manifest['target']
+    owner = manifest['pack_run_id']
+    pointer = load_run(conn, 'train-handoff:' + owner)
+    saved = load_run(conn, 'train-selection:' + manifest['operation_id'])
+    board = load_run(conn, 'train-board:' + target)
+    revision = manifest['queue_revision'] + epoch + admissions(conn, target)['revision']
+    if (not stamp or stamp['run_id'] != owner or not saved or not board or not pointer
+            or pointer['manifest_digest'] != manifest['manifest_digest'] or pointer['pack_id'] != manifest['pack_id']
+            or saved['selection']['pack_run_id'] != owner or saved['selection'].get('tail')
+            or revision + board['revision'] != saved['selection']['revision']):
+        raise QueueChanged('native_pack_superseded')
+
+
 class DispatchIndex:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -178,7 +192,8 @@ class DispatchIndex:
                 _record(conn, pointer, {'pack_id': pack_id, 'target': manifest['target']},
                         'pack_cached', revision=revision)
 
-    def dispatch(self, target: str, revision: int, manifest: dict[str, Any]) -> dict[str, Any]:
+    def dispatch(self, target: str, revision: int, manifest: dict[str, Any], *,
+                 pack_checkout: dict | None = None, unchanged=None) -> dict[str, Any]:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
@@ -186,6 +201,7 @@ class DispatchIndex:
             if active is not None and active['phase'] not in {'completed', 'released'}:
                 pinned = load_run(conn, 'train-pack:' + manifest['pack_id'])
                 if (pinned == manifest and active['pack_id'] == manifest['pack_id']
+                        and active.get('pack_checkout') == pack_checkout
                         and active['queue_revision'] == revision and active['phase'] == 'pending_promotion'):
                     return active
                 raise QueueChanged('A different promotion dispatch is still reserved for this target')
@@ -198,6 +214,11 @@ class DispatchIndex:
                 raise QueueChanged('Train pack manifest changed before dispatch reservation')
             snapshot = {**manifest, 'queue_revision': revision, 'phase': 'pending_promotion'}
             sequence = active['revision'] + 1 if active else 0
+            if pack_checkout is not None or 'pack_run_id' in manifest:
+                _verify_selection(conn, manifest, pack_checkout, sequence)
+                if unchanged is None or unchanged() is not True:
+                    raise QueueChanged('native_pack_superseded')
+                snapshot['pack_checkout'] = pack_checkout
             return _record(conn, identity, snapshot, 'dispatch_reserved', revision=sequence)
 
     def release_unbound(self, target: str, pack_id: str, revision: int) -> dict[str, Any]:

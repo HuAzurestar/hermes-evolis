@@ -21,7 +21,7 @@ from . import actions, gate, handoff, intake, pack_await
 from .graph import digest
 
 __all__ = ['TASK', 'TOOL', 'accepted_assembly', 'diagnosis', 'execute', 'gate', 'intake', 'methods',
-           'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
+           'accepted_handoff', 'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
 TOOL = 'train_pack_assemble'
@@ -255,6 +255,17 @@ def _checkout(snapshot, task, call):
             or not accepted.get('claim_id') or accepted['metadata'].get('call_id') != call):
         raise WorkspaceError('missing_accepted_gate' if task == gate.TASK else 'missing_accepted_triage')
     return accepted
+
+
+def accepted_handoff(snapshot):
+    rows = [d for d in snapshot['decisions'] if d['kind'] == 'checkout' and d['task_name'] == handoff.TASK
+            and d.get('action') == 'success' and d.get('to') == 'S']
+    if len(rows) != 1 or rows[0].get('missing') != []:
+        raise WorkspaceError('missing_accepted_handoff')
+    call = rows[0]['metadata']['call_id']
+    accepted = _checkout(snapshot, handoff.TASK, call)
+    result = _receipt(snapshot, handoff.TASK, handoff.READ, accepted['claim_id'], call)
+    return accepted, result['handoff']
 
 
 def green_inputs(root, snapshot, call):

@@ -129,5 +129,22 @@ slot or legacy cache. `manifest_digest` covers the body excluding itself,
 `pack_id` (its first 32 hex characters) and SQLite's `run_id` and `revision`.
 On uncertain response, read first. The write receipt is never sufficient for
 Checkout; only a matching readback under the same claim can pass. A changed
-queue blocks reuse without erasing the historical record. Multi-car dispatch
-still refuses `native_pack_required` pending the separate promotion verifier.
+queue blocks reuse without erasing the historical record.
+
+## Explicit native reservation
+
+`dispatch` is a separate operator action. A multi-car Pack needs a completed
+five-stage Run, the accepted handoff readback, and the exact installed non-Git
+workflow definition. Before reserving, replay the original green evidence and
+check the current queue head, source refs, version, target and Git tree. Under
+the queue writer lock, compare the full preview revision (including board,
+admissions and dispatch epoch), owner index and terminal Run stamp. A new
+preview alone can invalidate the selection without moving the fleet revision.
+
+The reservation retains the Pack Run digest, revision, claim and readback call
+under `pack_checkout`. An identical retry reads the existing reservation; it
+cannot reuse the old preview for another selection. An unbound reservation
+can be released without deleting the manifest. The reservation is **not** a
+promotion binding or approval. The promotion-side multi-car binding gate stays
+closed until its own revalidation and authorization checks are implemented.
+Legacy multi-car artifacts cannot create a fresh reservation.
