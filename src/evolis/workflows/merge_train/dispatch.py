@@ -28,6 +28,11 @@ class LandingBlocked(QueueChanged):
     """The live landing gate rejected a tested pack; message is operator-safe."""
 
 
+def source_repository(root: Path, run_ids: tuple[str, ...]) -> Path:
+    """Keep the dispatch lookup point without resolving sources during cold imports."""
+    return sources.source_repository(root, run_ids)
+
+
 def requires_native_pack(manifest: dict[str, Any]) -> bool:
     """Even a single survivor from an unreviewed local ejection is not a fresh single-car pack."""
     return len(manifest['sources']) != 1 or bool(manifest.get('ejected') or manifest.get('ejection_reasons'))
@@ -58,7 +63,7 @@ def check_admission(root: Path, repo: Path, vcs: GitHubTrainVcs, nodes: tuple[Ru
 
 
 def check_batch(root: Path, nodes: tuple[RunNode, ...]) -> str:
-    repo = sources.source_repository(root, tuple(node.run_id for node in nodes))
+    repo = source_repository(root, tuple(node.run_id for node in nodes))
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
     return check_admission(root, repo, vcs, nodes)
 
@@ -130,7 +135,7 @@ def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[st
     snapshot = fleet.read()
     _check_manifest_sources(manifest, accepted, snapshot)
     try:
-        repo = sources.source_repository(root, accepted)
+        repo = source_repository(root, accepted)
         vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
         verify_candidate(vcs, repo, manifest)
         for source in manifest['sources']:
@@ -169,7 +174,7 @@ def _check_reconciled_prerequisites(snapshot: QueueSnapshot, selected: tuple[str
 
 
 def live_train_base(root: Path, source_ids: tuple[str, ...]) -> str:
-    repo = sources.source_repository(root, source_ids)
+    repo = source_repository(root, source_ids)
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
     return vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY)
 

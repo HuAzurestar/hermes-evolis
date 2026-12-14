@@ -93,7 +93,8 @@ def commit_assembly(conn, receipt):
     key = 'train-assembly:' + receipt['pack_run_id']
     if load_run(conn, key) or not save_run(conn, {'run_id': key, 'revision': 0, 'assembly': receipt}):
         raise QueueChanged('assembly_already_recorded')
-    append_audit(conn, 'merge_train.assembled', actor=receipt['pack_run_id'], run_id=key, details=receipt)
+    event = 'merge_train.assembly_conflict' if receipt['status'] == 'conflict_for_triage' else 'merge_train.assembled'
+    append_audit(conn, event, actor=receipt['pack_run_id'], run_id=key, details=receipt)
 
 
 def commit_board(conn, board, record):

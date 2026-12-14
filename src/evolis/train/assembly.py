@@ -84,13 +84,9 @@ def _version(repo, vcs, selected):
     return release_promotion.select_version(base, 'develop', vcs.fixed_tags())
 
 
-def _proof(path, selected, head, version):
-    tip, tree, parents = git.inspect_commit(path, head)
-    if tip != head or git.package_version(path, tip) != version or len(parents) != 1:
-        raise WorkspaceError('invalid_version_commit')
-    cursor = parents[0]
+def _merges(path, selected, head, cursor, cars):
     merges = []
-    for car in reversed(selected['cars']):
+    for car in reversed(cars):
         tip, _, parents = git.inspect_commit(path, cursor)
         if tip != head or parents[1:] != (car['head_sha'],):
             raise WorkspaceError('invalid_assembly_parents')
@@ -98,9 +94,41 @@ def _proof(path, selected, head, version):
         cursor = parents[0]
     if cursor != selected['base_sha']:
         raise WorkspaceError('invalid_assembly_base')
+    return merges[::-1]
+
+
+def _proof(path, selected, head, version):
+    tip, tree, parents = git.inspect_commit(path, head)
+    if tip != head or git.package_version(path, tip) != version or len(parents) != 1:
+        raise WorkspaceError('invalid_version_commit')
+    merges = _merges(path, selected, head, parents[0], selected['cars'])
     changes = [f"- {c['source_run_id']}: `{c['fixed_tag']}` ({c['head_sha']})" for c in selected['cars']]
-    return dict(head_sha=head, tree_sha=tree, version=version, merges=merges[::-1],
+    return dict(status='assembled', head_sha=head, tree_sha=tree, version=version, merges=merges,
                 changelog_digest=sha256('\n'.join(changes).encode()).hexdigest())
+
+
+def _conflict(path, selected, cursor, conflict):
+    tip, tree, _ = git.inspect_commit(path, cursor)
+    ids = selected['ordered_source_run_ids']
+    index = ids.index(conflict['source_run_id'])
+    car = selected['cars'][index]
+    if (tip != cursor or conflict['source_sha'] != car['head_sha'] or conflict['path_count'] < 1
+            or set(conflict) != {'source_run_id', 'source_sha', 'path_count', 'paths_digest'}):
+        raise WorkspaceError('invalid_conflict_checkpoint')
+    merges = _merges(path, selected, cursor, cursor, selected['cars'][:index])
+    return dict(status='conflict_for_triage', cursor_sha=cursor, cursor_tree=tree, merges=merges,
+                conflict=conflict, conflict_digest=digest(conflict))
+
+
+def _aborted(workspace, selected, car, step, identity):
+    repo, path, _ = workspace
+    if (step.conflicts != (car['head_sha'],) or len(step.conflict_files) != 1
+            or step.conflict_files[0][0] != car['head_sha'] or _identity(repo, path) != identity):
+        raise WorkspaceError('unverified_assembly_conflict')
+    paths = step.conflict_files[0][1]
+    conflict = dict(source_run_id=car['source_run_id'], source_sha=car['head_sha'],
+                    path_count=len(paths), paths_digest=digest(paths))
+    return {**_conflict(path, selected, step.head_sha, conflict), 'workspace_digest': identity}
 
 
 def _assemble(workspace, selected, version, authorize):
@@ -120,8 +148,10 @@ def _assemble(workspace, selected, version, authorize):
         if _identity(vcs_repo, path) != identity:
             raise WorkspaceError('assembly_tree_changed')
         step = git.assemble(path, cursor, (car['head_sha'],), keep_packaging_version=True)
-        if step.conflicts or step.head_sha == cursor:
-            raise WorkspaceError('assembly_conflict_or_empty')
+        if step.conflicts:
+            return _aborted(workspace, selected, car, step, identity)
+        if step.head_sha == cursor:
+            raise WorkspaceError('empty_assembly_step')
         cursor = step.head_sha
     authorize()
     if _identity(vcs_repo, path) != identity:
@@ -134,7 +164,7 @@ def _assemble(workspace, selected, version, authorize):
 
 def _context(snapshot, call, selected):
     return dict(pack_run_id=snapshot['run_id'], intake_call_id=call, selection_digest=digest(selected),
-                operation_id=selected['operation_id'], base_sha=selected['base_sha'], status='assembled',
+                operation_id=selected['operation_id'], base_sha=selected['base_sha'],
                 assembly_claim_id=snapshot['control']['claims'][TASK]['claim_id'], dispatchable=False)
 
 
@@ -142,7 +172,10 @@ def _validate(root, selected, context, saved):
     repo, path, vcs = _workspace(root, selected)
     if saved['workspace_digest'] != _identity(repo, path):
         raise WorkspaceError('assembly_tree_changed')
-    proof = _proof(path, selected, saved['head_sha'], _version(repo, vcs, selected))
+    if saved['status'] == 'conflict_for_triage':
+        proof = _conflict(path, selected, saved['cursor_sha'], saved['conflict'])
+    else:
+        proof = _proof(path, selected, saved['head_sha'], _version(repo, vcs, selected))
     if saved != {**context, **proof, 'workspace_digest': saved['workspace_digest']}:
         raise WorkspaceError('assembly_checkpoint_changed')
     intake.revalidate(root, selected)

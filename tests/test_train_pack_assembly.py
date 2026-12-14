@@ -82,6 +82,41 @@ class AssemblyTests(base.PackFixture):
         self.assertTrue(self.accept(result['call_id']))
         self.assertEqual(index.current('develop'), front)
 
+    def test_aborted_conflict_is_only_triage_evidence(self):
+        (self.repo / 'change-2').mkdir()
+        target = base.flow.TrainScenario.commit_file(self.repo, 'change-2/other', 'independent upstream change')
+        self.begin_pack()
+        result = self.invoke()
+        self.assertTrue(result.get('ready'), result)
+        record = result['assembly']
+        self.assertEqual(record['status'], 'conflict_for_triage')
+        self.assertFalse(record['dispatchable'])
+        self.assertTrue({'head_sha', 'tree_sha', 'version', 'changelog_digest'}.isdisjoint(record))
+        self.assertEqual(record['base_sha'], target)
+        self.assertEqual(record['conflict']['source_run_id'], self.ids[1])
+        self.assertEqual(record['conflict']['path_count'], 1)
+        self.assertRegex(record['conflict']['paths_digest'], '^[0-9a-f]{64}$')
+        self.assertEqual(record['cursor_sha'], base.flow.git(self.path, 'rev-parse', 'HEAD'))
+        self.assertEqual([m['source_run_id'] for m in record['merges']], self.ids[:1])
+        self.assertEqual(base.flow.git(self.path, 'status', '--porcelain'), '')
+        self.assertIsNone(base.DispatchIndex(base.board.Database.for_profile(self.root)).pack(self.key))
+        with patch('evolis.train.assembly.git.assemble') as merge:
+            recovered = self.invoke()
+            self.assertEqual(recovered['assembly'], record)
+            merge.assert_not_called()
+        self.assertTrue(self.accept(recovered['call_id']))
+
+    def test_stale_conflict_cannot_be_reused_or_accepted(self):
+        (self.repo / 'change-1').mkdir()
+        base.flow.TrainScenario.commit_file(self.repo, 'change-1/other', 'different upstream author')
+        self.begin_pack()
+        result = self.invoke()
+        self.assertEqual(result['assembly']['status'], 'conflict_for_triage')
+        self.assertEqual(result['assembly']['merges'], [])
+        base.flow.TrainScenario.commit_file(self.repo, 'advanced', 'advanced')
+        self.assertIn('error', self.invoke())
+        self.assertFalse(self.accept(result['call_id']))
+
     def test_lost_response_reopens_exact_checkpoint_without_merging_again(self):
         self.begin_pack()
         store = self.fleet.storage

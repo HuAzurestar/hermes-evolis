@@ -3,6 +3,7 @@ guide: |
   仅向 train_pack_assemble 传入已成功 pack-intake 的工具回执 intake_call_id。
   只在原生分配的隔离树组装；不可传入仓库、路径、候选、脚本、结论或版本。
   重试只能读回匹配的干净检查点；未知工作树停下核对，不得清理、接管或另开 Run。
+  conflict_for_triage 只记录已安全中止的冲突，不能当作候选、通过 CI 或用于发车。
   本地组装不是验证、发车或批准。只有当前认领的 ready 回执 call_id 可以 Checkout。
 tools: [{ref: train_pack_assemble}]
 acceptance: [{method: evolis.train_pack_assemble}]
