@@ -85,7 +85,10 @@ def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
     registry.register(math_landing.LAND, TaskToolRoute(lambda: cast('_Handler', math_landing.execute), land))
     _stages(registry, math_workflow.STAGES, lambda: cast('_Handler', math_workflow.execute),
             lambda task: TaskToolScope(paper, task, 'Tool is scoped to its math-paper stage.'))
-    intake = promotion.PACK_INTAKE
+    pack = promotion.PACK
+    intake = pack.intake
+    assembly = TaskToolScope((intake.WORKFLOW,), pack.TASK, 'Only native pack assembly can build a selection.')
+    registry.register(pack.TOOL, TaskToolRoute(lambda: pack.execute, assembly, needs_git=False))
     scope = TaskToolScope((intake.WORKFLOW,), intake.TASK, 'Only native pack intake can claim a selection.')
     registry.register(intake.TOOL, TaskToolRoute(lambda: intake.execute, scope, needs_git=False))
     _stages(registry, promotion.STAGES, lambda: cast('_Handler', promotion.execute),
@@ -197,7 +200,7 @@ def dispatch_task_tool(
     math_stage = tool_name in math_workflow.STAGES
     paper_land = tool_name == math_landing.LAND
     promote = tool_name in promotion.STAGES
-    delivery = (tool_name in (*DELIVERY_TOOLS, promotion.PACK_INTAKE.TOOL)
+    delivery = (tool_name in (*DELIVERY_TOOLS, promotion.PACK.intake.TOOL, promotion.PACK.TOOL)
                 or full or bundled or math_stage or paper_land or promote)
 
     args = dict(tool_args)

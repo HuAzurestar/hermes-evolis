@@ -26,7 +26,7 @@ _TASK = 'pack-intake'
 _TOOL = 'train_pack_claim'
 
 
-class IntakeTests(board.discovery.DashboardHTTPCase):
+class PackFixture(board.discovery.DashboardHTTPCase):
     browser_site = board.BoardTest.browser_site
     cli = board.BoardTest.cli
     post = board.BoardTest.post
@@ -74,7 +74,7 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
         self.repo.mkdir()
         flow.git(self.repo, 'init', '-b', 'develop')
         flow.git(self.repo, 'remote', 'add', 'origin', 'https://github.com/HuAzurestar/hermes-evolis.git')
-        self.base = flow.TrainScenario.commit_file(self.repo, 'base', 'base')
+        self.base = self.seed()
         transport = patch('evolis.connectors.github.merge_train.GitHubTrainVcs._remote_oid',
                           side_effect=lambda ref: flow.git(self.repo, 'rev-parse', '--verify', ref))
         self.addCleanup(transport.stop)
@@ -88,6 +88,9 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
             self.ids.append(key)
             self.post(self.change('bind', node_id=heat, generation=1, run_id=key))
         self.request = self.preview()
+
+    def seed(self):
+        return flow.TrainScenario.commit_file(self.repo, 'base', 'base')
 
     def preview(self) -> dict:
         plan = self.cli('assembly', 'show')
@@ -150,6 +153,8 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
         self.assertEqual(request['ordered_source_run_ids'], self.ids[1:3])
         return index, owner, request
 
+
+class IntakeTests(PackFixture):
     def test_bound_front_and_deferred_tail_have_independent_owners(self):
         index, owner, request = self.behind(deferred=True)
         empty = self.fetch('assembly-tail')

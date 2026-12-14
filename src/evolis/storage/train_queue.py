@@ -6,7 +6,7 @@ from contextlib import closing
 
 from .database import Database
 from .state import append_audit, load_run
-from .train_dispatch import QueueChanged, admissions, commit_board, commit_selection, defer_admission
+from .train_dispatch import QueueChanged, admissions, commit_assembly, commit_board, commit_selection, defer_admission
 
 __all__ = ['QueueChanged', 'QueueStorage']
 
@@ -110,6 +110,18 @@ class QueueStorage:
             if view['revision'] != selection['revision']:
                 raise QueueChanged('stale_revision')
             return commit_selection(conn, selection)
+
+    def checkpoint(self, selection: dict, receipt: dict) -> None:
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            view = _snapshot(conn, self.target)
+            saved = load_run(conn, 'train-selection:' + selection['operation_id'])
+            current = (view['tail_selection'] == selection if selection.get('tail')
+                       else view['revision'] == selection['revision'])
+            if (not current or not saved or saved['selection'] != selection or self.target != 'develop'
+                    or any(receipt[k] != selection[k] for k in ('pack_run_id', 'operation_id', 'base_sha'))):
+                raise QueueChanged('assembly_superseded')
+            commit_assembly(conn, receipt)
 
     def snapshot(self, *, require_schema: bool = False) -> dict:
         view = self.read(detail=True, require_schema=require_schema)

@@ -14,11 +14,9 @@ from ...storage.database import Database  # noqa: TID252 - relocatable Hermes pa
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
+from . import reconciliation, sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .queue import RunNode
-from .reconciliation import check_source_landing
-from .sources import register_source as resolve_source
-from .sources import source_repository
 
 __all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
            'verify_candidate', 'check_admission', 'register_source', 'check_batch', 'requires_native_pack']
@@ -36,7 +34,7 @@ def requires_native_pack(manifest: dict[str, Any]) -> bool:
 
 
 def _require_unlanded(root, repo, vcs, source, base):
-    proof, _ = check_source_landing(root, repo, vcs, source, base)
+    proof, _ = reconciliation.check_source_landing(root, repo, vcs, source, base)
     if proof.landing_sha:
         raise LandingBlocked(f"Dispatch blocked: {source['run_id']} already landed at {proof.landing_sha}; "
                              'review train reconcile before preparing a fresh pack')
@@ -60,13 +58,13 @@ def check_admission(root: Path, repo: Path, vcs: GitHubTrainVcs, nodes: tuple[Ru
 
 
 def check_batch(root: Path, nodes: tuple[RunNode, ...]) -> str:
-    repo = source_repository(root, tuple(node.run_id for node in nodes))
+    repo = sources.source_repository(root, tuple(node.run_id for node in nodes))
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
     return check_admission(root, repo, vcs, nodes)
 
 
 def register_source(root: Path, target: str, run_id: str, *, priority: int = 0, no_pack: bool = False) -> RunNode:
-    node = resolve_source(root, target, run_id, priority=priority, no_pack=no_pack)
+    node = sources.register_source(root, target, run_id, priority=priority, no_pack=no_pack)
     if target == 'develop' and node.status == 'completed':
         check_batch(root, (node,))
     return node
@@ -132,7 +130,7 @@ def check_dispatch_live(root: Path, manifest: dict[str, Any], accepted: tuple[st
     snapshot = fleet.read()
     _check_manifest_sources(manifest, accepted, snapshot)
     try:
-        repo = source_repository(root, accepted)
+        repo = sources.source_repository(root, accepted)
         vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
         verify_candidate(vcs, repo, manifest)
         for source in manifest['sources']:
@@ -171,7 +169,7 @@ def _check_reconciled_prerequisites(snapshot: QueueSnapshot, selected: tuple[str
 
 
 def live_train_base(root: Path, source_ids: tuple[str, ...]) -> str:
-    repo = source_repository(root, source_ids)
+    repo = sources.source_repository(root, source_ids)
     vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
     return vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY)
 

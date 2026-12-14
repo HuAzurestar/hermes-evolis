@@ -8,7 +8,8 @@ from typing import Any
 from .database import Database
 from .state import append_audit, load_run, save_run
 
-__all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_board', 'commit_selection', 'defer_admission']
+__all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
+           'defer_admission']
 
 
 class QueueChanged(RuntimeError):
@@ -85,6 +86,14 @@ def commit_selection(conn, selection):
         raise QueueChanged('selection_conflict')
     append_audit(conn, 'merge_train.selection_claimed', actor=selection['pack_run_id'], details=selection)
     return selection
+
+
+def commit_assembly(conn, receipt):
+    """Freeze the local Git checkpoint only; no pack manifest or dispatch entry."""
+    key = 'train-assembly:' + receipt['pack_run_id']
+    if load_run(conn, key) or not save_run(conn, {'run_id': key, 'revision': 0, 'assembly': receipt}):
+        raise QueueChanged('assembly_already_recorded')
+    append_audit(conn, 'merge_train.assembled', actor=receipt['pack_run_id'], run_id=key, details=receipt)
 
 
 def commit_board(conn, board, record):

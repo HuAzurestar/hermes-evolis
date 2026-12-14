@@ -12,13 +12,13 @@ from typing import Any
 
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
-from ...train import intake  # noqa: TID252 - relocatable Hermes payload
+from ...train import assembly  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import PolicyError, release_plan
 from . import landing_gate, promotion_review, train_binding, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
-PACK_INTAKE = intake
+PACK = assembly
 WORKFLOW = 'evolis-release-promote'
 PREPARE, VERIFY = 'evolis_prepare_promote', 'evolis_verify_promote'
 REVIEW = 'evolis_review_promote'

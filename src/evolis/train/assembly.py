@@ -1,0 +1,190 @@
+"""Local-only assembly of an accepted intake. No publish, dispatch, or CI authority."""
+
+from collections.abc import Callable
+from hashlib import sha256
+from pathlib import Path
+from typing import Any
+
+from ..connectors.git import merge_train as git  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.git.workspace import (  # noqa: TID252 - relocatable Hermes payload
+    EVOLIS_REPO,
+    WorkspaceError,
+    worktree_identity,
+)
+from ..connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
+from ..ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
+from ..storage.database import Database  # noqa: TID252 - relocatable Hermes payload
+from ..storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ..workflows.merge_train import sources  # noqa: TID252 - relocatable Hermes payload
+from ..workflows.release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
+from . import intake
+from .graph import digest
+
+__all__ = ['TASK', 'TOOL', 'execute', 'intake', 'methods', 'success_gate']
+
+TASK = 'pack-assemble'
+TOOL = 'train_pack_assemble'
+
+
+def methods() -> dict[str, str]:
+    return {'evolis.train_pack_intake': intake.TOOL, 'evolis.train_pack_assemble': TOOL}
+
+
+def _receipt(snapshot, task, tool, claim, call):
+    matches = [d for d in snapshot['decisions'] if d['kind'] == 'task_tool_finished' and d.get('call_id') == call]
+    if not call or len(matches) != 1:
+        raise WorkspaceError('missing_pack_receipt')
+    row = matches[0]
+    if (row.get('task_name') != task or row.get('tool_name') != tool or row.get('claim_id') != claim
+            or row.get('binding_id') != snapshot['control']['binding']['binding_id'] or row.get('status') != 'ok'
+            or row.get('late_after_stop') or row.get('late_after_takeover') or row['result'].get('ready') is not True):
+        raise WorkspaceError('invalid_pack_receipt')
+    return row['result']
+
+
+def _accepted(snapshot, call):
+    prior = next((d for d in reversed(snapshot['decisions']) if d['kind'] == 'checkout'
+                  and d['task_name'] == intake.TASK), {})
+    control = snapshot['control']
+    binding = control['binding']['binding_id']
+    if (snapshot['definition']['id'] != intake.WORKFLOW or snapshot.get('workspace')
+            or (snapshot.get('execution_scope') or {}).get('review_only')
+            or snapshot['task_states'].get(intake.TASK) != 'S' or prior.get('action') != 'success'
+            or prior.get('to') != 'S' or prior.get('binding_id') != binding or not prior.get('claim_id')
+            or prior['metadata'].get('call_id') != call):
+        raise WorkspaceError('missing_accepted_intake')
+    selection = _receipt(snapshot, intake.TASK, intake.TOOL, prior['claim_id'], call)['selection']
+    if (selection['claim_id'] != prior['claim_id'] or selection['pack_run_id'] != snapshot['run_id']
+            or selection['definition_digest'] != digest(snapshot['definition']) or selection['binding_id'] != binding
+            or selection.get('stop_revision') != control.get('stop_revision')
+            or selection['repository'] != EVOLIS_REPO):
+        raise WorkspaceError('stale_intake_owner')
+    return selection
+
+
+def _workspace(root, selected):
+    repo = sources.source_repository(root, tuple(selected['ordered_source_run_ids']))
+    folder = root.resolve(strict=True) / 'evolis' / 'train' / 'assembly'
+    path = folder / selected['pack_run_id']
+    if path.parent != folder or path.resolve() != path:
+        raise WorkspaceError('unsafe_assembly_path')
+    return repo, path, GitHubTrainVcs(repo, folder, EVOLIS_REPO)
+
+
+def _identity(repo, path):
+    common, private = worktree_identity(path)
+    if (path.resolve(strict=True) != path or common != worktree_identity(repo)[0] or common == private
+            or (private / 'gitdir').read_text(encoding='utf-8').rstrip('\n') != str(path / '.git')):
+        raise WorkspaceError('assembly_tree_changed')
+    return digest([(str(p), p.stat().st_dev, p.stat().st_ino) for p in (path, common, private)])
+
+
+def _version(repo, vcs, selected):
+    base = git.package_version(repo, selected['base_sha'])
+    return release_promotion.select_version(base, 'develop', vcs.fixed_tags())
+
+
+def _proof(path, selected, head, version):
+    tip, tree, parents = git.inspect_commit(path, head)
+    if tip != head or git.package_version(path, tip) != version or len(parents) != 1:
+        raise WorkspaceError('invalid_version_commit')
+    cursor = parents[0]
+    merges = []
+    for car in reversed(selected['cars']):
+        tip, _, parents = git.inspect_commit(path, cursor)
+        if tip != head or parents[1:] != (car['head_sha'],):
+            raise WorkspaceError('invalid_assembly_parents')
+        merges.append(dict(source_run_id=car['source_run_id'], commit=cursor, parents=list(parents)))
+        cursor = parents[0]
+    if cursor != selected['base_sha']:
+        raise WorkspaceError('invalid_assembly_base')
+    changes = [f"- {c['source_run_id']}: `{c['fixed_tag']}` ({c['head_sha']})" for c in selected['cars']]
+    return dict(head_sha=head, tree_sha=tree, version=version, merges=merges[::-1],
+                changelog_digest=sha256('\n'.join(changes).encode()).hexdigest())
+
+
+def _assemble(workspace, selected, version, authorize):
+    vcs_repo, path, vcs = workspace
+    base = selected['base_sha']
+    authorize()
+    try:
+        tree = vcs.create_worktree(selected['pack_run_id'], base, repo_key=PRIMARY_REPO_KEY)
+    except FileExistsError as exc:
+        raise WorkspaceError('assembly_reconciliation_required') from exc
+    if tree.path != path or tree.base_sha != base:
+        raise WorkspaceError('unexpected_assembly_tree')
+    identity = _identity(vcs_repo, path)
+    cursor = base
+    for car in selected['cars']:
+        authorize()
+        if _identity(vcs_repo, path) != identity:
+            raise WorkspaceError('assembly_tree_changed')
+        step = git.assemble(path, cursor, (car['head_sha'],), keep_packaging_version=True)
+        if step.conflicts or step.head_sha == cursor:
+            raise WorkspaceError('assembly_conflict_or_empty')
+        cursor = step.head_sha
+    authorize()
+    if _identity(vcs_repo, path) != identity:
+        raise WorkspaceError('assembly_tree_changed')
+    head = git.finalize_version(path, version)
+    if head == cursor:
+        raise WorkspaceError('missing_version_commit')
+    return {**_proof(path, selected, head, version), 'workspace_digest': identity}
+
+
+def _context(snapshot, call, selected):
+    return dict(pack_run_id=snapshot['run_id'], intake_call_id=call, selection_digest=digest(selected),
+                operation_id=selected['operation_id'], base_sha=selected['base_sha'], status='assembled',
+                assembly_claim_id=snapshot['control']['claims'][TASK]['claim_id'], dispatchable=False)
+
+
+def _validate(root, selected, context, saved):
+    repo, path, vcs = _workspace(root, selected)
+    if saved['workspace_digest'] != _identity(repo, path):
+        raise WorkspaceError('assembly_tree_changed')
+    proof = _proof(path, selected, saved['head_sha'], _version(repo, vcs, selected))
+    if saved != {**context, **proof, 'workspace_digest': saved['workspace_digest']}:
+        raise WorkspaceError('assembly_checkpoint_changed')
+    intake.revalidate(root, selected)
+
+
+def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
+            args: dict[str, Any], authorize: Callable[[], None]) -> dict[str, Any]:
+    if tool != TOOL or _cwd is not None or args.keys() != {'intake_call_id'}:
+        raise WorkspaceError('invalid_assembly_request')
+    call = args['intake_call_id']
+    selected = _accepted(snapshot, call)
+    context = _context(snapshot, call, selected)
+    storage = QueueStorage(Database.for_profile(root), 'develop')
+    if previous := storage.read(identity='train-assembly:' + snapshot['run_id']):
+        receipt = previous['assembly']
+        _validate(root, selected, context, receipt)
+        authorize()
+    else:
+        intake.revalidate(root, selected)
+        repo, path, vcs = _workspace(root, selected)
+        proof = _assemble((repo, path, vcs), selected, _version(repo, vcs, selected), authorize)
+        receipt = {**context, **proof}
+        _validate(root, selected, context, receipt)
+        authorize()
+        storage.checkpoint(selected, receipt)
+    return {'ready': True, 'assembly': receipt}
+
+
+def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
+                 metadata: dict[str, Any]) -> list[str]:
+    if task == intake.TASK:
+        return intake.success_gate(root, snapshot, task, claim, metadata)
+    if task != TASK:
+        return ['unknown_pack_stage']
+    try:
+        receipt = _receipt(snapshot, task, TOOL, claim, metadata.get('call_id'))['assembly']
+        selected = _accepted(snapshot, receipt['intake_call_id'])
+        storage = QueueStorage(Database.for_profile(root), 'develop')
+        saved = storage.read(identity='train-assembly:' + snapshot['run_id'])
+        if not saved or saved['assembly'] != receipt:
+            return ['missing_assembly_checkpoint']
+        _validate(root, selected, _context(snapshot, receipt['intake_call_id'], selected), receipt)
+    except (KeyError, OSError, ValueError, RuntimeError, StopIteration):
+        return ['unverified_assembly']
+    return []

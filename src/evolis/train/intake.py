@@ -19,7 +19,7 @@ from ..workflows.merge_train.planning import LineRange  # noqa: TID252 - relocat
 from .graph import HEAT, PROMOTE, assembly, digest, project
 from .tail import next_batch
 
-__all__ = ['TASK', 'TOOL', 'WORKFLOW', 'execute', 'success_gate', 'verify_sources']
+__all__ = ['TASK', 'TOOL', 'WORKFLOW', 'execute', 'revalidate', 'success_gate', 'verify_sources']
 
 WORKFLOW = 'evolis-train-pack'
 TASK = 'pack-intake'
@@ -167,16 +167,20 @@ def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
     if (not selection or selection.get('definition_digest') != digest(snapshot['definition'])
             or any(selection.get(k) != v for k, v in _owner(snapshot).items())):
         return ['missing_selection_receipt']
-    storage = QueueStorage(Database.for_profile(root), 'develop')
     try:
-        args = {k: selection[k] for k in _FIELDS}
-        pins, rows, nodes = _selection(storage, args, selection)
-        live = verify_sources(root, pins['cars'], rows, nodes)
-        view = storage.read(identity='train-selection:' + selection['operation_id'], detail=True)
-        if (not isinstance(view, dict) or not (saved := view.get('record'))
-                or saved['selection'] != selection or not _current(view, selection)
-                or any(selection.get(k) != v for k, v in {**pins, **live}.items())):
-            return ['stale_selection']
+        revalidate(root, selection)
     except (OSError, ValueError, RuntimeError, KeyError, StopIteration):
         return ['unverified_selection']
     return []
+
+
+def revalidate(root, selection):
+    storage = QueueStorage(Database.for_profile(root), 'develop')
+    args = {k: selection[k] for k in _FIELDS}
+    pins, rows, nodes = _selection(storage, args, selection)
+    live = verify_sources(root, pins['cars'], rows, nodes)
+    view = storage.read(identity='train-selection:' + selection['operation_id'], detail=True)
+    if (not isinstance(view, dict) or not (saved := view.get('record'))
+            or saved['selection'] != selection or not _current(view, selection)
+            or any(selection.get(k) != v for k, v in {**pins, **live}.items())):
+        raise WorkspaceError('stale_selection')
