@@ -1,0 +1,10 @@
+title: 核对并认领已提交的组装预演
+guide: |
+  只使用操作员指定的 develop 预演。向 train_pack_claim 提交 target、queue_revision、
+  ordered_source_run_ids 和 operation_id。顺序、来源、代次或视图已变化时停下重读，禁止自动换键。
+  仅以当前认领返回的 ready 回执 call_id Checkout。回执只对应本次选择，不是候选、发车或审批。
+tools: [{ref: train_pack_claim}]
+acceptance: [{method: evolis.train_pack_intake}]
+checkout:
+  success:
+    metadata: {call_id: string}

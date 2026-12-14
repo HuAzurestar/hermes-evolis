@@ -6,8 +6,8 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 
-__all__ = ['AssemblyPreview', 'AssemblyView', 'BindDelivery', 'DagEdit', 'DagView', 'DeclareWorkflow',
-           'SetDependencies', 'SetPolicy', 'TrainOperation', 'board_operations']
+__all__ = ['AssemblyPreview', 'AssemblySelection', 'AssemblyView', 'BindDelivery', 'DagEdit', 'DagView',
+           'DeclareWorkflow', 'SetDependencies', 'SetPolicy', 'TrainOperation', 'board_operations']
 
 Digest = Annotated[str, StringConstraints(pattern='^[a-f0-9]{64}$')]
 Identifier = Annotated[str, StringConstraints(pattern='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')]
@@ -138,6 +138,23 @@ class AssemblyBatch(WireModel):
     blocked_by: list[Literal['slot_busy', 'paused', 'native_workflow_required']]
 
 
+class AssemblySelection(WireModel):
+    """Historical selection only. A matching local revision is not live authorization."""
+
+    schema_id: Literal['train.selection.v1']
+    target: Literal['develop']
+    operation_id: RunId
+    pack_run_id: RunId
+    plan_id: Digest
+    base_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')]
+    cars: Annotated[list[AssemblyCar], Field(min_length=2, max_length=16)]
+    queue_revision: Count
+    selection_revision: Count
+    current_revision: Count
+    stale: bool
+    dispatchable: Literal[False]
+
+
 class DispatchSlot(WireModel):
     train_id: RunId
     promotion_run_id: RunId | None
@@ -169,5 +186,7 @@ def board_operations(operation, parameter):
     operation('/train/assembly', 'getTrainAssembly', 'Read slot and preview, not live approval.', AssemblyView, target)
     operation('/train/assembly', 'previewTrainAssembly', 'Record exact preview only; never dispatch.',
               TrainOperation, target, body=AssemblyPreview)
+    operation('/train/assembly/{operation_id}', 'getTrainSelection', 'Read a selection, never approval.',
+              AssemblySelection, [identity])
     operation('/train/operations/{operation_id}', 'getTrainOperation', 'Read local operation.',
               TrainOperation, [identity])

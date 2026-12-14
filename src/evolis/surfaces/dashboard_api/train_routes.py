@@ -17,7 +17,14 @@ from evolis.contracts.dashboard_train import (
     TrainGraph,
     TrainPlan,
 )
-from evolis.contracts.train_board import AssemblyPreview, AssemblyView, DagEdit, DagView, TrainOperation
+from evolis.contracts.train_board import (
+    AssemblyPreview,
+    AssemblySelection,
+    AssemblyView,
+    DagEdit,
+    DagView,
+    TrainOperation,
+)
 from evolis.surfaces.train_board import TrainBoard
 from evolis.surfaces.train_control import TrainControl
 from evolis.workflows.merge_train.dispatch import LandingBlocked
@@ -55,6 +62,8 @@ def _board(view):
         if params.get('target', 'develop') != 'develop':
             raise APIError(400)
         board = TrainBoard(views.queries.root)
+        if view == 'selection':
+            return board.selection(params['operation_id'])
         if view == 'operation':
             return board.operation(params['operation_id'])
         return board.dag() if view == 'dag' else board.assembly()
@@ -77,9 +86,10 @@ def register_train_routes(router, prefix, read, write):
     for leaf, name, model in (
         ('dag', 'getTrainDag', DagView), ('assembly', 'getTrainAssembly', AssemblyView),
         ('operations/{operation_id}', 'getTrainOperation', TrainOperation),
+        ('assembly/{operation_id}', 'getTrainSelection', AssemblySelection),
     ):
         path = prefix + '/train/' + leaf
-        handler = _board('operation' if model is TrainOperation else leaf)
+        handler = _board({TrainOperation: 'operation', AssemblySelection: 'selection'}.get(model, leaf))
         router.add_api_route(path, read(path, handler, model), methods=['GET'], operation_id=name)
     for leaf, name, payload in (
         ('dag', 'editTrainDag', DagEdit), ('assembly', 'previewTrainAssembly', AssemblyPreview),

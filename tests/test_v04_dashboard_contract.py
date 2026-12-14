@@ -72,7 +72,7 @@ class DashboardContractTests(unittest.TestCase):
             'listProjects', 'getUpdates', 'checkUpdates', 'getIntegrations', 'listAssets', 'getAssetDefinition',
             'recordFeedback', 'getFeedbackHistory', 'getBenchmark', 'previewAssetUpgrade', 'applyAssetUpgrade',
             'getProjectEditor', 'editProject', 'projectResources',
-            'getTrainDag', 'getTrainAssembly', 'getTrainOperation', 'editTrainDag', 'previewTrainAssembly',
+            'getTrainDag', 'getTrainAssembly', 'getTrainSelection', 'getTrainOperation', 'editTrainDag', 'previewTrainAssembly',
             'getTrainGraph', 'getTrainQueue', 'getTrainPlan', 'getTrainConfig',
             'editTrainGraph', 'setTrainPause', 'ejectTrainRun', 'setTrainConfig', 'prepareTrainPack', 'dispatchTrainPack',
             'releaseTrainDispatch', 'reconcileTrainRollback', 'installUpdate', 'pauseRun', 'resumeRun',

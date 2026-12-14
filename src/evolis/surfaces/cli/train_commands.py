@@ -43,6 +43,10 @@ def add_train_parser(commands, scope):
         group = actions.add_parser(name, help='Read the local train ' + name).add_subparsers(required=True)
         command = _leaf(group, 'show', 'Read committed local state', scope)
         command.set_defaults(train_operation=name)
+        if name == 'assembly':
+            selection = _leaf(group, 'selection', 'Read a historical native selection, not approval', scope)
+            selection.set_defaults(train_operation='selection')
+            selection.add_argument('operation_id')
         if name == 'operations':
             command.add_argument('operation_id')
     _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)

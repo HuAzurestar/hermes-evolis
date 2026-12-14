@@ -741,6 +741,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/assembly/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read a selection, never approval. */
+        get: operations["getTrainSelection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/train/config": {
         parameters: {
             query?: never;
@@ -1131,6 +1148,45 @@ export interface components {
             ordered_nodes: components["schemas"]["BoardPin"][];
             /** Plan Id */
             plan_id: string;
+        };
+        /**
+         * AssemblySelection
+         * @description Historical selection only. A matching local revision is not live authorization.
+         */
+        AssemblySelection: {
+            /** Base Sha */
+            base_sha: string;
+            /** Cars */
+            cars: components["schemas"]["AssemblyCar"][];
+            /** Current Revision */
+            current_revision: number;
+            /**
+             * Dispatchable
+             * @constant
+             */
+            dispatchable: false;
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Plan Id */
+            plan_id: string;
+            /** Queue Revision */
+            queue_revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.selection.v1";
+            /** Selection Revision */
+            selection_revision: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
         };
         /** AssemblyView */
         AssemblyView: {
@@ -8488,6 +8544,91 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Committed local operation. */
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssemblySelection"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };

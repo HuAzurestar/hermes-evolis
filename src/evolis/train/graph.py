@@ -4,7 +4,7 @@ import hashlib
 import json
 from graphlib import CycleError, TopologicalSorter
 
-from evolis.workflows.merge_train.queue import RunNode, plan_queue
+from ..workflows.merge_train.queue import RunNode, plan_queue  # noqa: TID252 - relocatable Hermes payload
 
 __all__ = ['HEAT', 'PROMOTE', 'assembly', 'digest', 'project', 'validate']
 

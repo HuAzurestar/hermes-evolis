@@ -10,6 +10,7 @@ from evolis.connectors.git.workspace import EVOLIS_REPO
 from evolis.connectors.multica.multica_intake import binding
 from evolis.contracts.train_board import (
     AssemblyPreview,
+    AssemblySelection,
     AssemblyView,
     BindDelivery,
     DagView,
@@ -82,6 +83,19 @@ class TrainBoard:
             'unlinked_source_run_ids': [key for key in self.sources if key not in linked],
             'blocked': [n['node_id'] for n in self.rows if not n['eligibility']['eligible']
                         and n['lifecycle'] != 'landed'],
+        }).model_dump()
+
+    def selection(self, operation_id: str) -> dict:
+        view = self.storage.read(detail=True, identity='train-selection:' + operation_id)
+        if (not isinstance(view, dict) or not (row := view.get('record'))
+                or row['selection']['operation_id'] != operation_id):
+            raise FileNotFoundError('No recorded train selection')
+        current = view['revision']
+        saved = row['selection']
+        public = ('target', 'operation_id', 'pack_run_id', 'plan_id', 'base_sha', 'cars', 'queue_revision')
+        return AssemblySelection.model_validate({
+            **{key: saved[key] for key in public}, 'schema_id': 'train.selection.v1', 'dispatchable': False,
+            'selection_revision': saved['revision'], 'current_revision': current, 'stale': saved['revision'] != current,
         }).model_dump()
 
     def operation(self, operation_id: str) -> dict:
