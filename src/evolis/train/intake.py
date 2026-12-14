@@ -8,7 +8,7 @@ from typing import Any
 
 from ..connectors.git.merge_train import changed_ranges  # noqa: TID252 - relocatable Hermes payload
 from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from ..connectors.multica.multica_intake import binding  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.multica.multica_intake import BINDING_IDENTITY, binding  # noqa: TID252 - relocatable Hermes payload
 from ..core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
 from ..core.workflow import read_workflow_definition  # noqa: TID252 - relocatable Hermes payload
 from ..storage.database import Database  # noqa: TID252 - relocatable Hermes payload
@@ -20,7 +20,7 @@ from . import cancellation
 from .graph import HEAT, PROMOTE, assembly, digest, project
 from .tail import next_batch
 
-__all__ = ['TASK', 'TOOL', 'WORKFLOW', 'execute', 'revalidate', 'success_gate', 'verify_sources']
+__all__ = ['TASK', 'TOOL', 'WORKFLOW', 'delivery', 'execute', 'revalidate', 'success_gate', 'verify_sources']
 
 WORKFLOW = 'evolis-train-pack'
 TASK = 'pack-intake'
@@ -74,7 +74,7 @@ def _selection(storage, args, saved, *, replacing=None):
     return pins, rows, tuple(index[k] for k in ids)
 
 
-def _delivery(source, heat):
+def delivery(source, heat):
     if digest(source['definition']) != heat['definition_digest']:
         raise WorkspaceError('source_definition_changed')
     decision = next((d for d in reversed(source['decisions']) if d.get('kind') == 'checkout'
@@ -90,8 +90,11 @@ def _delivery(source, heat):
             or event.get('result', {}).get('ready') is not True
             or not all(decision.get(k) and event.get(k) == decision[k] for k in scope)):
         raise WorkspaceError('invalid_delivery_receipt')
+    issue = binding(source) or {}
+    if not all(isinstance(issue.get(k), str) and issue[k] for k in BINDING_IDENTITY):
+        raise WorkspaceError('incomplete_source_binding')
     return {'source_run_id': source['run_id'], 'delivery_call_id': call, 'definition_digest': heat['definition_digest'],
-            'receipt_digest': digest(event)}
+            'binding_digest': digest({k: issue[k] for k in BINDING_IDENTITY}), 'receipt_digest': digest(event)}
 
 
 def verify_sources(root, cars, rows, nodes):
@@ -112,7 +115,7 @@ def verify_sources(root, cars, rows, nodes):
                 or issue.get('repository') != EVOLIS_REPO or issue.get('project_id') != intent['project_id']
                 or issue.get('issue_id') != intent['issue_id']):
             raise WorkspaceError('source_scope_changed')
-        deliveries.append(_delivery(source, heats[node.run_id]))
+        deliveries.append(delivery(source, heats[node.run_id]))
         actual = tuple(LineRange(*span) for span in changed_ranges(repo, car['head_sha']))
         if node.pinned_car().changes != actual:
             raise WorkspaceError('source_pin_changed')

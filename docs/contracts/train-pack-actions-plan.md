@@ -145,6 +145,23 @@ The reservation retains the Pack Run digest, revision, claim and readback call
 under `pack_checkout`. An identical retry reads the existing reservation; it
 cannot reuse the old preview for another selection. An unbound reservation
 can be released without deleting the manifest. The reservation is **not** a
-promotion binding or approval. The promotion-side multi-car binding gate stays
-closed until its own revalidation and authorization checks are implemented.
-Legacy multi-car artifacts cannot create a fresh reservation.
+promotion binding or approval. Legacy multi-car artifacts cannot create a
+fresh reservation.
+
+## Consuming the reservation
+
+The issue-backed `evolis-release-promote` Prepare tool accepts an exact
+`train_pack_id` and `target=develop` only with a pinned source in that Pack.
+Intake pins the issue and connection identity of every car, not just the
+anchor. Prepare compares those identities, original ordered
+receipts, DAG generations, installed definitions, Pack Checkout and green
+Await journal. The existing live Git checks run before binding. The local
+transaction compares the entire reserved row and repeats local provenance
+and claim checks before storing the owner. A retry by that same owner may
+reuse the exact branch and commit; a competing owner cannot take the slot.
+
+Draft and merge scopes include the same `train.native` provenance, including
+the anchor, owner, manifest, selection, trigger and readback digests. The
+claim guard reopens the evidence on subsequent authorization checks. Neither
+Prepare nor an existing reservation grants approval. Ready CI, merge, fixed-tag
+CD and the existing limited rollback policy remain separate checks.

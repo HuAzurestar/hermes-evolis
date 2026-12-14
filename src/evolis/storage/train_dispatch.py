@@ -245,7 +245,8 @@ class DispatchIndex:
             return _record(conn, identity, {**active, 'phase': 'released', 'queue_revision': revision + 1},
                            'dispatch_released', revision=active['revision'] + 1)
 
-    def bind(self, target: str, pack_id: str, promotion_run_id: str) -> dict[str, Any]:
+    def bind(self, target: str, pack_id: str, promotion_run_id: str, *, expected=None,
+             recheck=None) -> dict[str, Any]:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
@@ -255,6 +256,9 @@ class DispatchIndex:
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (target,)).fetchone()
             if row is None or row[0] != active['queue_revision']:
                 raise QueueChanged('The queue changed after dispatch; the pack cannot be claimed')
+            if ('pack_checkout' in active or expected is not None) and (
+                    active != expected or recheck is None or recheck() is not True):
+                raise QueueChanged('native_reservation_changed')
             if bound := active.get('promotion_run_id'):
                 if bound != promotion_run_id:
                     raise QueueChanged('This dispatch already belongs to another promotion Run')

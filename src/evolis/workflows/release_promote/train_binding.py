@@ -10,6 +10,7 @@ from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payl
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ...train import promotion as native  # noqa: TID252 - relocatable Hermes payload
 from ..merge_train import dispatch  # noqa: TID252 - relocatable Hermes payload
 from ..merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import REPO
@@ -66,15 +67,25 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
     owner = manifest.get('promotion_run_id')
     if owner and owner != run_id:
         raise WorkspaceError('This dispatch already belongs to another promotion Run')
-    if not owner and dispatch.requires_native_pack(manifest):
+    if not owner and 'pack_checkout' not in manifest and dispatch.requires_native_pack(manifest):
         raise WorkspaceError('native_pack_required')
     source_ids = tuple(source['run_id'] for source in manifest['sources'])
     if anchor not in source_ids:
         raise WorkspaceError('The issue-bound source Run is not in this dispatched train')
+    scope = {}
+    if 'pack_checkout' in manifest:
+        scope['native'] = native.validate(root, index, manifest, run_id, anchor)
     try:
         dispatch.check_dispatch_live(root, manifest, source_ids)
         authorize()
-        index.bind(_TARGET, pack_id, run_id)
+        if scope:
+            def recheck():
+                current = native.validate(root, index, manifest, run_id, anchor)
+                authorize()
+                return current == scope['native']
+            index.bind(_TARGET, pack_id, run_id, expected=manifest, recheck=recheck)
+        else:
+            index.bind(_TARGET, pack_id, run_id)
     except QueueChanged as exc:
         raise WorkspaceError(str(exc)) from exc
     train_sources = [_describe(root, source) for source in manifest['sources']]
@@ -84,7 +95,7 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
     return {'ready': True, 'repository': REPO, 'branch': branch, 'source_branch': first['branch'],
             'source_sha': first['head_sha'], 'source_tag': first['tag'], 'base_branch': _TARGET,
             'base_sha': manifest['base_sha'], 'version': manifest['version'], 'alias': 'preview', 'conflicts': [],
-            'train': {'pack_id': pack_id, 'sources': train_sources, 'ejected': manifest['ejected'],
+            'train': {**scope, 'pack_id': pack_id, 'sources': train_sources, 'ejected': manifest['ejected'],
                       'ejection_reasons': manifest.get('ejection_reasons', {}),
                       'head_sha': manifest['head_sha'], 'tree_sha': manifest['tree_sha']}}
 
@@ -118,6 +129,8 @@ def guard_train_claim(root: Path, snapshot: dict, plan: dict, authorize):
         _, row = _current(root, train['pack_id'])
         if row.get('promotion_run_id') != snapshot['run_id']:
             raise WorkspaceError('This promotion does not own the train dispatch')
+        if 'native' in train or 'pack_checkout' in row:
+            native.validate_plan(root, index, row, snapshot['run_id'], plan)
 
     def check(**kwargs):
         check_owner()
@@ -175,7 +188,10 @@ def train_approval_details(facts: dict, action: str) -> str:
         return ''
     rollback = (' If the fixed-tag installation smoke fails after this merge, authorize an automatic '
                 'create-only rollback Draft. This does not authorize its merge.') if action == 'merge' else ''
-    return '\n\n' + train_changelog(facts) + rollback
+    pack = facts['train'].get('native')
+    origin = (f"\nNative Pack `{pack['pack_checkout']['run_id']}`; manifest `{pack['manifest_digest']}`; "
+              f"issue-bound source `{pack['anchor']}`; trigger `{pack['trigger_id']}`.") if pack else ''
+    return '\n\n' + train_changelog(facts) + origin + rollback
 
 
 def train_approval_scope(facts: dict, action: str) -> dict:
