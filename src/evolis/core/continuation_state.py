@@ -209,12 +209,16 @@ class StateReconciler:
                 snapshot['run_id'], snapshot['revision'], binding_id):
             observation = None  # Stale evidence never becomes a positive lease.
         release = _release_wait(pending_release(snapshot, task), delivery)
-        if control.get('session_ended') and release is None:
-            return StateProjection('stale_degraded', 'session_ended')
         scope = dict(task_name=task, claim_id=claim.get('claim_id'), binding_id=binding_id,
                      stop_revision=control.get('stop_revision'))
-        if diagnostic := _observed_block(observation) or _diagnostic(snapshot, scope) or release:
-            return diagnostic
+        diagnostic = _diagnostic(snapshot, scope)
+        # Cleanup retires a live prompt, not a committed failure or an unread external result.
+        if control.get('session_ended'):
+            observation = None
+            if release is None and (not diagnostic or diagnostic.reason != HOST_APPROVAL):
+                return StateProjection('stale_degraded', 'session_ended')
+        if blocked := _observed_block(observation) or diagnostic or release:
+            return blocked
         if not binding or control.get('execution_allowed') is not True:
             return (StateProjection('paused_ghost', 'logged_out') if not binding else
                     StateProjection('stale_degraded', 'execution_unverified'))
