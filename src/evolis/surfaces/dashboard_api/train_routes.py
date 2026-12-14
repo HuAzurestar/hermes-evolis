@@ -20,6 +20,7 @@ from evolis.contracts.dashboard_train import (
 from evolis.contracts.train_board import (
     AssemblyPreview,
     AssemblySelection,
+    AssemblyTail,
     AssemblyView,
     DagEdit,
     DagView,
@@ -62,6 +63,8 @@ def _board(view):
         if params.get('target', 'develop') != 'develop':
             raise APIError(400)
         board = TrainBoard(views.queries.root)
+        if view == 'assembly-tail':
+            return board.tail()
         if view == 'selection':
             return board.selection(params['operation_id'])
         if view == 'operation':
@@ -86,6 +89,7 @@ def register_train_routes(router, prefix, read, write):
     for leaf, name, model in (
         ('dag', 'getTrainDag', DagView), ('assembly', 'getTrainAssembly', AssemblyView),
         ('operations/{operation_id}', 'getTrainOperation', TrainOperation),
+        ('assembly-tail', 'getTrainAssemblyTail', AssemblyTail),
         ('assembly/{operation_id}', 'getTrainSelection', AssemblySelection),
     ):
         path = prefix + '/train/' + leaf

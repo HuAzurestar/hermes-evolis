@@ -37,6 +37,8 @@ def _board(control, args):
     if args.target != 'develop':
         raise ValueError('Only develop supports the train board')
     board = TrainBoard(control.root)
+    if args.train_operation == 'tail':
+        return board.tail()
     if args.train_operation == 'selection':
         return board.selection(args.operation_id)
     if args.train_operation == 'operations':
@@ -46,7 +48,7 @@ def _board(control, args):
 
 def _command(control, args: argparse.Namespace) -> dict:
     operation = args.train_operation
-    if operation in {'dag', 'assembly', 'operations', 'selection'}:
+    if operation in {'dag', 'assembly', 'operations', 'selection', 'tail'}:
         return _board(control, args)
     if operation in {'graph', 'queue', 'plan', 'config'}:
         return control.read(operation)

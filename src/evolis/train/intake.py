@@ -17,6 +17,7 @@ from ..workflows.merge_train import dispatch, sources  # noqa: TID252 - relocata
 from ..workflows.merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train.planning import LineRange  # noqa: TID252 - relocatable Hermes payload
 from .graph import HEAT, PROMOTE, assembly, digest, project
+from .tail import next_batch
 
 __all__ = ['TASK', 'TOOL', 'WORKFLOW', 'execute', 'success_gate', 'verify_sources']
 
@@ -38,34 +39,37 @@ def _request(args):
     return ids
 
 
-def _selection(storage, args):
+def _selection(storage, args, saved):
     ids = _request(args)
     record = storage.read(identity='train-operation:' + args['operation_id'])
     receipt = (record or {}).get('receipt', {})
     state = storage.snapshot(require_schema=True)
+    revision = state['revision']
+    if holder := state.get('tail_holder'):
+        if holder != args['operation_id'] or not saved.get('tail'):
+            raise WorkspaceError('tail_reserved')
+        revision = saved['revision']
+    elif saved.get('tail'):
+        raise WorkspaceError('stale_tail')
     if (receipt.get('action') != 'preview' or receipt.get('status') != 'succeeded'
-            or receipt.get('operation_id') != args['operation_id']
-            or receipt.get('committed_revision') != state['revision']):
+            or receipt.get('operation_id') != args['operation_id'] or receipt.get('committed_revision') != revision):
         raise WorkspaceError('stale_preview')
     queue = Fleet(storage).decode(state['queue'], state['inbox'])
-    slot = state['dispatch']
-    if slot and slot['phase'] not in {'released', 'completed'}:
-        raise WorkspaceError('slot_busy')
-    if (queue.revision != args['queue_revision'] or queue.state.paused or queue.deferred
-            or not queue.plan.batches or tuple(ids) != queue.plan.batches[0]):
+    plan, index, slot, extra = next_batch(state, queue, saved)
+    if (queue.revision != args['queue_revision'] or queue.state.paused
+            or not plan.batches or tuple(ids) != plan.batches[0]):
         raise WorkspaceError('stale_batch')
-    # A preview alone increments the board revision once. Recompute its original digest.
-    view = dict(revision=state['revision'] - 1, target='develop', target_epoch=state['epoch'],
+    view = dict(revision=revision - 1, target='develop', target_epoch=state['epoch'],
                 queue_revision=queue.revision, paused=False)
-    index = {node.run_id: node for node in queue.state.nodes if not node.placeholder}
-    rows = project(state['board']['nodes'], index, None, paused=False)
-    batches = assembly(rows, index, view, None, queue.state.max_pack_size)
+    rows = project(state['board']['nodes'], index, slot, paused=False)
+    batches = assembly(rows, index, view, slot, queue.state.max_pack_size)
     if not batches or batches[0]['plan_id'] != receipt['resource_ref']:
         raise WorkspaceError('stale_plan')
     cars = batches[0]['cars']
     if [car['source_run_id'] for car in cars] != ids or any(car['no_pack'] for car in cars):
         raise WorkspaceError('incompatible_selection')
-    return state['revision'], receipt['resource_ref'], cars, rows, tuple(index[k] for k in ids)
+    pins = dict(revision=revision, plan_id=receipt['resource_ref'], cars=cars, **extra)
+    return pins, rows, tuple(index[k] for k in ids)
 
 
 def _delivery(source, heat):
@@ -127,20 +131,29 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
         raise WorkspaceError('invalid_pack_context')
     storage = QueueStorage(Database.for_profile(root), 'develop')
     try:
-        revision, plan, cars, rows, nodes = _selection(storage, args)
-        expected = {**args, **_owner(snapshot), 'revision': revision, 'plan_id': plan, 'cars': cars,
-                    'repository': EVOLIS_REPO, 'definition_digest': digest(snapshot['definition'])}
+        _request(args)
         previous = storage.read(identity='train-selection:' + args['operation_id'])
+        selected = (previous or {}).get('selection', {})
+        pins, rows, nodes = _selection(storage, args, selected)
+        expected = {**args, **_owner(snapshot), **pins,
+                    'repository': EVOLIS_REPO, 'definition_digest': digest(snapshot['definition'])}
         if previous:
-            selected = previous['selection']
             if any(selected.get(k) != v for k, v in expected.items()):
                 raise WorkspaceError('selection_conflict')
         else:
-            selected = {**expected, **verify_sources(root, cars, rows, nodes)}
+            selected = {**expected, **verify_sources(root, pins['cars'], rows, nodes)}
+            if 'tail' in pins and pins['tail']['base_sha'] != selected['base_sha']:
+                raise WorkspaceError('stale_front_base')
         authorize()
         return {'ready': True, 'selection': storage.claim_preview(selected)}
     except QueueChanged as exc:
         raise WorkspaceError('selection_changed') from exc
+
+
+def _current(view, selection):
+    if selection.get('tail'):
+        return view['tail_holder'] == selection['operation_id']
+    return view['revision'] == selection['revision']
 
 
 def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
@@ -157,12 +170,12 @@ def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
     storage = QueueStorage(Database.for_profile(root), 'develop')
     try:
         args = {k: selection[k] for k in _FIELDS}
-        _, _, cars, rows, nodes = _selection(storage, args)
-        live = verify_sources(root, cars, rows, nodes)
+        pins, rows, nodes = _selection(storage, args, selection)
+        live = verify_sources(root, pins['cars'], rows, nodes)
         view = storage.read(identity='train-selection:' + selection['operation_id'], detail=True)
         if (not isinstance(view, dict) or not (saved := view.get('record'))
-                or saved['selection'] != selection or view['revision'] != selection['revision']
-                or any(selection.get(k) != v for k, v in live.items())):
+                or saved['selection'] != selection or not _current(view, selection)
+                or any(selection.get(k) != v for k, v in {**pins, **live}.items())):
             return ['stale_selection']
     except (OSError, ValueError, RuntimeError, KeyError, StopIteration):
         return ['unverified_selection']

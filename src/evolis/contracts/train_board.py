@@ -6,8 +6,8 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 
-__all__ = ['AssemblyPreview', 'AssemblySelection', 'AssemblyView', 'BindDelivery', 'DagEdit', 'DagView',
-           'DeclareWorkflow', 'SetDependencies', 'SetPolicy', 'TrainOperation', 'board_operations']
+__all__ = ['AssemblyPreview', 'AssemblySelection', 'AssemblyTail', 'AssemblyView', 'BindDelivery', 'DagEdit',
+           'DagView', 'DeclareWorkflow', 'SetDependencies', 'SetPolicy', 'TrainOperation', 'board_operations']
 
 Digest = Annotated[str, StringConstraints(pattern='^[a-f0-9]{64}$')]
 Identifier = Annotated[str, StringConstraints(pattern='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')]
@@ -168,6 +168,25 @@ class DispatchSlot(WireModel):
     integration_test: str | None
 
 
+class TailReservation(WireModel):
+    operation_id: RunId
+    pack_run_id: RunId
+    selection_revision: Count
+    plan_id: Digest
+    base_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')]
+    cars: Annotated[list[AssemblyCar], Field(min_length=2, max_length=16)]
+
+
+class AssemblyTail(BoardView):
+    """Local front and next-batch owner in one snapshot. Not live Git or approval evidence."""
+
+    schema_id: Literal['train.assembly-tail.v1']
+    reservation_revision: Count
+    dispatch_slot: DispatchSlot | None
+    reservation: TailReservation | None
+    dispatchable: Literal[False]
+
+
 class AssemblyView(BoardView):
     schema_id: Literal['train.assembly.v1']
     dispatch_slot: DispatchSlot | None
@@ -186,6 +205,7 @@ def board_operations(operation, parameter):
     operation('/train/assembly', 'getTrainAssembly', 'Read slot and preview, not live approval.', AssemblyView, target)
     operation('/train/assembly', 'previewTrainAssembly', 'Record exact preview only; never dispatch.',
               TrainOperation, target, body=AssemblyPreview)
+    operation('/train/assembly-tail', 'getTrainAssemblyTail', 'Read the local next batch owner.', AssemblyTail, target)
     operation('/train/assembly/{operation_id}', 'getTrainSelection', 'Read a selection, never approval.',
               AssemblySelection, [identity])
     operation('/train/operations/{operation_id}', 'getTrainOperation', 'Read local operation.',

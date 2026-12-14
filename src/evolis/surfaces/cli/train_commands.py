@@ -44,6 +44,7 @@ def add_train_parser(commands, scope):
         command = _leaf(group, 'show', 'Read committed local state', scope)
         command.set_defaults(train_operation=name)
         if name == 'assembly':
+            _leaf(group, 'tail', 'Read the next batch owner without dispatching', scope)
             selection = _leaf(group, 'selection', 'Read a historical native selection, not approval', scope)
             selection.set_defaults(train_operation='selection')
             selection.add_argument('operation_id')

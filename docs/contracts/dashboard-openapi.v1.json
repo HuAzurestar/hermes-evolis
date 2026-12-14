@@ -419,6 +419,85 @@
         "title": "AssemblySelection",
         "type": "object"
       },
+      "AssemblyTail": {
+        "additionalProperties": false,
+        "description": "Local front and next-batch owner in one snapshot. Not live Git or approval evidence.",
+        "properties": {
+          "dispatch_slot": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DispatchSlot"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "dispatchable": {
+            "const": false,
+            "title": "Dispatchable",
+            "type": "boolean"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "queue_revision": {
+            "minimum": 0,
+            "title": "Queue Revision",
+            "type": "integer"
+          },
+          "reservation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TailReservation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reservation_revision": {
+            "minimum": 0,
+            "title": "Reservation Revision",
+            "type": "integer"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "schema_id": {
+            "const": "train.assembly-tail.v1",
+            "title": "Schema Id",
+            "type": "string"
+          },
+          "target": {
+            "const": "develop",
+            "title": "Target",
+            "type": "string"
+          },
+          "target_epoch": {
+            "minimum": 0,
+            "title": "Target Epoch",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "target",
+          "target_epoch",
+          "queue_revision",
+          "paused",
+          "schema_id",
+          "reservation_revision",
+          "dispatch_slot",
+          "reservation",
+          "dispatchable"
+        ],
+        "title": "AssemblyTail",
+        "type": "object"
+      },
       "AssemblyView": {
         "additionalProperties": false,
         "properties": {
@@ -6218,6 +6297,55 @@
           "hook_events_buffered"
         ],
         "title": "SystemPanel",
+        "type": "object"
+      },
+      "TailReservation": {
+        "additionalProperties": false,
+        "properties": {
+          "base_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "cars": {
+            "items": {
+              "$ref": "#/components/schemas/AssemblyCar"
+            },
+            "maxItems": 16,
+            "minItems": 2,
+            "title": "Cars",
+            "type": "array"
+          },
+          "operation_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "pack_run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Pack Run Id",
+            "type": "string"
+          },
+          "plan_id": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Plan Id",
+            "type": "string"
+          },
+          "selection_revision": {
+            "minimum": 0,
+            "title": "Selection Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "operation_id",
+          "pack_run_id",
+          "selection_revision",
+          "plan_id",
+          "base_sha",
+          "cars"
+        ],
+        "title": "TailReservation",
         "type": "object"
       },
       "TaskEvidence": {
@@ -15897,6 +16025,142 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/assembly-tail": {
+      "get": {
+        "description": "Read the local next batch owner.",
+        "operationId": "getTrainAssemblyTail",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only develop is available.",
+            "in": "query",
+            "name": "target",
+            "required": false,
+            "schema": {
+              "const": "develop",
+              "default": "develop",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssemblyTail"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/train/assembly/{operation_id}": {

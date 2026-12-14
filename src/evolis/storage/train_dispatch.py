@@ -77,6 +77,10 @@ def commit_selection(conn, selection):
         if previous['selection'] != selection:
             raise QueueChanged('selection_conflict')
         return previous['selection']
+    if tail := selection.get('tail'):
+        pointer = 'train-tail:' + selection['target']
+        old = load_run(conn, pointer) or {'run_id': pointer, 'revision': 0}
+        _save(conn, {**old, 'fence': tail['fence'], 'operation_id': key})
     if not save_run(conn, {'run_id': identity, 'revision': 0, 'selection': selection}):
         raise QueueChanged('selection_conflict')
     append_audit(conn, 'merge_train.selection_claimed', actor=selection['pack_run_id'], details=selection)

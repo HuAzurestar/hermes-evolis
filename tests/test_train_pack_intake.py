@@ -34,7 +34,7 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
     intent = board.BoardTest.intent
     change = board.BoardTest.change
 
-    def fixture(self, issue, number):
+    def fixture(self, issue, number, *, pending=False):
         key = f'{number:032x}'
         suffix = f'20261209000000-{number:03x}'
         branch, tag = 'release-' + suffix, '0.3.31.' + suffix.replace('-', '.')
@@ -43,7 +43,8 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
         flow.git(self.repo, 'tag', tag)
         flow.git(self.repo, 'switch', 'develop')
         spans = tuple(LineRange(*s) for s in changed_ranges(self.repo, head))
-        self.fleet.add(number - 1, board.RunNode(key, Car(branch, head, spans, fixed_tag=tag), status='completed'))
+        status = 'pending' if pending else 'completed'
+        self.fleet.add(number - 1, board.RunNode(key, Car(branch, head, spans, fixed_tag=tag), status=status))
         path = self.root / 'evolis' / 'runs' / key / 'run.json'
         path.parent.mkdir(parents=True)
         repo = 'HuAzurestar/hermes-evolis'
@@ -88,7 +89,7 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
             self.post(self.change('bind', node_id=heat, generation=1, run_id=key))
         self.request = self.preview()
 
-    def preview(self):
+    def preview(self) -> dict:
         plan = self.cli('assembly', 'show')
         first = plan['batches'][0]
         pins = [{k: item[k] for k in ('node_id', 'generation')} for item in first['cars']]
@@ -96,7 +97,8 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
                                    plan_id=first['plan_id']), 'assembly')
         self.assertEqual(op, self.fetch('operations/' + op['operation_id']))
         return dict(target='develop', queue_revision=plan['queue_revision'],
-                    ordered_source_run_ids=self.ids, operation_id=op['operation_id'])
+                    ordered_source_run_ids=[item['source_run_id'] for item in first['cars']],
+                    operation_id=op['operation_id'])
 
     def session(self):
         # Isolated intake-only graph: never advertise a truncated pack workflow as a delivery.
@@ -121,6 +123,144 @@ class IntakeTests(board.discovery.DashboardHTTPCase):
             return checkout.submit(caller, _TASK, 'success', {'call_id': call_id})
 
         return created['run_id'], invoke, accept
+
+    def behind(self, *, bind=True, deferred=False):
+        for number, pending in ((3, deferred), (4, True)):
+            issue = str(uuid4())
+            heat = self.post(self.intent(issue))['resource_ref']
+            self.post(self.intent(issue, PROMOTE, [heat]))
+            key = self.fixture(issue, number, pending=pending)
+            self.ids.append(key)
+            self.post(self.change('bind', node_id=heat, generation=1, run_id=key))
+        index = DispatchIndex(self.fleet.storage.database)
+        pack = uuid4().hex
+        pin = self.fleet.read().state.nodes[0].pinned_car()
+        front = dict(run_id=self.ids[0], branch=pin.branch, head_sha=pin.head, tag=pin.fixed_tag)
+        index.record_pack(pack, dict(pack_id=pack, version='0.3.32', target='develop', queue_revision=4,
+                                     base_sha=self.base, sources=[front]))
+        saved = index.pack(pack)
+        if saved is None:
+            self.fail('Missing fixture dispatch')
+        owner = index.dispatch('develop', 4, saved)
+        if bind:
+            owner = index.bind('develop', pack, uuid4().hex)
+        if deferred:
+            self.fleet.complete(4, self.ids[2])
+        request = self.preview()
+        self.assertEqual(request['ordered_source_run_ids'], self.ids[1:3])
+        return index, owner, request
+
+    def test_bound_front_and_deferred_tail_have_independent_owners(self):
+        index, owner, request = self.behind(deferred=True)
+        empty = self.fetch('assembly-tail')
+        self.assertIsNone(empty['reservation'])
+        self.assertEqual(self.get(board._BASE + 'assembly-tail?target=main')[0], 400)
+        key, invoke, accept = self.session()
+        result = invoke(request)
+        self.assertTrue(result.get('ready'), result)
+        self.assertEqual(index.current('develop'), owner)
+        op = request['operation_id']
+        first = self.fetch('assembly/' + op)
+        self.assertEqual(first['pack_run_id'], key)
+        self.assertFalse(first['dispatchable'])
+        self.fleet.complete(4, self.ids[-1])
+        later = self.fetch('assembly')
+        self.fleet.complete(4, self.ids[-1])
+        self.assertEqual(self.fetch('assembly'), later)
+        self.assertEqual(later['deferred_source_run_ids'], self.ids[2:])
+        self.assertEqual(later['dispatch_slot']['promotion_run_id'], owner['promotion_run_id'])
+        refreshed = self.preview()
+        self.assertEqual(refreshed['ordered_source_run_ids'], self.ids[1:])
+        _, other, _ = self.session()
+        self.assertIn('error', other(refreshed))
+        self.assertEqual(self.get(board._BASE + 'assembly/' + refreshed['operation_id'])[0], 404)
+        self.remote.reset_mock()
+        self.assertEqual(invoke(request)['selection'], result['selection'])
+        self.remote.assert_not_called()
+        current = self.cli('assembly', 'selection', op)
+        self.assertEqual(current, self.fetch('assembly/' + op))
+        self.assertTrue(current['stale'])  # Original preview is old; its pinned reservation remains valid.
+        tail = self.fetch('assembly-tail')
+        self.assertEqual(tail, self.cli('assembly', 'tail'))
+        self.assertEqual(tail['dispatch_slot'], later['dispatch_slot'])
+        self.assertEqual(tail['reservation']['operation_id'], op)
+        self.assertEqual(tail['reservation']['pack_run_id'], key)
+        self.assertEqual(tail['reservation']['cars'], first['cars'])
+        self.assertEqual(tail['reservation_revision'], empty['reservation_revision'] + 1)
+        self.assertFalse(tail['dispatchable'])
+        self.assertFalse({'binding_id', 'claim_id', 'stop_revision', 'tail'} & tail['reservation'].keys())
+        self.assertEqual(current['cars'], first['cars'])
+        self.assertTrue(accept(result['call_id'])['accepted'])
+        self.assertEqual(index.current('develop'), owner)
+        self.fleet.finish_dispatch(owner, dict(status='passed', fixed_tag='0.3.32', merge_sha='a' * 40))
+        self.assertTrue(self.fetch('assembly/' + op)['stale'])
+        self.assertIsNone(self.fetch('assembly-tail')['reservation'])
+        self.assertEqual(self.fleet.read().plan.ready, tuple(self.ids[1:]))
+        self.assertIsNone(index.current('develop'))
+
+    def test_unbound_slot_and_slot_retirement_cannot_authorize_intake(self):
+        index, active, request = self.behind(bind=False)
+        _, invoke, accept = self.session()
+        self.assertIn('error', invoke(request))
+        owner = index.bind('develop', active['pack_id'], uuid4().hex)
+        self.assertIn('error', invoke(request))
+        request = self.preview()
+        result = invoke(request)
+        self.assertTrue(result.get('ready'), result)
+        self.fleet.finish_dispatch(owner, dict(status='failed', fixed_tag='0.3.32'))
+        self.assertFalse(accept(result['call_id'])['accepted'])
+        self.assertIn('error', invoke(request))
+        self.assertTrue(self.fetch('assembly/' + request['operation_id'])['stale'])
+        self.assertTrue(self.fleet.read().state.paused)
+
+    def test_tail_policy_change_after_claim_invalidates_reservation(self):
+        index, owner, request = self.behind()
+        _, invoke, accept = self.session()
+        result = invoke(request)
+        self.assertTrue(result.get('ready'), result)
+        car = result['selection']['cars'][0]
+        self.post(self.change('set_policy', node_id=car['node_id'], generation=car['generation'],
+                              priority=0, no_pack=True))
+        self.assertFalse(accept(result['call_id'])['accepted'])
+        self.assertTrue(self.fetch('assembly/' + request['operation_id'])['stale'])
+        self.assertEqual(index.current('develop'), owner)
+
+    def test_tail_retirement_mid_probe_cannot_commit_a_selection(self):
+        index, owner, request = self.behind()
+        _, invoke, _ = self.session()
+        verify = intake.verify_sources
+
+        def retire(*args):
+            pins = verify(*args)
+            self.fleet.finish_dispatch(owner, dict(status='passed', fixed_tag='0.3.32', merge_sha='a' * 40))
+            return pins
+
+        with patch.object(intake, 'verify_sources', side_effect=retire):
+            self.assertIn('error', invoke(request))
+        self.assertIsNone(index.current('develop'))
+        self.assertEqual(self.get(board._BASE + 'assembly/' + request['operation_id'])[0], 404)
+        self.assertIsNone(self.fleet.storage.snapshot()['tail_holder'])
+
+    def test_tail_claim_rollback_and_competition(self):
+        index, owner, request = self.behind()
+        actors = [self.session(), self.session()]
+        with patch('evolis.storage.train_dispatch.append_audit', side_effect=OSError('lost audit')):
+            self.assertIn('error', actors[0][1](request))
+        self.assertIsNone(self.fleet.storage.snapshot()['tail_holder'])
+        self.assertEqual(self.get(board._BASE + 'assembly/' + request['operation_id'])[0], 404)
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda actor: actor[1](request), actors))
+        self.assertEqual(sum(r.get('ready') is True for r in results), 1, results)
+        self.assertEqual(self.fleet.storage.snapshot()['tail_holder'], request['operation_id'])
+        self.assertEqual(index.current('develop'), owner)
+
+    def test_tail_rejects_advanced_base_before_reserving(self):
+        index, owner, request = self.behind()
+        _, invoke, _ = self.session()
+        flow.TrainScenario.commit_file(self.repo, 'target', 'advanced')
+        self.assertEqual(invoke(request).get('error'), 'stale_front_base')
+        self.assertIsNone(self.fleet.storage.snapshot()['tail_holder'])
+        self.assertEqual(index.current('develop'), owner)
 
     def test_scope_and_exact_owner(self):
         self.assertIsNone(preflight_task_tool(_FLOW, _TASK, _TOOL, None))

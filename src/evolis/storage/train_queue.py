@@ -12,7 +12,8 @@ __all__ = ['QueueChanged', 'QueueStorage']
 
 
 def _empty():
-    return {'revision': 0, 'queue': None, 'dispatch': None, 'inbox': {}, 'board': {'nodes': []}, 'epoch': 0}
+    return {'revision': 0, 'queue': None, 'dispatch': None, 'inbox': {}, 'board': {'nodes': []}, 'epoch': 0,
+            'tail_selection': None, 'reservation_revision': 0, 'tail_holder': None}
 
 
 def _snapshot(conn, target):
@@ -23,7 +24,18 @@ def _snapshot(conn, target):
     board = load_run(conn, key) or {'run_id': key, 'revision': 0, 'nodes': []}
     epoch = dispatch['revision'] + 1 if dispatch else 0
     revision = (row[0] if row else 0) + inbox['revision'] + epoch + board['revision']
-    return {'revision': revision, 'queue': row, 'dispatch': dispatch, 'inbox': inbox, 'board': board, 'epoch': epoch}
+    # Only additive admissions and preview receipts may move independently of a frozen tail.
+    fence = [row[0] if row else 0, epoch, board.get('last_edit', 0)]
+    tail = load_run(conn, 'train-tail:' + target)
+    holder = tail['operation_id'] if tail and tail['fence'] == fence else None
+    saved = load_run(conn, 'train-selection:' + holder) if holder else None
+    if holder and (not saved or saved['selection']['operation_id'] != holder
+                   or saved['selection']['tail']['fence'] != fence):
+        raise QueueChanged('missing_tail_selection')
+    return {'revision': revision, 'queue': row, 'dispatch': dispatch, 'inbox': inbox, 'board': board,
+            'tail_selection': saved['selection'] if saved else None,
+            'reservation_revision': tail['revision'] if tail else 0,
+            'epoch': epoch, 'tail_fence': fence, 'tail_holder': holder}
 
 
 class QueueStorage:
@@ -49,7 +61,8 @@ class QueueStorage:
             if identity:
                 record = load_run(conn, identity)
                 if detail:
-                    return {'revision': _snapshot(conn, self.target)['revision'], 'record': record}
+                    view = _snapshot(conn, self.target)
+                    return {'revision': view['revision'], 'record': record, 'tail_holder': view['tail_holder']}
                 return record
             view = _snapshot(conn, self.target)
             return view if detail else view['queue']
@@ -66,6 +79,8 @@ class QueueStorage:
             if view['revision'] != expected:
                 raise QueueChanged('stale_revision')
             board = view['board']
+            if record['receipt']['action'] != 'preview':
+                board['last_edit'] = board['revision'] + 1
             commit_board(conn, {**board, 'nodes': nodes}, record)
             return record['receipt']
 
@@ -75,7 +90,24 @@ class QueueStorage:
             raise QueueChanged('invalid_selection_target')
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
-            if _snapshot(conn, self.target)['revision'] != selection['revision']:
+            view = _snapshot(conn, self.target)
+            front = view['dispatch']
+            busy = bool(front and front['phase'] not in {'completed', 'released'})
+            if busy != bool(selection.get('tail')):
+                raise QueueChanged('invalid_front')
+            if tail := selection.get('tail'):
+                holder = view['tail_holder']
+                if tail['fence'] != view['tail_fence'] or holder not in (None, selection['operation_id']):
+                    raise QueueChanged('tail_reservation_changed')
+                if holder:
+                    if view['tail_selection'] != selection:
+                        raise QueueChanged('selection_conflict')
+                    return selection
+                if (not front or front['phase'] != 'pending_promotion' or not front.get('promotion_run_id')
+                        or front['pack_id'] != tail['pack_id'] or front['promotion_run_id'] != tail['promotion_run_id']
+                        or front.get('base_sha') != tail['base_sha'] or tail['base_sha'] != selection['base_sha']):
+                    raise QueueChanged('invalid_front')
+            if view['revision'] != selection['revision']:
                 raise QueueChanged('stale_revision')
             return commit_selection(conn, selection)
 

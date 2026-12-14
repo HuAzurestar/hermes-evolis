@@ -11,6 +11,7 @@ from evolis.connectors.multica.multica_intake import binding
 from evolis.contracts.train_board import (
     AssemblyPreview,
     AssemblySelection,
+    AssemblyTail,
     AssemblyView,
     BindDelivery,
     DagView,
@@ -62,6 +63,8 @@ class TrainBoard:
                      'queue_revision': queue.revision, 'paused': queue.state.paused}
         self.limit = queue.state.max_pack_size
         self.slot = _slot(state['dispatch'])
+        self.reservation_revision = state['reservation_revision']
+        self.tail_selection = state['tail_selection']
         self.sources = {n.run_id: n for n in queue.state.nodes if not n.placeholder}
         deferred = state['inbox'].get('cars', {})
         self.deferred = list(deferred)
@@ -85,6 +88,16 @@ class TrainBoard:
                         and n['lifecycle'] != 'landed'],
         }).model_dump()
 
+    def tail(self) -> dict:
+        reservation = None
+        if saved := self.tail_selection:
+            public = ('operation_id', 'pack_run_id', 'plan_id', 'base_sha', 'cars')
+            reservation = {**{k: saved[k] for k in public}, 'selection_revision': saved['revision']}
+        return AssemblyTail.model_validate({
+            **self.view, 'schema_id': 'train.assembly-tail.v1', 'dispatch_slot': self.slot,
+            'reservation_revision': self.reservation_revision, 'reservation': reservation, 'dispatchable': False,
+        }).model_dump()
+
     def selection(self, operation_id: str) -> dict:
         view = self.storage.read(detail=True, identity='train-selection:' + operation_id)
         if (not isinstance(view, dict) or not (row := view.get('record'))
@@ -92,10 +105,11 @@ class TrainBoard:
             raise FileNotFoundError('No recorded train selection')
         current = view['revision']
         saved = row['selection']
+        stale = saved['revision'] != current
         public = ('target', 'operation_id', 'pack_run_id', 'plan_id', 'base_sha', 'cars', 'queue_revision')
         return AssemblySelection.model_validate({
             **{key: saved[key] for key in public}, 'schema_id': 'train.selection.v1', 'dispatchable': False,
-            'selection_revision': saved['revision'], 'current_revision': current, 'stale': saved['revision'] != current,
+            'selection_revision': saved['revision'], 'current_revision': current, 'stale': stale,
         }).model_dump()
 
     def operation(self, operation_id: str) -> dict:

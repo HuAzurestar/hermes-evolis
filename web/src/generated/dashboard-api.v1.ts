@@ -741,6 +741,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/assembly-tail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the local next batch owner. */
+        get: operations["getTrainAssemblyTail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/train/assembly/{operation_id}": {
         parameters: {
             query?: never;
@@ -1187,6 +1204,39 @@ export interface components {
              * @constant
              */
             target: "develop";
+        };
+        /**
+         * AssemblyTail
+         * @description Local front and next-batch owner in one snapshot. Not live Git or approval evidence.
+         */
+        AssemblyTail: {
+            dispatch_slot: components["schemas"]["DispatchSlot"] | null;
+            /**
+             * Dispatchable
+             * @constant
+             */
+            dispatchable: false;
+            /** Paused */
+            paused: boolean;
+            /** Queue Revision */
+            queue_revision: number;
+            reservation: components["schemas"]["TailReservation"] | null;
+            /** Reservation Revision */
+            reservation_revision: number;
+            /** Revision */
+            revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.assembly-tail.v1";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Target Epoch */
+            target_epoch: number;
         };
         /** AssemblyView */
         AssemblyView: {
@@ -3120,6 +3170,21 @@ export interface components {
             subprocesses: components["schemas"]["SubprocessStatus"][];
             /** Version */
             version: string;
+        };
+        /** TailReservation */
+        TailReservation: {
+            /** Base Sha */
+            base_sha: string;
+            /** Cars */
+            cars: components["schemas"]["AssemblyCar"][];
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Plan Id */
+            plan_id: string;
+            /** Selection Revision */
+            selection_revision: number;
         };
         /** TaskEvidence */
         TaskEvidence: {
@@ -8544,6 +8609,92 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainAssemblyTail: {
+        parameters: {
+            query?: {
+                /** @description Only develop is available. */
+                target?: "develop";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssemblyTail"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };
