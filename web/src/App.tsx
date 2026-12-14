@@ -12,6 +12,7 @@ import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
 import { ThemePicker } from "./ThemePicker.js";
 
+const Gateway = lazy(() => import("./pages/gateway/Gateway.js"));
 const Runs = lazy(() => import("./pages/Runs.js"));
 const Trace = lazy(() => import("./pages/Trace.js"));
 const Insights = lazy(() => import("./pages/Insights.js"));
@@ -149,12 +150,17 @@ export default function App() {
       </main>
     );
   const { profile, root, page } = route;
+  // The existing Runs shell supports deep links and reloads under both mounts.
+  const gateway =
+    page === "runs" &&
+    new URLSearchParams(window.location.search).get("desk") === "gateway";
   const scope = profileScope(root);
   const props = { profile, root };
   const nav = [
     ["runs", "Runs"],
     ["insights", "Insights"],
     ["approvals", "Approvals & input"],
+    ["gateway", "Gateway"],
     ["system", "System"],
     ["projects", "Projects"],
   ] as const;
@@ -174,13 +180,16 @@ export default function App() {
               <a
                 key={key}
                 href={
-                  key === "projects"
-                    ? `${scope}/next/projects`
-                    : `${root}/${key}`
+                  key === "gateway"
+                    ? `${root}/runs?desk=gateway`
+                    : key === "projects"
+                      ? `${scope}/next/projects`
+                      : `${root}/${key}`
                 }
                 className="rounded-md px-3 py-2 text-sm font-medium text-slate-700 no-underline hover:bg-slate-100 aria-[current=page]:bg-slate-100"
                 aria-current={
-                  key === (page === "trace" ? "runs" : page)
+                  key ===
+                  (gateway ? "gateway" : page === "trace" ? "runs" : page)
                     ? "page"
                     : undefined
                 }
@@ -211,7 +220,9 @@ export default function App() {
           key={location}
           fallback={<p role="status">Loading Dashboard…</p>}
         >
-          {page === "runs" ? (
+          {gateway ? (
+            <Gateway {...props} />
+          ) : page === "runs" ? (
             <Runs {...props} />
           ) : page === "trace" ? (
             <Trace {...props} runId={route.runId} />
