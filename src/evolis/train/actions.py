@@ -101,7 +101,7 @@ def matches_run(plan, pin, run, commit):
     ids = {'id': 'actions_run_id', 'run_attempt': 'actions_attempt', 'workflow_id': 'workflow_id'}
     if not all(_positive(run[k]) and _positive(pin[v]) and run[k] == pin[v] for k, v in ids.items()):
         return False
-    if run['run_attempt'] != 1 or not isinstance(pin['branch'], str) or not pin['branch'].strip():
+    if run['run_attempt'] != 1 or pin['branch'] != 'pack-' + plan['trigger_id']:
         return False
     trigger = plan['trigger_id']
     return (plan['provider'] == 'github_actions' and plan['phase'] == 'pack'

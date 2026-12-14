@@ -46,10 +46,11 @@ provider Run ID, Await, verdict or dispatch reservation. No staging branch is
 created. A missing declaration, changed input or missing Actions receipt blocks
 progress; no local execution fallback is permitted.
 
-The dedicated job accepts an initial dispatch on `pack-<trigger_id>` only.
-It checks out the event SHA without persisting credentials, requires a version
-tip above two or three ordered merges rooted at the checked-out origin/develop,
-and rejects a changed policy or workflow. Architecture and quality guards use
+The dedicated job accepts only first-attempt dispatches. A normal Pack uses
+`pack-<trigger_id>` and requires a version tip above two or three ordered
+merges rooted at the checked-out origin/develop. Both Pack and diagnostic
+checks use the event SHA without persisting credentials, reject changes to
+the policy or workflow, and run the same integration steps. Architecture and quality guards use
 that exact base, not a mutable branch or a PR event. Pack CI does not run the
 PR-only release gate, approve a promotion, publish assets, or replace Ready CI
 and fixed-tag CD. Server-side protection of the staging ref remains mandatory.
@@ -123,7 +124,16 @@ the entire plan is blocked. A probe ID binds the original trigger, exact gate
 receipt, current triage claim, base and ordered source IDs. It is not an Actions
 trigger ID. Do not run the union of paths or count a missing, timed-out or
 infrastructure result as a failure. No path grants permission to eject.
-The two-to-three-car Pack workflow does not admit baseline or singleton probes.
+The diagnostic ref is `pack-probe-<count>-<base_sha>-<trigger_id>`. The base
+must equal the fetched develop commit. Count `0` checks that exact commit,
+without a version change. Counts `1` and `2` require precisely that many
+ordered merge commits under a version-only tip. The trigger must be fresh
+and distinct from the original Pack trigger. A branch name alone is not proof
+of membership or permission. The normal Pack matcher rejects diagnostic refs
+even if the stored branch and the provider's head branch agree. This is a
+workflow admission rule, not host wiring: the stock Pack dispatcher does not
+create or send probes. Each still needs a protected ref, an authorized intent,
+independent Actions and tree readback, and its own native Await receipt.
 
 ## Local green handoff
 

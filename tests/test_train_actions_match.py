@@ -44,9 +44,10 @@ class MatchTests(fixture.PlanFixture):
         rerun = dict(jobs, jobs=[dict(job, run_attempt=2)])
         if actions.match_attempt(plan, dict(pin, actions_attempt=2), dict(run, run_attempt=2), rerun, commit):
             self.fail('A rerun is not a fresh workflow_dispatch')
-        for branch in (None, '', '   '):
+        probe = f"pack-probe-2-{plan['base_sha']}-{plan['trigger_id']}"
+        for branch in (None, '', '   ', probe, 'develop', 'pack-' + 'f' * 64):
             if actions.match_attempt(plan, dict(pin, branch=branch), dict(run, head_branch=branch), jobs, commit):
-                self.fail('Absent staging branch correlated')
+                self.fail('Non-Pack staging branch correlated')
 
     def test_multiple_jobs_require_distinct_exact_ids(self):
         workflow = fixture._YAML + "  secondary:\n    runs-on: ubuntu-latest\n    steps: [{run: 'python --version'}]\n"

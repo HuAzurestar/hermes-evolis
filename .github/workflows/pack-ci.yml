@@ -24,31 +24,48 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 1
           [[ "$TRIGGER_ID" =~ ^[0-9a-f]{64}$ ]] || exit 1
-          [[ "$GITHUB_REF" == "refs/heads/pack-$TRIGGER_ID" ]] || exit 1
+          if [[ "$GITHUB_REF" != "refs/heads/pack-$TRIGGER_ID" ]]; then
+            [[ "$GITHUB_REF" =~ ^refs/heads/pack-probe-[012]-[0-9a-f]{40}-$TRIGGER_ID$ ]] || exit 1
+          fi
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Check the exact version tip and ordered Pack parents against develop
+      - name: Check exact Pack or diagnostic ancestry against develop
         shell: bash
+        env:
+          TRIGGER_ID: ${{ inputs.trigger_id }}
         run: |
           set -euo pipefail
           [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || exit 1
           base=$(git rev-parse --verify 'refs/remotes/origin/develop^{commit}')
-          [[ "$(git diff-tree --no-commit-id --name-only -r HEAD^ HEAD)" == pyproject.toml ]] || exit 1
-          read -ra parents <<< "$(git show -s --format=%P HEAD)"
-          [[ ${#parents[@]} == 1 ]] || exit 1
-          cursor=${parents[0]}
-          cars=0
-          while [[ "$cursor" != "$base" ]]; do
-            [[ $cars -lt 3 ]] || exit 1
-            read -ra parents <<< "$(git show -s --format=%P "$cursor")"
-            [[ ${#parents[@]} == 2 ]] || exit 1
+          # A diagnostic ref fixes both the subset size and original base. It cannot satisfy Pack CI.
+          if [[ "$GITHUB_REF" == "refs/heads/pack-probe-0-$base-$TRIGGER_ID" ]]; then
+            [[ "$GITHUB_SHA" == "$base" ]] || exit 1
+          else
+            [[ "$(git diff-tree --no-commit-id --name-only -r HEAD^ HEAD)" == pyproject.toml ]] || exit 1
+            read -ra parents <<< "$(git show -s --format=%P HEAD)"
+            [[ ${#parents[@]} == 1 ]] || exit 1
             cursor=${parents[0]}
-            cars=$((cars + 1))
-          done
-          [[ $cars -ge 2 ]] || exit 1
+            cars=0
+            while [[ "$cursor" != "$base" ]]; do
+              [[ $cars -lt 3 ]] || exit 1
+              read -ra parents <<< "$(git show -s --format=%P "$cursor")"
+              [[ ${#parents[@]} == 2 ]] || exit 1
+              cursor=${parents[0]}
+              cars=$((cars + 1))
+            done
+            case "$GITHUB_REF" in
+              "refs/heads/pack-$TRIGGER_ID")
+                [[ $cars -ge 2 ]] || exit 1
+                ;;
+              "refs/heads/pack-probe-$cars-$base-$TRIGGER_ID")
+                [[ $cars -ge 1 && $cars -le 2 ]] || exit 1
+                ;;
+              *) exit 1 ;;
+            esac
+          fi
           git diff --exit-code "$base" HEAD -- .evolis/train-ci.json .github/workflows/pack-ci.yml
           git show -s --format='commit=%H tree=%T parents=%P' HEAD
           printf 'PACK_BASE_SHA=%s\n' "$base" >> "$GITHUB_ENV"
