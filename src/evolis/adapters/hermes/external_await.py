@@ -16,6 +16,7 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
+from .external_wake_cli import wake_guard
 from .promotion_await import (PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, reconcile_outbox,
                               release_delivery_id, release_engine, release_readback)
 from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
@@ -442,10 +443,9 @@ class ExternalAwait:
                                                 candidate['claim_id'], finish['target']['request_call_id'])
             if initial_target != finish['target']:
                 return
-        did = finish['delivery_id']
+        did, release = finish['delivery_id'], finish.get('provider') == PROMOTION_RELEASE
         offer = {'candidate': candidate, 'delivery_id': did}
-        received = {'delivery_consumed', 'delivery_accepted'} if finish.get('provider') == PROMOTION_RELEASE else {
-            'delivery_consumed'}
+        received = {'delivery_consumed', 'delivery_accepted'} if release else {'delivery_consumed'}
         if any(e.get('delivery_id') == did and e['kind'] in received
                for e in run_events.read_observations(self.store, snapshot)):
             return
@@ -464,21 +464,20 @@ class ExternalAwait:
                     and _candidate(current, caller, run_events.read_observations(self.store, current),
                                    detached_external=offline)[0] == candidate)
 
-        scheduled, channel, failure = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        scheduled, channel, reason = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        if scheduled and (channel == 'native' or (release and reason == 'gateway_admitted')):
+            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
         now = self.clock()
         delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
         facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
                  'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
                  'provider': finish.get('provider'), 'channel': channel,
-                 'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
+                 'status': 'scheduled' if scheduled else 'refused', 'reason': reason,
                  'backoff_seconds': delay, 'next_retry_at': now + delay, 'transport_scope': scope}
         self.wake_state.record(snapshot['run_id'], did, scope, facts)
-        if scheduled and channel == 'native':
-            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
+
     def _deliver_external(self, snapshot, binding, did, message, still_current):
-        rid = snapshot['run_id']
-        route = wake_request_scope(snapshot)
-        offline = route == 'cli_resume'
+        offline = (route := wake_request_scope(snapshot)) == 'cli_resume'
         failure = None
         scheduled = False
         if not offline:
@@ -489,8 +488,9 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if self._may_resume(route) and still_current(self.store.read(rid)):
-                fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            if self._may_resume(route) and still_current(self.store.read(snapshot['run_id'])):
+                with wake_guard(lambda: still_current(self.store.read(snapshot['run_id']))):
+                    fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
                     scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
