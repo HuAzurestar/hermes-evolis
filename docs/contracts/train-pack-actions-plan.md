@@ -84,17 +84,25 @@ install a workflow, grant or project policy on any host.
 The adapter checks the active workflow ID and path, exact develop and existing
 `pack-<trigger_id>` refs and the prior run watermark. A Run CAS records the
 `pack:<trigger_id>` intent and clock before any POST. A second preflight checks
-refs, grant, assembly, current claim and fence. The only write requests
+assembly and current claim, then reads both Git refs and staging branch
+protection again, followed by the grant and local execution fence. The
+branch detail must report the exact name and commit and `protected: true`;
+this is necessary but insufficient. Only host policy can establish that the
+ref cannot be changed or bypassed during dispatch. The only write requests
 `workflow_dispatch` with `return_run_details: true`. Both URLs and the returned
 integer `workflow_run_id` must agree. Uncertain responses stay fenced. A retry
 can only reuse a saved pin or call the host's **read-only** `reconcile(plan,
-scope)` for independently verified original response data. Without that proof,
+scope)` for independently verified original response data. On recovery, read
+that ID directly and verify the workflow, attempt, title, timestamp, commit,
+tree, branch protection and both refs before admitting Q. Without that proof,
 remain blocked; never select the latest run by SHA or retry the POST.
 
 The native tool receipt and Q admission share a Run transaction. A host outage
 may leave only the receipt; reattachment uses its exact pin and original clock.
 The existing supervisor and Await journal own polling and wake. The observer
-reads run detail, Git commit/tree, first-attempt jobs and run detail again.
+reads run detail, Git commit/tree, first-attempt jobs, protection, both refs
+and run detail again. A moved base, missing protection or rerun cannot be
+credited even if the jobs endpoint returned green.
 Neither a startup timeout, elapsed deadline, degraded provider, stale identity,
 nor missing jobs is a CI verdict. `train_pack_gate_read` and Checkout compare
 original claim, accepted assembly, exact intent, op, journal and wake identity.

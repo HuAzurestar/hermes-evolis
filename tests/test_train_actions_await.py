@@ -46,6 +46,8 @@ class PackAwaitTests(fixture.PlanFixture):
         self.job = dict(id=812, run_id=805, run_attempt=1, head_sha=head, name='integration',
                         status='completed', conclusion='success')
         self.rows = dict(total_count=1, jobs=[self.job])
+        self.protected = True
+        self.port.get.side_effect = self.read_path
         self.commit = dict(sha=head, tree={'sha': self.original['tree_sha']})
         self.api = patch('evolis.train.pack_await.read_gh_bytes', side_effect=self.provider)
         self.reader = self.api.start()
@@ -78,9 +80,19 @@ class PackAwaitTests(fixture.PlanFixture):
         if (args[:-1] != ['api', '--hostname', 'github.com'] or not args[-1].startswith(prefix)
                 or not 0 < budget <= _MAX_READ):
             self.fail(args)
+        return json.dumps(self.read_path(args[-1].removeprefix(prefix))).encode()
+
+    def read_path(self, key):
+        branch = 'pack-' + self.trigger
+        if key == 'branches/' + branch:
+            return dict(name=branch, protected=self.protected, commit={'sha': self.commit['sha']})
+        if key.startswith('git/ref/heads/'):
+            name = key.removeprefix('git/ref/heads/')
+            sha = {'develop': self.original['base_sha'], branch: self.original['head_sha']}[name]
+            return dict(ref='refs/heads/' + name, object=dict(type='commit', sha=sha))
         data = {'actions/runs/805': self.run_data, 'actions/runs/805/attempts/1/jobs?per_page=100': self.rows,
                 'git/commits/' + self.commit['sha']: self.commit}
-        return json.dumps(data[args[-1].removeprefix(prefix)]).encode()
+        return data[key]
 
     def start_pack(self, **extra):
         args = dict(assembly_call_id=self.assembly['call_id'], **extra)
@@ -186,9 +198,7 @@ class PackAwaitTests(fixture.PlanFixture):
             return dict(id=78, path='.github/workflows/pack.yml', state='active')
         if key == 'actions/workflows/78/runs?per_page=1':
             return dict(total_count=1, workflow_runs=[dict(id=804)])
-        branch = key.removeprefix('git/ref/heads/')
-        sha = {'develop': self.original['base_sha'], 'pack-' + self.trigger: self.original['head_sha']}[branch]
-        return dict(ref='refs/heads/' + branch, object=dict(type='commit', sha=sha))
+        return self.read_path(key)
 
     def test_github_transport_checks_grant_and_pins_response(self):
         grant = Mock(return_value=False)
@@ -279,6 +289,14 @@ class PackAwaitTests(fixture.PlanFixture):
         if 'error' not in self.start_pack() or not self.gate().get('ready'):
             self.fail('A duplicate start replaced the terminal receipt')
         self.port.dispatch.assert_called_once()
+
+    def test_protection_removed_after_dispatch_cannot_pass(self):
+        self.arm()
+        self.protected = False
+        self.host.sweep()
+        self.consume()
+        if self.gate().get('error') != 'pack_await_blocked:stale_target':
+            self.fail('Unprotected branch credited')
 
     def test_rerun_is_not_red(self):
         self.arm()

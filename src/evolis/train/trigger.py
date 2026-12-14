@@ -4,6 +4,8 @@ import json
 from datetime import datetime, timezone
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.github.pack_dispatch import staging_matches  # noqa: TID252 - relocatable Hermes payload
+from . import actions
 from .graph import digest
 
 __all__ = ['KIND', 'PROVIDER', 'START', 'TASK', 'TOOL', 'begin', 'delivery_id', 'start_time', 'target']
@@ -62,6 +64,20 @@ def _pin(plan, scope, response):
     return dict(scope, actions_run_id=rid, actions_attempt=1)
 
 
+def _recover(plan, scope, port):
+    # No listing by latest SHA. Require the original ID from the host plus an independent read.
+    response = port.lookup(dict(plan), dict(scope))
+    pin = _pin(plan, scope, response)
+    try:
+        run = port.get(f"actions/runs/{pin['actions_run_id']}")
+        commit = port.get('git/commits/' + plan['head_sha'])
+        if actions.matches_run(plan, pin, run, commit) and staging_matches(plan, port.get):
+            return pin
+    except (KeyError, TypeError, ValueError) as exc:
+        raise WorkspaceError('pack_dispatch_reconcile_required') from exc
+    raise WorkspaceError('pack_dispatch_reconcile_required')
+
+
 def _previous(snapshot, plan):
     for row in snapshot['decisions']:
         if row['kind'] == 'external_operation_started':
@@ -91,10 +107,9 @@ def begin(snapshot, plan, authorize, host):
                 response = port.dispatch(plan, path, body, authorize)
             except (OSError, ValueError, RuntimeError) as exc:
                 raise WorkspaceError('pack_dispatch_reconcile_required') from exc
+            pin = _pin(plan, scope, response)
         else:
-            # The only recovery is a trusted response for this exact persisted request. Never POST twice.
-            response = port.lookup(plan, scope)
-        pin = _pin(plan, scope, response)
+            pin = _recover(plan, scope, port)
     return dict(state='awaiting_pack_actions', plan=plan, pin=pin, ready=False, dispatchable=False)
 
 

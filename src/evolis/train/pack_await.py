@@ -11,6 +11,7 @@ from ..connectors.github.ci_observer import (  # noqa: TID252 - relocatable Herm
     decode_gh_json,
     read_gh_bytes,
 )
+from ..connectors.github.pack_dispatch import staging_matches  # noqa: TID252 - relocatable Hermes payload
 from ..core.await_engine import AwaitStore, Observation  # noqa: TID252 - relocatable Hermes payload
 from . import actions, trigger
 from .graph import digest
@@ -38,8 +39,8 @@ def _observe(plan, pin, get):
     if not match:
         return Observation('retryable', 'incomplete_jobs', 'Incomplete or inconsistent Actions jobs.')
     # A rerun can begin between reads. Do not reuse the older attempt after that transition.
-    if actions.match_attempt(plan, pin, get(path), jobs, commit) != match:
-        return Observation('mid_failed', 'stale_target', 'Actions attempt changed during observation.')
+    if not staging_matches(plan, get) or actions.match_attempt(plan, pin, get(path), jobs, commit) != match:
+        return Observation('mid_failed', 'stale_target', 'Staging protection, target or Actions attempt changed.')
     failed = sorted(row['name'] for row in jobs['jobs'] if row['conclusion'] == 'failure')
     identity = dict(actions_run_id=str(rid), actions_attempt='1', trigger_id=plan['trigger_id'],
                     job_ids=json.dumps(match['job_ids'], sort_keys=True), failed_jobs=json.dumps(failed))

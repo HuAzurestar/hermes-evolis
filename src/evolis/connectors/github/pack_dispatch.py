@@ -4,14 +4,39 @@ import re
 
 from ..git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 
-__all__ = ['PackDispatch']
+__all__ = ['PackDispatch', 'staging_matches']
+
+
+def staging_matches(plan, get):
+    """A protected flag is necessary but is not authorization or proof of immutability."""
+    trigger = plan['trigger_id']
+    if not re.fullmatch('[0-9a-f]{64}', trigger):
+        return False
+    branch = 'pack-' + trigger
+    stage = get('branches/' + branch)
+    if (not isinstance(stage, dict) or stage.get('name') != branch or stage.get('protected') is not True
+            or not isinstance(stage.get('commit'), dict) or stage['commit'].get('sha') != plan['head_sha']):
+        return False
+    for name, sha in (('develop', plan['base_sha']), (branch, plan['head_sha'])):
+        ref = get('git/ref/heads/' + name)
+        if (not isinstance(ref, dict) or ref.get('ref') != 'refs/heads/' + name
+                or not isinstance(ref.get('object'), dict) or ref['object'].get('type') != 'commit'
+                or ref['object'].get('sha') != sha):
+            return False
+    return True
 
 
 class PackDispatch:
     def __init__(self, request, grant, reconcile):
         self.request = request
         self.grant = grant
-        self.lookup = reconcile
+        self.reconcile = reconcile
+
+    def get(self, path):
+        return self.request(f'repos/{EVOLIS_REPO}/{path}')
+
+    def lookup(self, plan, scope):
+        return self.reconcile(plan, scope)
 
     def _check(self, plan, branch):
         if (plan['repository'] != EVOLIS_REPO or not re.fullmatch('[0-9a-f]{64}', plan['trigger_id'])
@@ -23,11 +48,8 @@ class PackDispatch:
         if (workflow['path'] != '.github/workflows/' + plan['provider_workflow'] or workflow['state'] != 'active'
                 or type(workflow['id']) is not int or workflow['id'] <= 0):
             raise WorkspaceError('invalid_pack_workflow')
-        for name, sha in (('develop', plan['base_sha']), (branch, plan['head_sha'])):
-            ref = self.request(base + 'git/ref/heads/' + name)
-            if (ref['ref'] != 'refs/heads/' + name or ref['object']['type'] != 'commit'
-                    or ref['object']['sha'] != sha):
-                raise WorkspaceError('stale_pack_ref')
+        if not staging_matches(plan, self.get):
+            raise WorkspaceError('stale_pack_ref')
         return workflow['id']
 
     def prepare(self, plan, branch):
@@ -43,10 +65,11 @@ class PackDispatch:
 
     def dispatch(self, plan, path, body, authorize):
         branch = 'pack-' + plan['trigger_id']
-        workflow = self._check(plan, branch)
         authorize()
+        workflow = self._check(plan, branch)
         if (path != f'repos/{EVOLIS_REPO}/actions/workflows/{workflow}/dispatches'
                 or body != dict(ref=branch, inputs={'trigger_id': plan['trigger_id']}, return_run_details=True)
                 or self.grant(plan, branch) is not True):
             raise WorkspaceError('pack_dispatch_not_authorized')
+        authorize(resume_write=True)
         return self.request(path, body=body)

@@ -61,6 +61,9 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
         plan = actions.plan(repo, snapshot, record, call)
 
         def checked(**options):
+            if options.pop('resume_write', False):
+                authorize()
+                return
             if not options:
                 current, path = assembly.accepted_assembly(root, snapshot, call)
                 if actions.plan(path, snapshot, current, call) != plan:
