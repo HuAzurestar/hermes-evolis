@@ -7,12 +7,16 @@ Checkout. A matching tree from a different call is not enough. A conflict goes t
 workflow; it does not install a complete Pack workflow or enable hosted CI.
 
 The project declaration is `.evolis/train-ci.json` at the exact `develop` base.
-Example for a project that already has a dedicated workflow:
+This repository declares `pack-ci.yml` for a **future approved baseline**. It
+will not work by adding the declaration to an assembled head alone. The
+workflow must already be present on GitHub's default branch for dispatch and
+both files must match the exact develop base and candidate. A local commit is
+not an installation. Example:
 
 ```json
 {
   "provider": "github_actions",
-  "provider_workflow": "pack.yml",
+  "provider_workflow": "pack-ci.yml",
   "required_checks": ["integration"],
   "timeout_seconds": 1800
 }
@@ -41,6 +45,14 @@ return the same ID. A plan is **not** an external write intent, approval,
 provider Run ID, Await, verdict or dispatch reservation. No staging branch is
 created. A missing declaration, changed input or missing Actions receipt blocks
 progress; no local execution fallback is permitted.
+
+The dedicated job accepts an initial dispatch on `pack-<trigger_id>` only.
+It checks out the event SHA without persisting credentials, requires a version
+tip above two or three ordered merges rooted at the checked-out origin/develop,
+and rejects a changed policy or workflow. Architecture and quality guards use
+that exact base, not a mutable branch or a PR event. Pack CI does not run the
+PR-only release gate, approve a promotion, publish assets, or replace Ready CI
+and fixed-tag CD. Server-side protection of the staging ref remains mandatory.
 
 ## Correlating an initial Actions attempt (isolated tests only)
 

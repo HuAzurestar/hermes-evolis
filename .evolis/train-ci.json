@@ -1,0 +1,8 @@
+{
+  "provider": "github_actions",
+  "provider_workflow": "pack-ci.yml",
+  "required_checks": [
+    "integration"
+  ],
+  "timeout_seconds": 1800
+}
