@@ -1,5 +1,5 @@
 export type Page =
-  "runs" | "trace" | "insights" | "approvals" | "system" | "projects";
+  "runs" | "train" | "trace" | "insights" | "approvals" | "system" | "projects";
 
 type Route = { profile: string; root: string; legacy: string } & (
   { page: "trace"; runId: string } | { page: Exclude<Page, "trace"> }
@@ -63,6 +63,7 @@ export function parseRoute(
     runId !== undefined ||
     !(
       page === "runs" ||
+      page === "train" ||
       page === "insights" ||
       page === "approvals" ||
       page === "projects" ||
