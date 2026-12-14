@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, assembly, pack_await, trigger
+from . import actions, assembly, comparison, pack_await, trigger
 from .graph import digest
 
 __all__ = ['DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL', 'TRIAGE', 'diagnose', 'disposition', 'execute',
@@ -89,7 +89,10 @@ def diagnose(root, snapshot, accepted, proof, source_ids):
     original = _read(root, snapshot, proof['assembly_call_id'], accepted['claim_id'])
     if digest(original) != digest(proof):
         raise WorkspaceError('gate_receipt_changed')
-    return disposition(accepted, proof, source_ids, snapshot['control']['claims'][TRIAGE]['claim_id'])
+    report = disposition(accepted, proof, source_ids, snapshot['control']['claims'][TRIAGE]['claim_id'])
+    if original['status'] == 'red_for_triage':
+        return {**report, 'comparison_plan': comparison.plan(report, original, source_ids)}
+    return report
 
 
 def disposition(accepted, proof, source_ids, claim):

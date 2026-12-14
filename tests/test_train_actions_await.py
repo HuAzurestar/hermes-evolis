@@ -450,9 +450,9 @@ class PackAwaitTests(fixture.PlanFixture):
         if (proof['status'] != 'red_for_triage' or proof['failed_jobs'] != ['integration']
                 or proof['triage'] != 'comparison_required' or proof['ejection_authorized'] or proof['dispatchable']):
             self.fail(proof)
-        if not self.finish(reply):
-            self.fail('Exact red should enter triage')
-        self.diagnose(reply, green=False)
+        if not self.finish(reply) or self.diagnose(reply, green=False)['diagnosis'][
+                'comparison_plan']['scope']['original_trigger_id'] != self.trigger:
+            self.fail('Exact red should enter triage with the original trigger')
 
     def test_unauthorized_injection_and_lost_response(self):
         self.host.pack_dispatch = None

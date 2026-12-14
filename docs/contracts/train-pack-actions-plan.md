@@ -114,6 +114,17 @@ attribution. Neither a red check nor a conflict authorizes exclusion or handoff.
 confirmation and disposition remain separate gates. Tests use isolated native
 Runs and synthetic GitHub transport responses, not a live dispatch.
 
+For a verified Actions failure only, `comparison_plan` describes mutually exclusive
+paths. `required` is a condition, **not** a result. Start with the empty subset
+(the pinned base), bisect ordered prefixes, then require a reproducible failure
+on the isolated source and a pass on the ordered remainder. Repeated subsets
+share a probe. Each path has at most six checks; if a path exceeds this budget,
+the entire plan is blocked. A probe ID binds the original trigger, exact gate
+receipt, current triage claim, base and ordered source IDs. It is not an Actions
+trigger ID. Do not run the union of paths or count a missing, timed-out or
+infrastructure result as a failure. No path grants permission to eject.
+The two-to-three-car Pack workflow does not admit baseline or singleton probes.
+
 ## Local green handoff
 
 The opt-in `evolis-train-pack` workflow links intake, assembly, gate, triage
