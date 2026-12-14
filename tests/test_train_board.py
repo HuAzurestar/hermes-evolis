@@ -137,15 +137,7 @@ class BoardTest(discovery.DashboardHTTPCase):
         index.dispatch('develop', 4, manifest)
         plan = self.fetch('assembly')
         self.assertGreater(plan['revision'], before['revision'])
-        self.assertEqual(plan['dispatch_slot']['source_run_ids'], ids[:1])
-        self.assertEqual([c['source_run_id'] for c in plan['batches'][0]['cars']], ids[1:])
-        self.assertFalse(plan['batches'][0]['dispatchable'])
-        members = plan['batches'][0]['members']
-        if ([item['source_run_id'] for item in members] != ids[1:]
-                or [item['node_id'] for item in members] != [pin['node_id'] for pin in pins[1:]]
-                or any(item['workflow_id'] != PROMOTE for item in members)
-                or plan['dispatch_slot']['dispatch_receipt'] is not None):
-            self.fail('Wrong batch order or fabricated native receipt')
+        self.check_members(plan, ids, pins)
         request = self.change('preview', ordered_nodes=pins[1:], expected_target_epoch=plan['target_epoch'],
                               plan_id=plan['batches'][0]['plan_id'])
         self.post(request | {'ordered_nodes': pins[:2]}, 'assembly', 409)
@@ -170,6 +162,17 @@ class BoardTest(discovery.DashboardHTTPCase):
         self.assertEqual([c['source_run_id'] for c in after['batches'][0]['cars']], [*ids[1:], tail])
         landed = self.fetch('dag')['nodes'][1]
         self.assertEqual((landed['run_id'], landed['landing_receipt']), ('a' * 32, 'c' * 40))
+
+    def check_members(self, plan, ids, pins):
+        self.assertEqual(plan['dispatch_slot']['source_run_ids'], ids[:1])
+        self.assertEqual([c['source_run_id'] for c in plan['batches'][0]['cars']], ids[1:])
+        self.assertFalse(plan['batches'][0]['dispatchable'])
+        members = plan['batches'][0]['members']
+        if ([item['source_run_id'] for item in members] != ids[1:]
+                or [item['node_id'] for item in members] != [pin['node_id'] for pin in pins[1:]]
+                or any(item['workflow_id'] != PROMOTE for item in members)
+                or plan['dispatch_slot']['dispatch_receipt'] is not None):
+            self.fail('Wrong batch order or fabricated native receipt')
 
     def test_cross_workflow_requires_landing_and_current_generation(self):
         left, right = str(uuid4()), str(uuid4())
