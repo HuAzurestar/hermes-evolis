@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi, afterEach } from "vitest";
+import { submit } from "../../api/train.js";
 import { Canvas } from "./Graph.js";
 import { Assembly } from "./Assembly.js";
 import {
@@ -58,6 +59,52 @@ afterEach(() => {
 });
 
 describe("Train snapshots", () => {
+  it("sends only config DTO fields with operator CSRF and rejects stale receipts", async () => {
+    const send = vi.fn<(req: Request) => Promise<Response>>(() =>
+      Promise.resolve(
+        Response.json({ ...config, revision: 8, max_pack_size: 3 }),
+      ),
+    );
+    vi.stubGlobal("fetch", send);
+    const edit = { action: "config", revision: 7, max_pack_size: 3 } as const;
+    expect(await submit("stage", "", edit)).toBe("unavailable");
+    expect(send).not.toHaveBeenCalled();
+    expect(await submit("stage", "fixture", edit)).toBe(8);
+    const [request] = send.mock.calls[0];
+    expect(request.url).toBe(
+      `${window.location.origin}/api/v1/profiles/stage/train/config?target=develop`,
+    );
+    expect(request.method).toBe("POST");
+    expect(request.headers.get("X-Evolis-CSRF")).toBe("fixture");
+    expect(await request.text()).toBe(
+      JSON.stringify({ revision: 7, max_pack_size: 3 }),
+    );
+    expect(
+      await submit("stage", "fixture", { ...edit, revision: 8 }),
+    ).toBeNull();
+  });
+  it("keeps only the graph visible until secondary reads complete", async () => {
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", (url: string) => {
+      calls.push(url);
+      return Promise.resolve(
+        Response.json(
+          url.includes("/graph?")
+            ? graph
+            : url.includes("/config?")
+              ? config
+              : plan,
+        ),
+      );
+    });
+    const preview = vi.fn((view: Graph) => {
+      expect(view).toEqual(graph);
+      expect(calls).toHaveLength(1);
+    });
+    expect(coherent(await snapshot("stage", undefined, preview))).toBe(true);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(4);
+  });
   it("keeps 255 solo first and 251 + 230 together, including server landing gates", () => {
     const doc = new DOMParser().parseFromString(
       renderToStaticMarkup(<Assembly {...data} />),

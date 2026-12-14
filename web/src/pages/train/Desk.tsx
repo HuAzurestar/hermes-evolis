@@ -191,6 +191,7 @@ export function Desk({
       >
         <div className="tw-scope">
           <b>当前接口 · {profile} / develop</b>
+          {!data && graph && <span>只读预览 · 正在核对队列版本</span>}
           <span>项目与列车选择、发车位未接入</span>
         </div>
         {data && !consistent && (

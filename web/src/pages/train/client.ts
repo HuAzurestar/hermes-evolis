@@ -1,3 +1,5 @@
+import { matches, type Edit } from "../../api/train.js";
+export type { Edit } from "../../api/train.js";
 import { life } from "./projection.js";
 import type { operations } from "../../api.js";
 import { read, type ReadJson } from "../../api/request.js";
@@ -6,16 +8,6 @@ export type Graph = ReadJson<operations["getTrainGraph"]>;
 export type Plan = ReadJson<operations["getTrainPlan"]>;
 type Config = ReadJson<operations["getTrainConfig"]>;
 export type Node = Graph["dag"]["nodes"][number];
-type Input<K extends "editTrainGraph" | "setTrainPause" | "setTrainConfig"> =
-  operations[K]["requestBody"]["content"]["application/json"];
-export type Edit =
-  | Extract<
-      Input<"editTrainGraph">,
-      { action: "dep" | "add" | "plan" | "attach" }
-    >
-  | Input<"setTrainPause">
-  | (Input<"setTrainConfig"> & { action: "config" });
-
 const target = "develop";
 
 // Degrade older or partial projections to unavailable panels, not empty queues.
@@ -68,12 +60,8 @@ function hasAssembly(plan: Partial<Plan>) {
     )
   );
 }
-export async function snapshot(
-  profile: string,
-  signal?: AbortSignal,
-  preview?: (graph: Graph) => void,
-) {
-  const get = <T extends Omit<Config, "max_pack_size">>(leaf: string) =>
+function reader(profile: string, signal?: AbortSignal) {
+  return <T extends Omit<Config, "max_pack_size">>(leaf: string) =>
     read<T | null>(profile, `/train/${leaf}`, { target }, signal).then(
       (value) =>
         value &&
@@ -86,12 +74,27 @@ export async function snapshot(
           : null,
       () => null,
     );
+}
+export async function previewGraph(profile: string, signal?: AbortSignal) {
+  const view = await reader(profile, signal)<Graph>("graph");
+  return view && hasDag(view) ? view : null;
+}
+export async function snapshot(
+  profile: string,
+  signal?: AbortSignal,
+  preview?: (graph: Graph) => void,
+) {
+  const get = reader(profile, signal);
+  // Give the first read-only projection priority over the heavier plan on
+  // initial navigation. On writes/refetches a coherent snapshot is required.
+  const first = previewGraph(profile, signal).then((view) => {
+    if (view && !signal?.aborted) preview?.(view);
+    return view;
+  });
+  if (preview) await first;
+  signal?.throwIfAborted();
   const [graph, queue, plan, config] = await Promise.all([
-    get<Graph>("graph").then((view) => {
-      if (!view || !hasDag(view)) return null;
-      if (!signal?.aborted) preview?.(view);
-      return view;
-    }),
+    first,
     get<ReadJson<operations["getTrainQueue"]>>("queue"),
     get<Plan>("plan"),
     get<Config>("config"),
@@ -126,45 +129,6 @@ export function coherent({ graph, queue, plan, config }: Snapshot) {
         view.pause_reason === config.pause_reason,
     )
   );
-}
-
-function matches(edit: Edit, view: Graph | Config) {
-  if (edit.action === "config")
-    return "max_pack_size" in view && view.max_pack_size === edit.max_pack_size;
-  if (edit.action === "attach")
-    return (
-      "dag" in view &&
-      !view.dag.nodes.some(
-        (n) => n.run_id === edit.run_id || n.after.includes(edit.run_id),
-      ) &&
-      view.dag.nodes.some(
-        (n) =>
-          n.run_id === edit.replacement && n.source_run_id === edit.replacement,
-      )
-    );
-  if (edit.action === "plan" || edit.action === "add")
-    return (
-      "dag" in view &&
-      view.dag.nodes.some(
-        (n) =>
-          n.run_id === edit.run_id &&
-          n.priority === edit.priority &&
-          n.no_pack === edit.no_pack &&
-          (edit.action === "plan"
-            ? n.lifecycle === "not_created"
-            : n.source_run_id === edit.run_id),
-      )
-    );
-  if (edit.action === "dep")
-    return (
-      "dag" in view &&
-      view.dag.nodes.some(
-        (n) => n.run_id === edit.run_id && n.after.includes(edit.after),
-      )
-    );
-  return edit.action === "resume"
-    ? !view.paused && !view.pause_reason
-    : view.paused && view.pause_reason === edit.reason;
 }
 
 export async function reconcile(

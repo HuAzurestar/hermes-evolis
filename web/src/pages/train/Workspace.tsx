@@ -1,3 +1,4 @@
+import { previewGraph } from "./client.js";
 import { useState } from "react";
 import { useQuery, useMutation, queryOptions } from "@tanstack/react-query";
 import { Desk } from "./Desk.js";
@@ -25,6 +26,15 @@ export function bindTrain({ snapshot, coherent, submit, reconcile }: Client) {
   type Props = { profile: string; root: string };
   const previewKey = (profile: string) =>
     [profile, "train", "develop", "preview"] as const;
+  function trainPreview(profile: string) {
+    return queryOptions({
+      queryKey: previewKey(profile),
+      queryFn: ({ signal }) => previewGraph(profile, signal),
+      retry: false,
+      staleTime: 5000,
+      gcTime: 10000,
+    });
+  }
   function trainQuery(profile: string) {
     return queryOptions({
       queryKey: [profile, "train", "develop"],
@@ -32,7 +42,14 @@ export function bindTrain({ snapshot, coherent, submit, reconcile }: Client) {
       // Share the read-only first projection with the mounting observer, never with writes.
       queryFn: ({ signal, client }) => {
         const key = previewKey(profile);
+        // A warm graph is only a read-only placeholder. Revalidate all four
+        // views on entry and never attach a plan or controls to the placeholder.
+        const warm = client.getQueryState(key);
+        if (warm?.data && Date.now() - warm.dataUpdatedAt < 5000)
+          return snapshot(profile, signal);
         client.setQueryData<Graph | null>(key, null);
+        if (client.getQueryData([profile, "train", "develop"]))
+          return snapshot(profile, signal);
         return snapshot(profile, signal, (graph) => {
           if (!signal.aborted) client.setQueryData(key, graph);
         });
@@ -141,5 +158,5 @@ export function bindTrain({ snapshot, coherent, submit, reconcile }: Client) {
       />
     );
   }
-  return { Train, trainQuery };
+  return { Train, trainQuery, trainPreview };
 }

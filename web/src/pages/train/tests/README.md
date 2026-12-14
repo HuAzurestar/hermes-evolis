@@ -1,37 +1,16 @@
 # Train workbench checks (POLA-241)
 
 Run `pnpm --filter @evolis/dashboard test` for the projection, transport/readback,
-DAG and project/train fixture isolation checks. `Train.tsx` binds the v1 read
-adapter and accepts the existing operator `submit` function via `connectTrain`.
-Only `web/src/api/` can implement the HTTP write boundary. No operator transport
-or CSRF means read-only. The simulation subtree has no transport or query client.
+DAG and project/train fixture isolation checks. `Train.tsx` binds the live v1 read and operator write adapters. Without operator CSRF the desk is read-only. Simulation has neither a transport nor a query client.
 
 ## Disposable browser harness
 
-Use a new lab under the Run worktree, with a private venv, Chrome, Playwright,
-a matching Evolis wheel and its source `tests/`. Never run against a managed Profile.
-Run commands from the lab. Use new output directories and a matching compiled
-bundle for each run. With the unpromoted #229 host, use its archived `web/`,
-lockfile, workspace manifests and contracts at `0.3.46.20261213125726.40e`.
-Overlay the local `pages/train` sources, copy the local `pages/Train.tsx` to
-`pages/LocalTrain.tsx`, and bind its host `pages/Train.tsx` as follows **only in
-the lab**. This validates integration against #229, not packaging on develop.
-
-```ts
-import { submit } from "../api/train.js";
-import { connectTrain } from "./LocalTrain.js";
-const { Train, trainQuery } = connectTrain(submit);
-export { trainQuery };
-export default Train;
-```
-
-Build in that archived workspace with its frozen lockfile and `pnpm --filter
-@evolis/dashboard build --outDir ../bundle`. Set `TESTS` to the absolute path
-of this test directory. `fixture229/tests` is the archived wheel's test suite.
+Build `pnpm --filter @evolis/dashboard build` and install the candidate wheel and Playwright in an isolated environment. Use the matching Chromium. Set `REPO` to this checkout and `PYTHON` to the absolute venv Python. Run in a fresh lab below the Run worktree; never connect to a managed Profile.
 
 ```sh
 mkdir -p home/.hermes tmp
-env -i PATH="$PATH" HOME="$PWD/home" HERMES_HOME="$PWD/home/.hermes" TMPDIR="$PWD/tmp"   PYTHONPATH="$PWD/fixture229/tests" TRAIN_BROWSER_CHANNEL=chrome   ../bin/python -B "$TESTS/verify_operator.py" operator-output bundle
+TESTS="$REPO/web/src/pages/train/tests"
+env -i PATH="$PATH" HOME="$PWD/home" HERMES_HOME="$PWD/home/.hermes" TMPDIR="$PWD/tmp" PYTHONPATH="$REPO/tests" "$PYTHON" -B "$TESTS/verify_operator.py" operator-output "$REPO/src/evolis/surfaces/dashboard/static/react"
 ```
 
 - `verify_operator.py`: direct read-only, authenticated prefix fixture, SPA, mobile scroll,

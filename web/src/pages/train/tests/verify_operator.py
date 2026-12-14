@@ -84,6 +84,13 @@ def check(case, browser, out):
         assert page.locator('details').count() == 0
         if not operator:
             assert page.locator('fieldset:disabled').count() == 1 and not posts
+            observed = len(reads)
+            page.get_by_role('button', name='模拟演示', exact=True).click()
+            assert '非真实验收' in page.locator('.tw-simulation h1').inner_text()
+            assert not page.locator('.tw-simulation a, .tw-simulation fieldset').count()
+            assert page.locator('.tw-simulation [data-lane="2"]').count() == 1
+            page.screenshot(path=out / 'simulation-only.png', animations='disabled', scale='css', full_page=True)
+            assert len(reads) == observed and not posts
             page.context.close()
             continue
         print('Operator SPA click to DOM (local ms, one sample):', page.evaluate('window.trainTimes'))
