@@ -2,6 +2,7 @@
 
 import json
 import re
+from datetime import datetime
 from hashlib import sha256
 
 from ruamel.yaml import YAML
@@ -11,7 +12,7 @@ from ..connectors.git.train_policy import pinned_blob  # noqa: TID252 - relocata
 from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 from .graph import digest
 
-__all__ = ['plan']
+__all__ = ['match_attempt', 'plan']
 
 _MAX_CHECKS = 32
 _MAX_TIMEOUT = 3600
@@ -84,3 +85,62 @@ def plan(repo, snapshot, record, call):
                   binding_id=binding['binding_id'], binding_epoch=binding['binding_epoch'],
                   stop_revision=control.get('stop_revision'), trigger_epoch=1)
     return {**intent, 'trigger_id': digest(intent)}
+
+
+def _positive(value):
+    return type(value) is int and value > 0
+
+
+def _time(value):
+    if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z', value):
+        raise ValueError
+    return datetime.fromisoformat(value[:-1] + '+00:00')
+
+
+def _matches_run(plan, pin, run, commit):
+    ids = {'id': 'actions_run_id', 'run_attempt': 'actions_attempt', 'workflow_id': 'workflow_id'}
+    if not all(_positive(run[k]) and _positive(pin[v]) and run[k] == pin[v] for k, v in ids.items()):
+        return False
+    if run['run_attempt'] != 1 or not isinstance(pin['branch'], str) or not pin['branch'].strip():
+        return False
+    trigger = plan['trigger_id']
+    return (plan['provider'] == 'github_actions' and plan['phase'] == 'pack'
+            and trigger == pin['trigger_id'] == digest({k: v for k, v in plan.items() if k != 'trigger_id'})
+            and run['repository']['full_name'] == plan['repository'] == EVOLIS_REPO
+            and run['event'] == plan['event'] == 'workflow_dispatch'
+            and run['display_title'] == 'Evolis Pack: ' + trigger and run['head_branch'] == pin['branch']
+            and run['path'] == '.github/workflows/' + plan['provider_workflow']
+            and run['head_sha'] == plan['head_sha'] == commit['sha'] and commit['tree']['sha'] == plan['tree_sha']
+            and type(pin['after_run_id']) is int and 0 <= pin['after_run_id'] < run['id']
+            and _time(run['created_at']) >= _time(pin['not_before']) and run['status'] == 'completed')
+
+
+def _jobs(run, payload, required):
+    rows = payload['jobs']
+    if (not isinstance(rows, list) or type(payload['total_count']) is not int or not rows
+            or payload['total_count'] != len(rows) or len(rows) != len(required)):
+        return None
+    ids = {}
+    failed = False
+    for row in rows:
+        if (not _positive(row['id']) or row['id'] in ids.values() or row['name'] in ids or row['name'] not in required
+                or not _positive(row['run_id']) or row['run_id'] != run['id'] or row['head_sha'] != run['head_sha']
+                or not _positive(row['run_attempt']) or row['run_attempt'] != run['run_attempt']
+                or row['status'] != 'completed' or row['conclusion'] not in ('success', 'failure')):
+            return None
+        ids[row['name']] = row['id']
+        failed = failed or row['conclusion'] == 'failure'
+    return ids if run['conclusion'] == ('failure' if failed else 'success') else None
+
+
+def match_attempt(plan, pin, run, jobs, commit):
+    """Correlate trusted host pins and provider reads. Never grant Checkout or infer failure from missing data."""
+    try:
+        if not _matches_run(plan, pin, run, commit):
+            return None
+        if matched := _jobs(run, jobs, plan['required_checks']):
+            return dict(trigger_id=plan['trigger_id'], actions_run_id=run['id'], actions_attempt=run['run_attempt'],
+                        job_ids=matched, conclusion=run['conclusion'])
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
+    return None

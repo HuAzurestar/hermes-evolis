@@ -41,3 +41,20 @@ return the same ID. A plan is **not** an external write intent, approval,
 provider Run ID, Await, verdict or dispatch reservation. No staging branch is
 created. A missing declaration, changed input or missing Actions receipt blocks
 progress; no local execution fallback is permitted.
+
+## Correlating an initial Actions attempt (isolated tests only)
+
+`match_attempt` is a pure check, not a provider reader. Its inputs are the
+host plan, a trusted pin for that exact trigger (workflow ID, branch, run ID,
+attempt, pre-trigger high-water run ID and UTC `not_before`), the run detail,
+all jobs for that attempt and the Git commit object (`sha`, `tree.sha`).
+A run name or matching head alone cannot establish a pin. The host must obtain
+and persist the pin independently; no pin or verdict is accepted via tool input.
+
+Only the first attempt of a fresh dispatch qualifies. A rerun, even with a
+matching attempt number supplied in all three records, is not a new dispatch.
+The complete distinct job set must agree with the completed run. Exact success
+and failure produce correlation data; absent, inconsistent, pending, cancelled
+or skipped checks produce no match. The caller cannot infer a pass or a failure
+from no match. Synthetic rows exercise this boundary, not an installed observer,
+Await, triage or authorization path. `actions_receipt_required` still applies.
