@@ -6,7 +6,15 @@ from contextlib import closing
 
 from .database import Database
 from .state import append_audit, load_run
-from .train_dispatch import QueueChanged, admissions, commit_assembly, commit_board, commit_selection, defer_admission
+from .train_dispatch import (
+    QueueChanged,
+    admissions,
+    commit_assembly,
+    commit_board,
+    commit_selection,
+    defer_admission,
+    retire_tail,
+)
 
 __all__ = ['QueueChanged', 'QueueStorage']
 
@@ -103,6 +111,8 @@ class QueueStorage:
                     if view['tail_selection'] != selection:
                         raise QueueChanged('selection_conflict')
                     return selection
+                if load_run(conn, 'train-selection:' + selection['operation_id']):
+                    raise QueueChanged('stale_tail')
                 if (not front or front['phase'] != 'pending_promotion' or not front.get('promotion_run_id')
                         or front['pack_id'] != tail['pack_id'] or front['promotion_run_id'] != tail['promotion_run_id']
                         or front.get('base_sha') != tail['base_sha'] or tail['base_sha'] != selection['base_sha']):
@@ -110,6 +120,24 @@ class QueueStorage:
             if view['revision'] != selection['revision']:
                 raise QueueChanged('stale_revision')
             return commit_selection(conn, selection)
+
+    def retire_cancelled_tail(self, expected, checkpoint, revision: int, unchanged) -> bool:
+        """Recheck the exact owner under the writer lock. Never edit the front or admissions."""
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            current = _snapshot(conn, self.target)
+            selection = current['tail_selection']
+            if (not selection or self.target != 'develop' or selection['target'] != self.target
+                    or any(current[k] != expected[k] for k in ('tail_selection', 'reservation_revision', 'dispatch'))):
+                return False
+            owner = selection['pack_run_id']
+            if load_run(conn, 'train-pack:' + owner):
+                return False
+            if (type(revision) is not int or revision <= 0
+                    or load_run(conn, 'train-assembly:' + owner) != checkpoint or not unchanged()):
+                return False
+            retire_tail(conn, selection, current['reservation_revision'], revision)
+            return True
 
     def checkpoint(self, selection: dict, receipt: dict) -> None:
         with self.database.connect() as conn, conn:

@@ -9,7 +9,7 @@ from .database import Database
 from .state import append_audit, load_run, save_run
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'defer_admission']
+           'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -86,6 +86,20 @@ def commit_selection(conn, selection):
         raise QueueChanged('selection_conflict')
     append_audit(conn, 'merge_train.selection_claimed', actor=selection['pack_run_id'], details=selection)
     return selection
+
+
+def retire_tail(conn, selection, revision, cancellation):
+    """Tombstone the pointer, retaining immutable selection and assembly records."""
+    key = 'train-tail:' + selection['target']
+    pointer = load_run(conn, key)
+    if (not pointer or pointer['revision'] != revision or pointer['operation_id'] != selection['operation_id']
+            or pointer['fence'] != selection['tail']['fence']):
+        raise QueueChanged('tail_reservation_changed')
+    _save(conn, {**pointer, 'operation_id': None})
+    append_audit(conn, 'merge_train.tail_released', actor='merge-train', run_id=key, details={
+        'operation_id': selection['operation_id'], 'pack_run_id': selection['pack_run_id'],
+        'cancel_revision': cancellation, 'reservation_revision': revision + 1, 'fence': pointer['fence'],
+    })
 
 
 def commit_assembly(conn, receipt):

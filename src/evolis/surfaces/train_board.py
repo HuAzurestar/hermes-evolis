@@ -105,7 +105,7 @@ class TrainBoard:
             raise FileNotFoundError('No recorded train selection')
         current = view['revision']
         saved = row['selection']
-        stale = saved['revision'] != current
+        stale = saved['revision'] != current or bool(saved.get('tail') and view['tail_holder'] != operation_id)
         public = ('target', 'operation_id', 'pack_run_id', 'plan_id', 'base_sha', 'cars', 'queue_revision')
         return AssemblySelection.model_validate({
             **{key: saved[key] for key in public}, 'schema_id': 'train.selection.v1', 'dispatchable': False,

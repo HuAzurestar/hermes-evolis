@@ -20,7 +20,7 @@ from ..workflows.release_promote import release_promotion  # noqa: TID252 - relo
 from . import intake
 from .graph import digest
 
-__all__ = ['TASK', 'TOOL', 'execute', 'intake', 'methods', 'success_gate']
+__all__ = ['TASK', 'TOOL', 'execute', 'intake', 'methods', 'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
 TOOL = 'train_pack_assemble'
@@ -160,6 +160,26 @@ def _assemble(workspace, selected, version, authorize):
     if head == cursor:
         raise WorkspaceError('missing_version_commit')
     return {**_proof(path, selected, head, version), 'workspace_digest': identity}
+
+
+def retirable_tree(root, selected, saved, started):
+    """Local readback only. Never fetch, remove or adopt an assembly tree on cancellation."""
+    repo, path, _ = _workspace(root, selected)
+    if saved is None:
+        return not started and not path.is_symlink() and not path.exists()
+    record = saved['assembly']
+    if (record.get('dispatchable') is not False or record['selection_digest'] != digest(selected)
+            or record['workspace_digest'] != _identity(repo, path)
+            or any(record[k] != selected[k] for k in ('operation_id', 'pack_run_id', 'base_sha'))):
+        return False
+    if record['status'] == 'conflict_for_triage':
+        proof = _conflict(path, selected, record['cursor_sha'], record['conflict'])
+    elif record['status'] == 'assembled':
+        proof = _proof(path, selected, record['head_sha'], record['version'])
+    else:
+        return False
+    return (all(record[k] == v for k, v in proof.items())
+            and _identity(repo, path) == record['workspace_digest'])
 
 
 def _context(snapshot, call, selected):

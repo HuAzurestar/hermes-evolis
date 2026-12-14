@@ -16,6 +16,7 @@ from ..storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - r
 from ..workflows.merge_train import dispatch, sources  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train.planning import LineRange  # noqa: TID252 - relocatable Hermes payload
+from . import cancellation
 from .graph import HEAT, PROMOTE, assembly, digest, project
 from .tail import next_batch
 
@@ -39,13 +40,14 @@ def _request(args):
     return ids
 
 
-def _selection(storage, args, saved):
+def _selection(storage, args, saved, *, replacing=None):
     ids = _request(args)
     record = storage.read(identity='train-operation:' + args['operation_id'])
     receipt = (record or {}).get('receipt', {})
     state = storage.snapshot(require_schema=True)
     revision = state['revision']
-    if holder := state.get('tail_holder'):
+    holder = state.get('tail_holder')
+    if holder and state['tail_selection'] != replacing:
         if holder != args['operation_id'] or not saved.get('tail'):
             raise WorkspaceError('tail_reserved')
         revision = saved['revision']
@@ -134,7 +136,11 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
         _request(args)
         previous = storage.read(identity='train-selection:' + args['operation_id'])
         selected = (previous or {}).get('selection', {})
-        pins, rows, nodes = _selection(storage, args, selected)
+        view = storage.snapshot(require_schema=True)
+        prior = None if previous else view['tail_selection']
+        if prior and not cancellation.cancelled_owner(root, prior):
+            raise WorkspaceError('tail_reserved')
+        pins, rows, nodes = _selection(storage, args, selected, replacing=prior)
         expected = {**args, **_owner(snapshot), **pins,
                     'repository': EVOLIS_REPO, 'definition_digest': digest(snapshot['definition'])}
         if previous:
@@ -145,6 +151,10 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
             if 'tail' in pins and pins['tail']['base_sha'] != selected['base_sha']:
                 raise WorkspaceError('stale_front_base')
         authorize()
+        if prior:
+            if not cancellation.reconcile(root, storage, view, prior['pack_run_id']):
+                raise WorkspaceError('tail_reserved')
+            authorize()
         return {'ready': True, 'selection': storage.claim_preview(selected)}
     except QueueChanged as exc:
         raise WorkspaceError('selection_changed') from exc
