@@ -7,7 +7,8 @@ from pydantic import Field, StringConstraints
 from .dashboard_mutations import Count, RunId, WireModel
 
 __all__ = ['AssemblyPreview', 'AssemblySelection', 'AssemblyTail', 'AssemblyView', 'BindDelivery', 'DagEdit',
-           'DagView', 'DeclareWorkflow', 'SetDependencies', 'SetPolicy', 'TrainOperation', 'board_operations']
+           'DagView', 'DeclareWorkflow', 'NativeDispatchReceipt', 'SetDependencies', 'SetPolicy', 'TrainOperation',
+           'board_operations']
 
 Digest = Annotated[str, StringConstraints(pattern='^[a-f0-9]{64}$')]
 Identifier = Annotated[str, StringConstraints(pattern='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')]
@@ -130,7 +131,45 @@ class AssemblyCar(BoardPin):
     no_pack: bool
 
 
+class BatchMember(AssemblyCar):
+    project_id: Identifier
+    issue_id: Identifier
+    workflow_id: Workflow
+    definition_digest: Digest
+
+
+class AssemblyWait(BoardPin):
+    source_run_id: RunId | None
+    workflow_id: Workflow
+    reason: Literal['waiting_for_landing', 'awaiting_pin', 'already_bound', 'paused', 'unavailable']
+    blocked_by: list[RunId]
+
+
+class NativeDispatchReceipt(WireModel):
+    """Committed native dispatch state. Never an approval, preview or claim credential."""
+
+    operation_id: RunId
+    target: Literal['develop']
+    pack_id: RunId
+    pack_run_id: RunId
+    promotion_run_id: RunId | None
+    queue_revision: Count
+    manifest_digest: Digest
+    selection_digest: Digest
+    source_run_ids: Annotated[list[RunId], Field(min_length=2, max_length=16)]
+    base_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')]
+    head_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')]
+    tree_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')]
+    version: str
+    status: Literal['reserved', 'promotion_bound', 'completed', 'released', 'post_smoke_failed', 'rollback_reconciled']
+    reason: Literal['awaiting_promotion_binding', 'awaiting_promotion_outcome', 'post_smoke_failed'] | None
+    merge_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')] | None
+    smoke_status: Literal['passed', 'failed'] | None
+    rollback_merge_sha: Annotated[str, StringConstraints(pattern='^[a-f0-9]{40}$')] | None
+
+
 class AssemblyBatch(WireModel):
+    members: list[BatchMember]
     plan_id: Digest
     cars: list[AssemblyCar]
     split_reason: str | None
@@ -142,6 +181,7 @@ class AssemblySelection(WireModel):
     """Historical selection only. A matching local revision is not live authorization."""
 
     schema_id: Literal['train.selection.v1']
+    dispatch_receipt: NativeDispatchReceipt | None
     target: Literal['develop']
     operation_id: RunId
     pack_run_id: RunId
@@ -156,6 +196,7 @@ class AssemblySelection(WireModel):
 
 
 class DispatchSlot(WireModel):
+    dispatch_receipt: NativeDispatchReceipt | None
     train_id: RunId
     promotion_run_id: RunId | None
     pack_run_id: RunId | None
@@ -194,6 +235,7 @@ class AssemblyView(BoardView):
     unlinked_source_run_ids: list[RunId]
     batches: list[AssemblyBatch]
     blocked: list[RunId]
+    waiting: list[AssemblyWait]
     preview_only: Literal[True]
 
 

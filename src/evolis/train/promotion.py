@@ -11,7 +11,35 @@ from ..storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Her
 from . import intake, pack_await, reservation
 from .graph import HEAT, PROMOTE, digest
 
-__all__ = ['validate', 'validate_plan']
+__all__ = ['publish_scope', 'reconcile_publish', 'validate', 'validate_plan']
+
+
+def publish_scope(plan):
+    train = plan['train']
+    pins = {k: plan[k] for k in ('repository', 'base_branch', 'branch', 'base_sha')}
+    return dict(native_digest=digest([pins, train]), pack_id=train['pack_id'], head_sha=train['head_sha'],
+                tree_sha=train['tree_sha'], owner=train['native']['promotion_run_id'])
+
+
+def reconcile_publish(snapshot, facts, *, draft=False, remote=None):
+    """No foreign Draft adoption or automatic replay on missing provider state."""
+    if 'native' not in facts.get('train', {}):
+        return
+    scope = publish_scope(facts)
+    head = scope['head_sha']
+    control = snapshot['control']
+    task = 'verify-promote'
+    expected = dict(task_name=task, claim_id=control['claims'][task]['claim_id'], push_scope=scope,
+                    binding_id=control['binding']['binding_id'], stop_revision=control.get('stop_revision'))
+    keys = ['push:' + head, 'draft:' + head]
+    writes = [row for row in snapshot['decisions'] if row['kind'] == 'delivery_write_intent'
+              and row.get('tool_name') == 'evolis_verify_promote' and row.get('write_key') in keys]
+    required = keys if draft else keys[:1] if remote else []
+    if (snapshot['run_id'] != scope['owner'] or facts['head_sha'] != head or facts['tree_sha'] != scope['tree_sha']
+            or remote not in (None, head) or [r['write_key'] for r in writes] != required
+            or any(not r.get('call_id') or r.get('late_after_stop') or r.get('late_after_takeover')
+                   or any(r.get(k) != v for k, v in expected.items()) for r in writes)):
+        raise WorkspaceError('native_publish_reconcile_required')
 
 
 def _anchor(store, row, owner, key):

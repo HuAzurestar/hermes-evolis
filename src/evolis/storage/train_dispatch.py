@@ -242,8 +242,11 @@ class DispatchIndex:
             )
             if updated.rowcount != 1:
                 raise QueueChanged('Train queue changed before dispatch release')
-            return _record(conn, identity, {**active, 'phase': 'released', 'queue_revision': revision + 1},
-                           'dispatch_released', revision=active['revision'] + 1)
+            released = _record(conn, identity, {**active, 'phase': 'released', 'queue_revision': revision + 1},
+                               'dispatch_released', revision=active['revision'] + 1)
+            if 'pack_checkout' in active:
+                _record(conn, 'train-released:' + pack_id, released, 'native_release_receipt')
+            return released
 
     def bind(self, target: str, pack_id: str, promotion_run_id: str, *, expected=None,
              recheck=None) -> dict[str, Any]:

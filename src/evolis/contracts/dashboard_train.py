@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
-from .train_board import board_operations
+from .train_board import NativeDispatchReceipt, board_operations
 
 __all__ = ['AddDependency', 'AddRun', 'AttachRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain',
            'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'PlanRun', 'RemoveRun', 'ReplaceRun',
@@ -214,6 +214,7 @@ class RollbackReceipt(ReleaseReceipt):
 
 
 class DispatchReceipt(WireModel):
+    dispatch_receipt: NativeDispatchReceipt | None
     target: TrainTarget
     revision: Count
     pack_id: RunId

@@ -47,6 +47,24 @@ def _snapshot(conn, target):
             'epoch': epoch, 'tail_fence': fence, 'tail_holder': holder}
 
 
+def _selection_dispatch(conn, record, active):
+    selection = (record or {}).get('selection')
+    if not selection:
+        return None
+    pointer = load_run(conn, 'train-handoff:' + selection['pack_run_id'])
+    if not pointer or pointer['operation_id'] != selection['operation_id']:
+        return None
+    pack = pointer['pack_id']
+    row = active if active and active['pack_id'] == pack else None
+    for prefix in ('train-recovery:', 'train-outcome:', 'train-released:'):
+        if row:
+            break
+        row = load_run(conn, prefix + pack)
+    if row and any(row.get(k) != pointer[k] for k in ('pack_id', 'target', 'operation_id', 'manifest_digest')):
+        raise QueueChanged('dispatch_identity_changed')
+    return row
+
+
 class QueueStorage:
     def __init__(self, database: Database, target: str) -> None:
         if target not in {'develop', 'main'}:
@@ -73,7 +91,8 @@ class QueueStorage:
                 record = load_run(conn, identity)
                 if detail:
                     view = _snapshot(conn, self.target)
-                    return {'revision': view['revision'], 'record': record, 'tail_holder': view['tail_holder']}
+                    return {'revision': view['revision'], 'record': record, 'tail_holder': view['tail_holder'],
+                            'dispatch': _selection_dispatch(conn, record, view['dispatch'])}
                 return record
             view = _snapshot(conn, self.target)
             return view if detail else view['queue']

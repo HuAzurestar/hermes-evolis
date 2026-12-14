@@ -104,6 +104,10 @@ class BoardTest(discovery.DashboardHTTPCase):
         self.assertEqual(self.cli('dag', 'show'), self.fetch('dag'))
         self.assertEqual(self.cli('assembly', 'show'), self.fetch('assembly'))
         self.assertEqual(self.fetch('dag')['nodes'][1]['eligibility']['blocked_by'], [heat])
+        waits = self.fetch('assembly')['waiting']
+        if [(item['node_id'], item['reason'], item['blocked_by']) for item in waits] != [
+                (promo, 'waiting_for_landing', [heat])]:
+            self.fail(waits)
 
     def test_binding_deferred_slot_and_preview_are_not_dispatch(self):
         pins = []
@@ -136,6 +140,12 @@ class BoardTest(discovery.DashboardHTTPCase):
         self.assertEqual(plan['dispatch_slot']['source_run_ids'], ids[:1])
         self.assertEqual([c['source_run_id'] for c in plan['batches'][0]['cars']], ids[1:])
         self.assertFalse(plan['batches'][0]['dispatchable'])
+        members = plan['batches'][0]['members']
+        if ([item['source_run_id'] for item in members] != ids[1:]
+                or [item['node_id'] for item in members] != [pin['node_id'] for pin in pins[1:]]
+                or any(item['workflow_id'] != PROMOTE for item in members)
+                or plan['dispatch_slot']['dispatch_receipt'] is not None):
+            self.fail('Wrong batch order or fabricated native receipt')
         request = self.change('preview', ordered_nodes=pins[1:], expected_target_epoch=plan['target_epoch'],
                               plan_id=plan['batches'][0]['plan_id'])
         self.post(request | {'ordered_nodes': pins[:2]}, 'assembly', 409)

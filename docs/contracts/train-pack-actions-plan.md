@@ -165,3 +165,54 @@ the anchor, owner, manifest, selection, trigger and readback digests. The
 claim guard reopens the evidence on subsequent authorization checks. Neither
 Prepare nor an existing reservation grants approval. Ready CI, merge, fixed-tag
 CD and the existing limited rollback policy remain separate checks.
+
+For native publication the push and Draft intents carry the same owner,
+Pack, head/tree and immutable promotion scope digest. A matching branch or
+PR number alone does not prove a write. Lost replies require exactly the
+ordered intents under the current task, claim, binding and stop revision,
+plus the existing repository, PR, Draft, base and head checks. Missing
+provider state after an intent is unresolved, not permission to retry.
+A push-only recovery may continue to Draft creation only with the exact
+remote head and a still-valid authorization. No new approval endpoint.
+
+## POLA-241: assembly and dispatch readback (Dashboard v1 / CLI JSON)
+
+All paths below are relative to `/api/v1/profiles/{profile}/train`.
+
+- `GET /assembly` / `train assembly show` retains `cars` and `blocked`.
+  `batches[].members` follows the server's exact car order with node and
+  generation, source Run, SHA, fixed tag, no-pack policy, project, issue,
+  workflow and definition digest. Do not sort or infer eligibility. Batch
+  `blocked_by` describes slot/pause/native requirements, not split reasons.
+  `waiting[]` gives each blocked node's identity, workflow, nullable source,
+  `reason` and outstanding predecessor node IDs (`blocked_by`, all required).
+- `POST /dispatch` / `train dispatch PACK_ID --revision REV` uses **queue**
+  revision, not the board revision. This remains an explicit reservation,
+  not a Run launch. `status=pending_promotion` is retained. A native
+  `dispatch_receipt` is read back from committed state, never from a preview.
+  The same projection is in `dispatch_slot.dispatch_receipt` on `/assembly`
+  and `/assembly-tail` while active. Legacy reservations have null native
+  receipts; their existing slot fields remain available.
+- `GET /assembly/{operation_id}` / `train assembly selection OPERATION_ID`
+  is the read-only recovery path after a lost response. `dispatch_receipt`
+  is null before reservation or without a matching record. Match the exact
+  operation, Pack Run, pack ID, manifest and selection digests, ordered
+  source IDs and base/head/tree. `queue_revision` describes the recorded
+  transition, not a fresh permission. Selection `stale` refers to its original
+  preview, not the validity of historical facts. The original `/operations/`
+  preview receipt never changes into a dispatch receipt. Never replay a POST
+  to discover state. Missing historical evidence is not proof of non-execution.
+
+| Native status | Meaning |
+| --- | --- |
+| `reserved` | No promotion owner; `reason=awaiting_promotion_binding`. |
+| `promotion_bound` | Exact `promotion_run_id`; `reason=awaiting_promotion_outcome`, not proof of a push, approval or merge. |
+| `completed` | Recorded merge SHA and successful fixed-tag smoke. |
+| `post_smoke_failed` | Merge recorded, smoke failed; recovery required. |
+| `rollback_reconciled` | Original failed smoke retained with separate rollback merge SHA. Not a successful landing. |
+| `released` | Reservation retired without a verified landing. |
+
+The projection reads one local SQLite snapshot, not a live provider. It
+contains no claim/approval tokens or raw journal. Legacy nullable await and
+approval fields do not establish live authority. Preview remains read-only
+with respect to execution; no polling action starts or approves a Workflow.

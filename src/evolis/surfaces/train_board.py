@@ -25,6 +25,7 @@ from evolis.core.workflow import read_workflow_definition
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueChanged, QueueStorage
 from evolis.train.graph import HEAT, assembly, digest, project, validate
+from evolis.train.receipts import dispatch_receipt
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.queue import RunNode
 
@@ -39,7 +40,7 @@ def _slot(row):
     fields = ('phase', 'promotion_run_id', 'pack_run_id', 'base_sha', 'manifest_digest', 'approval_ref',
               'await_state', 'integration_test')
     return {**{key: row.get(key) for key in fields}, 'train_id': row['pack_id'],
-            'source_run_ids': [s['run_id'] for s in row.get('sources', [])]}
+            'dispatch_receipt': dispatch_receipt(row), 'source_run_ids': [s['run_id'] for s in row.get('sources', [])]}
 
 
 def _check_preview(edit, plan):
@@ -80,12 +81,18 @@ class TrainBoard:
     def assembly(self) -> dict:
         groups = assembly(self.rows, self.sources, self.view, self.slot, self.limit)
         linked = {n['source_run_id'] for n in self.rows}
+        members = {n['node_id']: {k: n[k] for k in ('project_id', 'issue_id', 'workflow_id', 'definition_digest')}
+                   for n in self.rows}
+        for batch in groups:
+            batch['members'] = [{**car, **members[car['node_id']]} for car in batch['cars']]
+        waiting = [{**{k: n[k] for k in ('node_id', 'generation', 'source_run_id', 'workflow_id')},
+                    'reason': n['eligibility']['reason'], 'blocked_by': n['eligibility']['blocked_by']}
+                   for n in self.rows if not n['eligibility']['eligible'] and n['lifecycle'] != 'landed']
         return AssemblyView.model_validate({
             **self.view, 'schema_id': 'train.assembly.v1', 'dispatch_slot': self.slot,
             'deferred_source_run_ids': self.deferred, 'preview_only': True, 'batches': groups,
             'unlinked_source_run_ids': [key for key in self.sources if key not in linked],
-            'blocked': [n['node_id'] for n in self.rows if not n['eligibility']['eligible']
-                        and n['lifecycle'] != 'landed'],
+            'waiting': waiting, 'blocked': [n['node_id'] for n in waiting],
         }).model_dump()
 
     def tail(self) -> dict:
@@ -110,6 +117,7 @@ class TrainBoard:
         return AssemblySelection.model_validate({
             **{key: saved[key] for key in public}, 'schema_id': 'train.selection.v1', 'dispatchable': False,
             'selection_revision': saved['revision'], 'current_revision': current, 'stale': stale,
+            'dispatch_receipt': dispatch_receipt(view['dispatch'], saved),
         }).model_dump()
 
     def operation(self, operation_id: str) -> dict:

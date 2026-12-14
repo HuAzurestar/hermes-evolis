@@ -144,8 +144,10 @@ def verify_reservation(root, index, active):
 
 def _current_receipt(fleet: Fleet, revision: int, reserved: dict[str, Any]) -> dict[str, Any]:
     # A reservation survives a pause for explicit recovery, not as a fresh dispatch receipt.
-    snapshot = fleet.read()
-    if reserved['phase'] != 'pending_promotion' or snapshot.revision != revision or snapshot.state.paused:
+    view = fleet.storage.snapshot(require_schema=True)
+    snapshot = fleet.decode(view['queue'], view['inbox'])
+    if (view['dispatch'] != reserved or reserved['phase'] != 'pending_promotion'
+            or snapshot.revision != revision or snapshot.state.paused):
         raise QueueChanged('Train queue or dispatch changed; reload before continuing')
     return reserved
 

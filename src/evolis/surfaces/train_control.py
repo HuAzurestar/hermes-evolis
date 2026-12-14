@@ -19,6 +19,7 @@ from evolis.core.run_store import RunStore
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
+from evolis.train.receipts import dispatch_receipt
 from evolis.workflows.merge_train.dispatch import register_source, release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
@@ -88,6 +89,7 @@ class TrainControl:
         reserved = reserve_dispatch(self.root, self.fleet, request.revision, request.pack_id)
         return {**{key: reserved[key] for key in ('target', 'pack_id', 'base_sha', 'head_sha', 'tree_sha', 'version')},
                 'revision': reserved['queue_revision'], 'status': reserved['phase'],
+                'dispatch_receipt': dispatch_receipt(reserved),
                 'run_ids': [source['run_id'] for source in reserved['sources']]}
 
     def reconcile(self, run_id: str, revision: int, plan_id: str | None) -> dict:

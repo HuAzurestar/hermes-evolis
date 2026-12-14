@@ -215,6 +215,13 @@
             "title": "Dispatchable",
             "type": "boolean"
           },
+          "members": {
+            "items": {
+              "$ref": "#/components/schemas/BatchMember"
+            },
+            "title": "Members",
+            "type": "array"
+          },
           "plan_id": {
             "pattern": "^[a-f0-9]{64}$",
             "title": "Plan Id",
@@ -233,6 +240,7 @@
           }
         },
         "required": [
+          "members",
           "plan_id",
           "cars",
           "split_reason",
@@ -357,6 +365,16 @@
             "title": "Current Revision",
             "type": "integer"
           },
+          "dispatch_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeDispatchReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "dispatchable": {
             "const": false,
             "title": "Dispatchable",
@@ -404,6 +422,7 @@
         },
         "required": [
           "schema_id",
+          "dispatch_receipt",
           "target",
           "operation_id",
           "pack_run_id",
@@ -575,6 +594,13 @@
             },
             "title": "Unlinked Source Run Ids",
             "type": "array"
+          },
+          "waiting": {
+            "items": {
+              "$ref": "#/components/schemas/AssemblyWait"
+            },
+            "title": "Waiting",
+            "type": "array"
           }
         },
         "required": [
@@ -589,9 +615,74 @@
           "unlinked_source_run_ids",
           "batches",
           "blocked",
+          "waiting",
           "preview_only"
         ],
         "title": "AssemblyView",
+        "type": "object"
+      },
+      "AssemblyWait": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked_by": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Blocked By",
+            "type": "array"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "waiting_for_landing",
+              "awaiting_pin",
+              "already_bound",
+              "paused",
+              "unavailable"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
+          "workflow_id": {
+            "enum": [
+              "evolis-development",
+              "evolis-release-promote"
+            ],
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "generation",
+          "source_run_id",
+          "workflow_id",
+          "reason",
+          "blocked_by"
+        ],
+        "title": "AssemblyWait",
         "type": "object"
       },
       "AssetChange": {
@@ -818,6 +909,76 @@
           "replacement"
         ],
         "title": "AttachRun",
+        "type": "object"
+      },
+      "BatchMember": {
+        "additionalProperties": false,
+        "properties": {
+          "definition_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Definition Digest",
+            "type": "string"
+          },
+          "fixed_tag": {
+            "title": "Fixed Tag",
+            "type": "string"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "head_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "issue_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Issue Id",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "project_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "source_run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Source Run Id",
+            "type": "string"
+          },
+          "workflow_id": {
+            "enum": [
+              "evolis-development",
+              "evolis-release-promote"
+            ],
+            "title": "Workflow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "generation",
+          "source_run_id",
+          "fixed_tag",
+          "head_sha",
+          "no_pack",
+          "project_id",
+          "issue_id",
+          "workflow_id",
+          "definition_digest"
+        ],
+        "title": "BatchMember",
         "type": "object"
       },
       "BenchmarkPreview": {
@@ -1762,6 +1923,16 @@
             "title": "Base Sha",
             "type": "string"
           },
+          "dispatch_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeDispatchReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "head_sha": {
             "pattern": "^[a-f0-9]{40}$",
             "title": "Head Sha",
@@ -1809,6 +1980,7 @@
           }
         },
         "required": [
+          "dispatch_receipt",
           "target",
           "revision",
           "pack_id",
@@ -1857,6 +2029,16 @@
               }
             ],
             "title": "Base Sha"
+          },
+          "dispatch_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeDispatchReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "integration_test": {
             "anyOf": [
@@ -1924,6 +2106,7 @@
           }
         },
         "required": [
+          "dispatch_receipt",
           "train_id",
           "promotion_run_id",
           "pack_run_id",
@@ -3215,6 +3398,177 @@
           "workspaces"
         ],
         "title": "MulticaWorkspaces",
+        "type": "object"
+      },
+      "NativeDispatchReceipt": {
+        "additionalProperties": false,
+        "description": "Committed native dispatch state. Never an approval, preview or claim credential.",
+        "properties": {
+          "base_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "head_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Head Sha",
+            "type": "string"
+          },
+          "manifest_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Manifest Digest",
+            "type": "string"
+          },
+          "merge_sha": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merge Sha"
+          },
+          "operation_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "pack_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Pack Id",
+            "type": "string"
+          },
+          "pack_run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Pack Run Id",
+            "type": "string"
+          },
+          "promotion_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion Run Id"
+          },
+          "queue_revision": {
+            "minimum": 0,
+            "title": "Queue Revision",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "awaiting_promotion_binding",
+                  "awaiting_promotion_outcome",
+                  "post_smoke_failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "rollback_merge_sha": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{40}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rollback Merge Sha"
+          },
+          "selection_digest": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Selection Digest",
+            "type": "string"
+          },
+          "smoke_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "passed",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Smoke Status"
+          },
+          "source_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 16,
+            "minItems": 2,
+            "title": "Source Run Ids",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "reserved",
+              "promotion_bound",
+              "completed",
+              "released",
+              "post_smoke_failed",
+              "rollback_reconciled"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "const": "develop",
+            "title": "Target",
+            "type": "string"
+          },
+          "tree_sha": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Tree Sha",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "target",
+          "pack_id",
+          "pack_run_id",
+          "promotion_run_id",
+          "queue_revision",
+          "manifest_digest",
+          "selection_digest",
+          "source_run_ids",
+          "base_sha",
+          "head_sha",
+          "tree_sha",
+          "version",
+          "status",
+          "reason",
+          "merge_sha",
+          "smoke_status",
+          "rollback_merge_sha"
+        ],
+        "title": "NativeDispatchReceipt",
         "type": "object"
       },
       "NewRelease": {

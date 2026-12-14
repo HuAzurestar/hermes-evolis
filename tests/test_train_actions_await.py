@@ -207,9 +207,21 @@ class PackAwaitTests(fixture.PlanFixture):
             self.check_no_dispatch(saved, receipt)
         finally:
             card.write_bytes(original)
-        result = self.cli('dispatch', receipt['pack_id'], '--revision', str(saved['queue_revision']))
-        if result['run_ids'] != self.ids:
-            self.fail(result)
+        op = saved['operation_id']
+        if self.fetch('assembly/' + op)['dispatch_receipt'] is not None:
+            self.fail('Pack Checkout fabricated a dispatch')
+        request = dict(pack_id=receipt['pack_id'], revision=saved['queue_revision'])
+        result = self.post(request, 'dispatch')
+        retry = self.cli('dispatch', receipt['pack_id'], '--revision', str(saved['queue_revision']))
+        if result['run_ids'] != self.ids or result != retry:
+            self.fail('CLI readback disagrees with HTTP')
+        committed = result['dispatch_receipt']
+        if (not committed or committed['status'] != 'reserved' or committed['promotion_run_id'] is not None
+                or committed['reason'] != 'awaiting_promotion_binding' or committed['operation_id'] != op
+                or committed['source_run_ids'] != self.ids or committed['manifest_digest'] != saved['manifest_digest']
+                or self.fetch('assembly')['dispatch_slot']['dispatch_receipt'] != committed
+                or self.cli('assembly', 'selection', op)['dispatch_receipt'] != committed):
+            self.fail('Missing committed receipt')
         reserved = self.index.current('develop') or {}
         again = dispatch.reserve_dispatch(self.root, self.fleet, saved['queue_revision'], receipt['pack_id'])
         if (reserved != again or self.index.current('develop') != reserved or reserved.get('promotion_run_id')
@@ -224,6 +236,9 @@ class PackAwaitTests(fixture.PlanFixture):
         else:
             self.fail('A changed tree was credited as the original reservation')
         self.index.release_unbound('develop', receipt['pack_id'], saved['queue_revision'])
+        released = self.fetch('assembly/' + op)['dispatch_receipt']
+        if released['status'] != 'released' or released['merge_sha'] is not None:
+            self.fail('Released reservation incorrectly credited as landing')
         if self.index.current('develop') or self.index.pack(receipt['pack_id']) != saved:
             self.fail('Release must retain the original immutable manifest')
 

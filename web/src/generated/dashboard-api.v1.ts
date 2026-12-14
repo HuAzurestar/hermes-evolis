@@ -1128,6 +1128,8 @@ export interface components {
              * @constant
              */
             dispatchable: false;
+            /** Members */
+            members: components["schemas"]["BatchMember"][];
             /** Plan Id */
             plan_id: string;
             /** Split Reason */
@@ -1177,6 +1179,7 @@ export interface components {
             cars: components["schemas"]["AssemblyCar"][];
             /** Current Revision */
             current_revision: number;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /**
              * Dispatchable
              * @constant
@@ -1272,6 +1275,29 @@ export interface components {
             target_epoch: number;
             /** Unlinked Source Run Ids */
             unlinked_source_run_ids: string[];
+            /** Waiting */
+            waiting: components["schemas"]["AssemblyWait"][];
+        };
+        /** AssemblyWait */
+        AssemblyWait: {
+            /** Blocked By */
+            blocked_by: string[];
+            /** Generation */
+            generation: number;
+            /** Node Id */
+            node_id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "waiting_for_landing" | "awaiting_pin" | "already_bound" | "paused" | "unavailable";
+            /** Source Run Id */
+            source_run_id: string | null;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
         };
         /** AssetChange */
         AssetChange: {
@@ -1350,6 +1376,32 @@ export interface components {
             revision: number;
             /** Run Id */
             run_id: string;
+        };
+        /** BatchMember */
+        BatchMember: {
+            /** Definition Digest */
+            definition_digest: string;
+            /** Fixed Tag */
+            fixed_tag: string;
+            /** Generation */
+            generation: number;
+            /** Head Sha */
+            head_sha: string;
+            /** Issue Id */
+            issue_id: string;
+            /** No Pack */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            /** Project Id */
+            project_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
         };
         /** BenchmarkPreview */
         BenchmarkPreview: {
@@ -1681,6 +1733,7 @@ export interface components {
         DispatchReceipt: {
             /** Base Sha */
             base_sha: string;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /** Head Sha */
             head_sha: string;
             /** Pack Id */
@@ -1712,6 +1765,7 @@ export interface components {
             await_state: string | null;
             /** Base Sha */
             base_sha: string | null;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /** Integration Test */
             integration_test: string | null;
             /** Manifest Digest */
@@ -2140,6 +2194,54 @@ export interface components {
         MulticaWorkspaces: {
             /** Workspaces */
             workspaces: components["schemas"]["_MulticaWorkspace"][];
+        };
+        /**
+         * NativeDispatchReceipt
+         * @description Committed native dispatch state. Never an approval, preview or claim credential.
+         */
+        NativeDispatchReceipt: {
+            /** Base Sha */
+            base_sha: string;
+            /** Head Sha */
+            head_sha: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Merge Sha */
+            merge_sha: string | null;
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Promotion Run Id */
+            promotion_run_id: string | null;
+            /** Queue Revision */
+            queue_revision: number;
+            /** Reason */
+            reason: ("awaiting_promotion_binding" | "awaiting_promotion_outcome" | "post_smoke_failed") | null;
+            /** Rollback Merge Sha */
+            rollback_merge_sha: string | null;
+            /** Selection Digest */
+            selection_digest: string;
+            /** Smoke Status */
+            smoke_status: ("passed" | "failed") | null;
+            /** Source Run Ids */
+            source_run_ids: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "reserved" | "promotion_bound" | "completed" | "released" | "post_smoke_failed" | "rollback_reconciled";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Tree Sha */
+            tree_sha: string;
+            /** Version */
+            version: string;
         };
         /** NewRelease */
         NewRelease: {

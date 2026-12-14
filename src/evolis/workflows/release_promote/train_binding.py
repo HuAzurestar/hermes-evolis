@@ -15,7 +15,8 @@ from ..merge_train import dispatch  # noqa: TID252 - relocatable Hermes payload
 from ..merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import REPO
 
-__all__ = ['check_revision', 'check_sources', 'guard_train_claim', 'prepare_arguments', 'prepare_selected',
+__all__ = ['check_revision', 'check_sources', 'draft_matches', 'guard_train_claim', 'prepare_arguments',
+           'prepare_selected', 'reconcile_publish',
            'train_approval_details', 'train_approval_scope', 'train_changelog', 'validate_train_head']
 
 _ID = re.compile('[a-f0-9]{32}')
@@ -100,6 +101,14 @@ def _bind_train(root: Path, run_id: str, cwd: Path, args: dict, authorize) -> di
                       'head_sha': manifest['head_sha'], 'tree_sha': manifest['tree_sha']}}
 
 
+def draft_matches(plan, revisions, pr):
+    return (not revisions and 'native' not in plan.get('train', {})) or pr.get('draft') is True
+
+
+def reconcile_publish(snapshot, facts, *, draft=False, remote=None):
+    native.reconcile_publish(snapshot, facts, draft=draft, remote=remote)
+
+
 def prepare_arguments(pinned_run):
     return ({'target'}, {'target', 'train_pack_id'}) if pinned_run else (
         {'source_branch', 'target'}, {'source_run_id', 'target'},
@@ -134,6 +143,8 @@ def guard_train_claim(root: Path, snapshot: dict, plan: dict, authorize):
 
     def check(**kwargs):
         check_owner()
+        if 'native' in train and kwargs.get('reserve') and kwargs.get('write_key', '').startswith(('push:', 'draft:')):
+            kwargs['push_scope'] = native.publish_scope(plan)
         return authorize(**kwargs)
 
     check_owner()
