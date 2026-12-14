@@ -145,8 +145,29 @@ own both waits, using distinct providers, claims, operation IDs and wakes.
 After the baseline wake use `train_pack_baseline_read` with that same
 `gate_call_id`. A `baseline_passed` value describes only the pinned develop
 commit; the response is never ready for Checkout, dispatch or ejection. A
-failed base blocks attribution. Singleton and remainder dispatch are not yet
-wired. Do not start them by supplying a different head or a synthetic verdict.
+failed base blocks attribution.
+
+`train_pack_subset_prepare` takes only `gate_call_id` after an exact passing
+baseline read. It replays the current claim's ordered comparison history,
+selects just the next prefix, singleton or remainder, and builds that ordered
+subset in a separate `probe-<probe_id>` worktree at the same base and version.
+The successful tool receipt pins its merges, tree, workspace identity and
+policy. A retry checks that tree; it cannot adopt an existing directory without
+the matching receipt. Changed inputs and conflicts block further comparison.
+
+`train_pack_subset_start` and `train_pack_subset_read` take `gate_call_id`
+and the returned `probe_id` only. A distinct host `pack_subset` capability
+must authorize the exact protected ref. The workflow ID stays pinned; each
+watermark must cover the preceding Actions run. The trigger binds the evidence
+history, including each earlier readback. Each probe uses a separate intent,
+operation, journal record and read-tool wake. Never choose a different subset
+after a timeout or unknown write. Recover the same intent without another POST.
+
+Follow `progress.next_probe` only after verified readback. A terminal
+`progress.blocked_by=inconclusive` identifies no member. A non-null
+`progress.candidate` is a diagnostic result, not a disposition: the original
+red attempt stays blocked even after an exact green remainder. No probe can
+promote a manifest, remove a member or stand in for human confirmation.
 
 ## Local green handoff
 

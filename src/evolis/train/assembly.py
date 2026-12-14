@@ -21,7 +21,8 @@ from . import actions, gate, handoff, intake, pack_await
 from .graph import digest
 
 __all__ = ['TASK', 'TOOL', 'accepted_assembly', 'diagnosis', 'execute', 'gate', 'intake', 'methods',
-           'accepted_handoff', 'baseline', 'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
+           'accepted_handoff', 'baseline', 'probe_inputs', 'subset_tree',
+           'green_inputs', 'handoff', 'retirable_tree', 'success_gate']
 
 TASK = 'pack-assemble'
 TOOL = 'train_pack_assemble'
@@ -289,6 +290,10 @@ def green_inputs(root, snapshot, call):
 
 
 def baseline(root, snapshot, call):
+    return probe_inputs(root, snapshot, call)[0]
+
+
+def probe_inputs(root, snapshot, call):
     """Derive only the empty probe from the current accepted red gate and local Git objects."""
     accepted = _checkout(snapshot, gate.TASK, call)
     proof = _receipt(snapshot, gate.TASK, gate.TOOL, accepted['claim_id'], call)['gate']
@@ -305,7 +310,8 @@ def baseline(root, snapshot, call):
     original = actions.plan(repo, snapshot, record, proof['assembly_call_id'], accepted['claim_id'])
     if original['trigger_id'] != proof['trigger_id'] or tip != original['head_sha']:
         raise WorkspaceError('stale_baseline_inputs')
-    return gate.baseline_plan(original, proof, comparison, tree)
+    plan = gate.baseline_plan(original, proof, comparison, tree)
+    return plan, comparison, selected, record['version']
 
 
 def diagnosis(root, snapshot, call) -> dict:
@@ -347,3 +353,24 @@ def success_gate(root: Path, snapshot: dict[str, Any], task: str, claim: str,
     except (KeyError, OSError, ValueError, RuntimeError, StopIteration):
         return ['unverified_assembly']
     return []
+
+
+def subset_tree(root, inputs, probe, saved, authorize):
+    """Isolate each probe; never adopt an existing tree without its native receipt."""
+    _, _, selected, version = inputs
+    ids = probe['ordered_source_run_ids']
+    cars = [car for car in selected['cars'] if car['source_run_id'] in ids]
+    if not 0 < len(ids) < len(selected['cars']) or [c['source_run_id'] for c in cars] != ids:
+        raise WorkspaceError('invalid_pack_subset')
+    subset = dict(selected, cars=cars, ordered_source_run_ids=ids, pack_run_id='probe-' + probe['probe_id'])
+    repo, path, vcs = _workspace(root, subset)
+    if saved is None:
+        if not authorize:
+            raise WorkspaceError('missing_subset_receipt')
+        saved = _assemble((repo, path, vcs), subset, version, authorize)
+    if saved['status'] != 'assembled' or saved['workspace_digest'] != _identity(repo, path):
+        raise WorkspaceError('unverified_subset_tree')
+    proof = _proof(path, subset, saved['head_sha'], version)
+    if saved != {**proof, 'workspace_digest': _identity(repo, path)}:
+        raise WorkspaceError('stale_subset_tree')
+    return saved, repo

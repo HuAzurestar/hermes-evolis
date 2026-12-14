@@ -3,7 +3,7 @@
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 from .graph import digest
 
-__all__ = ['plan']
+__all__ = ['advance', 'plan']
 
 _LIMIT = 6
 _MIN_CARS = 2
@@ -49,3 +49,35 @@ def plan(report, proof, source_ids) -> dict:
             steps.append(dict(probe_id=key, required=required))
         paths.append(dict(candidate=source, steps=steps))
     return dict(scope=scope, limit=_LIMIT, blocked_by=None, probes=list(probes.values()), paths=paths)
+
+
+def advance(checks, observed) -> dict:
+    """Consume an ordered prefix, never an arbitrary set of passing results."""
+    if checks['blocked_by'] or len(observed) > _LIMIT:
+        raise WorkspaceError('comparison_budget')
+    paths = checks['paths']
+    seen = set()
+    for index, (probe, verdict) in enumerate(observed):
+        if (probe in seen or verdict not in ('passed', 'failed')
+                or _next(paths, index) != probe):
+            raise WorkspaceError('invalid_comparison_history')
+        seen.add(probe)
+        paths = [p for p in paths if p['steps'][index]['required'] == verdict]
+        if not paths:
+            if len(observed) != len(seen):
+                raise WorkspaceError('invalid_comparison_history')
+            return {'blocked_by': 'inconclusive', 'candidate': None, 'next_probe': None}
+    if len(paths) == 1 and len(paths[0]['steps']) == len(observed):
+        return {'blocked_by': None, 'candidate': paths[0]['candidate'], 'next_probe': None}
+    key = _next(paths, len(observed))
+    probe = next(p for p in checks['probes'] if p['probe_id'] == key)
+    return {'blocked_by': None, 'candidate': None, 'next_probe': probe}
+
+
+def _next(paths, index):
+    if index >= _LIMIT or any(len(p['steps']) <= index for p in paths):
+        raise WorkspaceError('invalid_comparison_history')
+    keys = {p['steps'][index]['probe_id'] for p in paths}
+    if len(keys) != 1:
+        raise WorkspaceError('ambiguous_comparison')
+    return keys.pop()

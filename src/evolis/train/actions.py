@@ -105,7 +105,7 @@ def matches_run(plan, pin, run, commit):
     if run['run_attempt'] != 1 or pin['branch'] != staging_branch(plan):
         return False
     trigger = plan['trigger_id']
-    return (plan['provider'] == 'github_actions' and plan['phase'] in ('pack', 'baseline')
+    return (plan['provider'] == 'github_actions' and plan['phase'] in ('pack', 'baseline', 'subset')
             and trigger == pin['trigger_id'] == digest({k: v for k, v in plan.items() if k != 'trigger_id'})
             and run['repository']['full_name'] == plan['repository'] == EVOLIS_REPO
             and run['event'] == plan['event'] == 'workflow_dispatch'

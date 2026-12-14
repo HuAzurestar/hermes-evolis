@@ -5,11 +5,11 @@ from pathlib import Path
 from typing import Any
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, assembly, comparison, pack_await, trigger
+from . import actions, assembly, comparison, pack_await, subset, trigger
 from .graph import digest
 
 __all__ = ['BASE_READ', 'BASE_START', 'STARTS', 'baseline_plan', 'DIAGNOSE', 'PLAN', 'START', 'TASK', 'TOOL',
-           'TRIAGE', 'diagnose', 'disposition', 'execute',
+           'TRIAGE', 'TRIAGE_TOOLS', 'diagnose', 'disposition', 'execute',
            'local_history', 'verify']
 
 TASK, TOOL, START = trigger.TASK, trigger.TOOL, trigger.START
@@ -18,6 +18,7 @@ TRIAGE = trigger.TRIAGE
 BASE_READ, BASE_START = trigger.BASE_READ, trigger.BASE_START
 STARTS = tuple(trigger.ROUTES)
 DIAGNOSE = 'train_pack_diagnose'
+TRIAGE_TOOLS = (DIAGNOSE, BASE_START, BASE_READ, *subset.TOOLS)
 
 
 def local_history(decisions):
@@ -78,6 +79,7 @@ def _triage(root, snapshot, tool, args, authorize, **context):
                     baseline=proof, gate_call_id=call, baseline_passed=proof['status'] == 'passed')
 
     def checked(**options):
+        options.pop('resume_write', None)
         if not options and assembly.baseline(root, snapshot, call) != plan:
             raise WorkspaceError('stale_baseline_inputs')
         authorize(**options)
@@ -87,8 +89,9 @@ def _triage(root, snapshot, tool, args, authorize, **context):
 
 def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
             args: dict[str, Any], authorize: Callable[[], None], **context: Any) -> dict[str, Any]:
-    if tool in (BASE_START, BASE_READ, DIAGNOSE) and _cwd is None:
-        return _triage(root, snapshot, tool, args, authorize, **context)
+    if tool in TRIAGE_TOOLS and _cwd is None:
+        handler = subset.execute if tool in subset.TOOLS else _triage
+        return handler(root, snapshot, tool, args, authorize, **context)
     if tool not in (TOOL, PLAN, START) or _cwd is not None or args.keys() != {'assembly_call_id'}:
         raise WorkspaceError('invalid_gate_request')
     authorize()

@@ -6,7 +6,16 @@ guide: |
   红灯后仅在宿主另有基线授权时用 train_pack_baseline_start，参数只有 gate_call_id。
   未知写仅对账；等待原 Q，唤醒后用 train_pack_baseline_read 和原 gate_call_id 回读。
   基线结果不代表候选通过，也不是踢车依据。
-tools: [{ref: train_pack_diagnose}, {ref: train_pack_baseline_start}, {ref: train_pack_baseline_read}]
+  仅基线通过后用 train_pack_subset_prepare（仅 gate_call_id），按返回的 probe_id 和 gate_call_id
+  在另有宿主授权时调用 train_pack_subset_start，等待原 Q，唤醒后用相同两参数调用 train_pack_subset_read。
+  只有 next_probe 非空才重复准备下一组。未知结果、冲突或证据不足保持阻塞。候选归因不代表授权。
+tools:
+  - {ref: train_pack_diagnose}
+  - {ref: train_pack_baseline_start}
+  - {ref: train_pack_baseline_read}
+  - {ref: train_pack_subset_prepare}
+  - {ref: train_pack_subset_start}
+  - {ref: train_pack_subset_read}
 acceptance: [{method: evolis.train_pack_diagnose}]
 checkout:
   success:

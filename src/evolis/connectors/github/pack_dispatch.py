@@ -11,11 +11,13 @@ def staging_branch(plan):
     key = plan['trigger_id']
     if plan['phase'] == 'pack':
         return 'pack-' + key
-    if (plan['phase'] != 'baseline' or plan['task_name'] != 'pack-triage'
-            or not re.fullmatch('[a-f0-9]{40}', plan['base_sha']) or plan['head_sha'] != plan['base_sha']
+    count = len(plan.get('ordered_source_run_ids', []))
+    if ((plan['phase'], count) not in {('baseline', 0), ('subset', 1), ('subset', 2)}
+            or plan['task_name'] != 'pack-triage' or not re.fullmatch('[a-f0-9]{40}', plan['base_sha'])
+            or (plan['head_sha'] == plan['base_sha']) != (count == 0)
             or not re.fullmatch('[a-f0-9]{64}', plan['probe_id']) or plan['original_trigger_id'] == key):
         raise WorkspaceError('invalid_pack_probe')
-    return f"pack-probe-0-{plan['base_sha']}-{key}"
+    return f"pack-probe-{count}-{plan['base_sha']}-{key}"
 
 
 def staging_matches(plan, get):

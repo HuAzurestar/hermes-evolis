@@ -52,6 +52,44 @@ class ComparisonTests(TestCase):
             if matching(plan, result):
                 self.fail('Insufficient evidence matched a path')
 
+    def test_only_the_next_probe_is_consumable_and_terminal_paths_close(self):
+        for ids in (['a', 'b'], ['a', 'b', 'c']):
+            checks = proposal(ids)
+            for path in checks['paths']:
+                observed = []
+                for step in path['steps']:
+                    cursor = comparison.advance(checks, observed)
+                    if cursor['candidate'] or cursor['next_probe']['probe_id'] != step['probe_id']:
+                        self.fail(cursor)
+                    observed.append((step['probe_id'], step['required']))
+                final = comparison.advance(checks, observed)
+                if final != dict(candidate=path['candidate'], next_probe=None, blocked_by=None):
+                    self.fail(final)
+                self.reject(checks, observed + observed[:1])
+                self.reject(checks, observed[1:])
+                self.reject(checks, observed[:1] * 2)
+                self.reject(checks, [(observed[0][0], 'timeout')])
+                self.reject(proposal(ids, claim='other'), observed)
+
+    def reject(self, checks, observed):
+        try:
+            comparison.advance(checks, observed)
+        except WorkspaceError:
+            return
+        self.fail('Unexpected comparison accepted')
+
+    def test_no_attribution_after_ambiguous_terminal_sequence(self):
+        checks = proposal(['a', 'b'])
+        for outcomes in (['failed'], ['passed', 'failed', 'failed'], ['passed', 'passed', 'passed']):
+            observed = []
+            for verdict in outcomes:
+                probe = comparison.advance(checks, observed)['next_probe']
+                observed.append((probe['probe_id'], verdict))
+            cursor = comparison.advance(checks, observed)
+            if cursor != dict(blocked_by='inconclusive', candidate=None, next_probe=None):
+                self.fail(cursor)
+            self.reject(checks, observed + observed[:1])
+
     def test_stale_or_reordered_probes_are_distinct(self):
         ids = ['a', 'b', 'c']
         pinned = {p['probe_id'] for p in proposal(ids)['probes']}

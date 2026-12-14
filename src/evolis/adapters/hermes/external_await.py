@@ -163,10 +163,10 @@ def resume_profile_session(root, session_id, message, *, config_store=None):
     return resume_local_session(root, session_id, message, enabled=pinned.settings.allow_local_cli_wake,
                                 legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
-
 class ExternalAwait:
     pack_dispatch: object | None = None
     pack_baseline: object | None = None
+    pack_subset: object | None = None
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
                  resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding, self.store, self.deliver, self.available = binding, binding.store, deliver, available

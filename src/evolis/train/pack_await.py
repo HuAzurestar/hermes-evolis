@@ -83,8 +83,9 @@ def _only(rows):
 
 def _readback(root, snapshot, plan):
     rows = snapshot['decisions']
-    provider = trigger.BASE if plan['phase'] == 'baseline' else trigger.PROVIDER
-    owned = [r for r in rows if r.get('provider') == provider]
+    provider = {'pack': trigger.PROVIDER, 'baseline': trigger.BASE, 'subset': trigger.SUBSET}[plan['phase']]
+    owned = [r for r in rows if r.get('provider') == provider
+             and (provider != trigger.SUBSET or r.get('target', {}).get('source_id') == plan['trigger_id'])]
     op = _only([r for r in owned if r['kind'] == 'external_operation_started'])
     finish = _only([r for r in owned if r['kind'] == 'external_operation_finished'])
     receipt = rows[rows.index(op) - 1]
