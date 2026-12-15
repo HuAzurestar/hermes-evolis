@@ -1,0 +1,142 @@
+{
+  "note": "离线验收。来源标签与 PR 使用真实标识，消息及到达顺序是模拟数据，禁止触发写操作。",
+  "gateway": {
+    "operationId": "fixture-pr240-wake",
+    "purpose": "等待 CI 并恢复原任务",
+    "owner": {
+      "issues": [
+        "POLA-254",
+        "POLA-184"
+      ],
+      "run": "850fc19a1e374321b60e6e4d4743c4fd"
+    },
+    "participants": [
+      {
+        "id": "h",
+        "name": "Hermes"
+      },
+      {
+        "id": "e",
+        "name": "Evolis"
+      },
+      {
+        "id": "g",
+        "name": "GitHub"
+      }
+    ],
+    "hops": [
+      {
+        "seq": 1,
+        "from": "h",
+        "to": "e",
+        "action": "委托等待 CI",
+        "kind": "request",
+        "offsetMs": 0
+      },
+      {
+        "seq": 2,
+        "from": "e",
+        "to": "g",
+        "action": "查询检查结果",
+        "endpoint": "GitHub Checks",
+        "kind": "request",
+        "offsetMs": 1000
+      },
+      {
+        "seq": 3,
+        "from": "g",
+        "to": "e",
+        "action": "CI 通过",
+        "kind": "result",
+        "replyTo": 2,
+        "offsetMs": 2000
+      },
+      {
+        "seq": 4,
+        "from": "e",
+        "to": "h",
+        "action": "请求恢复原任务",
+        "endpoint": "Hermes Wake",
+        "kind": "request",
+        "offsetMs": 3000
+      },
+      {
+        "seq": 5,
+        "from": "h",
+        "to": "e",
+        "action": "收到唤醒请求",
+        "kind": "ack",
+        "replyTo": 4,
+        "offsetMs": 4000
+      },
+      {
+        "seq": 6,
+        "from": "h",
+        "to": "e",
+        "action": "原 Run 已处理结果",
+        "kind": "consumed",
+        "replyTo": 4,
+        "offsetMs": 5000
+      }
+    ]
+  },
+  "cases": [
+    {
+      "deliver": [
+        1,
+        2
+      ],
+      "visibleThrough": 2,
+      "consumed": 0,
+      "expected": "CI 等待中"
+    },
+    {
+      "deliver": [
+        1,
+        2,
+        3
+      ],
+      "visibleThrough": 3,
+      "consumed": 0,
+      "expected": "CI 通过，未唤醒"
+    },
+    {
+      "deliver": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "visibleThrough": 5,
+      "consumed": 0,
+      "expected": "已签收，等待原 Run 消费"
+    },
+    {
+      "deliver": [
+        1,
+        2,
+        3,
+        4,
+        6
+      ],
+      "visibleThrough": 4,
+      "consumed": 0,
+      "expected": "缺少第 5 条，先补齐"
+    },
+    {
+      "deliver": [
+        1,
+        2,
+        3,
+        4,
+        6,
+        5,
+        6
+      ],
+      "visibleThrough": 6,
+      "consumed": 1,
+      "expected": "原 Run 已消费一次，仍未合入 develop"
+    }
+  ]
+}

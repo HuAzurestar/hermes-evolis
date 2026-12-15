@@ -70,7 +70,7 @@ it.each([
   ["pending", "Waiting"],
   ["backoff", "Waiting"],
   ["rejected", "Failed"],
-  ["scheduled", "Delivered"],
+  ["scheduled", "Scheduled"],
   ["consumed", "Done"],
 ] as const)(
   "keeps %s distinct from business success and health",
@@ -132,6 +132,26 @@ it("preserves unavailable and incomplete sources without exposing a different Pr
   expect(html).toContain("索引不完整");
   expect(html).toContain("暂无可见回执");
   expect(html).not.toMatch(/2026-02-03|Healthy|private-/);
+});
+it("hides cached receipts and private labels in a read-only preview", () => {
+  const client = new QueryClient();
+  client.setQueryData(["lab", "runs", "infinite", { sort: "updated_desc" }], {
+    pages: [{ items: [wake("consumed")], complete: true, next_cursor: null }],
+    pageParams: [undefined],
+  });
+  client.setQueryData(["lab", "system"], {
+    ...panel,
+    access_mode: "read_only_preview",
+    hook_last_received_at: "2026-02-03T00:00:00Z",
+  });
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <Gateway profile="lab" root="/p/lab" />
+    </QueryClientProvider>,
+  );
+  expect(html).toContain("预览模式");
+  expect(html).not.toContain(id);
+  expect(html).not.toMatch(/2026-02-03|原 Run 已确认消费|Profile 不匹配/);
 });
 it("does not link by time, infer transport from a host, or use a process as an endpoint", () => {
   const [event, hook] = observations(
@@ -234,6 +254,7 @@ it("orders owner checkouts by revision, excludes unrelated Tasks and rejects sta
     run_id: id,
     revision: run.revision,
     items: [
+      { ...entry, revision: 4 },
       { ...entry, revision: 4 },
       { ...entry, revision: 3, task_name: "other" },
       entry,
