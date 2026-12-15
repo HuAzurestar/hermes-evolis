@@ -1,7 +1,7 @@
 """Replay verified comparison evidence; only the next selected subset may be built or sent."""
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, assembly, comparison, disposition, pack_await, trigger
+from . import actions, comparison, disposition, pack_await, trigger
 from .graph import digest
 
 __all__ = ['PREPARE', 'TOOLS', 'execute']
@@ -37,11 +37,11 @@ def _baseline(root, snapshot, base):
 
 
 def _prepare(context, probe, history, authorize):
-    root, snapshot, inputs = context
+    root, snapshot, inputs, assemble = context
     base = inputs[0]
     receipt = _receipt(snapshot, base, PREPARE, probe['probe_id'])
     saved = receipt['subset_tree'] if receipt else None
-    tree, repo = assembly.subset_tree(root, inputs, probe, saved, authorize)
+    tree, repo = assemble(root, inputs, probe, saved, authorize)
     record = dict(tree, **{k: base[k] for k in ('pack_run_id', 'operation_id', 'base_sha', 'selection_digest')})
     policy = actions.plan(repo, snapshot, record, base['assembly_call_id'], base['claim_id'])
     if any(policy[k] != base[k] for k in ('workflow_sha256', 'policy_sha256', 'binding_epoch', 'stop_revision')):
@@ -58,7 +58,7 @@ def _prepare(context, probe, history, authorize):
 
 
 def _read(context, plan, observed, history) -> dict:
-    root, snapshot, inputs = context
+    root, snapshot, inputs, _ = context
     proof = pack_await.proof(root, snapshot, plan)
     proof['triage'] = 'subset_only'
     verdict = 'passed' if proof['status'] == 'passed' else 'failed'
@@ -80,9 +80,8 @@ def _check_prefix(snapshot, history, current):
         raise WorkspaceError('unreconciled_subset_intent')
 
 
-def _walk(root, snapshot, args, tool, authorize=None):
-    inputs = assembly.probe_inputs(root, snapshot, args['gate_call_id'])
-    context = root, snapshot, inputs
+def _walk(context, args, tool, authorize=None):
+    root, snapshot, inputs, _ = context
     base, checks = inputs[:2]
     history = [_baseline(root, snapshot, base)]
     observed = [(base['probe_id'], 'passed')]
@@ -107,25 +106,31 @@ def _walk(root, snapshot, args, tool, authorize=None):
 
 
 def execute(root, snapshot, tool, args, authorize, **context):
+    assembly = context['assembly']
     fields = {'gate_call_id'} if tool == PREPARE else {'gate_call_id', 'probe_id'}
     if tool == disposition.READ:
         fields.add('interaction_id')
     if args.keys() != fields:
         raise WorkspaceError('invalid_subset_request')
     authorize()
+
+    def current():
+        inputs = assembly.probe_inputs(root, snapshot, args['gate_call_id'])
+        return root, snapshot, inputs, assembly.subset_tree
+
     if tool == disposition.READ:
-        result = _walk(root, snapshot, args, trigger.SUB_READ)
+        result = _walk(current(), args, trigger.SUB_READ)
         answer = disposition.readback(snapshot, result, args['interaction_id'])
         authorize()
         return dict(**_LOCKED, disposition=answer)
-    result = _walk(root, snapshot, args, tool, authorize)
+    result = _walk(current(), args, tool, authorize)
     authorize()
     if tool != trigger.SUB_START:
         return result
 
     def checked(**options):
         options.pop('resume_write', None)
-        if not options and _walk(root, snapshot, args, tool) != result:
+        if not options and _walk(current(), args, tool) != result:
             raise WorkspaceError('stale_subset_inputs')
         authorize(**options)
 

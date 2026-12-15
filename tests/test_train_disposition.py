@@ -1,19 +1,28 @@
 """Disposable three-source Pack; no live approvals, network dispatches or queue mutation."""
 
+import subprocess
+import sys
 from copy import deepcopy
+from pathlib import Path
 from unittest import TestCase
 
 import test_train_subset as fixture
 
 from evolis.connectors.git.workspace import WorkspaceError
 from evolis.core.interaction import StaleInteraction, begin_interaction, resolve_interaction
-from evolis.train import disposition, trigger
+from evolis.train import disposition, subset, trigger
 from evolis.train.graph import digest
 
 __all__: list[str] = []
 
 
 class ThreeSourceTests(TestCase):
+    def test_cold_subset_import_before_gate(self):
+        root = Path(subset.__file__).resolve().parents[2]
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); from evolis.train import disposition, subset, gate; "
+                  "assert disposition.READ in subset.TOOLS and disposition.READ in gate.TRIAGE_TOOLS")
+        subprocess.run([sys.executable, '-IB', '-c', script, str(root)], check=True)  # noqa: S603 - fixed Python probe
+
     def test_middle_fault_ordered_complement_and_native_decision(self):
         fx = fixture.SubsetTests()
         self.addCleanup(fx.doCleanups)

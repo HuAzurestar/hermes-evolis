@@ -91,7 +91,7 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
             args: dict[str, Any], authorize: Callable[[], None], **context: Any) -> dict[str, Any]:
     if tool in TRIAGE_TOOLS and _cwd is None:
         handler = subset.execute if tool in subset.TOOLS else _triage
-        return handler(root, snapshot, tool, args, authorize, **context)
+        return handler(root, snapshot, tool, args, authorize, assembly=assembly, **context)
     if tool not in (TOOL, PLAN, START) or _cwd is not None or args.keys() != {'assembly_call_id'}:
         raise WorkspaceError('invalid_gate_request')
     authorize()
