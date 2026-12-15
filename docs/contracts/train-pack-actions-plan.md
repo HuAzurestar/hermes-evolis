@@ -203,6 +203,15 @@ not a successful triage Checkout. `new_pack_run` needs human re-entry and
 a fresh full gate; `native_single` needs native single-car admission.
 Neither route dispatches automatically or inherits a comparison result.
 
+After isolation, read the current assembly board again. The old selection
+remains available as stale history; its operation ID and gate receipts are
+not the next admission. For an eligible pair, preview the current ordered
+pins and start a separate native Pack Run. Its new trigger plan is not a CI
+verdict. For a single survivor, prepare that source at the new queue revision
+through the single-car gate. Only its own tested manifest may be reserved;
+the ejected source is not a valid promotion anchor. If the front, pins or
+revision changed, re-evaluate eligibility instead of replaying the old list.
+
 ## Local green handoff
 
 The opt-in `evolis-train-pack` workflow links intake, assembly, gate, triage
