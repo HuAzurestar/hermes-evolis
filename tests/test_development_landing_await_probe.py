@@ -12,6 +12,7 @@ from evolis.adapters.hermes.external_await import ExternalAwait
 from evolis.connectors.github.release_observer import READY_TITLE
 from evolis.core.assets.asset_install import CAPABILITIES, AssetManager
 from evolis.core.await_engine import AwaitStore
+from evolis.core.await_engine.model import START_PROBE_SECONDS
 from evolis.core.checkout import BUILTIN_ACCEPTANCE, Checkout
 from evolis.core.continuation import Continuation
 from evolis.core.query import Queries
@@ -312,6 +313,22 @@ class LandingProbe(unittest.TestCase):
             self.fail('Resume reused an old authorization')
         self.merge.assert_not_called()
 
+    def test_missing_ready_ci_is_not_triggered(self):
+        self.fixture(239)
+        self.ready()
+        self.runs = []
+        self.host.sweep()
+        self.now += START_PROBE_SECONDS + 1
+        self.host.sweep()
+        finish, = self.rows('external_operation_finished')
+        result = finish['result']
+        if (finish['operation_id'], result['outcome'], result['cause']) != (self.key, 'failed', 'ci_not_triggered'):
+            self.fail(f'Wrong start probe outcome: {result}')
+        if self.dispatch({}).get('state') != 'ready_ci_failed' or self.journal.pending_wakes():
+            self.fail('Untriggered CI was not terminal')
+        self.sent.assert_called_once()
+        self.merge.assert_not_called()
+
     def test_timeout_does_not_rearm_or_accept_late_success(self):
         self.fixture(238)
         fresh = self.start_ci()
@@ -355,24 +372,41 @@ class LandingProbe(unittest.TestCase):
         if self.journal.pending_wakes() or len(self.rows('external_operation_finished')) != 1:
             self.fail('Outbox handoff was lost or duplicated')
 
-    def test_abort_during_observation_fences_terminal_wake(self):
+    def check_retirement(self, expected):
         self.fixture(238)
         fresh = self.start_ci()
         fresh.update(status='completed', conclusion='success')
         self.now += 21
 
-        def abort(args, budget):
+        def revoke(args, budget):
             response = self.api(args, budget)
             if '/actions/' in args[-1]:
-                self.store.abort_wait(self.rid, TASK, self.key, expected_revision=self.read()['revision'],
-                                      reason='test local abort')
+                revision = self.read()['revision']
+                if expected == 'cancelled':
+                    self.store.cancel(self.rid, expected_revision=revision)
+                else:
+                    self.store.abort_wait(self.rid, TASK, self.key, expected_revision=revision, reason='test abort')
             return response
 
-        with patch.object(dev_ci, 'read_gh_bytes', abort):
+        with patch.object(dev_ci, 'read_gh_bytes', revoke):
             self.host.sweep()
+        self.host.close()
+        self.host = self.new_host()
         self.host.sweep()
         if self.rows('external_operation_finished') or self.journal.pending_wakes():
-            self.fail('Aborted operation completed')
+            self.fail('Revoked operation completed or left a wake pending')
+        audit = self.journal.retirement(self.key)
+        if not audit or audit[0] != expected:
+            self.fail(f'Expected {expected} retirement, got {audit}')
+        self.deliver.assert_not_called()
+        self.sent.assert_called_once()
+        self.merge.assert_not_called()
+
+    def test_cancel_during_observation_retires_wake(self):
+        self.check_retirement('cancelled')
+
+    def test_abort_during_observation_fences_terminal_wake(self):
+        self.check_retirement('aborted')
         if 'approval changed' not in self.dispatch({'merge': True}).get('error', ''):
             self.fail('Aborted wait bypassed the pin')
         self.deliver.assert_not_called()

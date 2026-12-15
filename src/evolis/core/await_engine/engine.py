@@ -96,7 +96,7 @@ class AwaitEngine:
                            suggested_action='Check provider availability before retrying.'), 'provider_unavailable')
         if not state.started:
             cause = 'not_started'
-            if state.spec.kind in ('github_ci', 'release_ready_ci'):
+            if state.spec.kind in ('github_ci', 'release_ready_ci', 'development-ready-ci'):
                 cause = 'ci_not_triggered'
             elif state.spec.kind == 'release_fixed_cd':
                 cause = 'cd_not_triggered'

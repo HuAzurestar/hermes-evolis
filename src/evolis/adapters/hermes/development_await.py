@@ -103,7 +103,15 @@ def _handoff(journal, state, run, owns):
         else:
             journal.retire_wake(key, 'conflicting_completion', run['revision'])
     elif not owns(run, op, 'Q'):
-        reason = 'stopped' if not run['control'].get('execution_allowed') else 'owner_changed'
+        control = run['control']
+        if control.get('cancelled'):
+            reason = 'cancelled'
+        elif any(row['kind'] == 'run_abort_wait' for row in rows):
+            reason = 'aborted'
+        elif control.get('execution_allowed') is False:
+            reason = 'stopped'
+        else:
+            reason = 'owner_changed'
         journal.retire_wake(key, reason, run['revision'])
 
 
