@@ -5,6 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from evolis.adapters.hermes import development_await as dev_ci
@@ -19,6 +20,8 @@ from evolis.core.query import Queries
 from evolis.core.run_events import read_observations
 from evolis.core.session_binding import Caller, SessionBinding
 from evolis.core.task_tools import dispatch_task_tool
+from evolis.surfaces.dashboard.dashboard_runs import run_diagnostics
+from evolis.surfaces.dashboard_api.read_delegation import queued_delegation
 from evolis.workflows.development import builtin_pipeline as pipe
 
 REPO = 'HuAzurestar/hermes-evolis'
@@ -312,6 +315,22 @@ class LandingProbe(unittest.TestCase):
         if stopped['result']['cause'] != 'stopped' or 'approval changed' not in self.dispatch({'merge': True})['error']:
             self.fail('Resume reused an old authorization')
         self.merge.assert_not_called()
+
+    def test_development_ready_ci_wait_labels(self):
+        for number in PINS:
+            with self.subTest(pr=number):
+                self.fixture(number)
+                self.ready()
+                snapshot = self.read()
+                run = Queries(self.root).run_show(self.rid)
+                card = queued_delegation(None, snapshot, SimpleNamespace(**run))
+                diagnostics = run_diagnostics(run, '', {})
+                if not card or card.target != 'Development Ready CI' or '等待开发 PR 的 Ready CI' not in diagnostics:
+                    self.fail('Missing development Ready CI label in queued delegation or Run diagnostics')
+                if self.read() != snapshot or run['state'] != 'Q':
+                    self.fail('Reading wait labels changed the queued Run')
+                self.sent.assert_called_once()
+                self.merge.assert_not_called()
 
     def test_missing_ready_ci_is_not_triggered(self):
         self.fixture(239)

@@ -348,7 +348,6 @@ def milestones(model):
 
 def run_diagnostics(run, scope, params, *, ready_reason=None):
     from .dashboard_layout import STATE
-
     task, state = run['current_task'], run['state']
     current = link(with_run_filters(scope + task_path(run['run_id'], task), params), task) if task else '全部步骤通过'
     decisions = list(reversed(run['decisions']))
@@ -370,6 +369,7 @@ def run_diagnostics(run, scope, params, *, ready_reason=None):
                      and row['kind'] in ('external_operation_started', 'await_operation')), {})
         target = wait.get('target') or {}
         reason = '等待委派任务返回' if wait.get('kind') == 'await_operation' else '等待外部操作；未记录具体原因'
+        reason = {'development-ready-ci': '等待开发 PR 的 Ready CI'}.get(str(wait.get('provider')), reason)
         if wait.get('provider') == 'promotion-release':
             reason = {'release_ready_ci': '等待 Release CI（Ready 后）',
                       'release_fixed_cd': '等待 Release CD（固定标签）'}.get(str(target.get('kind')), reason)
