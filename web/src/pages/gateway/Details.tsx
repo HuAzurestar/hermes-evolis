@@ -1,4 +1,4 @@
-import { Disclosure } from "../../Disclosure.js";
+import { Sequence, snapshot } from "./Sequence.js";
 import { OwnerHistory } from "./Evidence.js";
 import { safeIssueLink, Timestamp } from "../readViews.js";
 import {
@@ -51,7 +51,7 @@ export function Progress({ event }: { event: Observation }) {
           <i key={name} data-state={state} title={`${name}: ${state}`} />
         ))}
       </span>
-      {event.wake?.state === "scheduled" ? "待消费" : event.stages[0][0]}
+      {event.wake?.state === "scheduled" ? "已调度" : event.stages[0][0]}
     </>
   );
 }
@@ -87,28 +87,20 @@ export function EventDetails({
       <h2>
         {event.purpose} · {event.target}
       </h2>
-      <div className="gw-direction" aria-label="当前调用方向" role="group">
-        <span>{event.caller}</span>
-        <Disclosure
-          title={
-            <>
-              <span aria-hidden="true">⟶</span> 查看证据
-            </>
-          }
-        >
-          <p>
-            {event.purpose} · {event.result}
-          </p>
-          <p>
-            {event.confirmed} ·{" "}
-            {event.trusted ? <Trusted value={event.trusted} /> : "时间未知"}
-          </p>
-          <p className="gw-hint">
-            仅示意调用方向，不代表请求已送达。缺失证据：{event.gap}。
-          </p>
-        </Disclosure>
-        <span>{event.executor}</span>
-      </div>
+      <h3>操作时序 · 当前快照</h3>
+      <Sequence {...snapshot(event)} />
+      <p className="gw-hint">
+        点击记录查看证据 · 圆点仅表示该方状态。操作 ID
+        与逐跳序号未接入，无法回放中间消息。
+      </p>
+      {wake && (
+        <dl className="gw-receipts">
+          <dt>宿主签收</dt>
+          <dd>无独立签收证据</dd>
+          <dt>原 Run 消费</dt>
+          <dd>{wake.state === "consumed" ? "已确认" : "未确认"}</dd>
+        </dl>
+      )}
       <p className="gw-hint">
         {owner
           ? `归属工单 · ${owner.issue?.identifier ?? "未知"}`
@@ -125,7 +117,7 @@ export function EventDetails({
       <p className="gw-note" data-status={event.status}>
         {event.receipt}
       </p>
-      <h3>调用证据 · 最后确认点</h3>
+      <h3>最后确认点</h3>
       <p>
         <b>{event.confirmed}</b> ·{" "}
         {event.trusted ? <Trusted value={event.trusted} /> : "时间未知"}
@@ -230,6 +222,17 @@ export function EndpointDetails({
       <dl>
         <dt>健康采样</dt>
         <dd>{missing}</dd>
+        {endpoint.kind === "Wake" && (
+          <>
+            <dt>确认拒绝 / 结果未知</dt>
+            <dd>
+              {endpoint.events.length
+                ? `${endpoint.events.filter((e) => e.status === "Failed").length} / ${endpoint.events.filter((e) => e.status === "Unknown").length}`
+                : missing}{" "}
+              · 仅已加载
+            </dd>
+          </>
+        )}
         <dt>职责</dt>
         <dd>{endpoint.purpose}</dd>
         <dt>调用者</dt>
