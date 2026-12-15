@@ -17,7 +17,7 @@ from .continuation_alerts import stalled_event, stalled_receipt
 from .continuation_budget import continuation_budget_exhausted
 from .continuation_external import current_completion
 from .continuation_guidance import (BRIDGE_GUIDE, continuation_exit_guidance, external_release_guidance,
-                                    external_review_guidance)
+                                    development_guidance, external_review_guidance)
 from .continuation_material import CheckoutMaterial, MaterialFactory, Planner, Row, pending_file_checkout
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
 from .continuation_recovery import ContinuationRecovery, latest_offer, offer_scope_current, retry_input, same_scope
@@ -37,7 +37,8 @@ CLARIFY_WAKE = 'clarify_wake'
 _IDLE_LIMIT = 2
 _OFFER_LIMIT = 120
 _BUDGET_EXHAUSTED = 'automation_budget_exhausted'
-_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'external_release', 'child_result'))
+_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'external_release',
+                           'external_development', 'child_result'))
 _BOOKKEEPING = BUDGET_RECORDS | frozenset(('continuation_offer', 'continuation_suspended',
     'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared', 'task_tool_started'))
 _HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
@@ -469,11 +470,10 @@ class Continuation:
     def _offer_context(self, snapshot: dict[str, Any], offer: dict[str, Any], candidate: dict[str, Any],
                        draft: dict[str, Any] | None) -> dict[str, str]:
         task = json.dumps(candidate['task_name'], ensure_ascii=True)
-        action: str = candidate['action']
         text = self._offer_text(snapshot, candidate, draft) + budget_guidance(snapshot, candidate)
         motion: dict[str, Any] = offer.get('motion') or {}
         text += continuation_exit_guidance(
-            task, action, phase=_heat_approval_phase(snapshot, candidate),
+            task, candidate['action'], phase=_heat_approval_phase(snapshot, candidate),
             last_idle_turn=bool(candidate['claim_id'] and motion.get('consecutive_idle_turns') == 1))
         guide = run_view(snapshot)
         guide.pop('workspace', None)
@@ -491,8 +491,8 @@ class Continuation:
                 smoke_merge=lambda: smoke_merge_enabled(self.binding.profile_root, snapshot))
         elif action == 'external_role' and draft is not None:
             text = role_wake_guidance(draft)
-        elif action == 'external_release' and draft is not None:
-            text = external_release_guidance(draft)
+        elif action in ('external_development', 'external_release') and draft is not None:
+            text = development_guidance(draft) if action == 'external_development' else external_release_guidance(draft)
         elif action == 'child_result' and draft is not None:
             args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
             text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '
