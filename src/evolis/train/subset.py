@@ -1,13 +1,13 @@
 """Replay verified comparison evidence; only the next selected subset may be built or sent."""
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, assembly, comparison, pack_await, trigger
+from . import actions, assembly, comparison, disposition, pack_await, trigger
 from .graph import digest
 
 __all__ = ['PREPARE', 'TOOLS', 'execute']
 
 PREPARE = 'train_pack_subset_prepare'
-TOOLS = (PREPARE, trigger.SUB_START, trigger.SUB_READ)
+TOOLS = (PREPARE, trigger.SUB_START, trigger.SUB_READ, disposition.READ)
 _LOCKED = dict(ready=False, dispatchable=False, ejection_authorized=False)
 
 
@@ -57,15 +57,18 @@ def _prepare(context, probe, history, authorize):
     return result
 
 
-def _read(context, plan, observed) -> dict:
+def _read(context, plan, observed, history) -> dict:
     root, snapshot, inputs = context
     proof = pack_await.proof(root, snapshot, plan)
     proof['triage'] = 'subset_only'
     verdict = 'passed' if proof['status'] == 'passed' else 'failed'
     observed.append((plan['probe_id'], verdict))
     progress = comparison.advance(inputs[1], observed)
-    return dict(**_LOCKED, gate_call_id=plan['gate_call_id'], probe_id=plan['probe_id'], subset=proof,
-                progress=progress, history_digest=plan['history_digest'])
+    result = dict(**_LOCKED, gate_call_id=plan['gate_call_id'], probe_id=plan['probe_id'], subset=proof,
+                  progress=progress, history_digest=plan['history_digest'])
+    if candidate := progress['candidate']:
+        result['disposition_offer'] = disposition.offer(inputs, [*history, proof], observed, candidate)
+    return result
 
 
 def _check_prefix(snapshot, history, current):
@@ -93,7 +96,7 @@ def _walk(root, snapshot, args, tool, authorize=None):
         if not saved and tool != trigger.SUB_READ:
             _check_prefix(snapshot, history, prepared['plan'])
             return prepared
-        result = _read(context, prepared['plan'], observed)
+        result = _read(context, prepared['plan'], observed, history)
         if saved and result != saved:
             raise WorkspaceError('stale_subset_read')
         if tool == trigger.SUB_READ and args['probe_id'] == key:
@@ -105,9 +108,16 @@ def _walk(root, snapshot, args, tool, authorize=None):
 
 def execute(root, snapshot, tool, args, authorize, **context):
     fields = {'gate_call_id'} if tool == PREPARE else {'gate_call_id', 'probe_id'}
+    if tool == disposition.READ:
+        fields.add('interaction_id')
     if args.keys() != fields:
         raise WorkspaceError('invalid_subset_request')
     authorize()
+    if tool == disposition.READ:
+        result = _walk(root, snapshot, args, trigger.SUB_READ)
+        answer = disposition.readback(snapshot, result, args['interaction_id'])
+        authorize()
+        return dict(**_LOCKED, disposition=answer)
     result = _walk(root, snapshot, args, tool, authorize)
     authorize()
     if tool != trigger.SUB_START:

@@ -27,6 +27,7 @@ _TOOL = 'train_pack_claim'
 
 
 class PackFixture(board.discovery.DashboardHTTPCase):
+    source_numbers: tuple[int, ...] = (1, 2)
     browser_site = board.BoardTest.browser_site
     cli = board.BoardTest.cli
     post = board.BoardTest.post
@@ -82,7 +83,7 @@ class PackFixture(board.discovery.DashboardHTTPCase):
         self.addCleanup(transport.stop)
         self.remote = transport.start()
         self.ids = []
-        for i in (1, 2):
+        for i in self.source_numbers:
             issue = str(uuid4())
             heat = self.post(self.intent(issue))['resource_ref']
             self.post(self.intent(issue, PROMOTE, [heat]))

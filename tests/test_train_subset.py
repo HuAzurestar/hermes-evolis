@@ -14,8 +14,11 @@ __all__: list[str] = []
 
 
 class SubsetTests(TestCase):
+    source_numbers: tuple[int, ...] = (1, 2)
+
     def setUp(self):
         fx = baseline.BaselineTests('test_response_loss_then_restart_and_readback')
+        fx.source_numbers = self.source_numbers
         self.addCleanup(fx.doCleanups)
         fx.setUp()
         self.fx = fx

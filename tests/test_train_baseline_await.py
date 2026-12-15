@@ -15,8 +15,11 @@ __all__: list[str] = []
 
 
 class BaselineTests(TestCase):
+    source_numbers: tuple[int, ...] = (1, 2)
+
     def setUp(self):
         case = fixture.PackAwaitTests('test_red_is_comparison_only')
+        case.source_numbers = self.source_numbers
         self.case = case
         self.addCleanup(case.doCleanups)
         case.setUp()

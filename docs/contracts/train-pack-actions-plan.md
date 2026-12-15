@@ -169,6 +169,24 @@ Follow `progress.next_probe` only after verified readback. A terminal
 red attempt stays blocked even after an exact green remainder. No probe can
 promote a manifest, remove a member or stand in for human confirmation.
 
+### Triage decision (read-only)
+
+Only a terminal `train_pack_subset_read` with a unique supported candidate
+returns `disposition_offer`. Its `failure_comparison` binds the Run, claim,
+binding epoch, stop fence, board and fleet revisions, original gate, base,
+policy, source generation and tag, ordered remainder and both exact proofs.
+Use `disposition_offer.evolis_ask` unchanged for one native interaction. Never
+reinterpret a continuation, generic free text or a probe verdict as an answer.
+
+`train_pack_disposition_read` takes only `gate_call_id`, terminal `probe_id`
+and `interaction_id`. It reopens the fixed inputs, Git proofs and journals and
+requires a matching committed offer followed by one exact native question and
+its first submitted answer. `hold`, `repair` and `isolate` describe the human
+decision, not a write. `applied`, `ready`, `dispatchable` and
+`ejection_authorized` remain false. No red Checkout, queue change or automatic
+replacement Run is permitted from this read. A separate transactional apply
+and recovery path is required before any disposition changes the fleet.
+
 ## Local green handoff
 
 The opt-in `evolis-train-pack` workflow links intake, assembly, gate, triage
