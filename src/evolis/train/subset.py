@@ -1,13 +1,13 @@
 """Replay verified comparison evidence; only the next selected subset may be built or sent."""
 
 from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
-from . import actions, comparison, disposition, pack_await, trigger
+from . import actions, comparison, disposition, isolation, pack_await, trigger
 from .graph import digest
 
 __all__ = ['PREPARE', 'TOOLS', 'execute']
 
 PREPARE = 'train_pack_subset_prepare'
-TOOLS = (PREPARE, trigger.SUB_START, trigger.SUB_READ, disposition.READ)
+TOOLS = (PREPARE, trigger.SUB_START, trigger.SUB_READ, disposition.READ, isolation.APPLY)
 _LOCKED = dict(ready=False, dispatchable=False, ejection_authorized=False)
 
 
@@ -64,7 +64,7 @@ def _read(context, plan, observed, history) -> dict:
     verdict = 'passed' if proof['status'] == 'passed' else 'failed'
     observed.append((plan['probe_id'], verdict))
     progress = comparison.advance(inputs[1], observed)
-    result = dict(**_LOCKED, gate_call_id=plan['gate_call_id'], probe_id=plan['probe_id'], subset=proof,
+    result: dict = dict(**_LOCKED, gate_call_id=plan['gate_call_id'], probe_id=plan['probe_id'], subset=proof,
                   progress=progress, history_digest=plan['history_digest'])
     if candidate := progress['candidate']:
         result['disposition_offer'] = disposition.offer(inputs, [*history, proof], observed, candidate)
@@ -105,8 +105,16 @@ def _walk(context, args, tool, authorize=None):
     raise WorkspaceError('comparison_closed')
 
 
+def _replay(root, snapshot, args, assembly):
+    inputs = assembly.probe_inputs(root, snapshot, args['gate_call_id'])
+    result = _walk((root, snapshot, inputs, assembly.subset_tree), args, trigger.SUB_READ)
+    return result, inputs[2]
+
+
 def execute(root, snapshot, tool, args, authorize, **context):
     assembly = context['assembly']
+    if tool == isolation.APPLY:
+        return isolation.apply(root, snapshot, args, authorize, lambda: _replay(root, snapshot, args, assembly))
     fields = {'gate_call_id'} if tool == PREPARE else {'gate_call_id', 'probe_id'}
     if tool == disposition.READ:
         fields.add('interaction_id')

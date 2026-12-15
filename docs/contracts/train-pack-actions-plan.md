@@ -184,8 +184,24 @@ requires a matching committed offer followed by one exact native question and
 its first submitted answer. `hold`, `repair` and `isolate` describe the human
 decision, not a write. `applied`, `ready`, `dispatchable` and
 `ejection_authorized` remain false. No red Checkout, queue change or automatic
-replacement Run is permitted from this read. A separate transactional apply
-and recovery path is required before any disposition changes the fleet.
+replacement Run is permitted from this read.
+
+Only after `isolate`, `train_pack_apply_disposition` takes the same three
+IDs plus `read_call_id` (the committed disposition read). It checks the
+exact offer and response, replays the Git and journal proofs, then fences the
+Run and the queue. A changed revision, checkpoint, dependency, promotion
+owner, active front or deferred admission prevents the write. A reserved
+tail cannot eject a source from underneath the front. Hold and repair do
+not change the queue.
+
+One SQLite transaction marks just the confirmed source `ejected`, preserves
+its pins and edges, advances the queue revision and records an immutable
+`superseded` attempt and audit. The stale selection cannot be handed off.
+After loss of the response, the same four IDs read the committed result;
+never substitute another answer. The original Pack stays locked; this is
+not a successful triage Checkout. `new_pack_run` needs human re-entry and
+a fresh full gate; `native_single` needs native single-car admission.
+Neither route dispatches automatically or inherits a comparison result.
 
 ## Local green handoff
 

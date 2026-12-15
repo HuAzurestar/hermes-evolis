@@ -12,6 +12,7 @@ from .train_dispatch import (
     commit_assembly,
     commit_board,
     commit_handoff,
+    commit_isolation,
     commit_selection,
     defer_admission,
     retire_tail,
@@ -63,6 +64,24 @@ def _selection_dispatch(conn, record, active):
     if row and any(row.get(k) != pointer[k] for k in ('pack_id', 'target', 'operation_id', 'manifest_digest')):
         raise QueueChanged('dispatch_identity_changed')
     return row
+
+
+def _isolate(row, receipt):
+    revision, payload = row
+    state = json.loads(payload)
+    suspect = receipt['suspect']
+    key = suspect['source_run_id']
+    nodes = {n['run_id']: n for n in state['nodes']}
+    rest = [c['source_run_id'] for c in receipt['remaining_cars']]
+    if not rest or rest != receipt['remaining_source_run_ids'] or key in rest:
+        raise QueueChanged('invalid_remainder')
+    node = nodes.get(key)
+    if (state['paused'] or revision != receipt['queue_revision'] or not node or node['status'] != 'completed'
+            or node['car']['fixed_tag'] != suspect['fixed_tag'] or node['car']['head'] != suspect['head_sha']
+            or any(key in nodes[k]['after'] for k in receipt['remaining_source_run_ids'])):
+        raise QueueChanged('unsafe_isolation')
+    node['status'] = 'ejected'
+    return json.dumps(state, allow_nan=False)
 
 
 class QueueStorage:
@@ -160,6 +179,36 @@ class QueueStorage:
                 return False
             retire_tail(conn, selection, current['reservation_revision'], revision)
             return True
+
+    def isolate(self, selection, assembly, receipt, authorize):
+        """Never rewrite a reserved front, deferred admission, or a different preview."""
+        owner = selection['pack_run_id']
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            view = _snapshot(conn, self.target)
+            front = view['dispatch']
+            if (self.target != 'develop' or selection.get('tail') or view['tail_holder'] or view['inbox']['cars']
+                    or (front and front['phase'] not in {'completed', 'released'})
+                    or view['revision'] != selection['revision'] or not view['queue']
+                    or any(receipt[k] != selection[k] for k in ('target', 'operation_id', 'pack_run_id',
+                                                                'base_sha', 'revision', 'queue_revision'))):
+                raise QueueChanged('stale_disposition')
+            saved = load_run(conn, 'train-selection:' + selection['operation_id'])
+            checkpoint = load_run(conn, 'train-assembly:' + owner)
+            if (not saved or saved['selection'] != selection or not checkpoint or checkpoint['assembly'] != assembly
+                    or load_run(conn, 'train-handoff:' + owner) or load_run(conn, 'train-pack:' + owner)
+                    or receipt['suspect'] not in selection['cars']
+                    or receipt['remaining_cars'] != [c for c in selection['cars'] if c != receipt['suspect']]):
+                raise QueueChanged('changed_disposition_owner')
+            payload = _isolate(view['queue'], receipt)
+            authorize()
+            changed = conn.execute(
+                'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
+                (payload, self.target, selection['queue_revision']),
+            )
+            if changed.rowcount != 1:
+                raise QueueChanged('stale_disposition')
+            commit_isolation(conn, receipt)
 
     def checkpoint(self, selection: dict, receipt: dict) -> None:
         with self.database.connect() as conn, conn:

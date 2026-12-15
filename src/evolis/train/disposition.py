@@ -21,7 +21,8 @@ def _form(scope):
                f"单车 {run['head_sha']}（Actions {run['pin']['actions_run_id']}）"
                f"失败：{', '.join(run['failed_jobs'])}。"
                f"有序余车 {members}（Actions {rest['pin']['actions_run_id']}）通过，树 {rest['tree_sha']}。"
-               f"余车摘要 {scope['remainder_digest']}。仅处置本次故障，不授权发车、合并或发布。如何处置？")
+               f"余车摘要 {scope['remainder_digest']}。确认隔离将移出该车、作废本次合包，余车须重新验收。"
+               "不授权发车、合并或发布。如何处置？")
     question = dict(kind='single_select', question=message, choices=list(_CHOICES), allow_other=False,
                     required=True, placeholder='', multiline=False)
     return dict(task_name=trigger.TRIAGE, reason='合包故障对照确认：' + digest(scope), mode='question',
@@ -44,8 +45,8 @@ def offer(inputs, history, observed, candidate):
     cars = {c['source_run_id']: c for c in selected['cars']}
     ordered = [cars[i] for i in remaining]
     scope = {k: base[k] for k in (*_OWNER, 'binding_epoch', 'stop_revision', 'pack_run_id', 'operation_id',
-                                   'base_sha', 'gate_call_id', 'gate_digest', 'selection_digest', 'original_trigger_id',
-                                   'policy_sha256', 'workflow_sha256')}
+                                   'assembly_digest', 'base_sha', 'gate_call_id', 'gate_digest', 'selection_digest',
+                                   'original_trigger_id', 'policy_sha256', 'workflow_sha256')}
     scope.update(revision=selected['revision'], queue_revision=selected['queue_revision'],
                  suspect=cars[candidate], remaining_cars=ordered, history_digest=digest(history),
                  baseline=facts[()], singleton=singleton, remainder=rest, remainder_digest=digest([ordered, rest]))

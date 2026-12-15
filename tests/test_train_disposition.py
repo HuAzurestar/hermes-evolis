@@ -1,16 +1,18 @@
-"""Disposable three-source Pack; no live approvals, network dispatches or queue mutation."""
+"""Disposable three-source Pack; no live approvals, network dispatches or production queue."""
 
 import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
 from unittest import TestCase
+from unittest.mock import patch
 
 import test_train_subset as fixture
 
 from evolis.connectors.git.workspace import WorkspaceError
 from evolis.core.interaction import StaleInteraction, begin_interaction, resolve_interaction
-from evolis.train import disposition, subset, trigger
+from evolis.storage.train_queue import QueueStorage
+from evolis.train import disposition, isolation, subset, trigger
 from evolis.train.graph import digest
 
 __all__: list[str] = []
@@ -74,6 +76,59 @@ class ThreeSourceTests(TestCase):
                                                  scope_digest=digest(scope))):
             self.fail(report)
         self.check_scope(resolved, last['call_id'], iid)
+        args = dict(probe_id=key, interaction_id=iid, read_call_id=report['call_id'])
+        self.check_refusals(case, dict(args, gate_call_id=last['gate_call_id']))
+        self.check_recovery(fx, args, scope)
+
+    def check_refusals(self, case, args):
+        for choice, decision in [('保留并暂停', 'hold'), ('退回源修复', 'repair')]:
+            run = case.read_run()
+            rows = run['decisions']
+            reply = next(d for d in rows if d['kind'] == 'interaction_result')
+            reply['interaction_result']['responses'][0]['user_response'] = choice
+            read = next(d for d in rows if d['kind'] == 'task_tool_finished' and d['call_id'] == args['read_call_id'])
+            read['result']['disposition']['decision'] = decision
+            try:
+                isolation.apply(case.root, run, args, lambda: None, lambda: self.fail('Unexpected replay'))
+            except WorkspaceError as exc:
+                if str(exc) != 'isolation_not_confirmed':
+                    self.fail(str(exc))
+            else:
+                self.fail('Non-isolation decision accepted')
+
+    def check_recovery(self, fx, args, scope):
+        case = fx.case
+        before = case.fleet.read()
+        for field in args:
+            if 'error' not in fx.invoke(isolation.APPLY, **{**args, field: 'foreign'}):
+                self.fail('Unrelated disposition applied')
+        if before != case.fleet.read():
+            self.fail('Rejected requests changed the queue')
+        commit = QueueStorage.isolate
+
+        def lost(storage, *params):
+            commit(storage, *params)
+            raise OSError('lost response after SQLite commit')
+
+        with patch.object(QueueStorage, 'isolate', lost):
+            missed = fx.invoke(isolation.APPLY, **args)
+        if 'error' not in missed or case.fleet.read().revision != before.revision + 1:
+            self.fail(missed)
+        with patch.object(QueueStorage, 'isolate') as writer:
+            report = fx.invoke(isolation.APPLY, **args)
+            again = fx.invoke(isolation.APPLY, **args)
+            writer.assert_not_called()
+        receipt = report.get('disposition', {})
+        after = case.fleet.read()
+        remaining = [c['source_run_id'] for c in scope['remaining_cars']]
+        if (not receipt.get('applied') or receipt != again.get('disposition') or report['ready']
+                or receipt['attempt_status'] != 'superseded' or receipt['next_route'] != 'new_pack_run'
+                or receipt['remaining_source_run_ids'] != remaining or after.plan.ready != tuple(remaining)
+                or receipt['committed_queue_revision'] != after.revision or after.revision != before.revision + 1
+                or after.state.nodes[1].status != 'ejected' or report['dispatchable'] or report['ejection_authorized']):
+            self.fail(report)
+        if 'error' not in fx.invoke(disposition.READ, probe_id=args['probe_id'], interaction_id=args['interaction_id']):
+            self.fail('Superseded Pack was reusable')
 
     def check_scope(self, run, call, iid):
         rows = run['decisions']

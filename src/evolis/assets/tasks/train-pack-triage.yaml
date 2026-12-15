@@ -11,7 +11,9 @@ guide: |
   只有 next_probe 非空才重复准备下一组。未知结果、冲突或证据不足保持阻塞。候选归因不代表授权。
   仅当末次回读含 disposition_offer 时，按原样使用其中的 evolis_ask 参数请求一次原生确认，不得改写或代答。
   用 gate_call_id、该 probe_id 和原 interaction_id 调用 train_pack_disposition_read。已答不重问。
-  处置回读不是队列变更。即使确认隔离也不可直接踢车、重排或放行原合包。
+  处置回读不是队列变更。仅 isolate 时将这三个参数及该回读的 read_call_id 交给 train_pack_apply_disposition。
+  回应丢失仅用相同参数核对原回执，不得换卡重试。hold、repair、前车占用或身份过期均不移车。
+  superseded 终止原合包，禁止成功 Checkout 或复用绿灯；余车须人工重新准入，单车走原生晋级。
 tools:
   - {ref: train_pack_diagnose}
   - {ref: train_pack_baseline_start}
@@ -20,6 +22,7 @@ tools:
   - {ref: train_pack_subset_start}
   - {ref: train_pack_subset_read}
   - {ref: train_pack_disposition_read}
+  - {ref: train_pack_apply_disposition}
 acceptance: [{method: evolis.train_pack_diagnose}]
 checkout:
   success:

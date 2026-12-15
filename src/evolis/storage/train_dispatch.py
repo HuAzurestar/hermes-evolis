@@ -9,7 +9,7 @@ from .database import Database
 from .state import append_audit, load_run, save_run
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'commit_handoff', 'defer_admission', 'retire_tail']
+           'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -100,6 +100,16 @@ def retire_tail(conn, selection, revision, cancellation):
         'operation_id': selection['operation_id'], 'pack_run_id': selection['pack_run_id'],
         'cancel_revision': cancellation, 'reservation_revision': revision + 1, 'fence': pointer['fence'],
     })
+
+
+def commit_isolation(conn, receipt):
+    """The queue owner has already advanced the exact source inside this transaction."""
+    owner = receipt['pack_run_id']
+    identity = 'train-disposition:' + owner
+    if load_run(conn, identity):
+        raise QueueChanged('attempt_already_superseded')
+    _save(conn, {'run_id': identity, 'revision': 0, 'receipt': receipt})
+    append_audit(conn, 'merge_train.attempt_superseded', actor=owner, run_id=identity, details=receipt)
 
 
 def commit_assembly(conn, receipt):
