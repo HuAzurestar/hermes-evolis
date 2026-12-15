@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { Owner, Progress, Status, Trusted } from "./Details.js";
-import { missing, type Endpoint, type Observation } from "./projection.js";
+import { Owner, Progress, Status } from "./Details.js";
+import { type Observation } from "./projection.js";
 
 type Column<T> = {
   label: string;
@@ -32,10 +32,12 @@ export function eventColumns(root: string): Column<Observation>[] {
       cell: (e) => <Owner event={e} root={root} />,
     },
     {
-      label: "端点 / 传输",
+      label: "阶段 / 端点",
       value: (e) => e.endpoint,
       cell: (e) => (
         <>
+          <Progress event={e} />
+          <br />
           {e.endpoint}
           <br />
           <span className="gw-hint">
@@ -44,63 +46,8 @@ export function eventColumns(root: string): Column<Observation>[] {
         </>
       ),
     },
-    {
-      label: "Stage",
-      value: (e) => e.stages.map(([name]) => name).join(),
-      cell: (e) => <Progress event={e} />,
-    },
-
-    {
-      label: "最后可信时间",
-      value: (e) => (e.trusted ? Date.parse(e.trusted) : 0),
-      cell: (e) => <Trusted value={e.trusted} />,
-    },
   ];
 }
-export const endpointColumns: Column<Endpoint>[] = [
-  {
-    label: "Endpoint",
-    value: (e) => e.key,
-    cell: (e) => (
-      <span className="gw-purpose">
-        <strong>{e.key}</strong>
-        <span>{e.purpose}</span>
-      </span>
-    ),
-  },
-  {
-    label: "调用者 → 服务对象",
-    value: (e) => e.caller,
-    cell: (e) => (
-      <>
-        {e.caller} → {e.service}
-      </>
-    ),
-  },
-  { label: "健康采样", value: () => missing },
-  { label: "Transport", value: (e) => e.transport },
-  {
-    label: "Events · 可见",
-    value: (e) => e.events.length,
-    cell: (e) => e.events.length || "—",
-  },
-  {
-    label: "投递拒绝",
-    value: (e) => e.events.filter((event) => event.status === "Failed").length,
-    cell: (e) =>
-      e.kind === "Wake" &&
-      e.events.length &&
-      !e.events.some((event) => event.status === "Unknown")
-        ? e.events.filter((event) => event.status === "Failed").length
-        : "—",
-  },
-  {
-    label: "最后可信时间",
-    value: (e) => (e.trusted ? Date.parse(e.trusted) : 0),
-    cell: (e) => <Trusted value={e.trusted} />,
-  },
-];
-
 type Sort = { index: number; direction: number };
 export function Grid<T extends { key: string }>({
   rows,

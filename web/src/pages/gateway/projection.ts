@@ -8,7 +8,8 @@ export const missing = "未接入";
 export const order = [
   "Failed",
   "Waiting",
-  "Delivered",
+  "Scheduled",
+  "Received",
   "Unknown",
   "Done",
 ] as const;
@@ -61,13 +62,13 @@ const wakeProgress: Record<Wake["state"], Progress> = {
   scheduled: {
     result: "已调度，未确认消费",
     confirmed: "已调度",
-    gap: "消费回执与执行结果",
-    status: "Delivered",
+    gap: "单独签收、消费回执与执行结果",
+    status: "Scheduled",
     stages: [
       ["Scheduled", "confirmed"],
       ["Consumed", "waiting"],
     ],
-    receipt: "已调度，尚无消费回执。不能据此确认执行。",
+    receipt: "已调度，签收未确认，尚无消费回执。不能据此确认执行。",
   },
   consumed: {
     result: "已确认消费",
@@ -181,7 +182,7 @@ export function observations(rows: Run[], system?: System): Observation[] {
       trusted: last,
       owner: null,
       wake: null,
-      status: "Delivered",
+      status: "Received",
       stages: [
         ["Received", "confirmed"],
         ["Consumed", "unknown"],
