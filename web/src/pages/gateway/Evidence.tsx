@@ -1,8 +1,10 @@
 import { skipToken, useQuery } from "@tanstack/react-query";
+import { ordered } from "./ordered.js";
+import { Sequence } from "./Sequence.js";
 import { Disclosure } from "../../Disclosure.js";
 import { getRun } from "../../api/client.js";
 import { getRunMilestones } from "../../api/workbench.js";
-import { Timestamp } from "../readViews.js";
+
 import { delegationEvent, type Run, type OwnerRef } from "./projection.js";
 import type { components } from "../../api.js";
 
@@ -24,6 +26,7 @@ export function useDelegation(profile: string, row?: Run) {
       : skipToken,
     retry: false,
     refetchOnWindowFocus: false,
+    refetchOnReconnect: "always",
   });
 }
 
@@ -37,13 +40,14 @@ export function taskHistory(
     !owner.current_task
   )
     return null;
-  return page.items
-    .filter(
+  return ordered(
+    page.items.filter(
       (item) =>
         item.task_name === owner.current_task &&
         item.revision <= owner.revision,
-    )
-    .sort((a, b) => a.revision - b.revision);
+    ),
+    (item) => item.revision,
+  ).visible;
 }
 export function OwnerHistory({
   profile,
@@ -91,23 +95,23 @@ function CheckoutHistory({
       ) : !items.length ? (
         <p>本页无匹配记录。</p>
       ) : (
-        <ol>
-          {items.map((item) => (
-            <li key={item.revision}>
-              <b>
-                r{item.revision} · {item.task_name} · {item.stage}
-              </b>{" "}
-              · {item.accepted ? "已接纳" : "未接纳"}
-              <br />
-              {item.observed_at ? (
-                <Timestamp value={item.observed_at} />
-              ) : (
-                "时间未知"
-              )}{" "}
-              · {item.state_before} → {item.state_after}
-            </li>
-          ))}
-        </ol>
+        <Sequence
+          actors={[
+            {
+              id: "owner",
+              name: `Owner · ${owner.current_task ?? "未知"} · 修订顺序`,
+            },
+          ]}
+          messages={items.map((item) => ({
+            id: String(item.revision),
+            from: "owner",
+            to: "owner",
+            kind: "observation",
+            action: `r${item.revision} · ${item.task_name} · ${item.stage} · ${item.accepted ? "已接纳" : "未接纳"}`,
+            when: item.observed_at ?? "时间未知",
+            evidence: `${item.state_before} → ${item.state_after} · Owner 修订，不代表网关签收或消费。`,
+          }))}
+        />
       )}
       {history.data?.truncated && <p>仅显示最近一页。</p>}
     </>

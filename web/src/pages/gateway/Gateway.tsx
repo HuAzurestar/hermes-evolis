@@ -1,9 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { onlineManager, useQuery } from "@tanstack/react-query";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { getSystem } from "../../api/client.js";
 import { useRunWorkset, worksetRows } from "../RunWorkset.js";
 import { EventDetails, EndpointDetails, Trusted } from "./Details.js";
-import { Grid, eventColumns, endpointColumns } from "./Grid.js";
+import { Disclosure } from "../../Disclosure.js";
+import { Grid, eventColumns } from "./Grid.js";
 import {
   observations,
   endpoints,
@@ -14,21 +15,42 @@ import {
 import { Coverage, useDelegation } from "./Evidence.js";
 import "./gateway.css";
 
-const initial = { q: "", endpoint: "", kind: "", statuses: [] as string[] };
-export default function Gateway({
-  profile,
-  root,
-}: {
-  profile: string;
-  root: string;
-}) {
+const initial = {
+  q: "",
+  endpoint: "",
+  kind: "",
+  purpose: "",
+  peer: "",
+  statuses: [] as string[],
+};
+const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
+const getOnline = () => onlineManager.isOnline();
+
+export default function Gateway(props: { profile: string; root: string }) {
+  return <Desk key={props.profile} {...props} />;
+}
+function Desk({ profile, root }: { profile: string; root: string }) {
+  const online = useSyncExternalStore(subscribeOnline, getOnline, () => true);
   const runs = useRunWorkset(profile, "?sort=updated_desc");
+  // The shared SSE subscriber refreshes on stream open. Also refresh a
+  // still-fresh workset on browser reconnect, including same-revision wakes.
+  const { refetch: reloadRuns } = runs;
+  useEffect(
+    () =>
+      onlineManager.subscribe((connected) => {
+        if (connected) void reloadRuns({ cancelRefetch: false });
+      }),
+    [reloadRuns],
+  );
   const system = useQuery({
     queryKey: [profile, "system"],
     queryFn: () => getSystem(profile),
+    refetchOnReconnect: "always",
   });
-  const panel = system.data?.profile === profile ? system.data : undefined;
-  const rows = worksetRows(runs.data?.pages);
+  const scoped = system.data?.profile === profile ? system.data : undefined;
+  const preview = scoped?.access_mode === "read_only_preview";
+  const panel = preview ? undefined : scoped;
+  const rows = preview ? [] : worksetRows(runs.data?.pages);
   const events = observations(rows, panel);
   const [lookup, setLookup] = useState("");
   const queued = rows.filter(
@@ -39,15 +61,15 @@ export default function Gateway({
   if (current && delegation.isSuccess && delegation.data)
     events.unshift(delegation.data);
   const sources = endpoints(events);
-  const [view, setView] = useState("Events");
+
   const [filters, setFilters] = useState(initial);
   const [selected, select] = useState<string | null>(null);
-  const { q, kind, endpoint, statuses } = filters;
-  const isEvents = view === "Events";
+  const { q, kind, endpoint, statuses, peer, purpose } = filters;
   const search = q.trim().toLowerCase();
-  const matches = events.filter(
+  const filtered = events.filter(
     (e) =>
-      (!statuses.length || statuses.includes(e.status)) &&
+      (!peer || peer === e.caller || peer === e.executor) &&
+      (!purpose || purpose === e.purpose) &&
       (!kind || kind === e.kind) &&
       (!endpoint || endpoint === e.endpoint) &&
       [
@@ -69,28 +91,20 @@ export default function Gateway({
         .toLowerCase()
         .includes(search),
   );
-  const visible = sources.filter((s) =>
-    [
-      s.key,
-      s.kind,
-      s.transport,
-      s.purpose,
-      s.caller,
-      s.service,
-      ...s.events.map((e) => e.executor),
-    ]
-      .join(" ")
-      .toLowerCase()
-      .includes(search),
+  const matches = filtered.filter(
+    (e) => !statuses.length || statuses.includes(e.status),
   );
   const event = matches.find((e) => e.key === selected) ?? matches.at(0);
-  const source = visible.find((s) => s.key === selected) ?? visible.at(0);
+  const source = sources.find((s) => s.key === (event?.endpoint ?? endpoint));
+  const people = events.flatMap((e) => [e.caller, e.executor]);
+  const purposes = events.map((e) => e.purpose);
+  // Keep an implicitly selected first row stable across invalidations too.
+  if (selected === null && event) select(event.key);
   const loading = runs.isPending || system.isPending;
   const partial = runs.data?.pages.some((page) => page.complete === false);
   const unavailable =
-    runs.isError || system.isError || !!(system.data && !panel);
+    runs.isError || system.isError || !!(system.data && !scoped);
   function open(e: Observation) {
-    setView("Events");
     setFilters(initial);
     select(e.key);
   }
@@ -109,7 +123,10 @@ export default function Gateway({
         <button
           type="button"
           disabled={
-            runs.isFetching || system.isFetching || delegation.isFetching
+            !online ||
+            runs.isFetching ||
+            system.isFetching ||
+            delegation.isFetching
           }
           onClick={() => {
             void runs.refetch();
@@ -131,26 +148,17 @@ export default function Gateway({
       </div>
       <div className="gw-bar">
         <h1>Gateway</h1>
-        <div className="gw-segments">
-          {["Events", "Endpoints"].map((tab) => (
-            <button
-              key={tab}
-              type="button"
-              aria-pressed={view === tab}
-              onClick={() => {
-                if (view !== tab) {
-                  setView(tab);
-                  setFilters(initial);
-                  select(null);
-                }
-              }}
-            >
-              {tab}
-            </button>
-          ))}
-        </div>
+        <span className="gw-tag">操作时序</span>
+        {!online ? (
+          <span role="alert">连接中断 · 保留最后快照，重连后重新读取</span>
+        ) : (
+          (runs.isFetching || system.isFetching) && (
+            <span role="status">正在同步快照…</span>
+          )
+        )}
         <span className="gw-hint">
-          当前唤醒、按需核对的委派与最近一条服务级 Hook · 非完整账本
+          当前唤醒、按需核对的委派与最近一条服务级 Hook ·
+          重连只补齐当前投影，非完整账本
         </span>
       </div>
       <Coverage panel={panel} />
@@ -164,7 +172,6 @@ export default function Gateway({
                 const id = e.currentTarget.value;
                 setLookup(id);
                 setFilters(initial);
-                setView("Events");
                 select(id ? `delegation:${id}` : null);
               }}
             >
@@ -200,105 +207,125 @@ export default function Gateway({
       {unavailable && (
         <p role="alert">
           {runs.isError ? "Run 唤醒读取失败。" : ""}
-          {system.isError || !!(system.data && !panel)
+          {system.isError || !!(system.data && !scoped)
             ? "System 读取失败或 Profile 不匹配。"
             : ""}{" "}
           已保留的记录可能过期。
         </p>
       )}
-      {panel?.access_mode === "read_only_preview" && (
-        <p role="status">预览模式不公开唤醒与 Hook 回执。</p>
-      )}
+      {preview && <p role="status">预览模式不公开唤醒与 Hook 回执。</p>}
       {partial && <p role="status">Run 索引不完整，当前仅显示部分记录。</p>}
       <div className="gw-layout">
         <div className="min-w-0">
-          {isEvents && (
-            <>
-              <div className="gw-bar gw-filters">
+          <div className="gw-bar gw-filters">
+            <button
+              type="button"
+              aria-pressed={!statuses.length}
+              onClick={() => {
+                setFilters({ ...filters, statuses: [] });
+              }}
+            >
+              All
+            </button>
+            {order.map((status) => {
+              const count = filtered.filter((e) => e.status === status).length;
+              return (
                 <button
+                  key={status}
                   type="button"
-                  aria-pressed={!statuses.length}
+                  aria-pressed={statuses.includes(status)}
                   onClick={() => {
-                    setFilters({ ...filters, statuses: [] });
+                    toggle(status);
                   }}
                 >
-                  All
+                  <span className="gw-status" data-status={status}>
+                    {status}
+                  </span>{" "}
+                  {events.length ? count : "—"}
                 </button>
-                {order.map((status) => {
-                  const count = events.filter(
-                    (e) => e.status === status,
-                  ).length;
-                  return (
-                    <button
-                      key={status}
-                      type="button"
-                      aria-pressed={statuses.includes(status)}
-                      onClick={() => {
-                        toggle(status);
-                      }}
-                    >
-                      <span className="gw-status" data-status={status}>
-                        {status}
-                      </span>{" "}
-                      {events.length ? count : "—"}
-                    </button>
-                  );
-                })}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilters({
-                      ...filters,
-                      statuses: order.filter((s) => s !== "Done"),
-                    });
-                  }}
-                >
-                  Open only
-                </button>
-              </div>
-              <div className="gw-bar gw-filters">
-                {["Wake", "Hook", "Delegation"].map((k) => (
-                  <button
-                    key={k}
-                    type="button"
-                    aria-pressed={kind === k}
-                    onClick={() => {
-                      setFilters({ ...filters, kind: kind === k ? "" : k });
-                    }}
-                  >
-                    {k}{" "}
-                    {events.filter((e) => e.kind === k).length ||
-                      "暂无可见回执"}
-                  </button>
-                ))}
-                <span className="gw-hint">WS、RPC、子进程逐次记录未接入</span>
-              </div>
-            </>
-          )}
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => {
+                setFilters({
+                  ...filters,
+                  statuses: order.filter((s) => s !== "Done"),
+                });
+              }}
+            >
+              Open only
+            </button>
+          </div>
+          <div className="gw-bar gw-filters">
+            {["Wake", "Hook", "Delegation"].map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={kind === k}
+                onClick={() => {
+                  setFilters({ ...filters, kind: kind === k ? "" : k });
+                }}
+              >
+                {k}{" "}
+                {events.filter((e) => e.kind === k).length || "暂无可见回执"}
+              </button>
+            ))}
+            <span className="gw-hint">WS、RPC、子进程逐次记录未接入</span>
+          </div>
           <div className="gw-bar">
             <input
               type="search"
               aria-label="Search Gateway"
-              placeholder={isEvents ? "目标 / 工单 / Run" : "Search endpoints"}
+              placeholder="用途 / 目标 / 工单 / Run"
               value={q}
               onChange={(e) => {
                 setFilters({ ...filters, q: e.currentTarget.value });
               }}
             />
-            {isEvents && (
-              <select
-                aria-label="Filter endpoint"
-                value={endpoint}
-                onChange={(e) => {
-                  setFilters({ ...filters, endpoint: e.currentTarget.value });
-                }}
-              >
-                <option value="">All endpoints</option>
-                {sources.map((s) => (
-                  <option key={s.key}>{s.key}</option>
-                ))}
-              </select>
-            )}
+            <select
+              aria-label="筛选用途"
+              value={purpose}
+              onChange={(e) => {
+                setFilters({ ...filters, purpose: e.currentTarget.value });
+              }}
+            >
+              <option value="">全部用途</option>
+              {Array.from(
+                new Set([...purposes, ...(purpose ? [purpose] : [])]),
+              ).map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+            <select
+              aria-label="筛选参与方"
+              value={peer}
+              onChange={(e) => {
+                setFilters({ ...filters, peer: e.currentTarget.value });
+              }}
+            >
+              <option value="">全部参与方</option>
+              {Array.from(new Set([...people, ...(peer ? [peer] : [])])).map(
+                (v) => (
+                  <option key={v}>{v}</option>
+                ),
+              )}
+            </select>
+            <select
+              aria-label="Filter endpoint"
+              value={endpoint}
+              onChange={(e) => {
+                setFilters({ ...filters, endpoint: e.currentTarget.value });
+              }}
+            >
+              <option value="">全部端点</option>
+              {endpoint && !source && (
+                <option value={endpoint}>{endpoint} · 当前不可见</option>
+              )}
+              {sources.map((s) => (
+                <option key={s.key}>{s.key}</option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={() => {
@@ -309,43 +336,29 @@ export default function Gateway({
             </button>
             <span className="gw-hint">表头排序 · Shift 次排序 · ↑↓ 切换</span>
           </div>
-          {isEvents ? (
-            <Grid
-              key="events"
-              rows={matches}
-              columns={eventColumns(root)}
-              heading="Gateway Events"
-              identify={(e) =>
-                `${e.purpose} · ${e.owner?.run_id ?? e.target} · ${e.result}`
-              }
-              selected={event?.key ?? null}
-              select={select}
-              empty={
-                events.length
-                  ? "没有匹配的事件。"
-                  : loading
-                    ? "正在读取…"
-                    : "暂无可见回执。未接入的来源不计入统计。"
-              }
-            />
-          ) : (
-            <Grid
-              key="endpoints"
-              rows={visible}
-              columns={endpointColumns}
-              heading="Gateway Endpoints"
-              identify={(s) => s.key}
-              selected={source?.key ?? null}
-              select={select}
-              empty="没有匹配的端点。"
-            />
-          )}
+
+          <Grid
+            key="events"
+            rows={matches}
+            columns={eventColumns(root)}
+            heading="Gateway Events"
+            identify={(e) =>
+              `${e.purpose} · ${e.owner?.run_id ?? e.target} · ${e.result}`
+            }
+            selected={event?.key ?? null}
+            select={select}
+            empty={
+              events.length
+                ? "没有匹配的事件。"
+                : loading
+                  ? "正在读取…"
+                  : "暂无可见回执。未接入的来源不计入统计。"
+            }
+          />
           <div className="gw-bar gw-foot">
             <span>
-              仅统计已加载投影 · {rows.length} 个 Run ·{" "}
-              {isEvents
-                ? `${matches.length} / ${events.length} 条可见记录`
-                : `${visible.length} 个逻辑端点`}
+              仅统计已加载投影 · {rows.length} 个 Run · {matches.length} /{" "}
+              {events.length} 条可见记录
             </span>
             {runs.hasNextPage && (
               <button
@@ -360,32 +373,36 @@ export default function Gateway({
             )}
           </div>
         </div>
-        <aside
-          className="dashboard-panel"
-          aria-label="Gateway details"
-          key={
-            isEvents
-              ? `${event?.key}:${event?.owner?.revision ?? event?.trusted}:${event?.wake?.state}`
-              : source?.key
-          }
-        >
-          {isEvents
-            ? event && (
-                <EventDetails
-                  profile={profile}
-                  event={event}
-                  root={root}
-                  bytes={panel?.hook_last_body_bytes}
-                />
-              )
-            : source && (
-                <EndpointDetails
-                  endpoint={source}
-                  open={open}
-                  buffered={panel?.hook_events_buffered}
-                />
-              )}
-          {!(isEvents ? event : source) && <p>没有可显示的详情。</p>}
+        <aside className="dashboard-panel" aria-label="Gateway details">
+          {event ? (
+            <EventDetails
+              key={JSON.stringify([
+                event.key,
+                event.owner?.revision,
+                event.trusted,
+                event.wake?.state,
+              ])}
+              profile={profile}
+              event={event}
+              root={root}
+              bytes={panel?.hook_last_body_bytes}
+            />
+          ) : (
+            <p>没有可显示的详情。</p>
+          )}
+          {source && (
+            <Disclosure
+              key={source.key}
+              className="gw-history"
+              title={`端点详情 · ${source.key}`}
+            >
+              <EndpointDetails
+                endpoint={source}
+                open={open}
+                buffered={panel?.hook_events_buffered}
+              />
+            </Disclosure>
+          )}
         </aside>
       </div>
     </section>
