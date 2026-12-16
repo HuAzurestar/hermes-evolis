@@ -16,6 +16,7 @@ from time import monotonic
 from typing import get_args
 
 from ..ports.trajectory import ErrorClass, FrictionCode, TrajectoryEvent  # noqa: TID252 - relocatable Hermes payload
+from .rollup_wal import rollup_writer
 
 __all__ = ['indexed', 'stop_index', 'refresh', 'notify_run_published', 'read_index', 'dimensions', 'metric_values',
            'installed_version']
@@ -420,13 +421,11 @@ def _sync_v1(root, db, safe):
 
 def refresh(root, project, safe):
     """One background reconciliation. Metadata checks never parse unchanged snapshots."""
-    folder = root / 'evolis'
-    if not folder.is_dir():
+    path = root / 'evolis' / _INDEX
+    if not path.parent.is_dir():
         return
-    with closing(sqlite3.connect(folder / _INDEX, timeout=0.25)) as db:
+    with rollup_writer(path) as db:
         db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
-            db.execute('PRAGMA journal_mode=WAL')
         db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
         runs_pending = _scan(root, db, project)
         v1_pending = _sync_v1(root, db, safe)
