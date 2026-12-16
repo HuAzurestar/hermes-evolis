@@ -102,6 +102,16 @@ def _deferred(state: FleetState, records, target: str) -> dict[str, RunNode]:
     return cars
 
 
+def _landing(node):
+    external = node.external_landing
+    if external and (node.landing_sha or node.promotion_run_id):
+        raise ValueError('ambiguous_landing_proof')
+    if not external and not node.landing_sha and not node.promotion_run_id:
+        return None
+    return {'landing_sha': external.landing_sha if external else node.landing_sha,
+            'promotion_run_id': (external.promotion_run_id or None) if external else node.promotion_run_id}
+
+
 def _entry(node, ids, deferred):
     # A queue key can be an unbound placeholder. Never infer a Run or a Workflow declaration.
     disposition = 'archive' if node.status in _ARCHIVE else 'legacy_unresolved'
@@ -110,7 +120,9 @@ def _entry(node, ids, deferred):
     return {'legacy_run_id': node.run_id, 'node_id': ids[node.run_id], 'generation': 1, 'run_id': None,
             'status': node.status, 'placeholder': node.placeholder, 'disposition': disposition,
             'after': [ids[key] for key in node.after], 'priority': node.priority, 'no_pack': node.no_pack,
-            'deferred': deferred, 'lineage_digest': digest(asdict(node)),
+            'deferred': deferred is not None, 'lineage_digest': digest(asdict(node)),
+            'deferred_pin': {'tag': deferred.car.fixed_tag, 'head': deferred.car.head} if deferred else None,
+            'observed_landing': _landing(node),
             'observed_pin': {'tag': node.car.fixed_tag, 'head': node.car.head} if node.car else None}
 
 
@@ -139,7 +151,7 @@ def _project(target, revision, state, records):
     ids = {node.run_id: digest(['legacy-train/v1', target, node.run_id])[:32] for node in nodes}
     if len(set(ids.values())) != len(nodes):
         raise ValueError('mapping_collision')
-    entries = [_entry(node, ids, node.run_id in deferred) for node in nodes]
+    entries = [_entry(node, ids, deferred.get(node.run_id)) for node in nodes]
     dispatch = records['dispatch']
     if dispatch and dispatch.get('target') != target:
         raise ValueError('dispatch_target_mismatch')

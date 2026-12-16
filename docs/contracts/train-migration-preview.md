@@ -34,3 +34,35 @@ The pre-commit SQL hook and release CI explicitly scan storage and `train/store.
 `--ignore-noqa`. Neither root admits S608 baseline entries. Fixture tests use only static
 analysis for negative SQL. The Pack provider workflow is unchanged; it still runs the
 quality guard. No production SQL or ownership changes in this stage.
+
+## Offline receipt comparison
+
+`evolis.train.migration.reconcile_snapshot(snapshot, snapshot_sha256=..., target=..., evidence=...)`
+rebuilds the inventory from the same detached file. Never provide a live Profile. The
+inventory now distinguishes `deferred_pin` from `observed_pin` and includes the observed
+landing SHA and promotion owner. Regenerate an older manifest before comparison.
+
+The input is an independent, normalized fixture, not a provider adapter. Set `repository`
+to `HuAzurestar/hermes-evolis`, `target` to the inspected target and `manifest_digest`
+to the exact inventory digest. Four lists are required, even when empty:
+
+* `deliveries`: `{run_id, head, tag}`. Pins are immutable; a second Run ID does not
+  undo consumption of a fixed `(head, tag)`.
+* `landings`: `{delivery, landing_sha, promotion_run_id}`. Include the full delivery.
+  The promotion owner may be null for an external landing, not a multi-car merge.
+* `intents`: `{operation_id, kind, attempt, base_sha, head_sha, members}`. A positive
+  attempt and ordered, nonempty delivery records identify the proposed write. Kinds:
+  `publish`, `draft`, `ready`, `merge`, `tag`, `revert`.
+* `outcomes`: `{operation_id, intent_digest, status, result_sha}`. Use the canonical
+  `train.graph.digest([manifest_digest, intent])`. A `confirmed` merge needs the
+  landing SHA of each exact member under one owner. Other confirmed outcomes refer to
+  the intent head, not proof of landing. `unknown` and `not_written` require review,
+  never another send. Missing or conflicting outcomes are not evidence of absence.
+
+The digest uses sets of canonical records for each outer list, preserving inner member
+order. Equal redeliveries have no effect. Distinct operations of the same kind touching
+one pin require review. `matched_history` describes agreement of delivery and landing
+records only, not agreement with the queue. Inspect `node_issues`, `writes`, and the
+union of `blockers`; no previous inventory fence is cleared. The report never grants
+replay or cutover. A digest is not authentication or proof that the fixture is complete.
+This stage neither reads actual journals nor updates consumed markers or reservations.
