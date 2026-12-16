@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
-from evolis import development_entry, multica_intake, multica_integration, workspace
+from evolis import development_entry, multica_integration, workspace
 import test_dashboard_runs
 
 
@@ -539,7 +539,7 @@ class IntegrationBrowserTests(IntegrationFixture):
             return {'id': ISSUE, 'identifier': 'QA-42', 'status': 'todo', 'project_id': PROJECT,
                     'workspace_id': WORKSPACE}
 
-        with patch.object(multica_intake, '_read_json', side_effect=read_issue):
+        with patch('evolis.connectors.multica.multica_tracker.read_json', side_effect=read_issue):
             workflow, repository, (repo_dir, _), binding = development_entry.development_selection(
                 self.root, issue_url='QA-42')
         self.assertEqual((workflow, repository, repo_dir, binding['issue_id']),
