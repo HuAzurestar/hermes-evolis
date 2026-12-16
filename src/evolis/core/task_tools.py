@@ -9,6 +9,7 @@ import re
 from subprocess import TimeoutExpired
 from uuid import uuid4
 
+# deprecated (POLA-247): frozen direct tool providers; migrate only under the G5 matrix.
 from ..workflows.development import builtin_development as builtin
 from ..workflows.development import builtin_pipeline as pipeline
 from ..workflows.development import development_delivery as development
