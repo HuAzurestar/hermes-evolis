@@ -82,6 +82,46 @@ No credential, transport, permission or approval comes from the task arguments.
 The stock host leaves this unset. This change does not create a branch or
 install a workflow, grant or project policy on any host.
 
+### Owned staging capability (opt-in, isolated verification)
+
+`train.staging.StagingHost(request, owners, grants, receipts, clock, principal)` can be
+injected into a host's existing `pack_dispatch`, `pack_baseline` or `pack_subset`
+port. It **consumes** pre-existing refs and independently trusted records;
+it does not mint grants, create branches or install a production authority.
+The callbacks are host capabilities, never task arguments. The legacy
+adapter remains available for existing host contracts but cannot recover an
+owned intent. Each invocation gets its own binding, not a shared mutable pin.
+
+* `owners(full_ref)` must return exactly one immutable, bypass-disabled
+  ownership record with a positive generation, numeric repository, workflow
+  and actor IDs, and exact `ownership(plan)` scope. The scope includes the
+  canonical trigger digest, owner Run, operation, task, claim, binding epoch,
+  stop fence, assembly, policy, Git pins and full staging ref. A protected
+  branch alone, or a formal Pack grant for a diagnostic ref, is insufficient.
+* `grants(trigger_id)` must return exactly one independently approved,
+  unrevoked `workflow_dispatch` grant bound to that owner digest and valid
+  at the host clock (`valid_from <= now < expires_at`, Unix seconds).
+  `principal()` must identify the authenticated sender of the same transport
+  by numeric actor ID. The grant and owner must survive the final send fence
+  without replacement.
+  The original intent stores their digests and numeric pins, not credentials
+  or the approval record. Provider reads check the repository ID and tree;
+  the Await matcher also checks the numeric actor and repository on the run.
+* `receipts(trigger_id)` is a read-only trusted lookup of the original
+  dispatch result. It must return exactly one `workflow_dispatch` receipt
+  whose `intent_digest` covers the entire committed `pack_scope` (including
+  original time and watermark) and whose `response` contains the original
+  GitHub ID and URLs. Verify these against independent provider reads and
+  recheck the owner after reading refs. A grant expiring after the send does
+  not prevent read-only recovery or authorize another POST. Missing, stale
+  or ambiguous evidence leaves the intent unresolved, not a CI failure.
+
+These checks assume an authoritative host ledger and server-enforced
+immutability. Isolated tests exercise those interfaces with synthetic records;
+they do not establish either production guarantee.
+
+### Dispatch and readback
+
 The adapter checks the active workflow ID and path, exact develop and existing
 `pack-<trigger_id>` refs and the prior run watermark. A Run CAS records the
 `pack:<trigger_id>` intent and clock before any POST. A second preflight checks

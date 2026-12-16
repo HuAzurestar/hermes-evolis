@@ -98,11 +98,20 @@ def _time(value):
     return datetime.fromisoformat(value[:-1] + '+00:00')
 
 
+def _owned(pin, run):
+    if 'staging' not in pin:
+        return 'grant_digest' not in pin
+    owner = pin['staging']
+    actor, repo = run['actor']['id'], run['repository']['id']
+    return (_positive(actor) and _positive(repo) and actor == owner['actor_id'] and repo == owner['repository_id']
+            and owner['workflow_id'] == pin['workflow_id'] and bool(pin.get('grant_digest')))
+
+
 def matches_run(plan, pin, run, commit):
     ids = {'id': 'actions_run_id', 'run_attempt': 'actions_attempt', 'workflow_id': 'workflow_id'}
     if not all(_positive(run[k]) and _positive(pin[v]) and run[k] == pin[v] for k, v in ids.items()):
         return False
-    if run['run_attempt'] != 1 or pin['branch'] != staging_branch(plan):
+    if run['run_attempt'] != 1 or pin['branch'] != staging_branch(plan) or not _owned(pin, run):
         return False
     trigger = plan['trigger_id']
     return (plan['provider'] == 'github_actions' and plan['phase'] in ('pack', 'baseline', 'subset')

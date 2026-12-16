@@ -8,7 +8,7 @@ from ..connectors.github.pack_dispatch import (  # noqa: TID252 - relocatable He
     staging_branch,
     staging_matches,
 )
-from . import actions
+from . import actions, staging
 from .graph import digest
 
 __all__ = ['SUBSET', 'SUB_START', 'SUB_READ', 'BASE', 'BASE_READ', 'BASE_START', 'ROUTES', 'TRIAGE', 'KIND',
@@ -63,7 +63,10 @@ def _intent(snapshot, plan):
 def _scope(plan, port, now):
     branch = staging_branch(plan)
     # The host must check the protected staging ref and grant before the CAS and again at send.
-    grant = port.prepare(plan, branch)
+    try:
+        grant = port.prepare(plan, branch)
+    except (AttributeError, KeyError, TypeError, OSError, RuntimeError) as exc:
+        raise WorkspaceError('pack_dispatch_not_authorized') from exc
     if plan['phase'] != 'pack' and (not isinstance(grant, dict)
             or grant.get('workflow_id') != plan['original_workflow_id']
             or type(grant.get('after_run_id')) is not int
@@ -74,7 +77,8 @@ def _scope(plan, port, now):
             or type(grant.get('workflow_id')) is not int or grant['workflow_id'] <= 0
             or type(grant.get('after_run_id')) is not int or grant['after_run_id'] < 0):
         raise WorkspaceError('pack_dispatch_not_authorized')
-    return dict(trigger_id=plan['trigger_id'], branch=branch, workflow_id=grant['workflow_id'],
+    identity = {k: grant[k] for k in ('staging', 'grant_digest')} if 'staging' in grant else {}
+    return dict(**identity, trigger_id=plan['trigger_id'], branch=branch, workflow_id=grant['workflow_id'],
                 after_run_id=grant['after_run_id'], started_at=now,
                 not_before=datetime.fromtimestamp(now, timezone.utc).strftime(
                     '%Y-%m-%dT%H:%M:%SZ'))
@@ -92,14 +96,15 @@ def _pin(plan, scope, response):
 
 def _recover(plan, scope, port):
     # No listing by latest SHA. Require the original ID from the host plus an independent read.
-    response = port.lookup(dict(plan), dict(scope))
-    pin = _pin(plan, scope, response)
     try:
+        response = port.lookup(dict(plan), dict(scope))
+        pin = _pin(plan, scope, response)
         run = port.get(f"actions/runs/{pin['actions_run_id']}")
         commit = port.get('git/commits/' + plan['head_sha'])
         if actions.matches_run(plan, pin, run, commit) and staging_matches(plan, port.get):
+            staging.recheck(port, plan)
             return pin
-    except (KeyError, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError) as exc:
         raise WorkspaceError('pack_dispatch_reconcile_required') from exc
     raise WorkspaceError('pack_dispatch_reconcile_required')
 
@@ -126,6 +131,7 @@ def begin(snapshot, plan, authorize, host):
         port = getattr(host, _PORTS[plan['phase']], None)
         if port is None:
             raise WorkspaceError('pack_dispatch_not_authorized')
+        port = staging.bind(port, plan, scope)
         if scope is None:
             scope = _scope(plan, port, host.clock())
             authorize(reserve=True, write_key='pack:' + plan['trigger_id'], push_scope=scope)
@@ -133,7 +139,7 @@ def begin(snapshot, plan, authorize, host):
             body = dict(ref=scope['branch'], inputs={'trigger_id': plan['trigger_id']}, return_run_details=True)
             try:
                 response = port.dispatch(plan, path, body, authorize)
-            except (OSError, ValueError, RuntimeError) as exc:
+            except (AttributeError, KeyError, TypeError, OSError, ValueError, RuntimeError) as exc:
                 raise WorkspaceError('pack_dispatch_reconcile_required') from exc
             pin = _pin(plan, scope, response)
         else:
