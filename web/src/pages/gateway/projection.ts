@@ -221,6 +221,7 @@ export function delegationEvent(
       "Multica role: PDF builder",
     ].includes(wait.target);
   const subagent = wait.target === "Hermes subagent";
+  const development = wait.target === "Development Ready CI";
   const ci = [
     "Release CI (Ready)",
     "Release CD (fixed tag)",
@@ -235,18 +236,20 @@ export function delegationEvent(
     key: `delegation:${run_id}:${revision}`,
     kind: "Delegation",
     owner: { run_id, revision, current_task, issue, updated_at },
-    purpose,
+    purpose: development ? "等待开发就绪检查" : purpose,
     caller: "Evolis",
-    executor: external || subagent ? wait.target : unknownField,
-    service: ci ? "发布任务" : "委派任务",
+    executor: external || subagent || development ? wait.target : unknownField,
+    service: development ? "开发任务" : ci ? "发布任务" : "委派任务",
     transport: unknownField,
-    endpoint: external
-      ? "Multica 委派"
-      : subagent
-        ? "Hermes 子任务"
-        : ci
-          ? "发布检查"
-          : unknownField,
+    endpoint: development
+      ? "开发就绪检查"
+      : external
+        ? "Multica 委派"
+        : subagent
+          ? "Hermes 子任务"
+          : ci
+            ? "发布检查"
+            : unknownField,
     target: `${ci ? wait.target + " · " : ""}${row.summary || row.workflow_id} · ${current_task}`,
     status: "Waiting",
     result: "等待中，执行结果未知",

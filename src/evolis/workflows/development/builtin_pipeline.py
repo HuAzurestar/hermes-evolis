@@ -12,7 +12,7 @@ except ImportError:  # Python 3.10
     from tomli import loads as load_toml
 
 from ...connectors.github import github_delivery as gh
-from . import landing, release_ci
+from . import landing, landing_ci, release_ci
 from .builtin_development import _checkout_metadata, _matches, _read, legacy_roles, resolve_role, verify_targeted_test
 from .development_entry import EVOLIS, WORKFLOWS, configured_origin, workflow_for
 
@@ -542,11 +542,13 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
         ready_only = args == {'retry_ready': True} and args.get('retry_ready') is True
         gh._require(not args or args.keys() == {'merge'} and args['merge'] is True or ready_only and workflow == EVOLIS,
                     'Use empty args to verify landing, merge=true to request it, or retry_ready=true for an operator Ready request.')
-        if not args and pr.get('state') == 'open' and pr.get('draft') is False and landing.ready_blocker(snapshot):
-            _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
-            mode = (policy or {}).get('landing_mode', 'direct')
-            return {**facts, 'ready': False, 'state': ('manual_landing_required' if mode == 'manual'
-                                                      else 'github_checks_pending_or_blocked'), 'draft': False}
+        def read_open():
+            return _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)[1]
+
+        status = None if args else landing_ci.readback(snapshot, facts, pr, read_open,
+                                                       lambda **kw: _evolis_checks(cwd, facts, **kw))
+        if status:
+            return status
         if ready_only:
             gh._require(landing.ready_wait(snapshot)[1] and pr.get('merged') is not True
                         and (policy is None or policy['landing_mode'] != 'multica'),
@@ -557,9 +559,6 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
             _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)
             return {**facts, 'ready': False, 'state': 'maintainer_landing_unverified'}
         if args and pr.get('merged') is not True:
-            def read_open():
-                return _pr(snapshot, cwd, spec, prepared, reviewed['pr_number'], open_only=True)[1]
-
             if policy and policy['landing_mode'] == 'multica':
                 if request_maintainer is None or not binding(snapshot):
                     raise WorkspaceError('Maintainer landing is unavailable on this Run; no local write was attempted.')
@@ -571,8 +570,9 @@ def _execute(root, snapshot, cwd, tool, args, authorize, *, request_maintainer=N
                 return {**pending, **facts, 'ready': False}
             local_policy = policy or {'landing_mode': 'direct', 'auto_ready_on_approve': workflow == EVOLIS,
                                       'merge_method': 'squash' if workflow == EVOLIS else 'merge'}
+            ready = landing_ci.selector(snapshot, facts, pr)
             checks = ({'release_checkpoint': lambda: _release_ci(cwd, facts).get('id', 0),
-                       'release_checks': lambda after: _evolis_checks(cwd, facts, ready_after=after)}
+                       'release_checks': lambda after: _evolis_checks(cwd, facts, ready_after=after, ready=ready)}
                       if workflow == EVOLIS else {})
             pending = landing.execute_local(cwd, path, facts, local_policy, snapshot=snapshot, tool=LAND,
                                             read_open=read_open, authorize=authorize,

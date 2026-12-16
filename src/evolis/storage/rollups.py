@@ -16,6 +16,7 @@ from time import monotonic
 from typing import get_args
 
 from ..ports.trajectory import ErrorClass, FrictionCode, TrajectoryEvent  # noqa: TID252 - relocatable Hermes payload
+from .rollup_wal import ensure_wal, writer_folders
 
 __all__ = ['indexed', 'stop_index', 'refresh', 'notify_run_published', 'read_index', 'dimensions', 'metric_values',
            'installed_version']
@@ -420,20 +421,19 @@ def _sync_v1(root, db, safe):
 
 def refresh(root, project, safe):
     """One background reconciliation. Metadata checks never parse unchanged snapshots."""
-    folder = root / 'evolis'
-    if not folder.is_dir():
-        return
-    with closing(sqlite3.connect(folder / _INDEX, timeout=0.25)) as db:
-        db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
-            db.execute('PRAGMA journal_mode=WAL')
-        db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
-        runs_pending = _scan(root, db, project)
-        v1_pending = _sync_v1(root, db, safe)
-        events_pending = _sync_events(root, db, safe)
-        with db:
-            _set(db, 'runs_complete', int(not runs_pending))
-            _set(db, 'insights_complete', int(not runs_pending and not events_pending and not v1_pending))
+    for folder, staging in writer_folders(root / 'evolis', _INDEX):
+        with closing(sqlite3.connect(folder / _INDEX, timeout=0.25)) as db:
+            ensure_wal(db)
+            if staging:
+                continue  # Close the WAL seed before publication.
+            db.row_factory = sqlite3.Row
+            db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
+            runs_pending = _scan(root, db, project)
+            v1_pending = _sync_v1(root, db, safe)
+            events_pending = _sync_events(root, db, safe)
+            with db:
+                _set(db, 'runs_complete', int(not runs_pending))
+                _set(db, 'insights_complete', int(not runs_pending and not events_pending and not v1_pending))
 
 
 class _Worker:
