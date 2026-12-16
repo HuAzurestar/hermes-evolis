@@ -79,7 +79,7 @@ jobs:
           EVOLIS_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: python scripts/quality_guard.py
       - name: Check storage for interpolated SQL (no exemptions)
-        run: python -m ruff check --select S608 --ignore-noqa src/evolis/storage
+        run: python -m ruff check --select S608 --ignore-noqa src/evolis/storage src/evolis/train/store.py
       - name: Run unit tests against the installed package
         env:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.

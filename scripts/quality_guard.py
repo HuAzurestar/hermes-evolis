@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = PurePosixPath('src/evolis')
 CONFIG = SOURCE / 'core/config'
 STORAGE = SOURCE / 'storage'
+TRAIN_STORE = SOURCE / 'train/store.py'
 ANNOTATION_SCOPES = tuple(SOURCE / layer for layer in ('ports', 'contracts', 'core'))
 TYPING_MODULES = {'typing', 'typing_extensions'}
 BASELINES = {tool: f'quality/{tool}.jsonl' for tool in ('ruff', 'pyright')}
@@ -48,7 +49,8 @@ def source_path(path: str) -> bool:
 
 
 def non_baselinable(path: str, rule: str) -> bool:
-    return rule == 'invalid-syntax' or (rule == 'S608' and PurePosixPath(path).is_relative_to(STORAGE))
+    source = PurePosixPath(path)
+    return rule == 'invalid-syntax' or (rule == 'S608' and (source.is_relative_to(STORAGE) or source == TRAIN_STORE))
 
 
 def load_baseline(text: str, label: str) -> Counter[Key]:
