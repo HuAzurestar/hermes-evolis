@@ -15,6 +15,8 @@ __all__ = ['ContinuationRecovery', 'HOST_APPROVAL', 'HOST_APPROVAL_LABELS', 'exh
            'offer_scope_current', 'retry_input', 'same_scope']
 
 HOST_APPROVAL_LABELS = {'timeout': '宿主审批已过期：工具未执行，重试需重新许可',
+                        'cancelled': '宿主审批已撤回：工具未执行，重试需重新许可',
+                        'interrupted': '宿主审批已中断：工具未执行，重试需重新许可',
                         'denied': '宿主审批已拒绝：工具未执行，重试需重新许可',
                         'notify_failed': '宿主审批未能送达：工具未执行，需人工恢复'}
 _EXTERNAL_ACTIONS = frozenset(('external_review', 'external_role', 'external_release', 'child_result'))
