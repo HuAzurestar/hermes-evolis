@@ -207,6 +207,47 @@ it("keeps the selected wake slot across revisions without carrying receipts forw
   expect(next.status).toBe("Waiting");
   expect(next.stages).not.toContainEqual(["Consumed", "confirmed"]);
 });
+it("shows Development Ready CI as a logical target without claiming delivery", () => {
+  const q: Schema["RunSummary"] = {
+    ...run,
+    state: "Q",
+    current_task: "landing",
+    workflow_id: "evolis-development",
+  };
+  const detail: Schema["RunDetail"] = {
+    ...q,
+    task_states: { landing: "Q" },
+    pending_interaction: null,
+    wait_cause: null,
+    queued_delegation: {
+      target: "Development Ready CI",
+      issue_url: null,
+      wait_duration_ms: 1234,
+      retry_count: 0,
+    },
+  };
+  const event = delegationEvent(q, detail);
+  expect(event).toMatchObject({
+    executor: "Development Ready CI",
+    endpoint: "开发就绪检查",
+    purpose: "等待开发就绪检查",
+    service: "开发任务",
+    status: "Waiting",
+    transport: "未知",
+    trusted: null,
+    stages: [
+      ["已登记等待", "confirmed"],
+      ["返回结果", "unknown"],
+    ],
+  });
+  expect(
+    endpoints(event ? [event] : []).find((e) => e.key === "开发就绪检查")
+      ?.events,
+  ).toEqual([event]);
+  expect(
+    delegationEvent(q, { ...detail, revision: q.revision + 1 }),
+  ).toBeNull();
+});
 it("matches a redacted delegation only to its selected Q snapshot and task", () => {
   const q: Schema["RunSummary"] = { ...run, state: "Q" };
   const detail: Schema["RunDetail"] = {
