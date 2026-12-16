@@ -66,3 +66,32 @@ records only, not agreement with the queue. Inspect `node_issues`, `writes`, and
 union of `blockers`; no previous inventory fence is cleared. The report never grants
 replay or cutover. A digest is not authentication or proof that the fixture is complete.
 This stage neither reads actual journals nor updates consumed markers or reservations.
+
+## Disposable writer rehearsal
+
+`train.rehearsal.prepare_rehearsal` is read-only. It regenerates both reports and
+requires an existing, archive-only queue with no unresolved blockers. It binds target,
+backup hash, revision, normalized archive order, matched consumption proofs and report
+to the proposed owner and generation. This is not a production grant or a migration.
+
+Only `tests/train_rehearsal_fixture.py` implements writes. `Drill` creates its own
+private temporary SQLite database, with no path argument or host registration. It
+models the develop queue only. Run `python -B -m unittest discover -s tests -p
+'test_train_rehearsal.py'` against the installed package to reproduce the checks.
+
+* Under `BEGIN IMMEDIATE`, verify the backup and old revision, reject pending work,
+  import archive entries and consumption proofs, read back their digest, then compare
+  and swap the owner generation and insert the event before committing. A second
+  connection cannot update, replace or delete fenced legacy queue rows.
+* An exact operation retry returns `recorded`, not a fresh claim. A different payload
+  or owner cannot reuse an operation identity. The event, generation and new local
+  fact share the transaction. Fault tests abort the event insert after the earlier
+  mutations and inspect the reopened database, including transactional DDL.
+* Restoration requires matching ownership, revision, inventory and no unresolved
+  writes or new facts. Otherwise keep the fence and require forward repair. A clean
+  return advances both queue revision and generation and preserves the event log.
+  Replaying a historical switch cannot revive the old owner.
+
+No trigger, table or migration from the harness ships in the package. This does not
+fence real journal, admission or provider writers, prove crash recovery on the host,
+or authorize an active-queue conversion or a maintenance window.
