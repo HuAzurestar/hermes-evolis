@@ -166,6 +166,18 @@ def _failure_kind(exc):
     return 'tool_exec_error'
 
 
+def _development_wait(host: object, snapshot: object, caller: object, receipt: dict[str, object],
+                      turn_id: object) -> tuple[dict[str, object], dict[str, object]] | None:
+    admit = getattr(host, 'development_wait', None)
+    if admit is not None and receipt.get('tool_name') == pipeline.LAND:
+        try:
+            return admit(snapshot, caller, receipt, turn_id)
+        except (ControlDenied, WorkspaceError):
+            # A failed admission must never replay the already executed Ready write.
+            return None
+    return None
+
+
 def dispatch_task_tool(
     service, caller, task_name, tool_name: str, tool_args, *, turn_id=None, external=None,
 ) -> dict[str, Any]:
@@ -430,7 +442,8 @@ def dispatch_task_tool(
                     finished['status'] = 'error'
                     finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
-            waiting = None
+            waiting = _development_wait(cast('object', external), cast('object', latest), cast('object', caller),
+                                        cast('dict[str, object]', finished), cast('object', turn_id))
             if external is not None and tool_name in (promotion.REVIEW, promotion.LAND):
                 try:
                     waiting = external.promotion_dispatch_wait(latest, caller, finished, turn_id)
@@ -451,7 +464,7 @@ def dispatch_task_tool(
                 reply = {**reply, 'task_state': 'B', 'outcome': 'deferred_to_dashboard',
                          'interaction_id': approval_wait['interaction_id']}
             elif waiting:
-                op, wait_control = waiting
+                op, wait_control = cast('tuple[dict[str, object], dict[str, object]]', waiting)
                 store.commit(run_id, expected_revision=latest['revision'], task_states={task_name: 'Q'},
                              decision=finished, followup=op, control=wait_control)
                 reply = {**reply, 'task_state': 'Q', 'operation_id': op['operation_id']}

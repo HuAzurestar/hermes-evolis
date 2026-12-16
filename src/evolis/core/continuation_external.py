@@ -9,6 +9,7 @@ __all__ = ['ReleaseResult', 'current_completion', 'pending_release']
 
 _Row = Mapping[str, object]
 _RELEASE = 'promotion-release'
+_PROVIDERS = {'land-promote': _RELEASE, 'landing': 'development-ready-ci'}
 _IDENTITY = ('task_name', 'binding_id', 'claim_id', 'session_id', 'provider', 'operation_id', 'started_at', 'target')
 
 
@@ -29,9 +30,10 @@ class ReleaseResult:
 
 def _read_back(rows: Sequence[_Row], finish: _Row) -> bool:
     # An old dispatch can arrive late. Require a new, matching admission *after* the completion.
+    tool = 'evolis_development_confirm_landing' if finish.get('task_name') == 'landing' else 'evolis_land_promote'
     started: set[str] = set()
     for row in rows:
-        if row.get('tool_name') != 'evolis_land_promote' or any(
+        if row.get('tool_name') != tool or any(
                 row.get(k) != finish.get(k) for k in ('task_name', 'binding_id', 'claim_id')):
             continue
         call = row.get('call_id')
@@ -83,12 +85,12 @@ def _pending(rows: Sequence[_Row], index: int, stop: object, run_id: str, revisi
 
 def pending_release(snapshot: _Row, task: str) -> ReleaseResult | None:
     """Session cleanup and route refresh neither revoke a durable wait nor consume its result."""
-    if task != 'land-promote' or cast(_Row, snapshot['task_states']).get(task) != 'R':
+    if task not in _PROVIDERS or cast(_Row, snapshot['task_states']).get(task) != 'R':
         return None
     control = cast(_Row, snapshot.get('control') or {})
     binding = cast(_Row, control.get('binding') or {})
     claim = cast(Mapping[str, _Row], control.get('claims') or {}).get(task, {})
-    owner = dict(task_name=task, provider=_RELEASE, binding_id=binding.get('binding_id'),
+    owner = dict(task_name=task, provider=_PROVIDERS[task], binding_id=binding.get('binding_id'),
                  session_id=binding.get('session_id'), claim_id=claim.get('claim_id'))
     if (control.get('execution_allowed') is not True or claim.get('binding_id') != owner['binding_id']
             or not all(isinstance(v, str) and v and v != 'unknown' for v in owner.values())):
@@ -102,7 +104,7 @@ def pending_release(snapshot: _Row, task: str) -> ReleaseResult | None:
 
 def current_completion(snapshot: _Row, completion: _Row) -> bool:
     """Additional fencing only: never authorize a wake outside the dispatcher's candidate."""
-    if completion.get('provider') != _RELEASE:
+    if completion.get('provider') not in _PROVIDERS.values():
         return True
     result = pending_release(snapshot, str(completion.get('task_name')))
     return result is not None and cast(Sequence[_Row], snapshot['decisions'])[result.revision - 1] == completion

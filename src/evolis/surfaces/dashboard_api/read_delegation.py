@@ -20,7 +20,12 @@ _UUID = re.compile(r'[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}')
 _SLUG = r'[a-z0-9][a-z0-9-]{0,79}'
 _ISSUE_KEY = r'[A-Z0-9]{1,64}-[0-9]{1,20}'
 _MATH_LABELS = {'lean': 'Lean', 'writer': 'Writer', 'pdf-builder': 'PDF builder'}
-_PROVIDER_LABELS = {'multica-review': 'Multica review', 'math-role': 'Multica role', 'multica-role': 'Multica role'}
+_PROVIDER_LABELS = {
+    'development-ready-ci': 'Development Ready CI',
+    'multica-review': 'Multica review',
+    'math-role': 'Multica role',
+    'multica-role': 'Multica role',
+}
 _WAIT_STARTS = {('await_operation', 'launching'), ('external_operation_started', 'waiting')}
 
 
