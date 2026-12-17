@@ -13,6 +13,7 @@ import {
   type Observation,
 } from "./projection.js";
 import { Coverage, useDelegation } from "./Evidence.js";
+import { CiEvidence } from "./CiEvidence.js";
 import "./gateway.css";
 
 const initial = {
@@ -162,6 +163,7 @@ function Desk({ profile, root }: { profile: string; root: string }) {
         </span>
       </div>
       <Coverage panel={panel} />
+      {panel && <CiEvidence rows={rows} root={root} />}
       {(queued.length > 0 || lookup) && (
         <div className="gw-bar">
           <label>
