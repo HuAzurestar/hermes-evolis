@@ -20,6 +20,8 @@ generic_child_env = environment.generic_child_env
 WorkspaceError = workspace.WorkspaceError
 github_repository = workspace.github_repository
 
+_ASCII_SPACE = 32
+_ASCII_DEL = 127
 CONFIG = Path('evolis/integrations/multica.json')
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _NAME = re.compile(r'[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}')
@@ -68,7 +70,7 @@ def _url(value):
         if (u.scheme == 'https' and u.hostname and u.username is None and u.password is None
                 and u.port != 0 and not u.query and not u.fragment
                 and re.fullmatch(r'(?:/[a-zA-Z0-9_-]+)*/?', u.path)
-                and all(32 < ord(c) < 127 and c not in '\\%?#' for c in value)
+                and all(_ASCII_SPACE < ord(c) < _ASCII_DEL and c not in '\\%?#' for c in value)
                 and re.fullmatch(r'(?:[a-zA-Z0-9.-]+|\[[a-fA-F0-9:]+\])(?::[0-9]+)?', u.netloc)):
             return u
     except (ValueError, TypeError, AttributeError):
@@ -84,11 +86,11 @@ def _server(url):
 
 def _text(value, limit=160):
     return (isinstance(value, str) and 0 < len(value) <= limit and bool(value.strip())
-            and not any(ord(c) < 32 or ord(c) == 127 for c in value))
+            and not any(ord(c) < _ASCII_SPACE or ord(c) == _ASCII_DEL for c in value))
 
 
 def _cli_path(path):
-    if (not isinstance(path, str) or any(ord(c) < 32 or ord(c) == 127 for c in path)
+    if (not isinstance(path, str) or any(ord(c) < _ASCII_SPACE or ord(c) == _ASCII_DEL for c in path)
             or not Path(path).is_absolute() or Path(path.rstrip(' .')).suffix.lower() in ('.cmd', '.bat')):
         raise WorkspaceError('Multica cli_path must be an absolute executable path, not a batch file.')
     return path

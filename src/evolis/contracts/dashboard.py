@@ -33,6 +33,9 @@ __all__ = [
     'openapi_document',
 ]
 
+_ASCII_SPACE = 32
+_ASCII_DEL = 127
+
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
 Repository = Annotated[str,
                        StringConstraints(pattern=r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$')]
@@ -155,7 +158,9 @@ class QueuedDelegation(WireModel):
             try:
                 url = urlsplit(value)
                 valid = (url.hostname and url.username is None and url.password is None
-                         and '\\' not in value and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                         and '\\' not in value and not any(
+                             ord(char) < _ASCII_SPACE or ord(char) == _ASCII_DEL for char in value
+                         )
                          and '/issues/' in url.path and url.path.rsplit('/issues/', 1)[1].strip('/'))
             except ValueError:
                 valid = False

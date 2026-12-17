@@ -10,6 +10,8 @@ from urllib.parse import parse_qs
 
 from ...adapters.hermes import updates
 
+_MAX_FORM_BYTES = 1024
+
 
 class ReleaseCheck:
     def __init__(self, version, shutdown):
@@ -142,7 +144,8 @@ def install_request(service, *, headers, origin, query, data):
     if (headers.get_all('Origin') != [origin]
             or headers.get('Sec-Fetch-Site') not in (None, 'same-origin')):
         return HTTPStatus.FORBIDDEN
-    if (query or len(data) > 1024 or headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']):
+    if (query or len(data) > _MAX_FORM_BYTES
+            or headers.get_all('Content-Type') != ['application/x-www-form-urlencoded']):
         return HTTPStatus.BAD_REQUEST
     try:
         fields = parse_qs(data.decode('ascii'), strict_parsing=True, max_num_fields=4)
