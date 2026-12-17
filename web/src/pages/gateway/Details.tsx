@@ -1,4 +1,5 @@
 import { Sequence, snapshot } from "./Sequence.js";
+import { CiGaps } from "./CiEvidence.js";
 import { OwnerHistory } from "./Evidence.js";
 import { safeIssueLink, Timestamp } from "../readViews.js";
 import {
@@ -93,8 +94,12 @@ export function EventDetails({
         点击记录查看证据 · 圆点仅表示该方状态。操作 ID
         与逐跳序号未接入，无法回放中间消息。
       </p>
+      {(delegation?.target === "Release CI (Ready)" ||
+        delegation?.target === "Development Ready CI") && <CiGaps />}
       {wake && (
         <dl className="gw-receipts">
+          <dt>唤醒范围</dt>
+          <dd>当前人工答复，不是 CI 回执</dd>
           <dt>宿主签收</dt>
           <dd>无独立签收证据</dd>
           <dt>原 Run 消费</dt>
