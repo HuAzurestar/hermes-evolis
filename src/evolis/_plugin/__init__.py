@@ -582,8 +582,8 @@ def _register_run_tools(ctx):
                 except (TypeError, ValueError):
                     blocked = None
                 if blocked == {'error': scope.ask.marker + ' deferred to Dashboard.'}:
-                    scope.ask.begin()
-            if scope.ask and scope.ask.wait:
+                    scope.receipt = scope.ask.begin_native()
+            if scope.ask and (scope.receipt is not None or scope.ask.wait):
                 # post_tool_call is observational, and some host paths emit it
                 # after this frame. Only execution middleware can replace output.
                 if scope.receipt is None:
@@ -657,9 +657,8 @@ def _register_run_tools(ctx):
             if scope and scope.ask:
                 ask = scope.ask
                 if stage == 'request' and not ask.wait:
-                    ask.begin()
+                    scope.receipt = ask.begin_native()
                     scope.request_id = request_id
-                    ask.bridge.start()
                 elif stage == 'resolved' and scope.request_id == request_id:
                     scope.outcome = outcome
                 elif stage == 'post' and ask.wait:
@@ -685,8 +684,9 @@ def _register_run_tools(ctx):
                                   dict(task_name=owner[1], reason='Native Hermes clarification', mode='question',
                                        questions=fields), owner=owner)
                         scope.ask = ask
-                        if not ask.surface:
-                            return {'action': 'block', 'message': ask.marker + ' deferred to Dashboard.'}
+                        block = ask.native_block
+                        if block:
+                            return {'action': 'block', 'message': block}
                         return {'action': 'modify', 'args': {'questions': ask.native_form()}}
                     if owner and owner[2] == 'B':
                         snapshot = service.bound_run(caller)
