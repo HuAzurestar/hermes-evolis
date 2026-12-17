@@ -89,7 +89,63 @@ class GatewayBrowserTests(TestCase):
                 self.assertIn(label, pane.inner_text())
                 self.assertIn(state, rows.inner_text())
                 self.assertEqual(case.read()['revision'], before['revision'])
+            # Keep a non-first selection as a second source appears. Replaying
+            # the same snapshots must not append duplicate events or arrows.
+            self.site.server.events.append(Event('other', 'private-body', datetime.now(timezone.utc), 24))
+            desk.get_by_role('button', name='刷新投影').click()
+            hook = rows.filter(has_text='Hook')
+            hook.get_by_role('button').click()
+            expect(pane).to_contain_text('24 B')
+            for _ in range(2):
+                page.context.set_offline(True)
+                expect(desk).to_contain_text('连接中断')
+                with page.expect_response(lambda r: 'view=workbench' in r.url and r.status == 200):
+                    page.context.set_offline(False)
+                expect(desk.get_by_role('button', name='刷新投影')).to_be_enabled()
+                expect(rows).to_have_count(2)
+                expect(hook).to_have_attribute('data-selected', 'true')
+                expect(pane.locator('[data-kind=ack]')).to_have_count(1)
+                expect(pane.locator('[data-kind=consumed]')).to_have_count(0)
             print('empty → accepted → consumed, GET only', site, flush=True)
+        self.assertEqual(refused, [])
+
+    def test_pr_without_ci_receipts_is_not_a_gateway_event(self):
+        case = self.case
+        before = case.read()
+        control = before['control']
+        control['development_issue'] = {'repository': 'example/project'}
+        case.store.commit(case.run_id, expected_revision=before['revision'], task_states={}, control=control,
+                          decision=dict(kind='task_tool_finished', tool_name='evolis_review_promote', status='ok',
+                                        result=dict(pr_number=17, pr_url='https://github.com/example/project/pull/17')))
+        refresh(case.root, project_indexed_run, safe_identifier)
+        site = self.site.browser_site(case.root, False)
+        refused = []
+        with sync_playwright() as pw, pw.chromium.launch() as browser:
+            page = browser.new_page(service_workers='block', viewport={'width': 390, 'height': 844})
+            page.route('**/*', read_only(site, refused))
+            page.goto(site + '/p/default/runs?desk=gateway')
+            desk = page.get_by_role('region', name='Gateway', exact=True)
+            pick = desk.get_by_label('核对 CI')
+            expect(pick).to_be_visible()
+            pick.select_option(index=1)
+            panel = desk.get_by_role('region', name='CI 证据', exact=True)
+            expect(panel).to_contain_text('example/project#17')
+            for stage in ('CI 完成', '回执到达', '唤醒原会话', '原 Run 消费'):
+                expect(panel.get_by_text(stage, exact=True)).to_have_count(1)
+            expect(panel.get_by_role('link', name='原 Run')).to_have_attribute('href', '/p/default/runs/' + case.run_id)
+            expect(desk.locator('tbody tr')).to_have_count(0)
+            self.capture(page, 'ci-gaps', True)
+            # An unrelated service receipt must neither displace the selected PR nor fill any CI gap.
+            page.context.set_offline(True)
+            expect(desk).to_contain_text('连接中断')
+            self.site.server.events.append(Event('other', 'private-body', datetime.now(timezone.utc), 12))
+            page.context.set_offline(False)
+            expect(desk.locator('tbody tr')).to_have_count(1)
+            expect(panel.get_by_text('未知', exact=True)).to_have_count(4)
+            expect(panel).to_contain_text('example/project#17')
+            expect(panel.locator('.gw-hop')).to_have_count(0)
+            pick.select_option(index=0)
+            expect(panel).to_have_count(0)
         self.assertEqual(refused, [])
 
     def test_delegation_is_opt_in_and_revision_scoped(self):
