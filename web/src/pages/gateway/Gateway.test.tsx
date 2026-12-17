@@ -93,6 +93,7 @@ it.each([
     expect(html).toContain("A &lt;test&gt;");
     expect(html).not.toMatch(/private-|Retry stage/);
     expect(html).toContain("Hermes 宿主");
+    expect(html).toContain("当前人工答复，不是 CI 回执");
     expect(endpoints([event]).find((s) => s.kind === "Wake")?.events).toEqual([
       event,
     ]);
@@ -133,10 +134,48 @@ it("preserves unavailable and incomplete sources without exposing a different Pr
   expect(html).toContain("暂无可见回执");
   expect(html).not.toMatch(/2026-02-03|Healthy|private-/);
 });
+const pr = {
+  ...run,
+  repository: "example/project",
+  pr_number: 17,
+  pr_url: "https://github.com/example/project/pull/17",
+};
+it("offers a validated PR without creating CI events or copying private labels", () => {
+  const client = new QueryClient();
+  client.setQueryData(["lab", "runs", "infinite", { sort: "updated_desc" }], {
+    pages: [
+      {
+        items: [
+          pr,
+          { ...pr, run_id: "a".repeat(32), pr_url: "https://other.invalid" },
+          pr,
+        ],
+        complete: true,
+        next_cursor: null,
+      },
+    ],
+    pageParams: [undefined],
+  });
+  client.setQueryData(["lab", "system"], panel);
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <Gateway profile="lab" root="/p/lab" />
+    </QueryClientProvider>,
+  );
+  expect(html.match(/example\/project#17/g)).toHaveLength(1);
+  expect(html).toContain("0 / 0 条可见记录");
+  expect(html).not.toMatch(/other.invalid|private-|gw-hop/);
+});
 it("hides cached receipts and private labels in a read-only preview", () => {
   const client = new QueryClient();
   client.setQueryData(["lab", "runs", "infinite", { sort: "updated_desc" }], {
-    pages: [{ items: [wake("consumed")], complete: true, next_cursor: null }],
+    pages: [
+      {
+        items: [{ ...pr, wake_delivery: wake("consumed").wake_delivery }],
+        complete: true,
+        next_cursor: null,
+      },
+    ],
     pageParams: [undefined],
   });
   client.setQueryData(["lab", "system"], {
@@ -151,7 +190,9 @@ it("hides cached receipts and private labels in a read-only preview", () => {
   );
   expect(html).toContain("预览模式");
   expect(html).not.toContain(id);
-  expect(html).not.toMatch(/2026-02-03|原 Run 已确认消费|Profile 不匹配/);
+  expect(html).not.toMatch(
+    /2026-02-03|原 Run 已确认消费|Profile 不匹配|核对 CI/,
+  );
 });
 it("does not link by time, infer transport from a host, or use a process as an endpoint", () => {
   const [event, hook] = observations(
@@ -240,6 +281,32 @@ it("shows Development Ready CI as a logical target without claiming delivery", (
       ["返回结果", "unknown"],
     ],
   });
+  for (const target of [
+    "Development Ready CI",
+    "Release CI (Ready)",
+    "Release CD (fixed tag)",
+    "Multica review",
+  ]) {
+    const item = delegationEvent(q, {
+      ...detail,
+      queued_delegation: {
+        issue_url: null,
+        wait_duration_ms: 1234,
+        retry_count: 0,
+        target,
+      },
+    });
+    if (!item) throw new Error("expected a matched Q snapshot");
+    const html = renderToStaticMarkup(
+      <QueryClientProvider client={new QueryClient()}>
+        <EventDetails profile="lab" event={item} root="/p/lab" />
+      </QueryClientProvider>,
+    );
+    expect(html.includes("CI 完成")).toBe(
+      target === "Development Ready CI" || target === "Release CI (Ready)",
+    );
+    expect(html).not.toMatch(/data-kind="(ack|consumed|result)"/);
+  }
   expect(
     endpoints(event ? [event] : []).find((e) => e.key === "开发就绪检查")
       ?.events,

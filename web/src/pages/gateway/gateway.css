@@ -363,6 +363,19 @@
   background: currentColor;
   border-radius: 50%;
 }
+.gw .gw-ci-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+  gap: 0.5rem;
+  margin-block: 0.6rem;
+}
+.gw-ci-stages > div {
+  border-left: 2px solid var(--dashboard-line);
+  padding-left: 0.55rem;
+}
+.gw-note a {
+  overflow-wrap: anywhere;
+}
 .gw-receipts {
   margin-block: 0.6rem;
 }
