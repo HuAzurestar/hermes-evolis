@@ -214,7 +214,7 @@ def _rpc_result(response, method):
         error = response['error']
         data = error.get('data') if isinstance(error, dict) else None
         reason = data.get('reason') if isinstance(data, dict) else None
-        if reason == 'not_found' and method == 'session.info':
+        if reason == 'not_found' and method in ('session.info', 'session.resume'):
             raise GatewayBridgeError('dead', 'session_not_found')
         if reason == 'not_found' and method == 'approval.pending':
             # A stored, idle session need not have a live approval queue.
