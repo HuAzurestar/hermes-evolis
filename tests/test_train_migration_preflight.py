@@ -1,0 +1,188 @@
+"""Detached migration preflight against a separately observed synthetic authority."""
+
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import asdict
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from evolis.storage.database import Database
+from evolis.train.graph import digest
+from evolis.train.migration import MigrationSource, preflight_migration
+from evolis.train.rehearsal import prepare_rehearsal
+from evolis.train.store import preview_migration
+from evolis.workflows.merge_train.planning import Car
+from evolis.workflows.merge_train.queue import RunNode
+
+__all__: list[str] = []
+_OBSERVATIONS = 2
+
+
+def _coverage(evidence):
+    # Independent producer: count each semantic row once, never reorder members inside it.
+    records = {'intents', 'outcomes', 'deliveries', 'landings'}
+    return digest({k: sorted({digest(row) for row in v}) if k in records else v for k, v in evidence.items()})
+
+
+class PreflightTests(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.snapshot = self.root / 'detached.db'
+        self.db = Database.for_profile(self.root)
+        delivery = dict(run_id='1' * 32, head='a' * 40, tag='0.3.29.20261209000000.001')
+        car = Car('release-20261209000000-001', delivery['head'], fixed_tag=delivery['tag'])
+        proof = dict(landing_sha='c' * 40, promotion_run_id='e' * 32)
+        node = RunNode(delivery['run_id'], car, status='landed', landing_sha=proof['landing_sha'],
+                       promotion_run_id=proof['promotion_run_id'])
+        with self.db.connect() as writer, closing(sqlite3.connect(self.snapshot)) as backup:
+            writer.execute('INSERT INTO train_queue VALUES (?, ?, ?)',
+                           ('develop', 1, json.dumps({'nodes': [asdict(node)]})))
+            writer.backup(backup)
+            backup.execute('PRAGMA journal_mode=DELETE')
+        self.pin = hashlib.sha256(self.snapshot.read_bytes()).hexdigest()
+        manifest = preview_migration(self.snapshot, snapshot_sha256=self.pin, target='develop')['manifest_digest']
+        intent = dict(operation_id='merge:1', kind='merge', attempt=1, base_sha='b' * 40,
+                      head_sha=delivery['head'], members=[delivery])
+        receipt = dict(operation_id='merge:1', intent_digest=digest([manifest, intent]),
+                       status='confirmed', result_sha=proof['landing_sha'])
+        self.evidence: dict = dict(repository='HuAzurestar/hermes-evolis', target='develop', manifest_digest=manifest,
+                             intents=[intent], outcomes=[receipt], deliveries=[delivery],
+                             landings=[dict(proof, delivery=delivery)])
+        self.export: dict = dict(repository=self.evidence['repository'], target='develop', source_id='fixture-a',
+                                 revision=1, manifest_digest=manifest, journal_revision=4, journal_complete=True,
+                                 operation_count=1, pending_writes=0, evidence_digest=_coverage(self.evidence))
+
+    def source(self, change=None, **changes):
+        pin = self.export | (change or {}) | changes
+        return MigrationSource(pin, pin.copy)
+
+    def plan(self, source, evidence=None):
+        return prepare_rehearsal(self.snapshot, snapshot_sha256=self.pin, target='develop', source=source,
+                                 evidence=self.evidence if evidence is None else evidence)
+
+    def reject(self, message, action, *args):
+        try:
+            action(*args)
+        except ValueError as exc:
+            if message not in str(exc):
+                raise
+        else:
+            self.fail(f'Expected {message}')
+
+    def test_matched_read_only_report_and_rehearsal_bind_journal_generation(self):
+        observe = Mock(return_value=self.export)
+        before = self.snapshot.read_bytes(), self.snapshot.stat().st_mtime_ns, deepcopy(self.evidence)
+        with patch.object(Database, 'connect', side_effect=AssertionError('writer opened')):
+            result = preflight_migration(self.snapshot, snapshot_sha256=self.pin, target='develop',
+                                         source=MigrationSource(self.export, observe), evidence=self.evidence)
+            plan = self.plan(self.source())
+            newer = self.plan(self.source(journal_revision=5))
+            repeated = self.plan(self.source(), self.evidence | {'outcomes': self.evidence['outcomes'] * 2})
+        if before != (self.snapshot.read_bytes(), self.snapshot.stat().st_mtime_ns, self.evidence):
+            self.fail('Modified inputs')
+        if (observe.call_count != _OBSERVATIONS or result['blockers'] or result['cutover_allowed']
+                or result['replay_allowed']):
+            self.fail(result)
+        if result['source_digest'] != digest(self.export) or result['report_digest'] != plan.report_digest:
+            self.fail('Report did not bind the checkpoint')
+        if plan != repeated or plan.identity(owner='lab', generation=1) == newer.identity(owner='lab', generation=1):
+            self.fail('Wrong repeat or stale identity')
+
+    def test_missing_or_malformed_observations_fail_closed(self):
+        self.reject('migration_source_required', self.plan, None)
+        self.reject('missing_source_checkpoint', self.plan, MigrationSource(self.export, Mock(return_value=None)))
+        for key in self.export:
+            incomplete = self.export.copy()
+            del incomplete[key]
+            with self.subTest(key=key):
+                self.reject('Field required', MigrationSource, incomplete, Mock())
+                self.reject('Field required', self.plan, MigrationSource(self.export, Mock(return_value=incomplete)))
+        for change in [dict(pending_writes=False), dict(journal_complete=1), dict(revision=True),
+                       dict(operation_count=-1), dict(source_id=''), dict(override=True)]:
+            with self.subTest(change=change):
+                self.reject('validation error', self.source, change)
+
+    def test_independent_inventory_must_match_even_when_stable(self):
+        for change in [dict(target='main'), dict(revision=2), dict(manifest_digest='f' * 64)]:
+            self.reject('source_inventory_mismatch', self.plan, self.source(**change))
+        self.reject('incomplete_journal', self.source, dict(journal_complete=False))
+        self.reject('incomplete_journal', self.source, dict(journal_revision=0))
+        self.reject('pending_write', self.source, dict(pending_writes=1))
+        self.reject('journal_coverage_mismatch', self.plan, self.source(operation_count=2))
+        self.reject('journal_coverage_mismatch', self.plan, self.source(evidence_digest='d' * 64))
+
+    def test_deleted_pair_and_consistent_substitution_do_not_escape_coverage(self):
+        empty = self.evidence | {'intents': [], 'outcomes': []}
+        self.reject('journal_coverage_mismatch', self.plan, self.source(), empty)
+        altered = deepcopy(self.evidence)
+        altered['intents'][0]['attempt'] = 2
+        altered['outcomes'][0]['intent_digest'] = digest([altered['manifest_digest'], altered['intents'][0]])
+        self.reject('journal_coverage_mismatch', self.plan, self.source(), altered)
+        unknown = deepcopy(self.evidence)
+        unknown['outcomes'][0].update(status='unknown', result_sha=None)
+        self.reject('write_unresolved', self.plan, self.source(evidence_digest=_coverage(unknown)), unknown)
+
+    def test_changes_during_preflight_are_not_accepted(self):
+        for key, value in [('source_id', 'fixture-b'), ('revision', 2), ('manifest_digest', 'b' * 64),
+                           ('journal_revision', 5), ('operation_count', 2), ('evidence_digest', 'f' * 64)]:
+            with self.subTest(key=key):
+                read = Mock(side_effect=[self.export, self.export | {key: value}])
+                self.reject('migration_source_changed', self.plan, MigrationSource(self.export, read))
+        for change, error in [(dict(pending_writes=1), 'pending_write'),
+                              (dict(journal_complete=False), 'incomplete_journal')]:
+            read = Mock(side_effect=[self.export, self.export | change])
+            self.reject(error, self.plan, MigrationSource(self.export, read))
+        mutable = self.export.copy()
+        source = MigrationSource(mutable, lambda: mutable)
+        mutable['journal_revision'] += 1
+        self.reject('migration_source_changed', self.plan, source)
+
+    def test_late_pending_write_blocks_even_with_a_matching_merge_receipt(self):
+        with self.db.connect() as writer:
+            writer.execute('CREATE TABLE pending (operation_id TEXT PRIMARY KEY)')
+
+            def observe():
+                with closing(sqlite3.connect(self.db.path.as_uri() + '?mode=ro', uri=True)) as reader:
+                    count = reader.execute('SELECT count(*) FROM pending').fetchone()[0]
+                    return self.export | {'pending_writes': count}
+
+            def concurrent_read(*args, **kwargs):
+                view = preview_migration(*args, **kwargs)
+                writer.execute("INSERT INTO pending VALUES ('late')")
+                return view
+
+            source = MigrationSource(observe(), observe)
+            with patch('evolis.train.migration.preview_migration', side_effect=concurrent_read):
+                self.reject('pending_write', self.plan, source)
+            if not observe()['pending_writes'] or hashlib.sha256(self.snapshot.read_bytes()).hexdigest() != self.pin:
+                self.fail('Lost the concurrent marker or changed the snapshot')
+
+    def test_pinned_wal_reader_does_not_establish_freshness(self):
+        sql = "SELECT revision FROM train_queue WHERE target='develop'"
+        uri = self.db.path.as_uri() + '?mode=ro'
+
+        def fresh():
+            with closing(sqlite3.connect(uri, uri=True)) as reader:
+                return self.export | {'revision': reader.execute(sql).fetchone()[0]}
+
+        with self.db.connect() as writer, closing(sqlite3.connect(uri, uri=True)) as pinned:
+            if writer.execute('PRAGMA journal_mode=WAL').fetchone() != ('wal',):
+                self.fail('WAL unavailable')
+            pinned.execute('BEGIN')
+            initial = pinned.execute(sql).fetchone()
+            source = MigrationSource(fresh(), fresh)
+            writer.execute('BEGIN IMMEDIATE')
+            writer.execute('UPDATE train_queue SET revision=revision+1')
+            self.plan(source)  # Not committed yet.
+            writer.commit()
+            if pinned.execute(sql).fetchone() != initial or fresh()['revision'] == initial[0]:
+                self.fail('Expected distinct read generations')
+            self.reject('migration_source_changed', self.plan, source)
+            self.reject('source_inventory_mismatch', self.plan, MigrationSource(fresh(), fresh))

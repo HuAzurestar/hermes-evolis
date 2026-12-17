@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from evolis.storage.database import Database
 from evolis.train.graph import digest
+from evolis.train.migration import MigrationSource, reconcile_snapshot
 from evolis.train.rehearsal import Rehearsal, prepare_rehearsal
 from evolis.train.store import preview_migration
 
@@ -87,7 +88,20 @@ class Drill:
         return preview_migration(self.path, snapshot_sha256=self.checksum(), target='develop')
 
     def prepare(self, evidence):
-        plan = prepare_rehearsal(self.path, snapshot_sha256=self.checksum(), target='develop', evidence=evidence)
+        # Simulate a settled external journal. The target's unresolved table is a separate
+        # last line of defence, checked in the takeover transaction even if the source is clean.
+        report = reconcile_snapshot(self.path, snapshot_sha256=self.checksum(), target='develop', evidence=evidence)
+        count = len(report['writes'])
+        journal = dict(source_id='drill', repository=evidence['repository'], target='develop',
+                       operation_count=count, journal_revision=count, evidence_digest=report['evidence_digest'],
+                       journal_complete=True, pending_writes=0)
+
+        def observe():
+            view = self.preview()
+            return dict(journal, revision=view['revision'], manifest_digest=view['manifest_digest'])
+
+        plan = prepare_rehearsal(self.path, snapshot_sha256=self.checksum(), target='develop', evidence=evidence,
+                                 source=MigrationSource(observe(), observe))
         self.prepared[plan.report_digest] = plan
         return plan
 

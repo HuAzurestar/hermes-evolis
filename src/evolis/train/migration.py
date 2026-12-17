@@ -1,6 +1,8 @@
 """Compare detached train snapshots with independent, normalized offline evidence. Never replay."""
 
 from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -9,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .graph import digest
 from .store import preview_migration
 
-__all__ = ['reconcile_snapshot']
+__all__ = ['MigrationSource', 'preflight_migration', 'reconcile_snapshot']
 
 _Key = Annotated[str, Field(pattern=r'^[a-zA-Z0-9_.:-]{1,128}$')]
 _Sha = Annotated[str, Field(pattern=r'^[a-f0-9]{40}$')]
@@ -56,6 +58,41 @@ class _Evidence(_Record):
     landings: list[_Landing]
     intents: list[_Intent]
     outcomes: list[_Outcome]
+
+
+class _Checkpoint(_Record):
+    source_id: _Key
+    repository: Literal['HuAzurestar/hermes-evolis']
+    target: Literal['develop', 'main']
+    revision: Annotated[int, Field(gt=0)]
+    manifest_digest: _Digest
+    journal_revision: Annotated[int, Field(ge=0)]
+    operation_count: Annotated[int, Field(ge=0)]
+    evidence_digest: _Digest
+    journal_complete: bool
+    pending_writes: Annotated[int, Field(ge=0)]
+
+
+@dataclass(frozen=True, init=False)
+class MigrationSource:
+    """A trusted export checkpoint and an independent, fresh, read-only observation per call.
+
+    The producer must atomically observe queue and journal, advancing journal_revision on
+    every mutation. Count distinct operations, including unresolved ones. Never derive the
+    current observation from the candidate file or reuse a pinned SQLite read transaction.
+    """
+
+    _captured: _Checkpoint
+    _read_current: Callable[[], dict]
+
+    def __init__(self, captured: dict, read_current: Callable[[], dict]) -> None:
+        object.__setattr__(self, '_captured', _checkpoint(captured))
+        object.__setattr__(self, '_read_current', read_current)
+
+    def verify(self) -> _Checkpoint:
+        if _checkpoint(self._read_current()) != self._captured:
+            raise ValueError('migration_source_changed')
+        return self._captured
 
 
 def _evidence_digest(bundle):
@@ -215,6 +252,10 @@ def reconcile_snapshot(snapshot: Path, *, snapshot_sha256: str, target: str, evi
     """Recreate the preview, not a caller-edited projection. Receipts never remove inventory fences."""
     bundle = _Evidence.model_validate(evidence)
     view = preview_migration(snapshot, snapshot_sha256=snapshot_sha256, target=target)
+    return _reconcile(view, bundle, target)
+
+
+def _reconcile(view, bundle, target, *, source_digest=None):
     if bundle.target != target or bundle.manifest_digest != view['manifest_digest']:
         raise ValueError('evidence_scope_changed')
     reasons = set(view['blockers'])
@@ -226,4 +267,39 @@ def reconcile_snapshot(snapshot: Path, *, snapshot_sha256: str, target: str, evi
               'matched_history': sorted(digest(row.model_dump()) for row in consumed.values()),
               'node_issues': nodes, 'writes': writes, 'blockers': sorted(reasons),
               'cutover_allowed': False, 'replay_allowed': False}
+    if source_digest is not None:
+        report['source_digest'] = source_digest
     return {**report, 'report_digest': digest(report)}
+
+
+def _checkpoint(raw: dict) -> _Checkpoint:
+    if not isinstance(raw, dict):
+        raise ValueError('missing_source_checkpoint')
+    checkpoint = _Checkpoint.model_validate(raw)
+    if not checkpoint.journal_complete or checkpoint.journal_revision < checkpoint.operation_count:
+        raise ValueError('incomplete_journal')
+    if checkpoint.pending_writes:
+        raise ValueError('pending_write')
+    return checkpoint
+
+
+def preflight_migration(snapshot: Path, *, snapshot_sha256: str, target: str, evidence: dict,
+                        source: MigrationSource) -> dict:
+    """Check an independent inventory before and after reconciliation. Never reserve or cut over.
+
+    The checkpoint covers the normalized evidence set, not merely the IDs supplied by a caller.
+    Even a clean result must be revalidated under the future writer's exclusive fence.
+    """
+    if not isinstance(source, MigrationSource):
+        raise ValueError('migration_source_required')
+    expected = source.verify()
+    bundle = _Evidence.model_validate(evidence)
+    view = preview_migration(snapshot, snapshot_sha256=snapshot_sha256, target=target)
+    if (expected.target != target or expected.revision != view['revision']
+            or expected.manifest_digest != view['manifest_digest']):
+        raise ValueError('source_inventory_mismatch')
+    report = _reconcile(view, bundle, target, source_digest=digest(expected.model_dump()))
+    if expected.operation_count != len(report['writes']) or expected.evidence_digest != report['evidence_digest']:
+        raise ValueError('journal_coverage_mismatch')
+    source.verify()
+    return report

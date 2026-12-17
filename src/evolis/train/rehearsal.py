@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .graph import digest
-from .migration import reconcile_snapshot
+from .migration import MigrationSource, preflight_migration
 from .store import preview_migration
 
 __all__ = ['Rehearsal', 'prepare_rehearsal']
@@ -37,10 +37,12 @@ class Rehearsal:
             raise ValueError('forward_repair_required')
 
 
-def prepare_rehearsal(snapshot: Path, *, snapshot_sha256: str, target: str, evidence: dict) -> Rehearsal:
+def prepare_rehearsal(snapshot: Path, *, snapshot_sha256: str, target: str, evidence: dict,
+                      source: MigrationSource) -> Rehearsal:
     """Read a detached backup again. Never accept pre-cleared blockers or replay old approvals."""
-    report = reconcile_snapshot(snapshot, snapshot_sha256=snapshot_sha256, target=target, evidence=evidence)
     view = preview_migration(snapshot, snapshot_sha256=snapshot_sha256, target=target)
+    report = preflight_migration(snapshot, snapshot_sha256=snapshot_sha256, target=target,
+                                 evidence=evidence, source=source)
     if report['manifest_digest'] != view['manifest_digest']:
         raise ValueError('inventory_changed')
     if report['blockers']:
