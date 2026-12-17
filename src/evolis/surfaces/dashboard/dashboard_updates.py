@@ -1,8 +1,8 @@
 """Explicit local Dashboard requests for the uv-managed updater."""
 
+import os
 from html import escape
 from http import HTTPStatus
-import os
 from secrets import compare_digest, token_urlsafe
 from threading import Lock, Thread, Timer
 from time import monotonic

@@ -1,8 +1,8 @@
 """Hermes Profile identity and Evolis installer ownership."""
 
 import os
-from pathlib import Path
 import re
+from pathlib import Path
 
 DEFAULT_PROFILE = 'evolis'
 PLUGIN_ID = 'evolis'

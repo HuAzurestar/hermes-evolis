@@ -1,6 +1,6 @@
 """Release policy shared by GitHub CI and the controlled promotion tool."""
-from datetime import datetime
 import re
+from datetime import datetime
 
 REPO = 'HuAzurestar/hermes-evolis'
 ORIGIN = f'https://github.com/{REPO}.git'

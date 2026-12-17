@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
-from dataclasses import dataclass
-from datetime import datetime
-from importlib.metadata import PackageNotFoundError, distribution
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+from base64 import b64encode
+from dataclasses import dataclass
+from datetime import datetime
+from importlib.metadata import PackageNotFoundError, distribution
+from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING
 
