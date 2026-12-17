@@ -45,6 +45,16 @@ class ArchitectureGuardTest(unittest.TestCase):
     def source(self, path: str, text: str) -> None:
         self.write(f'{guard.SOURCE}/{path or "__init__.py"}', text)
 
+    def test_reverse_ledger_includes_retired_sources_and_equal_count_swaps(self) -> None:
+        prior = {'a -> b', 'c -> d'}
+        actual = {'a -> x', 'a -> b'}
+        self.assertEqual(guard.reverse_ledger(actual, prior, 'base'), [
+            'Reverse imports vs base: 2 (net +0, added 1, removed 1)',
+            '  a: 2 (net +1, added 1, removed 0)',
+            '  c: 0 (net -1, added 0, removed 1)',
+            '  + a -> x', '  - c -> d',
+        ])
+
     def test_direction_and_relative_fromlist_in_nested_scopes(self) -> None:
         self.source('core/engine.py', 'from ..ports import protocol\n'
                     'if False:\n    from ..adapters import provider as host\n'
@@ -214,8 +224,10 @@ class ArchitectureGuardTest(unittest.TestCase):
         forged = new.baseline()
         config = guard.linter_settings(contract(tuple(new.linter_edges)))
         self.assertEqual(guard.check_current(new, forged), [])
-        errors, notes = guard.check_base(self.root, ref, forged, config)
-        self.assertEqual(notes, [])
+        errors, notes = guard.check_base(self.root, ref, forged, config, actual=set(new.reverse))
+        self.assertIn('  evolis.core.consumer: 1 (net +0, added 1, removed 1)', notes)
+        self.assertIn('  + evolis.core.consumer -> evolis.surfaces.two', notes)
+        self.assertIn('  - evolis.core.consumer -> evolis.surfaces.one', notes)
         self.assertEqual(len(errors), 5)
         for label in ('reverse_imports', 'private_imports', 'missing_all', 'ceiling grew', 'new exception'):
             with self.subTest(label=label):
