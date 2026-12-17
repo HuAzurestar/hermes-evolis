@@ -15,6 +15,7 @@ PLAN = 'evolis_math_paper_plan'
 REVIEW = 'evolis_math_pdf_review'
 _HEAD = re.compile(r'[0-9a-f]{40}')
 _WINDOWS_DEVICE = re.compile(r'CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9¹²³]', re.I)
+_MAX_PORTABLE_PATH_CHARS = 1024
 REVISION_REASON_MAX = 4000
 REVIEW_LINKS = {'baseline_pdf_url': 'Original PDF', 'redline_pdf_url': 'Full redline PDF', 'pr_url': 'GitHub PR'}
 _REVISIONS = {'proof': ROLE_ORDER, 'writing': ROLE_ORDER[1:],
@@ -29,7 +30,7 @@ def paper_only(snapshot):
 
 
 def _portable_path(value):
-    if not isinstance(value, str) or not value or len(value) > 1024:
+    if not isinstance(value, str) or not value or len(value) > _MAX_PORTABLE_PATH_CHARS:
         return False
     forbidden = '<>:"\\|?*'
     parts = value.split('/')

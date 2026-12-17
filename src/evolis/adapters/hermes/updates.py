@@ -28,6 +28,7 @@ CHANNELS = {'stable': re.compile(rf'{NUMBER}\.{NUMBER}'),
             'preview': re.compile(rf'{NUMBER}\.{NUMBER}\.{NUMBER}'),
             'test': re.compile(rf'({NUMBER}\.{NUMBER}(?:\.{NUMBER})?)\.([0-9]{{14}})\.([0-9a-f]{{3}})')}
 OID = re.compile(r'[a-f0-9]{40}')
+_PATCH_VERSION_DOTS = 2
 CREATE_NO_WINDOW = 0x08000000
 
 
@@ -47,7 +48,7 @@ class Release:
         if match := CHANNELS['test'].fullmatch(self.tag):
             base, stamp, anchor = match.groups()
             # Published two-component tags have legacy .dev metadata. Never relabel them.
-            phase = 'post' if base.count('.') == 2 else 'dev'
+            phase = 'post' if base.count('.') == _PATCH_VERSION_DOTS else 'dev'
             return Version(f'{base}.{phase}{stamp}+g{anchor}')
         return Version(self.tag)
 
