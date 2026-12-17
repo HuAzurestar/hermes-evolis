@@ -76,6 +76,51 @@ class DesktopIdentityTests(unittest.TestCase):
         if any(m == 'prompt.submit' for m, _ in self.host.calls):
             self.fail('identity mismatch reached submission')
 
+    def test_missing_desktop_on_resume_retains_reason_and_retry_until_consumed(self):
+        host = self.host
+        host.missing_method = 'session.resume'
+        outcome = host.resume(wire.LOCAL_ID)
+        if [method for method, _ in host.calls] != ['session.resume']:
+            self.fail('missing session reached submission')
+
+        # Feed the wire result into a disposable detached Run's durable retry path.
+        delivery = DetachedDeliveryTests()
+        self.addCleanup(delivery.doCleanups)
+        delivery.setUp()
+        case = delivery.case
+        delivery.resume.return_value = outcome
+        delivery.state.enqueue(delivery.snap, delivery.offer['delivery_id'], 'cli_resume')
+        delivery.owner.retry_clarify(delivery.retry, delivery.snap)
+        status = run_wake_status(case.root, case.read())
+        report = current_wake_diagnostics(case.root, case.read()) or {}
+        attempt = report['current_attempt']
+        if not status or (status.state, status.reason) != ('rejected', 'session_not_found'):
+            self.fail(str(status))
+        if not status.retry_at or attempt['failure_stage'] != 'resume' or report['retry_at'] <= attempt['at']:
+            self.fail('missing bounded resume diagnostics')
+        if wire.SENSITIVE in str(report) or delivery.offer['delivery_id'] in str(report):
+            self.fail('private Gateway response or delivery marker disclosed')
+
+        # A restored target is not retried before backoff or after admission.
+        host.missing_method = None
+        delivery.resume.side_effect = lambda *_: host.resume(wire.LOCAL_ID, delivery.message)
+        delivery.owner.retry_clarify(delivery.retry, case.read())
+        delivery.resume.assert_called_once()
+        delivery.state.clock = lambda: report['retry_at'] + 1
+        delivery.owner.retry_clarify(delivery.retry, case.read())
+        delivery.owner.retry_clarify(delivery.retry, case.read())
+        if [method for method, _ in host.calls].count('prompt.submit') != 1:
+            self.fail('expected a single submission on recovery')
+        first = case.cont.consume(case.caller, 'recovered', delivery.message)
+        replay = case.cont.consume(case.caller, 'duplicate', delivery.message)
+        if 'context' not in first or replay.get('action') != 'block':
+            self.fail('expected one accepted turn and one blocked replay')
+        delivery.owner.register_wake_handler('clarify', lambda s, d: delivery.owner.retry_clarify(delivery.retry, s, d))
+        delivery.owner.sweep()
+        events = [e['kind'] for e in case.observed() if e.get('delivery_id') == delivery.offer['delivery_id']]
+        if delivery.state.requests() or sorted(events) != ['delivery_accepted', 'delivery_consumed']:
+            self.fail('delivery not settled exactly once')
+
     def test_invalid_mount_or_owner_change_after_resume_never_submits(self):
         for flags in [{'authority_epoch': True}, {'subscription_id': ' '}, {'stored_session_id': wire.SID}]:
             self.overrides = flags
