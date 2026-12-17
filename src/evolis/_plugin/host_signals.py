@@ -82,7 +82,7 @@ _MAX_TURNS = 128
 _MAX_SIGNALS = 64
 _TRANSIENT_MODEL = ('timeout', 'server_error', 'overloaded')
 _HUMAN_APPROVALS = ('once', 'session', 'always')
-_APPROVAL_BLOCKS = ('denied', 'timeout', 'notify_failed')
+_APPROVAL_BLOCKS = ('denied', 'timeout', 'notify_failed', 'cancelled', 'interrupted')
 
 
 def model_disconnect(reason, retryable, retry_count, max_retries):
@@ -319,7 +319,8 @@ class HostRecovery:
 
     def approval_response(self, **facts):
         key, choice = self._approval_key(facts), facts.get('choice')
-        if key is None or choice not in (*_HUMAN_APPROVALS, 'deny', 'timeout', 'cancelled', 'notify_failed'):
+        outcomes = (*_HUMAN_APPROVALS, 'deny', 'timeout', 'cancelled', 'interrupted', 'notify_failed')
+        if key is None or choice not in outcomes:
             return
         with self.approval_lock:
             if ((entry := self.invocations.get(key)) and entry[2] == 'waiting'
@@ -367,7 +368,7 @@ class HostRecovery:
             self.invocations[key] = (*entry[:2], 'finished')
         scope, _, choice = entry
         blocked = choice if choice in _APPROVAL_BLOCKS else native
-        if choice == 'cancelled' or (not blocked and choice not in _HUMAN_APPROVALS):
+        if not blocked and choice not in _HUMAN_APPROVALS:
             return False
         snapshot = self.service.bound_run(caller)
         if blocked:
