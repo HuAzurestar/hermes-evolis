@@ -12,11 +12,11 @@ tasks:
   - id: develop
     uses: bundled-development-self-test
     rely: [prepare]
-    prompt: '先提交实际工作锚点；按 develop 基线和本次 UTC 时间确定候选包版本 x.y.N.post<yyyymmddhhmmss>+g<工作锚点前三位>，提交版本并在最终 head 自测。同目标修订保留已定版本；若切换目标，将最新 develop 纳入工作分支，重新确定版本并测试。不要求提前在远端创建热测分支。'
+    prompt: '先核实范围和已有答复；仅本地则止于本地候选，只读则不写。授权内修复、重测和提交不重复请示。宿主审批走原生路径，不询问是否在场或能否申请审批，拒绝或超时不自动重提。仅针对会改变行动的缺失决定提问。先提交实际工作锚点；按 develop 基线和本次 UTC 时间确定候选包版本 x.y.N.post<yyyymmddhhmmss>+g<工作锚点前三位>，提交版本并在最终 head 自测。同目标修订保留已定版本；若切换目标，将最新 develop 纳入工作分支，重新确定版本并测试。不要求提前在远端创建热测分支。'
   - id: review
     uses: bundled-development-evolis-review
     rely: [develop]
-    prompt: '先调用 evolis_development_collaborate(publish: true)：回读本 Run 已自测的 head、创建新的 release-* 并快进 work-*、打开或更新 Draft。明确切换目标时再附最新 develop 的完整 base_sha；旧未合并 Draft 被标废，旧分支不改动。draft_published 仅确认发布；随后用返回的 pr_number 调用协作工具开始评审。不得把工单正文当作发布授权。'
+    prompt: '核对已有答复和当前候选；仅本地、禁止推送或暂停派审时尊重止点，不重复请示。宿主审批不询问是否在场，超时或拒绝不自动重提。仅在有新风险或缺少必要决定时提问。发布获准后先调用 evolis_development_collaborate(publish: true)：回读本 Run 已自测的 head、创建新的 release-* 并快进 work-*、打开或更新 Draft。明确切换目标时再附最新 develop 的完整 base_sha；旧未合并 Draft 被标废，旧分支不改动。draft_published 仅确认发布；随后用返回的 pr_number 调用协作工具开始评审。不得把工单正文当作发布授权。'
   - id: acceptance
     uses: bundled-development-targeted-handoff
     rely: [review]

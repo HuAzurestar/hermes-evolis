@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import time
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 from ..workflows.math_paper import builtin_math_paper
@@ -13,6 +13,7 @@ from .continuation import clarify_wake_offer
 from .secrets.env_secrets import secret_transaction, validate_env_name
 from .run_store import RunConflictError
 from .continuation_alerts import retain_host_wait, stalled_clear, stalled_receipt
+from .continuation_recovery import same_scope
 from .session_binding import active_block, require_current_turn
 
 
@@ -179,6 +180,30 @@ def _wait(snapshot, task, claim, turn, call, spec, **facts):
                 **{'from': 'R', 'to': 'B'}, **facts)
 
 
+def require_fresh_question(workflow: str, decisions: list[dict[str, object]], wait: dict[str, object]) -> None:
+    """Check the last decision before presentation and again on the commit revision."""
+    if (workflow != 'evolis-development' or wait['task_name'] not in ('develop', 'review')
+            or 'development_approval_call' in wait or 'pdf_review_offer' in wait):
+        return
+    # Delivery, session cleanup and routing do not change a business decision.
+    noise = {'continuation_offer', 'interaction_wake', 'work_budget_sample', 'session_ended', 'route_refresh'}
+    recent = (row for row in reversed(decisions) if row['kind'] not in noise)
+    result = next(recent, None)
+    # Hermes can append a separate idle clear; Dashboard embeds it in the result.
+    if (result and result['kind'] == 'stalled_alert_cleared' and result.get('source') == 'hermes'
+            and same_scope(result, wait)):
+        result = next(recent, None)
+    if (not result or result['kind'] != 'interaction_result' or result.get('reason') != 'sufficient'
+            or not same_scope(result, wait) or 'development_approval' in result or 'development_declined' in result):
+        return
+    prior = next(recent, None)
+    if (prior and prior['kind'] == 'interaction_wait' and same_scope(prior, wait)
+            and prior.get('interaction_id') == result.get('interaction_id')
+            and prior.get('interaction_spec') == wait['interaction_spec']):
+        raise StaleInteraction('Question already answered on this claim. Check the receipt and scope; '
+                               'do not infer permission or retry a blocked operation.')
+
+
 def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, turn_id, call_id, reason, mode,
                       questions=None, env_vars=None):
     snapshot = _snapshot(store, run_id, expected_revision)
@@ -196,6 +221,9 @@ def begin_interaction(store, run_id, *, expected_revision, task_name, claim_id, 
         if math_workflow.review_result(snapshot, task_name, claim_id, offer['identity']):
             raise StaleInteraction('This PDF review offer already has an answer.')
         wait['pdf_review_offer'] = call
+    if mode == 'question':
+        require_fresh_question(cast(str, snapshot['definition']['id']),
+                               cast(list[dict[str, object]], snapshot['decisions']), dict(wait))
     return _commit(store, run_id, expected_revision, decision=wait, task_states={task_name: 'B'})
 
 
