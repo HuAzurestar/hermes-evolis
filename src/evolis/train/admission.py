@@ -58,7 +58,7 @@ def single(root, fleet, revision, key) -> int:
     state = fleet.storage.snapshot(require_schema=True)
     queue = fleet.decode(state['queue'], state['inbox'])
     if queue.revision != revision or queue.state.paused:
-        raise QueueChanged('stale_queue')
+        raise QueueChanged('Train queue or dispatch changed; reload before continuing')
     board = state['board']
     try:
         # Without declarations the exact pinned Fleet remains authoritative. On mixed boards
