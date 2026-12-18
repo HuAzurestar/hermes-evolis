@@ -10,7 +10,7 @@ from ..core.workflow import read_workflow_definition  # noqa: TID252 - relocatab
 from ..storage.train_queue import QueueChanged  # noqa: TID252 - relocatable Hermes payload
 from .graph import HEAT, PROMOTE, assembly, digest, project
 
-__all__ = ['single']
+__all__ = ['require_single', 'single']
 
 
 def _identity(root, key):
@@ -49,6 +49,12 @@ def _check_plan(root, nodes, queue, key):
     first = tuple(car['source_run_id'] for car in batches[0]['cars']) if batches else ()
     if first != (key,) or queue.plan.batches[:1] != (first,):
         raise QueueChanged('conflicting_train_plans')
+
+
+def require_single(root, nodes, queue, key):
+    if not _managed(root, nodes, key):
+        raise QueueChanged('unmanaged_source')
+    _check_plan(root, nodes, queue, key)
 
 
 def single(root, fleet, revision, key) -> int:

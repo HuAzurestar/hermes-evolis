@@ -26,6 +26,13 @@ def _empty():
             'tail_selection': None, 'reservation_revision': 0, 'tail_holder': None}
 
 
+def _retired_tail(tail, dispatch, fence):
+    if (tail and dispatch and dispatch['phase'] == 'completed'
+            and tail['fence'] == [fence[0] - 1, fence[1] - 1, fence[2]]):
+        return tail['operation_id']
+    return None
+
+
 def _snapshot(conn, target):
     row = conn.execute('SELECT revision, state_json FROM train_queue WHERE target = ?', (target,)).fetchone()
     inbox = admissions(conn, target)
@@ -45,6 +52,7 @@ def _snapshot(conn, target):
     return {'revision': revision, 'queue': row, 'dispatch': dispatch, 'inbox': inbox, 'board': board,
             'tail_selection': saved['selection'] if saved else None,
             'reservation_revision': tail['revision'] if tail else 0,
+            'previous_tail_operation_id': _retired_tail(tail, dispatch, fence),
             'epoch': epoch, 'tail_fence': fence, 'tail_holder': holder}
 
 
@@ -116,7 +124,30 @@ class QueueStorage:
             view = _snapshot(conn, self.target)
             return view if detail else view['queue']
 
-    def publish(self, expected: int, nodes: list, record: dict) -> dict:
+    def _advance(self, conn, view, record, payload):
+        choice = record['choice']
+        previous = view['previous_tail_operation_id']
+        if (self.target != 'develop' or not previous or previous != choice['previous_tail_operation_id']
+                or view['epoch'] != choice['expected_target_epoch'] or view['inbox']['cars']
+                or view['queue'][0] != choice['expected_queue_revision']):
+            raise QueueChanged('stale_first_choice')
+        preview = view['board'].get('last_preview')
+        if preview and preview != previous:
+            current = load_run(conn, 'train-selection:' + preview)
+            if current and current['selection']['revision'] == view['revision']:
+                raise QueueChanged('new_selection_claimed')
+        changed = conn.execute(
+            'UPDATE train_queue SET revision = revision + 1, state_json = ? WHERE target = ? AND revision = ?',
+            (payload, self.target, view['queue'][0]),
+        )
+        if changed.rowcount != 1:
+            raise QueueChanged('stale_queue')
+        append_audit(conn, 'merge_train.queue_changed', actor=record['actor'], details={
+            'operation': 'select_first', 'target': self.target, 'revision': view['queue'][0] + 1,
+            'operation_id': record['receipt']['operation_id'], 'proof': choice,
+        })
+
+    def publish(self, expected: int, nodes: list, record: dict, *, advance: str | None = None) -> dict:
         """Commit local DAG and operation together. No external action is implied."""
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
@@ -128,7 +159,14 @@ class QueueStorage:
             if view['revision'] != expected:
                 raise QueueChanged('stale_revision')
             board = view['board']
-            if record['receipt']['action'] != 'preview':
+            action = record['receipt']['action']
+            if (action == 'select_first') != (advance is not None):
+                raise QueueChanged('invalid_first_choice')
+            if advance is not None:
+                self._advance(conn, view, record, advance)
+            if action == 'preview':
+                board['last_preview'] = record['receipt']['operation_id']
+            else:
                 board['last_edit'] = board['revision'] + 1
             commit_board(conn, {**board, 'nodes': nodes}, record)
             return record['receipt']

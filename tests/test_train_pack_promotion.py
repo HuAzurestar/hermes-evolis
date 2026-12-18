@@ -137,6 +137,9 @@ class NativePromotionTests(TestCase):
         sample = dict(snapshot, decisions=[*snapshot['decisions'], *events])
         if release.approval(sample, 'publish', facts) is not None:
             self.fail('Exact control case failed')
+        changed_base = 'a' * 40 if facts['base_sha'] != 'a' * 40 else 'b' * 40
+        if release.approval(sample, 'publish', dict(facts, base_sha=changed_base)) is None:
+            self.fail('An old publication approval survived a new train base')
         for field in ('anchor', 'readback_digest', 'manifest_digest', 'selection_digest', 'trigger_id'):
             changed = dict(facts['train']['native'], **{field: 'changed'})
             altered = dict(facts, train=dict(facts['train'], native=changed))

@@ -803,7 +803,7 @@ export interface paths {
         /** @description Workflow intents, bindings and hard dependencies. */
         get: operations["getTrainDag"];
         put?: never;
-        /** @description Edit local intents, never launch a Run. */
+        /** @description Edit intents or select one car before a retired tail. Never dispatch. */
         post: operations["editTrainDag"];
         delete?: never;
         options?: never;
@@ -1258,6 +1258,8 @@ export interface components {
              * @constant
              */
             preview_only: true;
+            /** Previous Tail Operation Id */
+            previous_tail_operation_id: string | null;
             /** Queue Revision */
             queue_revision: number;
             /** Revision */
@@ -3194,6 +3196,35 @@ export interface components {
              */
             state: "pending" | "scheduled" | "backoff" | "rejected" | "consumed";
         };
+        /** SelectFirst */
+        SelectFirst: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "select_first";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: "select-single-before-tail";
+            /** Expected Queue Revision */
+            expected_queue_revision: number;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Target Epoch */
+            expected_target_epoch: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
+            /** Previous Tail Operation Id */
+            previous_tail_operation_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+        };
         /** SetDependencies */
         SetDependencies: {
             /**
@@ -3455,7 +3486,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "declare" | "set_deps" | "set_policy" | "bind" | "remove" | "preview";
+            action: "declare" | "set_deps" | "set_policy" | "bind" | "remove" | "preview" | "select_first";
             /** Committed Revision */
             committed_revision: number;
             /** Operation Id */
@@ -9238,7 +9269,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["DeclareWorkflow"] | components["schemas"]["SetDependencies"] | components["schemas"]["SetPolicy"] | components["schemas"]["BindDelivery"] | components["schemas"]["RemoveIntent"];
+                "application/json": components["schemas"]["DeclareWorkflow"] | components["schemas"]["SetDependencies"] | components["schemas"]["SetPolicy"] | components["schemas"]["BindDelivery"] | components["schemas"]["RemoveIntent"] | components["schemas"]["SelectFirst"];
             };
         };
         responses: {

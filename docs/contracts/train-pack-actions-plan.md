@@ -373,3 +373,32 @@ The projection reads one local SQLite snapshot, not a live provider. It
 contains no claim/approval tokens or raw journal. Legacy nullable await and
 approval fields do not establish live authority. Preview remains read-only
 with respect to execution; no polling action starts or approves a Workflow.
+
+### Manual single before a retired tail (POLA-241)
+
+After the front lands with successful smoke, read `getTrainAssembly` or
+`evolis train assembly show --output json`. A non-null `previous_tail_operation_id`
+links to the **historical** selection; it does not mean the next source is eligible.
+Read `getTrainSelection` and `getTrainDag` at the same revision. To explicitly
+move the next independent, ready source before that exact expired group, submit
+`editTrainDag` as an authenticated operator with CSRF. Send `action=select_first`,
+`confirm=select-single-before-tail`, a new UUID `idempotency_key`, the observed
+`expected_revision`, `expected_queue_revision`, `expected_target_epoch`,
+`previous_tail_operation_id`, promotion `node_id` and `generation`, and `source_run_id`.
+Never send this on refresh. This is a group-level decision, not an edit to the
+old selection or a generic node eligibility action.
+
+Both planners must still put the frozen pins before that source, in order.
+This action breaks FIFO ties only: it never changes priorities, removes edges,
+skips a different group, or overrides line overlap, a pause or a newer active claim.
+It moves the selected source to the front as `no_pack` and increments the promotion
+generation. Board and queue revisions each advance once in one transaction, so the
+combined revision increases by two. `resource_ref` is the chosen source. Read back
+`getTrainOperation`, DAG and assembly; on conflict refresh and require a new choice.
+Identical retries return the original receipt, not a second change. The CLI reads
+these receipts; it does not grant write authority.
+
+This neither prepares nor reserves the car. Prepare on the new queue revision and
+request dispatch separately after the normal live checks. Keep the old tail for
+audit. Re-preview, claim and assemble it anew on the landed base, then obtain fresh
+CI and approval; never reuse the historical operation, build or authorization.

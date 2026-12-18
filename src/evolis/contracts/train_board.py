@@ -7,8 +7,8 @@ from pydantic import Field, StringConstraints
 from .dashboard_mutations import Count, RunId, WireModel
 
 __all__ = ['AssemblyPreview', 'AssemblySelection', 'AssemblyTail', 'AssemblyView', 'BindDelivery', 'DagEdit',
-           'DagView', 'DeclareWorkflow', 'NativeDispatchReceipt', 'SetDependencies', 'SetPolicy', 'TrainOperation',
-           'board_operations']
+           'DagView', 'DeclareWorkflow', 'NativeDispatchReceipt', 'SelectFirst', 'SetDependencies', 'SetPolicy',
+           'TrainOperation', 'board_operations']
 
 Digest = Annotated[str, StringConstraints(pattern='^[a-f0-9]{64}$')]
 Identifier = Annotated[str, StringConstraints(pattern='^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$')]
@@ -59,7 +59,16 @@ class RemoveIntent(ChangeNode):
     confirm: Literal['remove-unstarted']
 
 
-DagEdit = Annotated[DeclareWorkflow | SetDependencies | SetPolicy | BindDelivery | RemoveIntent,
+class SelectFirst(ChangeNode):
+    action: Literal['select_first']
+    source_run_id: RunId
+    previous_tail_operation_id: RunId
+    expected_target_epoch: Count
+    expected_queue_revision: Count
+    confirm: Literal['select-single-before-tail']
+
+
+DagEdit = Annotated[DeclareWorkflow | SetDependencies | SetPolicy | BindDelivery | RemoveIntent | SelectFirst,
                     Field(discriminator='action')]
 
 
@@ -78,7 +87,7 @@ class AssemblyPreview(BoardMutation):
 class TrainOperation(WireModel):
     operation_id: RunId
     committed_revision: Count
-    action: Literal['declare', 'set_deps', 'set_policy', 'bind', 'remove', 'preview']
+    action: Literal['declare', 'set_deps', 'set_policy', 'bind', 'remove', 'preview', 'select_first']
     resource_ref: RunId | Digest
     status: Literal['succeeded']
 
@@ -248,6 +257,7 @@ class AssemblyView(BoardView):
     unlinked_source_run_ids: list[RunId]
     batches: list[AssemblyBatch]
     first_batch_comparison: FirstBatchComparison
+    previous_tail_operation_id: RunId | None
     blocked: list[RunId]
     waiting: list[AssemblyWait]
     preview_only: Literal[True]
@@ -257,7 +267,8 @@ def board_operations(operation, parameter):
     target = [parameter('target', Literal['develop'], default='develop', description='Only develop is available.')]
     identity = parameter('operation_id', RunId, location='path', description='Committed local operation.')
     operation('/train/dag', 'getTrainDag', 'Workflow intents, bindings and hard dependencies.', DagView)
-    operation('/train/dag', 'editTrainDag', 'Edit local intents, never launch a Run.', TrainOperation, body=DagEdit)
+    operation('/train/dag', 'editTrainDag', 'Edit intents or select one car before a retired tail. Never dispatch.',
+              TrainOperation, body=DagEdit)
     operation('/train/assembly', 'getTrainAssembly',
               'Compare first batches without reordering or authorizing dispatch.', AssemblyView, target)
     operation('/train/assembly', 'previewTrainAssembly', 'Record exact preview only; never dispatch.',

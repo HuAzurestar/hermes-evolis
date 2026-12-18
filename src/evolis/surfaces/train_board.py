@@ -16,6 +16,7 @@ from evolis.contracts.train_board import (
     BindDelivery,
     DagView,
     DeclareWorkflow,
+    SelectFirst,
     SetDependencies,
     SetPolicy,
     TrainOperation,
@@ -25,6 +26,7 @@ from evolis.core.workflow import read_workflow_definition
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueChanged, QueueStorage
 from evolis.train.graph import HEAT, assembly, digest, project, validate
+from evolis.train.overtake import select_first
 from evolis.train.preview import compare_first
 from evolis.train.receipts import dispatch_receipt
 from evolis.workflows.merge_train.fleet import Fleet
@@ -93,6 +95,7 @@ class TrainBoard:
         return AssemblyView.model_validate({
             **self.view, 'schema_id': 'train.assembly.v1', 'dispatch_slot': self.slot,
             'deferred_source_run_ids': self.deferred, 'preview_only': True, 'batches': groups,
+            'previous_tail_operation_id': self._state.get('previous_tail_operation_id'),
             'first_batch_comparison': compare_first(self._state, self._queue, groups, self.rows, self.sources),
             'unlinked_source_run_ids': [key for key in self.sources if key not in linked],
             'waiting': waiting, 'blocked': [n['node_id'] for n in waiting],
@@ -140,13 +143,20 @@ class TrainBoard:
         if edit.expected_revision != self.view['revision']:
             raise QueueChanged('stale_revision')
         nodes = [dict(n) for n in self.nodes]
-        ref = self._edit(nodes, edit)
+        advance = None
+        record: dict = {'run_id': identity, 'revision': 0, 'digest': fingerprint, 'actor': actor}
+        if isinstance(edit, SelectFirst):
+            record['choice'] = edit.model_dump()
+            previous = self.storage.read(identity='train-selection:' + edit.previous_tail_operation_id)
+            advance = select_first(self.root, (self._state, self._queue), nodes, edit, previous)
+            ref = edit.source_run_id
+        else:
+            ref = self._edit(nodes, edit)
         validate(nodes)
-        receipt = TrainOperation(operation_id=op_id, action=edit.action, committed_revision=edit.expected_revision + 1,
-                                 resource_ref=ref, status='succeeded').model_dump()
-        return self.storage.publish(edit.expected_revision, nodes, {
-            'run_id': identity, 'revision': 0, 'digest': fingerprint, 'actor': actor, 'receipt': receipt,
-        })
+        committed = edit.expected_revision + 1 + int(advance is not None)
+        record['receipt'] = TrainOperation(operation_id=op_id, action=edit.action, committed_revision=committed,
+                                           resource_ref=ref, status='succeeded').model_dump()
+        return self.storage.publish(edit.expected_revision, nodes, record, advance=advance)
 
     def _edit(self, nodes, edit):
         if isinstance(edit, AssemblyPreview):

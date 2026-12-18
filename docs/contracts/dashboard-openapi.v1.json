@@ -565,6 +565,18 @@
             "title": "Preview Only",
             "type": "boolean"
           },
+          "previous_tail_operation_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Tail Operation Id"
+          },
           "queue_revision": {
             "minimum": 0,
             "title": "Queue Revision",
@@ -618,6 +630,7 @@
           "unlinked_source_run_ids",
           "batches",
           "first_batch_comparison",
+          "previous_tail_operation_id",
           "blocked",
           "waiting",
           "preview_only"
@@ -6474,6 +6487,75 @@
         "title": "RunWakeStatus",
         "type": "object"
       },
+      "SelectFirst": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "select_first",
+            "title": "Action",
+            "type": "string"
+          },
+          "confirm": {
+            "const": "select-single-before-tail",
+            "title": "Confirm",
+            "type": "string"
+          },
+          "expected_queue_revision": {
+            "minimum": 0,
+            "title": "Expected Queue Revision",
+            "type": "integer"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "expected_target_epoch": {
+            "minimum": 0,
+            "title": "Expected Target Epoch",
+            "type": "integer"
+          },
+          "generation": {
+            "minimum": 1,
+            "title": "Generation",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "previous_tail_operation_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Previous Tail Operation Id",
+            "type": "string"
+          },
+          "source_run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Source Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "node_id",
+          "generation",
+          "action",
+          "source_run_id",
+          "previous_tail_operation_id",
+          "expected_target_epoch",
+          "expected_queue_revision",
+          "confirm"
+        ],
+        "title": "SelectFirst",
+        "type": "object"
+      },
       "SetDependencies": {
         "additionalProperties": false,
         "properties": {
@@ -7253,7 +7335,8 @@
               "set_policy",
               "bind",
               "remove",
-              "preview"
+              "preview",
+              "select_first"
             ],
             "title": "Action",
             "type": "string"
@@ -17222,7 +17305,7 @@
         }
       },
       "post": {
-        "description": "Edit local intents, never launch a Run.",
+        "description": "Edit intents or select one car before a retired tail. Never dispatch.",
         "operationId": "editTrainDag",
         "parameters": [
           {
@@ -17245,6 +17328,7 @@
                     "bind": "#/components/schemas/BindDelivery",
                     "declare": "#/components/schemas/DeclareWorkflow",
                     "remove": "#/components/schemas/RemoveIntent",
+                    "select_first": "#/components/schemas/SelectFirst",
                     "set_deps": "#/components/schemas/SetDependencies",
                     "set_policy": "#/components/schemas/SetPolicy"
                   },
@@ -17265,6 +17349,9 @@
                   },
                   {
                     "$ref": "#/components/schemas/RemoveIntent"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SelectFirst"
                   }
                 ]
               }
