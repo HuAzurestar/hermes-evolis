@@ -323,6 +323,38 @@
   border-bottom: 1px solid var(--dashboard-line);
   padding-bottom: 0.9rem;
 }
+.tw-outcomes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.tw-outcomes select {
+  display: block;
+  width: min(100%, 32rem);
+  min-width: 0;
+  margin-top: 0.4rem;
+  font-variant-numeric: tabular-nums;
+}
+.tw-receipts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: var(--dashboard-gap);
+}
+.tw-receipts > div {
+  padding: 0.875rem;
+  border: 1px solid var(--dashboard-line);
+  border-radius: var(--dashboard-radius);
+  background: var(--dashboard-canvas);
+}
+.tw-receipts b {
+  display: block;
+  margin: 0.5rem 0;
+  color: var(--tone, var(--dashboard-muted));
+}
+.tw-receipts p {
+  color: var(--dashboard-muted);
+}
 .tw-inspector p,
 .tw-summary p,
 .tw-group {
@@ -361,4 +393,41 @@
   .train-desk .workbench-rail {
     justify-content: flex-start;
   }
+}
+.tw-board .workbench-main,
+.tw-board .workbench-context {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.tw-board .workbench-main,
+.tw-board .dashboard-panel,
+.tw-board .train-batch,
+.tw-board .workbench-context section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 0.75rem;
+}
+.tw-board .tw-pair {
+  display: contents;
+}
+.tw-board form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: end;
+  flex-wrap: wrap;
+}
+.tw-board label {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+.tw-board input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.tw-node-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--dashboard-gap);
 }

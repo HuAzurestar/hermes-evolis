@@ -38,10 +38,10 @@ export function Assembly({
               key={batch.cars.map((c) => c.run_id).join("-")}
             >
               <div className="flex flex-wrap items-center justify-between gap-1">
-                <h3>Batch {index + 1}</h3>
+                <h3>预演批次 {index + 1}</h3>
                 <span className="text-xs">
                   {batch.cars.length === 1
-                    ? "单发 · 无需合包"
+                    ? "单发预演 · 无需合包"
                     : batch.can_prepack
                       ? "Can prepack"
                       : "Prepack blocked"}
