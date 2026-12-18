@@ -28,6 +28,12 @@ ENV_APIS = frozenset(f'`os.{name}`' for name in (
     'environ', 'environb', 'getenv', 'getenvb', 'putenv', 'unsetenv',
 ))
 Key = tuple[str, str, str, str]
+HIGH_RISK = ('reportAttributeAccessIssue', 'reportArgumentType', 'reportOptionalSubscript')
+WATCH = ('C901', 'PLR2004', 'S603')
+MECHANICAL_TYPES = frozenset({
+    'reportUnknownArgumentType', 'reportUnknownVariableType', 'reportUnknownMemberType',
+    'reportUnknownParameterType', 'reportMissingParameterType',
+})
 
 
 class GuardError(Exception):
@@ -51,7 +57,7 @@ def non_baselinable(path: str, rule: str) -> bool:
     return rule == 'invalid-syntax' or (rule == 'S608' and PurePosixPath(path).is_relative_to(STORAGE))
 
 
-def load_baseline(text: str, label: str) -> Counter[Key]:
+def load_baseline(text: str, label: str, *, historical: bool = False) -> Counter[Key]:
     baseline: Counter[Key] = Counter()
     for line, entry in enumerate(text.removesuffix('\n').split('\n') if text else (), 1):
         try:
@@ -63,7 +69,9 @@ def load_baseline(text: str, label: str) -> Counter[Key]:
                     or not rule or not message or type(count) is not int or count < 1):
                 raise ValueError('invalid baseline entry')
             key = (path, rule, message, anchor)
-            if key in baseline or non_baselinable(path, rule):
+            # A retirement must still allow reading the previous commit, never the working file.
+            retired = historical and rule.partition(':')[2] in HIGH_RISK
+            if key in baseline or (not retired and non_baselinable(path, rule)):
                 raise ValueError('duplicate or non-baselinable diagnostic')
             baseline[key] = count
         except ValueError as exc:
@@ -87,13 +95,46 @@ def trusted_baselines(root: Path, ref: str) -> dict[str, Counter[Key]] | None:
         return None  # Initial bootstrap only: neither baseline existed at the trusted ref.
     if files != set(BASELINES.values()):
         raise GuardError(f'{ref}: incomplete trusted quality baselines')
-    baselines = {tool: load_baseline(git('show', f'{commit}:{path}'), f'{ref}:{path}')
+    baselines = {tool: load_baseline(git('show', f'{commit}:{path}'), f'{ref}:{path}', historical=True)
                  for tool, path in BASELINES.items()}
     guard_path = 'scripts/quality_guard.py'
-    if (git('ls-tree', commit, '--', guard_path)
-            and 'def initial_annotation_debt(' not in git('show', f'{commit}:{guard_path}')):
-        baselines['ruff'].update(initial_annotation_debt(root, commit))
+    if git('ls-tree', commit, '--', guard_path):
+        prior = git('show', f'{commit}:{guard_path}')
+        if 'def initial_annotation_debt(' not in prior:
+            baselines['ruff'].update(initial_annotation_debt(root, commit))
+        if 'def anchor_legacy_numbers(' not in prior:
+            anchor_legacy_numbers(root, commit, baselines['ruff'])
     return baselines
+
+
+def source_archive(root: Path, commit: str, paths: list[str]) -> bytes:
+    return subprocess.run(['git', 'archive', '--format=zip', commit, '--', *paths], cwd=root,
+                          check=True, capture_output=True).stdout
+
+
+def anchor_legacy_numbers(root: Path, commit: str, baseline: Counter[Key]) -> None:
+    """Upgrade only existing PLR2004 identities using trusted, never candidate, source."""
+    legacy = Counter({key: n for key, n in baseline.items() if key[1] == 'PLR2004'})
+    if not legacy:
+        return
+    paths = sorted({key[0] for key in legacy})
+    archive = source_archive(root, commit, paths)
+    with tempfile.TemporaryDirectory() as directory, zipfile.ZipFile(io.BytesIO(archive)) as snapshot:
+        trusted = Path(directory).resolve()
+        for path in paths:
+            target = trusted / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if path not in snapshot.namelist():
+                raise GuardError(f'missing trusted PLR2004 source: {path}')
+            target.write_bytes(snapshot.read(path))
+        findings = collect(trusted, 'ruff', [
+            'check', '--isolated', '--target-version', 'py310', '--select', 'PLR2004',
+            '--ignore-noqa', '--output-format', 'json', *paths,
+        ])
+    if Counter((*d.key[:3], '') for d in findings) != legacy:
+        raise GuardError('trusted PLR2004 diagnostics do not match the legacy baseline')
+    baseline -= legacy
+    baseline.update(d.key for d in findings)
 
 
 def commands() -> dict[str, list[str]]:
@@ -169,7 +210,7 @@ def collect(root: Path, tool: str, args: list[str]) -> list[Diagnostic]:
                     continue
             anchor = ''
             # Freeze the specific source for safety findings, not a per-file allowance.
-            if tool == 'ruff' and (rule.startswith(('S', 'T20')) or rule in {'TID251', 'ANN401'}):
+            if tool == 'ruff' and (rule.startswith(('S', 'T20')) or rule in {'TID251', 'ANN401', 'PLR2004'}):
                 if file not in sources:
                     sources[file] = file.read_text(encoding='utf-8').splitlines()
                 end = row['end_location']['row']
@@ -271,8 +312,7 @@ def initial_annotation_debt(root: Path, commit: str) -> Counter[Key]:
                              check=True, capture_output=True, text=True, encoding='utf-8').stdout.splitlines()
     if not tracked:
         return Counter()
-    archive = subprocess.run(['git', 'archive', '--format=zip', commit, '--', *tracked], cwd=root,
-                             check=True, capture_output=True).stdout
+    archive = source_archive(root, commit, tracked)
     with tempfile.TemporaryDirectory() as directory, zipfile.ZipFile(io.BytesIO(archive)) as snapshot:
         trusted = Path(directory).resolve()
         for member in snapshot.infolist():
@@ -287,6 +327,51 @@ def initial_annotation_debt(root: Path, commit: str) -> Counter[Key]:
             '--ignore-noqa', '--output-format', 'json', *tracked,
         ])
         return Counter(d.key for d in [*native, *annotation_findings(trusted, native)])
+
+
+def risk(rule: str) -> str:
+    name = rule.rpartition(':')[2]
+    if name in HIGH_RISK:
+        return 'high'
+    if name in WATCH:
+        return 'medium'
+    if name in MECHANICAL_TYPES or name.startswith(('I00', 'W', 'E50', 'UP', 'ANN', 'TID252')):
+        return 'low'
+    return 'other'  # Do not silently classify new rules or security findings as mechanical.
+
+
+def report_debt(current: dict[str, Counter[Key]], reference: dict[str, Counter[Key]]) -> None:
+    def totals(data: dict[str, Counter[Key]]) -> Counter[str]:
+        result: Counter[str] = Counter()
+        for counts in data.values():
+            for (_, rule, _, _), count in counts.items():
+                result[risk(rule)] += count
+        return result
+
+    now, before = totals(current), totals(reference)
+    for tier in ('high', 'medium', 'low', 'other'):
+        print(f'quality: {tier}={now[tier]} (net {now[tier] - before[tier]:+d})')
+    watched: Counter[tuple[str, str]] = Counter()
+    for counts in current.values():
+        for (path, rule, _, _), count in counts.items():
+            if risk(rule) in ('high', 'medium'):
+                watched[path, rule] += count
+    for (path, rule), count in sorted(watched.items()):
+        print(f'  {risk(rule)} {path}: {rule} x{count}')
+
+
+def check_retirements(before: Counter[Key], now: Counter[Key]) -> bool:
+    """Require permanent non_baselinable registration in the last cleanup change."""
+    remaining = {rule.partition(':')[2] for _, rule, _, _ in now}
+    initial = {rule.partition(':')[2] for _, rule, _, _ in before}
+    cleared = (initial & set(HIGH_RISK)) - remaining
+    for name in sorted(cleared):
+        paths = {path for path, rule, _, _ in before if rule.partition(':')[2] == name}
+        if not all(non_baselinable(path, f'{severity}:{name}') for path in paths
+                   for severity in ('error', 'warning', 'information')):
+            print(f'quality: register cleared {name} in non_baselinable before pruning', file=sys.stderr)
+            return False
+    return True
 
 
 def show_delta(tool: str, label: str, delta: Counter[Key]) -> None:
@@ -337,6 +422,9 @@ def check(root: Path, base_ref: str | None, *, prune: bool = False) -> int:
         show_delta(tool, 'stale baseline entries', removed)
         stale = stale or bool(removed)
         print(f'{tool}: {counts.total()} diagnostics ({baseline.total()} baselined)')
+    reference = trusted if trusted is not None else baselines
+    report_debt(current, reference)
+    clean = check_retirements(reference['pyright'], current['pyright']) and clean
     if clean and stale and prune:
         for tool, path in BASELINES.items():
             (root / path).write_text(render_baseline(current[tool]), encoding='utf-8')
