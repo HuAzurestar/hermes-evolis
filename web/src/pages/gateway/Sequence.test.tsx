@@ -4,7 +4,7 @@ import { gateway, cases } from "./pr240.test.json";
 import { Sequence, type Message } from "./Sequence.js";
 import { ordered } from "./ordered.js";
 
-// Offline only. The current Dashboard projection has no sequenced hop feed.
+// Offline only. Real history uses server-ordered steps, not simulated hops.
 function replay(deliver: number[]) {
   const batch = deliver.flatMap((n) => gateway.hops.filter((h) => h.seq === n));
   const { visible, missing } = ordered(batch, (h) => h.seq, 1);

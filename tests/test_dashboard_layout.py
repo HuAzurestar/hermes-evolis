@@ -30,6 +30,11 @@ def capture_layout(page, name):
 
 class DashboardLayoutTests(TestCase):
     @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
+    def test_gateway_history_after_q_direct_and_under_prefix(self):
+        from gateway_history_browser import exercise
+        exercise(self, capture_layout)
+
+    @skipUnless(os.environ.get('EVOLIS_TEST_BROWSER') == '1', 'set EVOLIS_TEST_BROWSER=1')
     def test_cli_install_confirmation_uses_the_exact_checked_release(self):
         from playwright.sync_api import expect, sync_playwright
         from evolis.adapters.hermes.updates import Release
