@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -20,6 +20,7 @@ from ...connectors.git import workspace
 from ...connectors.git.workspace import _unique_keys
 from ...contracts import config as config_contract
 from .environment import GITHUB_CREDENTIAL_ENV_PREFIX, github_token_reference
+from .profile_document import load_document, split_projects
 
 __all__ = [
     'GITHUB_TOKEN_PREFIX', 'PROJECTS', 'PROJECTS_YAML', 'RESOURCE_KINDS', 'ProjectRegistry', 'WorkspaceError',
@@ -233,11 +234,24 @@ def require_registered_projects(root: Path, projects: config_contract.ProjectsCo
 
 
 def load_projects(root: str | Path) -> ProjectRegistry:
-    """Load one Profile registry. Two configured files are ambiguous, even if identical."""
+    """Load one Profile registry. Inline replaces the registry; legacy files remain mutually exclusive."""
     root = Path(root)
     pinned = _pinned_registry.get()
     if pinned is not None and pinned[0] == root.absolute():
         return deepcopy(pinned[1])
+    try:
+        inline = split_projects(load_document(root))
+        if inline:
+            projects = config_contract.ProjectsConfig.model_validate(inline)
+            require_registered_projects(root, projects)
+            data = projects.model_dump(by_alias=True, exclude_unset=True)
+            return cast(ProjectRegistry, validate_project_registry(data))
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise WorkspaceError('Invalid evolis.yaml project registry.') from None
+    return _legacy_projects(root)
+
+
+def _legacy_projects(root: Path) -> ProjectRegistry:
     configured = []
     for config in (PROJECTS, PROJECTS_YAML):
         try:
