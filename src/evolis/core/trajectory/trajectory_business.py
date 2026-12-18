@@ -1,9 +1,9 @@
 """Project confirmed Run revisions onto the Profile's business event track."""
 
-from hashlib import sha256
 import json
 import logging
 import re
+from hashlib import sha256
 
 from .trajectory import TrajectoryStore
 

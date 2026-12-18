@@ -9,6 +9,8 @@ from ...connectors.git.workspace import (EVOLIS, EVOLIS_REPO, GENERIC, WORKFLOWS
 
 LOCAL_WORKFLOW = 'local-git-workspace'
 
+_MAX_INPUT_CHARS = 4096
+_MAX_ISSUE_BODY_CHARS = 24000
 _REF = re.compile(rf'(?<![\w./@%#-])(?:{_UUID.pattern}|{_ISSUE_IDENTIFIER.pattern})'
                   r'(?![\w/@%#-]|\.[\w.])', re.ASCII)
 _URL = re.compile(r'(?:\[[^\[\]\n]*\]\()?([a-z][a-z0-9+.-]*://[^\s<>"“”‘’。！？、，；：）】》]+)', re.I | re.ASCII)
@@ -25,7 +27,7 @@ _BODY_REPO = re.compile(
 
 def issue_entities(text):
     """Extract whole refs and repo slugs, never short IDs from inside a URL."""
-    if not isinstance(text, str) or len(text) > 4096:
+    if not isinstance(text, str) or len(text) > _MAX_INPUT_CHARS:
         return (), frozenset(), None
     text = _QUOTED.sub(' ', text)
     links = []
@@ -85,7 +87,7 @@ def _project_selection(projects, project, repository, options):
 def _body_repositories(issue, entries):
     # The provider supplied description is data, not a repository or URL to fetch.
     body = issue.get('routing_description')
-    if not isinstance(body, str) or len(body) > 24000:
+    if not isinstance(body, str) or len(body) > _MAX_ISSUE_BODY_CHARS:
         return set()
     matches = set()
     for match in _BODY_REPO.finditer(body):

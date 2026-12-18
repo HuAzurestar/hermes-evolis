@@ -1,14 +1,14 @@
 """Profile-level trajectory log. SQLite is a replaceable index, not a second source."""
 
+import json
+import os
+import re
+import sqlite3
 from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing
 from datetime import datetime, timezone
 from hashlib import sha256
-import json
-import os
 from pathlib import Path
-import re
-import sqlite3
 from tempfile import NamedTemporaryFile
 from typing import Any, cast
 from uuid import uuid4

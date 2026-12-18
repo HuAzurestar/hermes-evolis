@@ -24,15 +24,100 @@ class QualityGuardTests(unittest.TestCase):
             file.touch()
         self.key = ('src/evolis/core/example.py', 'F821', 'Undefined name `x`', '')
 
+    def snapshot(self):
+        git = ['git', '-C', str(self.root)]
+        subprocess.run([*git, 'init', '-q'], check=True)
+        subprocess.run([*git, 'add', '.'], check=True)
+        tree = subprocess.check_output([*git, 'write-tree'], text=True).strip()
+        return subprocess.check_output([*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
+                                       'commit-tree', tree, '-m', 'fixture'], text=True).strip()
+
     def write_baseline(self, tool, counts):
         (self.root / guard.BASELINES[tool]).write_text(guard.render_baseline(counts), encoding='utf-8')
 
     def run_check(self, keys=(), *, base_ref=None, prune=False):
         diagnostics = [guard.Diagnostic(key, 27 + i, 4) for i, key in enumerate(keys)]
         out = io.StringIO()
-        with redirect_stdout(out), redirect_stderr(out), patch.object(guard, 'collect', side_effect=[diagnostics, []]):
+        collect = guard.collect
+
+        def fixture(root, tool, args):
+            if root != self.root:
+                return collect(root, tool, args)  # Trusted replay must use the real analyzer.
+            return diagnostics if tool == 'ruff' else []
+
+        with redirect_stdout(out), redirect_stderr(out), patch.object(guard, 'collect', side_effect=fixture):
             result = guard.check(self.root, base_ref, prune=prune)
         return result, out.getvalue()
+
+    def test_risk_counts_include_duplicates_and_trusted_net(self):
+        path = self.key[0]
+        old = Counter({(path, 'error:reportArgumentType', 'old', ''): 3})
+        current = Counter({(path, 'warning:reportArgumentType', 'new', ''): 2,
+                           (path, 'error:reportUnknownMemberType', 'unknown', ''): 4})
+        lint = Counter({(path, code, 'msg', ''): 1 for code in ('I001', 'W292', 'C901', 'PLR2004', 'S603', 'S608')})
+        output = io.StringIO()
+        with redirect_stdout(output):
+            guard.report_debt({'pyright': current, 'ruff': lint}, {'pyright': old})
+        for expected in ('high=2 (net -1)', 'medium=3 (net +3)', 'low=6 (net +6)', 'other=1 (net +1)',
+                         f'high {path}: warning:reportArgumentType x2'):
+            self.assertIn(expected, output.getvalue())
+        for name in guard.HIGH_RISK:
+            self.assertEqual(guard.risk(f'error:{name}'), 'high')
+
+    def test_last_high_risk_item_requires_permanent_retirement(self):
+        for name in guard.HIGH_RISK:
+            key = (self.key[0], f'error:{name}', 'message', '')
+            before: Counter[guard.Key] = Counter({key: 2})
+            self.write_baseline('pyright', before)
+            self.assertTrue(guard.check_retirements(before, Counter({key: 1})))
+            status, output = self.run_check(prune=True)
+            self.assertEqual(status, 1)
+            self.assertIn(f'register cleared {name}', output)
+            text = (self.root / guard.BASELINES['pyright']).read_text()
+            self.assertEqual(guard.load_baseline(text, 'working'), before)
+            with patch.object(guard, 'non_baselinable', side_effect=lambda _, rule: rule.startswith('error:')):
+                with redirect_stderr(io.StringIO()):
+                    self.assertFalse(guard.check_retirements(before, Counter()))
+            with patch.object(guard, 'non_baselinable', return_value=True):
+                self.assertTrue(guard.check_retirements(before, Counter()))
+                self.assertEqual(guard.load_baseline(text, 'old', historical=True), before)
+                with self.assertRaisesRegex(guard.GuardError, 'non-baselinable'):
+                    guard.load_baseline(text, 'working')
+
+    @unittest.skipUnless(find_spec('ruff'), 'install .[quality] for Ruff integration tests')
+    def test_same_number_cannot_move_to_a_different_comparison(self):
+        source = self.root / self.key[0]
+        source.parent.mkdir(parents=True)
+        shutil.copyfile(guard.ROOT / 'pyproject.toml', self.root / 'pyproject.toml')
+
+        def scan(name):
+            source.write_text(f'def check({name}):\n    return {name} == 42  # noqa: PLR2004\n')
+            rows = guard.collect(self.root, 'ruff', guard.commands()['ruff'])
+            return next(row.key for row in rows if row.key[1] == 'PLR2004')
+
+        old = scan('first')
+        self.assertIn('first == 42', old[3])
+        legacy = Counter({(*old[:3], ''): 1})
+        (self.root / 'scripts').mkdir()
+        (self.root / 'scripts/quality_guard.py').write_text('def initial_annotation_debt(): pass\n')
+        self.write_baseline('ruff', legacy)
+        ref = self.snapshot()
+        new = scan('second')
+        self.assertEqual(old[:3], new[:3])
+        self.assertNotEqual(old[3], new[3])
+        trusted = guard.trusted_baselines(self.root, ref)
+        if trusted is None:
+            self.fail('missing trusted baseline')
+        self.assertEqual(trusted['ruff'], Counter({old: 1}))
+        self.write_baseline('ruff', Counter({old: 1}))
+        self.assertEqual(self.run_check([old], base_ref=ref)[0], 0)
+        self.assertEqual(self.run_check([new], base_ref=ref, prune=True)[0], 1)
+        self.write_baseline('ruff', Counter({new: 1}))
+        status, output = self.run_check([new], base_ref=ref, prune=True)
+        self.assertEqual(status, 1)
+        self.assertIn('baseline additions versus trusted ref', output)
+        with self.assertRaisesRegex(guard.GuardError, 'do not match'):
+            guard.anchor_legacy_numbers(self.root, ref, Counter({(*old[:3], ''): 2}))
 
     def test_counts_and_identity_cannot_be_traded(self):
         self.write_baseline('ruff', Counter({self.key: 1}))
@@ -206,12 +291,7 @@ class QualityGuardTests(unittest.TestCase):
         source.write_text(original, encoding='utf-8')
         (self.root / 'scripts').mkdir()
         (self.root / 'scripts/quality_guard.py').write_text('# Old guard schema\n', encoding='utf-8')
-        git = ['git', '-C', str(self.root)]
-        subprocess.run([*git, 'init', '-q'], check=True)
-        subprocess.run([*git, 'add', '.'], check=True)
-        tree = subprocess.check_output([*git, 'write-tree'], text=True).strip()
-        ref = subprocess.check_output([*git, '-c', 'user.name=Test', '-c', 'user.email=test@example.test',
-                                       'commit-tree', tree, '-m', 'fixture'], text=True).strip()
+        ref = self.snapshot()
         source.write_text(original + 'new: list[Any] = []\n', encoding='utf-8')
         trusted = guard.trusted_baselines(self.root, ref)['ruff']
         findings = guard.annotation_findings(self.root, [])

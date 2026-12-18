@@ -1,9 +1,9 @@
 """Source-checkout dependency bootstrap; installed entry points never call it."""
 
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ...adapters.hermes.child_env import generic_child_env
