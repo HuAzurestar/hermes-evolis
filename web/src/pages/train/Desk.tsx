@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { WorkbenchShell } from "../../WorkbenchShell.js";
+import { Board } from "./Board.js";
 import { Outcomes } from "./Outcomes.js";
 import { Actions } from "./Actions.js";
 import { Assembly } from "./Assembly.js";
@@ -37,7 +38,19 @@ export function Desk({
   demo,
 }: Props) {
   const [view, setView] = useState<(typeof views)[number]>("四泳道");
+  const [showBoard, openBoard] = useState(false);
   const [choice, select] = useState<{ source: string; tile: string }>();
+  if (showBoard)
+    return (
+      <Board
+        profile={profile}
+        root={root}
+        back={() => {
+          openBoard(false);
+          reload();
+        }}
+      />
+    );
   const config = data?.config;
   const plan = consistent ? data?.plan : null;
   const board = graph ? liveBoard(graph, plan ?? null) : null;
@@ -151,6 +164,16 @@ export function Desk({
               <h1>合并列车</h1>
             </div>
             <div className="tw-modes" role="group" aria-label="工作台视图">
+              <button
+                type="button"
+                className="segment"
+                disabled={busy}
+                onClick={() => {
+                  openBoard(true);
+                }}
+              >
+                只读看板
+              </button>
               {views.map((v) => (
                 <button
                   key={v}
@@ -193,7 +216,7 @@ export function Desk({
         <div className="tw-scope">
           <b>当前接口 · {profile} / develop</b>
           {!data && graph && <span>只读预览 · 正在核对队列版本</span>}
-          <span>项目与列车选择、发车位未接入</span>
+          <span>一期队列 · 前往只读看板核对 Workflow 与发车回执</span>
         </div>
         {data && !consistent && (
           <p role="alert" className="dashboard-alert">

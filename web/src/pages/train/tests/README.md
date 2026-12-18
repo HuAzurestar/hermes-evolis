@@ -77,3 +77,53 @@ listener trace are fixture evidence, not real pack, promotion or production acce
 After contract freeze, verify shared promotion, failed or replaced packs, external
 landing, failed smoke, revision skew and cross-scope isolation. Rebuild the shipped
 bundle and verify the packaged route separately under release authorization.
+
+## Local read-only board — 0349e00f14d331b584ef02983b4193ae52196e4b
+
+`docs/design/POLA-246-A0-r3-board-v1.md` explicitly freezes **local Board v1**.
+The read-side additions follow `docs/contracts/train-pack-actions-plan.md` under
+POLA-241, the r303 handoff and the r315 pinned OpenAPI/TypeScript evidence.
+This is **not** a freeze of the whole 246 candidate, scheduler, public Train
+configuration, deployment or production acceptance. The earlier gap list above
+describes the 0.3.56 baseline, not the capabilities of this additional view.
+
+| GET relative to `/api/v1/profiles/{profile}/train` | Display and limits |
+| --- | --- |
+| `/dag` | Per-workflow cards. Identity is node ID + generation. Heat landing = source tag; promotion landing = merge SHA. Do not add membership edges to `after`. |
+| `/assembly?target=develop` | Preview vs queue **in order**, waiting and active slot. Missing comparison means unknown, null queue means unavailable, not empty. No authorization from an aligned preview or an empty slot. |
+| `/assembly-tail?target=develop` | On `tail_reserved` only: compare snapshot, slot and revisions; show separately pinned next owner. Never promote the new preview over the reservation. |
+| `/assembly/{operation_id}` | Exact known ID only, historical selection and receipt, not a new claim. Stale is a selection property. A missing receipt does not disprove execution. Only completed with matching owner, SHA and passed smoke is successful. |
+
+The 241 branch does not own the shared generated files. `board-wire.ts` is a
+**temporary type-only projection** from those four `operations` at the pinned Git
+object, not a fork of the Dashboard schema. From the checkout run
+`node web/src/pages/train/tests/board-contract.mjs --check`. It checks both file
+hashes before reading the 200 JSON type closure. After the shared contract lands,
+replace this bridge with imports from the regenerated Dashboard operations. Do not
+copy the whole 246 generated client or merge the older 246 tree into 241.
+
+Browser: export the pinned Git tree into an empty lab (not another worktree),
+install that exact backend with package metadata and Playwright into a disposable
+venv. Set `PIN` to the export, `PYTHON` to that venv, `TESTS` to this directory,
+`BUNDLE` to the absolute temporary 241 Vite build. From an empty scratch directory:
+
+```sh
+mkdir -p home/.hermes tmp
+env -i PATH="$PATH" HOME="$PWD/home" HERMES_HOME="$PWD/home/.hermes" TMPDIR="$PWD/tmp" PYTHONPATH="$PIN/tests" "$PYTHON" -B "$TESTS/board_browser.py" "$BUNDLE" out
+```
+
+The pinned backend predates the `/train` HTML entry; use the 241 SPA from `/runs`.
+Fixture setup writes only to the temporary SQLite store. The browser may GET only
+from the private server. Empty, aligned, ordering, dependency and pause cases use
+real loopback reads. Old/mixed snapshots and DTO-validated active/tail and history
+responses are intercepted controls, **not live dispatch proof**. Run `workbench.py`
+against 0.3.56 separately to check missing-board fallback. No queue data is copied.
+
+Open: no authoritative source-to-historical-operation discovery, PR/revert links,
+pre-reservation Pack CI/review progress, or complete independent dispatch timeline.
+`/operations/{operation_id}` is a local action receipt, not a dispatch result. No
+synthetic lookup for the earlier example train. No inferred authority, overtaking,
+reordering, migration or protected actions. Local next options: (1) add an isolated
+selection/recovery replay from native synthetic fixtures, or (2) wait for a new
+pinned handoff covering historical lookup, links and relay policy, then update the
+type checks and reverify. Neither option grants delivery authority.

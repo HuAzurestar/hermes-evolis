@@ -189,6 +189,12 @@ def check(page, base, out, control, trace):
     button('刷新').click()
     expect(receipts).to_contain_text('队列状态 · 已落地')
     assert control.read('config')['revision'] == 6
+    button('只读看板').click()
+    expect(page.get_by_text('只读看板不可用（HTTP 404）', exact=False)).to_be_visible()
+    assert not page.locator('.tw-board fieldset, .tw-node-list article').count()
+    button('返回列车').click()
+    expect(receipts).to_contain_text('队列状态 · 已落地')
+    assert control.read('config')['revision'] == 6 and not errors
 
 
 def main():
