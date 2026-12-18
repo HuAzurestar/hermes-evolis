@@ -10,6 +10,7 @@ from evolis.connectors.git.workspace import run_git
 from evolis.connectors.github.merge_train import GitHubTrainVcs
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
+from evolis.train import admission
 from evolis.workflows.release_promote.release_policy import REPO
 from evolis.workflows.release_promote.release_promotion import select_version
 
@@ -45,6 +46,7 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
     """Prepare a single car only; multi-car work belongs to the native workflow."""
     snapshot = fleet.read()
     _single(snapshot, revision, run_ids)
+    admission.single(root, fleet, revision, run_ids[0])
     repo = source_repository(root, run_ids)
     database = Database.for_profile(root)
     execution = root / 'evolis' / 'train' / 'packs'

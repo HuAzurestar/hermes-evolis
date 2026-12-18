@@ -13,7 +13,7 @@ from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes paylo
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
-from ...train import reservation  # noqa: TID252 - relocatable Hermes payload
+from ...train import admission, reservation  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from . import reconciliation, sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
@@ -118,11 +118,18 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
             or not accepted or snapshot.plan.ready[:len(accepted)] != accepted):
         raise QueueChanged('Dispatch requires the exact current unpaused queue head and pack revision')
     stamp = _pack_checkout(root, manifest)
+    edit = None if stamp is not None else admission.single(root, fleet, revision, accepted[0])
     check_dispatch_live(root, manifest, accepted)
-    reserved = index.dispatch(target, revision, manifest, pack_checkout=stamp,
-                              unchanged=lambda: reservation.unchanged(root, manifest, stamp))
-    if stamp:
+    if edit is None:
+        reserved = index.dispatch(target, revision, manifest, pack_checkout=stamp,
+                                  unchanged=lambda: reservation.unchanged(root, manifest, stamp))
         verify_reservation(root, index, reserved)
+    else:
+        # The live probe may outlast local source or definition changes. The storage owner
+        # compares the edit fence once more under the queue write lock.
+        if admission.single(root, fleet, revision, accepted[0]) != edit:
+            raise QueueChanged('train_board_changed')
+        reserved = index.dispatch_single(target, revision, manifest, board_edit=edit)
     return _current_receipt(fleet, revision, reserved)
 
 

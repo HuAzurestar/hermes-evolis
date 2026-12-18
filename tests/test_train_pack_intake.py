@@ -147,7 +147,8 @@ class PackFixture(board.discovery.DashboardHTTPCase):
         saved = index.pack(pack)
         if saved is None:
             self.fail('Missing fixture dispatch')
-        owner = index.dispatch('develop', 4, saved)
+        edit = self.fleet.storage.snapshot()['board']['last_edit']
+        owner = index.dispatch_single('develop', 4, saved, board_edit=edit)
         if bind:
             owner = index.bind('develop', pack, uuid4().hex)
         if deferred:

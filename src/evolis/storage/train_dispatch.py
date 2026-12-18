@@ -160,6 +160,13 @@ def _verify_selection(conn, manifest, stamp, epoch):
         raise QueueChanged('native_pack_superseded')
 
 
+def _check_edit(conn, target, expected):
+    board = load_run(conn, 'train-board:' + target)
+    edit = board.get('last_edit', 0) if board else 0
+    if expected != edit and (board or expected is not None):
+        raise QueueChanged('train_board_changed')
+
+
 class DispatchIndex:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -204,6 +211,14 @@ class DispatchIndex:
 
     def dispatch(self, target: str, revision: int, manifest: dict[str, Any], *,
                  pack_checkout: dict | None = None, unchanged=None) -> dict[str, Any]:
+        return self._dispatch(target, revision, manifest, (pack_checkout, unchanged), None)
+
+    def dispatch_single(self, target: str, revision: int, manifest: dict[str, Any], *,
+                        board_edit: int) -> dict[str, Any]:
+        return self._dispatch(target, revision, manifest, (None, None), board_edit)
+
+    def _dispatch(self, target, revision, manifest, native, board_edit):
+        pack_checkout, unchanged = native
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
@@ -229,6 +244,10 @@ class DispatchIndex:
                 if unchanged is None or unchanged() is not True:
                     raise QueueChanged('native_pack_superseded')
                 snapshot['pack_checkout'] = pack_checkout
+            elif target == 'develop':
+                _check_edit(conn, target, board_edit)
+                if board_edit is not None:
+                    snapshot['board_edit'] = board_edit
             return _record(conn, identity, snapshot, 'dispatch_reserved', revision=sequence)
 
     def release_unbound(self, target: str, pack_id: str, revision: int) -> dict[str, Any]:
@@ -276,6 +295,8 @@ class DispatchIndex:
                 if bound != promotion_run_id:
                     raise QueueChanged('This dispatch already belongs to another promotion Run')
                 return active
+            if 'board_edit' in active:
+                _check_edit(conn, target, active['board_edit'])
             bound = {**active, 'revision': active['revision'] + 1, 'promotion_run_id': promotion_run_id}
             if not save_run(conn, bound):
                 raise QueueChanged('Train dispatch binding was not committed')

@@ -169,7 +169,8 @@ class NativePromotionTests(TestCase):
         self.pack.index.record_pack(replacement, dict(pack_id=replacement, target='develop', queue_revision=rev,
                                                        sources=[dict(run_id='a' * 32)]))
         manifest = self.pack.index.pack(replacement) or {}
-        self.pack.index.dispatch('develop', rev, manifest)
+        edit = self.pack.fleet.storage.snapshot()['board']['last_edit']
+        self.pack.index.dispatch_single('develop', rev, manifest, board_edit=edit)
         if self.check_receipt('completed', owner) != before or before['merge_sha'] != smoke['merge_sha']:
             self.fail('Replacement changed the completed receipt')
 
@@ -215,7 +216,8 @@ class NativePromotionTests(TestCase):
         replacement = 'e' * 32
         self.pack.index.record_pack(replacement, dict(pack_id=replacement, target='develop', queue_revision=rev + 1,
                                                        sources=[dict(run_id='a' * 32)]))
-        self.pack.index.dispatch('develop', rev + 1, self.pack.index.pack(replacement) or {})
+        edit = self.pack.fleet.storage.snapshot()['board']['last_edit']
+        self.pack.index.dispatch_single('develop', rev + 1, self.pack.index.pack(replacement) or {}, board_edit=edit)
         if (before['status'] != 'released' or before['promotion_run_id'] is not None
                 or self.pack.cli('assembly', 'selection', op)['dispatch_receipt'] != before):
             self.fail('Released receipt lost or credited to another slot')

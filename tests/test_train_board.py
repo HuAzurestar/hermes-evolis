@@ -134,7 +134,8 @@ class BoardTest(discovery.DashboardHTTPCase):
         self.assertIsNone(before['dispatch_slot'])
         manifest = index.pack(pack)
         assert manifest is not None
-        index.dispatch('develop', 4, manifest)
+        edit = self.fleet.storage.snapshot()['board']['last_edit']
+        index.dispatch_single('develop', 4, manifest, board_edit=edit)
         plan = self.fetch('assembly')
         self.assertGreater(plan['revision'], before['revision'])
         self.check_members(plan, ids, pins)
@@ -215,7 +216,8 @@ class BoardTest(discovery.DashboardHTTPCase):
                                      'version': '0.3.32', 'sources': [{'run_id': f'{number:032x}'}]})
             manifest = index.pack(pack)
             assert manifest is not None
-            index.dispatch('develop', rev, manifest)
+            edit = self.fleet.storage.snapshot()['board']['last_edit']
+            index.dispatch_single('develop', rev, manifest, board_edit=edit)
             owner = index.bind('develop', pack, f'{number + 10:032x}')
             self.assertFalse(self.fetch('dag')['nodes'][-2]['eligibility']['eligible'])
             self.fleet.finish_dispatch(owner, {'status': 'passed', 'fixed_tag': '0.3.32', 'merge_sha': f'{number:040x}'})
@@ -251,7 +253,8 @@ class BoardTest(discovery.DashboardHTTPCase):
                                  'sources': [{'run_id': runs[0]}]})
         manifest = index.pack(pack)
         assert manifest is not None
-        index.dispatch('develop', 4, manifest)
+        edit = self.fleet.storage.snapshot()['board']['last_edit']
+        index.dispatch_single('develop', 4, manifest, board_edit=edit)
         owner = index.bind('develop', pack, 'a' * 32)
         self.assertIn(promo, self.fetch('assembly')['blocked'])
         self.fleet.finish_dispatch(owner, {'status': 'passed', 'fixed_tag': '0.3.32', 'merge_sha': 'c' * 40})
