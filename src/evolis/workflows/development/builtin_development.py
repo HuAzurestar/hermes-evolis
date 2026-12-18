@@ -86,7 +86,8 @@ def _policy(root, workflow):
     if workflow == EVOLIS:
         required.add('release_branch')
         base = config.get('release_branch')
-        gh._require(_matches(re.compile(r'release-\d{14}-[0-9a-f]{3}'), base), 'Expected a dedicated Evolis release branch.')
+        gh._require(_matches(re.compile(r'release-\d{14}-[0-9a-f]{3}'), base),
+                    'Expected a dedicated Evolis release branch.')
     gh._require(config.keys() == required and _repo(repo)
                 and _matches(re.compile(r'[A-Za-z0-9][A-Za-z0-9-]{0,38}'), reviewer), 'Invalid development PR policy.')
     gh._require((repo.lower() == 'huazurestar/hermes-evolis') == (workflow == EVOLIS),
@@ -142,7 +143,8 @@ def execute(root, snapshot, cwd, tool, args):
         gh._require(args.keys() == {'pr_number'} and type(number) is int and number > 0, 'Expected one PR number.')
         _checkout_metadata(snapshot, 'verify')
         gh._require(_git(cwd, 'rev-parse', 'HEAD') == head
-                    and _git(cwd, 'symbolic-ref', 'HEAD') == head_ref, 'The Run worktree no longer matches the candidate.')
+                    and _git(cwd, 'symbolic-ref', 'HEAD') == head_ref,
+                    'The Run worktree no longer matches the candidate.')
         _git(cwd, 'merge-base', '--is-ancestor', base, head)
         gh._require(gh._remote(cwd, target_ref) == base and gh._remote(cwd, head_ref) == head,
                     'The remote head or base differs from the verified candidate.')
@@ -178,7 +180,8 @@ def execute(root, snapshot, cwd, tool, args):
         parents = _git(temp, 'rev-list', '--parents', '-n', '1', merged).split()
         allowed = [[merged, base]] if workflow == EVOLIS else [[merged, base], [merged, base, head]]
         gh._require(parents in allowed and _git(temp, 'rev-parse', merged + '^{tree}')
-                    == _git(cwd, 'rev-parse', head + '^{tree}'), 'Landing parents or file tree differ from the reviewed candidate.')
+                    == _git(cwd, 'rev-parse', head + '^{tree}'),
+                    'Landing parents or file tree differ from the reviewed candidate.')
     return {**receipt, 'merge_sha': merged, 'target_sha': tip}
 
 
@@ -268,7 +271,8 @@ def verify_targeted_test(snapshot, _task, _claim, metadata, values):
         if not (
             _matches(gh._OID, head) and report.get('head_sha') == head
             and isinstance(env, dict) and env.get('platform') in _PLATFORMS
-            and all(isinstance(env.get(k), str) and env[k].strip() for k in ('host', 'profile', 'reachability_evidence'))
+            and all(isinstance(env.get(k), str) and env[k].strip()
+                    for k in ('host', 'profile', 'reachability_evidence'))
             and env.get('isolated_profile') is True and env.get('independent_port') is True
             and type(env.get('port')) is int and 0 < env['port'] < 65536
             and isinstance(cases, list) and cases and all(
@@ -276,7 +280,9 @@ def verify_targeted_test(snapshot, _task, _claim, metadata, values):
                 and row.get('verdict') == 'pass' and all(isinstance(row.get(k), str) and row[k].strip()
                                                  for k in ('scenario', 'evidence')) for row in cases)
         ):
-            return ['Target-host evidence must describe passing scenarios for the exact candidate and isolated environment.']
+            return [
+                'Target-host evidence must describe passing scenarios for the exact candidate and isolated environment.'
+            ]
         flags = [source['require_remote_preview'] for source in (report, metadata)
                  if 'require_remote_preview' in source]
         if any(type(flag) is not bool for flag in flags):
