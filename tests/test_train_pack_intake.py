@@ -161,6 +161,9 @@ class PackFixture(board.discovery.DashboardHTTPCase):
 class IntakeTests(PackFixture):
     def test_bound_front_and_deferred_tail_have_independent_owners(self):
         index, owner, request = self.behind(deferred=True)
+        preview = self.fetch('assembly')['first_batch_comparison']
+        if preview['status'] != 'aligned' or preview['queue_source_run_ids'] != self.ids[1:3]:
+            self.fail('Expected confirmed front excluded and deferred source admitted')
         empty = self.fetch('assembly-tail')
         self.assertIsNone(empty['reservation'])
         self.assertEqual(self.get(board._BASE + 'assembly-tail?target=main')[0], 400)
@@ -174,6 +177,10 @@ class IntakeTests(PackFixture):
         self.assertFalse(first['dispatchable'])
         self.fleet.complete(4, self.ids[-1])
         later = self.fetch('assembly')
+        comparison = later['first_batch_comparison']
+        if comparison != dict(status='unavailable', reason='tail_reserved', suggested_action='inspect_tail',
+                              preview_source_run_ids=self.ids[1:], queue_source_run_ids=None):
+            self.fail('Late fourth source obscured the frozen selection')
         self.fleet.complete(4, self.ids[-1])
         self.assertEqual(self.fetch('assembly'), later)
         self.assertEqual(later['deferred_source_run_ids'], self.ids[2:])
@@ -207,8 +214,29 @@ class IntakeTests(PackFixture):
         self.assertEqual(self.fleet.read().plan.ready, tuple(self.ids[1:]))
         self.assertIsNone(index.current('develop'))
 
+    def test_priority_conflict_is_visible_but_cannot_claim_or_reorder(self):
+        last = self.fetch('dag')['nodes'][-1]
+        self.post(self.change('set_policy', node_id=last['node_id'], generation=1, priority=10, no_pack=False))
+        plan = self.fetch('assembly')
+        expected = dict(status='conflict', reason='different_order', suggested_action='review_priorities',
+                        preview_source_run_ids=self.ids[::-1], queue_source_run_ids=self.ids)
+        if plan != self.cli('assembly', 'show') or plan['first_batch_comparison'] != expected:
+            self.fail(plan)
+        request = self.preview()
+        _, invoke, _ = self.session()
+        self.remote.reset_mock()
+        if 'error' not in invoke(request):
+            self.fail('Conflicting order accepted')
+        self.remote.assert_not_called()
+        if self.get(board._BASE + 'assembly/' + request['operation_id'])[0] != 404:
+            self.fail('A failed intake wrote a selection')
+        if self.fleet.read().plan.batches[0] != tuple(self.ids) or self.fetch('assembly')['dispatch_slot']:
+            self.fail('Preview changed Fleet order or dispatched')
+
     def test_unbound_slot_and_slot_retirement_cannot_authorize_intake(self):
         index, active, request = self.behind(bind=False)
+        if self.fetch('assembly')['first_batch_comparison']['reason'] != 'unverified_front':
+            self.fail('Unbound front was treated as an available tail')
         _, invoke, accept = self.session()
         self.assertIn('error', invoke(request))
         owner = index.bind('develop', active['pack_id'], uuid4().hex)

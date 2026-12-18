@@ -324,6 +324,25 @@ All paths below are relative to `/api/v1/profiles/{profile}/train`.
   `blocked_by` describes slot/pause/native requirements, not split reasons.
   `waiting[]` gives each blocked node's identity, workflow, nullable source,
   `reason` and outstanding predecessor node IDs (`blocked_by`, all required).
+- `first_batch_comparison` is a read-only comparison of the **first** ordered
+  `preview_source_run_ids` and `queue_source_run_ids` in that snapshot. Compare
+  lists, not sets. The queue side uses the same pinned front and deferred
+  admissions as intake. `aligned` means equal nonempty lists, `empty` means
+  both lists are empty; neither grants execution. Their `reason` and
+  `suggested_action` are null. A missing field on older servers is unknown.
+- `conflict` does not reorder the queue or relax admission. Show the first
+  applicable diagnostic and guidance, not a button that mutates state:
+  `unlinked_source` → `review_bindings`; `waiting_for_landing` →
+  `wait_for_landing` (inspect `waiting[].blocked_by`); `ineligible_source`
+  or `missing_batch` → `review_dependencies`; `different_order` →
+  `review_priorities`; `different_no_pack` → `review_no_pack`;
+  `different_members` → `review_batch_rules`. An unrelated legacy source
+  retains its existing rules. Recording a preview is not a successful claim.
+- `unavailable` has **null**, not empty, `queue_source_run_ids`:
+  `tail_reserved` → `inspect_tail` via `GET /assembly-tail` (the fresh preview
+  may include later arrivals); `paused` → `inspect_pause`; `unverified_front`
+  → `refresh_front`. Never count a reserved predecessor as landed. After a
+  policy edit refetch both views and use the new node generation and revision.
 - `POST /dispatch` / `train dispatch PACK_ID --revision REV` uses **queue**
   revision, not the board revision. This remains an explicit reservation,
   not a Run launch. `status=pending_promotion` is retained. A native

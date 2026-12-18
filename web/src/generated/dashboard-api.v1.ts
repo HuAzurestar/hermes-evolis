@@ -730,7 +730,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read slot and preview, not live approval. */
+        /** @description Compare first batches without reordering or authorizing dispatch. */
         get: operations["getTrainAssembly"];
         put?: never;
         /** @description Record exact preview only; never dispatch. */
@@ -1250,6 +1250,7 @@ export interface components {
             /** Deferred Source Run Ids */
             deferred_source_run_ids: string[];
             dispatch_slot: components["schemas"]["DispatchSlot"] | null;
+            first_batch_comparison: components["schemas"]["FirstBatchComparison"];
             /** Paused */
             paused: boolean;
             /**
@@ -1887,6 +1888,25 @@ export interface components {
              * @default null
              */
             task: string | null;
+        };
+        /**
+         * FirstBatchComparison
+         * @description Compare ordered heads only. A match is not permission to reserve or dispatch.
+         */
+        FirstBatchComparison: {
+            /** Preview Source Run Ids */
+            preview_source_run_ids: string[];
+            /** Queue Source Run Ids */
+            queue_source_run_ids: string[] | null;
+            /** Reason */
+            reason: ("paused" | "tail_reserved" | "unverified_front" | "unlinked_source" | "waiting_for_landing" | "ineligible_source" | "missing_batch" | "different_order" | "different_no_pack" | "different_members") | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "aligned" | "empty" | "conflict" | "unavailable";
+            /** Suggested Action */
+            suggested_action: ("inspect_pause" | "inspect_tail" | "refresh_front" | "review_bindings" | "wait_for_landing" | "review_dependencies" | "review_priorities" | "review_no_pack" | "review_batch_rules") | null;
         };
         /** FrictionCount */
         FrictionCount: {

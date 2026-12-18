@@ -553,6 +553,9 @@
               }
             ]
           },
+          "first_batch_comparison": {
+            "$ref": "#/components/schemas/FirstBatchComparison"
+          },
           "paused": {
             "title": "Paused",
             "type": "boolean"
@@ -614,6 +617,7 @@
           "deferred_source_run_ids",
           "unlinked_source_run_ids",
           "batches",
+          "first_batch_comparison",
           "blocked",
           "waiting",
           "preview_only"
@@ -2423,6 +2427,99 @@
           "label"
         ],
         "title": "FeedbackRequest",
+        "type": "object"
+      },
+      "FirstBatchComparison": {
+        "additionalProperties": false,
+        "description": "Compare ordered heads only. A match is not permission to reserve or dispatch.",
+        "properties": {
+          "preview_source_run_ids": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "title": "Preview Source Run Ids",
+            "type": "array"
+          },
+          "queue_source_run_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "pattern": "^[0-9a-f]{32}$",
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Source Run Ids"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "paused",
+                  "tail_reserved",
+                  "unverified_front",
+                  "unlinked_source",
+                  "waiting_for_landing",
+                  "ineligible_source",
+                  "missing_batch",
+                  "different_order",
+                  "different_no_pack",
+                  "different_members"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "status": {
+            "enum": [
+              "aligned",
+              "empty",
+              "conflict",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "suggested_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "inspect_pause",
+                  "inspect_tail",
+                  "refresh_front",
+                  "review_bindings",
+                  "wait_for_landing",
+                  "review_dependencies",
+                  "review_priorities",
+                  "review_no_pack",
+                  "review_batch_rules"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Suggested Action"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "suggested_action",
+          "preview_source_run_ids",
+          "queue_source_run_ids"
+        ],
+        "title": "FirstBatchComparison",
         "type": "object"
       },
       "FrictionCount": {
@@ -16041,7 +16138,7 @@
     },
     "/api/v1/profiles/{profile}/train/assembly": {
       "get": {
-        "description": "Read slot and preview, not live approval.",
+        "description": "Compare first batches without reordering or authorizing dispatch.",
         "operationId": "getTrainAssembly",
         "parameters": [
           {

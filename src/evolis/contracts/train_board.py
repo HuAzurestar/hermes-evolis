@@ -228,12 +228,26 @@ class AssemblyTail(BoardView):
     dispatchable: Literal[False]
 
 
+class FirstBatchComparison(WireModel):
+    """Compare ordered heads only. A match is not permission to reserve or dispatch."""
+
+    status: Literal['aligned', 'empty', 'conflict', 'unavailable']
+    reason: Literal['paused', 'tail_reserved', 'unverified_front', 'unlinked_source', 'waiting_for_landing',
+                    'ineligible_source', 'missing_batch', 'different_order', 'different_no_pack',
+                    'different_members'] | None
+    suggested_action: Literal['inspect_pause', 'inspect_tail', 'refresh_front', 'review_bindings', 'wait_for_landing',
+                              'review_dependencies', 'review_priorities', 'review_no_pack', 'review_batch_rules'] | None
+    preview_source_run_ids: list[RunId]
+    queue_source_run_ids: list[RunId] | None
+
+
 class AssemblyView(BoardView):
     schema_id: Literal['train.assembly.v1']
     dispatch_slot: DispatchSlot | None
     deferred_source_run_ids: list[RunId]
     unlinked_source_run_ids: list[RunId]
     batches: list[AssemblyBatch]
+    first_batch_comparison: FirstBatchComparison
     blocked: list[RunId]
     waiting: list[AssemblyWait]
     preview_only: Literal[True]
@@ -244,7 +258,8 @@ def board_operations(operation, parameter):
     identity = parameter('operation_id', RunId, location='path', description='Committed local operation.')
     operation('/train/dag', 'getTrainDag', 'Workflow intents, bindings and hard dependencies.', DagView)
     operation('/train/dag', 'editTrainDag', 'Edit local intents, never launch a Run.', TrainOperation, body=DagEdit)
-    operation('/train/assembly', 'getTrainAssembly', 'Read slot and preview, not live approval.', AssemblyView, target)
+    operation('/train/assembly', 'getTrainAssembly',
+              'Compare first batches without reordering or authorizing dispatch.', AssemblyView, target)
     operation('/train/assembly', 'previewTrainAssembly', 'Record exact preview only; never dispatch.',
               TrainOperation, target, body=AssemblyPreview)
     operation('/train/assembly-tail', 'getTrainAssemblyTail', 'Read the local next batch owner.', AssemblyTail, target)

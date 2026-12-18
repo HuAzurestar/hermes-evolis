@@ -25,6 +25,7 @@ from evolis.core.workflow import read_workflow_definition
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueChanged, QueueStorage
 from evolis.train.graph import HEAT, assembly, digest, project, validate
+from evolis.train.preview import compare_first
 from evolis.train.receipts import dispatch_receipt
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.queue import RunNode
@@ -59,6 +60,7 @@ class TrainBoard:
         self.storage = QueueStorage(Database.for_profile(root), 'develop')
         state = self.storage.snapshot(require_schema=True)
         queue = Fleet(self.storage).decode(state['queue'], state['inbox'])
+        self._state, self._queue = state, queue
         self.nodes = state['board']['nodes']
         self.view = {'revision': state['revision'], 'target': 'develop', 'target_epoch': state['epoch'],
                      'queue_revision': queue.revision, 'paused': queue.state.paused}
@@ -91,6 +93,7 @@ class TrainBoard:
         return AssemblyView.model_validate({
             **self.view, 'schema_id': 'train.assembly.v1', 'dispatch_slot': self.slot,
             'deferred_source_run_ids': self.deferred, 'preview_only': True, 'batches': groups,
+            'first_batch_comparison': compare_first(self._state, self._queue, groups, self.rows, self.sources),
             'unlinked_source_run_ids': [key for key in self.sources if key not in linked],
             'waiting': waiting, 'blocked': [n['node_id'] for n in waiting],
         }).model_dump()
