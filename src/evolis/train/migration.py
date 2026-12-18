@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from .graph import digest
-from .store import preview_migration
+from .store import SQLiteObservation, preview_migration
 
 __all__ = ['MigrationSource', 'preflight_migration', 'reconcile_snapshot']
 
@@ -84,12 +84,28 @@ class MigrationSource:
 
     _captured: _Checkpoint
     _read_current: Callable[[], dict]
+    _database: Path | None = None
 
     def __init__(self, captured: dict, read_current: Callable[[], dict]) -> None:
         object.__setattr__(self, '_captured', _checkpoint(captured))
         object.__setattr__(self, '_read_current', read_current)
 
-    def verify(self) -> _Checkpoint:
+    @classmethod
+    def from_sqlite(cls, captured: dict, reader: SQLiteObservation) -> 'MigrationSource':
+        """Pin an independently supplied export, not the first observation of a possibly stale DB."""
+        expected = _checkpoint(captured)
+
+        def observe() -> dict:
+            metadata, evidence = reader.read(expected.target)
+            return dict(metadata, evidence_digest=_evidence_digest(_Evidence.model_validate(evidence)))
+
+        source = cls(expected.model_dump(), observe)
+        object.__setattr__(source, '_database', reader.path)
+        return source
+
+    def verify(self, snapshot: Path | None = None) -> _Checkpoint:
+        if self._database is not None and snapshot is not None and self._database.samefile(snapshot):
+            raise ValueError('independent_source_required')
         if _checkpoint(self._read_current()) != self._captured:
             raise ValueError('migration_source_changed')
         return self._captured
@@ -292,7 +308,7 @@ def preflight_migration(snapshot: Path, *, snapshot_sha256: str, target: str, ev
     """
     if not isinstance(source, MigrationSource):
         raise ValueError('migration_source_required')
-    expected = source.verify()
+    expected = source.verify(snapshot)
     bundle = _Evidence.model_validate(evidence)
     view = preview_migration(snapshot, snapshot_sha256=snapshot_sha256, target=target)
     if (expected.target != target or expected.revision != view['revision']
@@ -301,5 +317,5 @@ def preflight_migration(snapshot: Path, *, snapshot_sha256: str, target: str, ev
     report = _reconcile(view, bundle, target, source_digest=digest(expected.model_dump()))
     if expected.operation_count != len(report['writes']) or expected.evidence_digest != report['evidence_digest']:
         raise ValueError('journal_coverage_mismatch')
-    source.verify()
+    source.verify(snapshot)
     return report

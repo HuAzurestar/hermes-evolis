@@ -15,7 +15,7 @@ from evolis.storage.database import Database
 from evolis.train.graph import digest
 from evolis.train.migration import MigrationSource, preflight_migration
 from evolis.train.rehearsal import prepare_rehearsal
-from evolis.train.store import preview_migration
+from evolis.train.store import SQLiteObservation, preview_migration
 from evolis.workflows.merge_train.planning import Car
 from evolis.workflows.merge_train.queue import RunNode
 
@@ -29,7 +29,7 @@ def _coverage(evidence):
     return digest({k: sorted({digest(row) for row in v}) if k in records else v for k, v in evidence.items()})
 
 
-class PreflightTests(TestCase):
+class PreflightFixture(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -76,6 +76,8 @@ class PreflightTests(TestCase):
         else:
             self.fail(f'Expected {message}')
 
+
+class PreflightTests(PreflightFixture):
     def test_matched_read_only_report_and_rehearsal_bind_journal_generation(self):
         observe = Mock(return_value=self.export)
         before = self.snapshot.read_bytes(), self.snapshot.stat().st_mtime_ns, deepcopy(self.evidence)
@@ -186,3 +188,154 @@ class PreflightTests(TestCase):
                 self.fail('Expected distinct read generations')
             self.reject('migration_source_changed', self.plan, source)
             self.reject('source_inventory_mismatch', self.plan, MigrationSource(fresh(), fresh))
+
+
+class SQLitePreflightTests(PreflightFixture):
+    def setUp(self):
+        super().setUp()
+        self.writer = self.enter_writer()
+        self.writer.execute('CREATE TABLE train_migration_journal ('
+                            'target, source_id, repository, snapshot_sha256, journal_revision, operation_count, '
+                            'complete, deliveries_json, landings_json)')
+        self.writer.execute('CREATE TABLE train_migration_operations ('
+                            'target, operation_id, pending, intent_json, outcome_json)')
+        self.writer.execute('INSERT INTO train_migration_journal VALUES (?,?,?,?,?,?,?,?,?)',
+                            ('develop', 'fixture-a', self.export['repository'], self.pin, 4, 1, 1,
+                             json.dumps(self.evidence['deliveries']), json.dumps(self.evidence['landings'])))
+        self.writer.execute('INSERT INTO train_migration_operations VALUES (?,?,?,?,?)',
+                            ('develop', 'merge:1', 0, json.dumps(self.evidence['intents'][0]),
+                             json.dumps(self.evidence['outcomes'][0])))
+        self.connections: list[sqlite3.Connection] = []
+        self.reader = SQLiteObservation(self.db.path, self.connect)
+        self.bound = MigrationSource.from_sqlite(self.export, self.reader)
+
+    def enter_writer(self):
+        writer = sqlite3.connect(self.db.path, isolation_level=None)
+        self.addCleanup(writer.close)
+        return writer
+
+    def connect(self, uri):
+        if uri != self.db.path.as_uri() + '?mode=ro&cache=private':
+            self.fail('Read-only URI required')
+        conn = sqlite3.connect(uri, uri=True)
+        self.connections.append(conn)
+        return conn
+
+    def test_two_fresh_readers_and_matching_rehearsal_without_mutation(self):
+        self.writer.execute("INSERT INTO train_migration_operations VALUES ('main','other',1,NULL,NULL)")
+        before = list(self.writer.iterdump()), self.snapshot.read_bytes()
+        with patch.object(Database, 'connect', side_effect=AssertionError('writer opened')):
+            if self.plan(self.bound) != self.plan(self.source()):
+                self.fail('Observed journal disagrees with independent pin')
+        if len(self.connections) != _OBSERVATIONS or self.connections[0] is self.connections[1]:
+            self.fail('Expected two new readers')
+        for reader in self.connections:
+            try:
+                reader.execute('SELECT 1')
+            except sqlite3.ProgrammingError:
+                continue
+            self.fail('Reader not closed')
+        if before != (list(self.writer.iterdump()), self.snapshot.read_bytes()):
+            self.fail('Observation changed source or snapshot')
+
+    def test_wal_commit_between_queue_and_journal_cannot_mix_generations(self):
+        commits = []
+
+        def trace(statement):
+            if 'FROM main.train_migration_journal' in statement and not commits:
+                self.writer.execute('BEGIN IMMEDIATE')
+                self.writer.execute('UPDATE train_queue SET revision=2')
+                self.writer.execute('UPDATE train_migration_journal SET journal_revision=5')
+                self.writer.execute('UPDATE train_migration_operations SET pending=1')
+                self.writer.commit()
+                commits.append(statement)
+
+        def concurrent(uri):
+            conn = self.connect(uri)
+            conn.set_trace_callback(trace)
+            return conn
+
+        source = MigrationSource.from_sqlite(self.export, SQLiteObservation(self.db.path, concurrent))
+        self.reject('pending_write', self.plan, source)
+
+        # The first observation must still see the old, clean journal; only the second refuses.
+        if len(self.connections) != _OBSERVATIONS or len(commits) != 1:
+            self.fail('Mixed old queue and new pending journal')
+        self.writer.execute('UPDATE train_migration_operations SET pending=0')
+        observed, _ = self.reader.read('develop')
+        if (observed['revision'], observed['journal_revision']) != (2, 5):
+            self.fail('New reader lost committed generation')
+
+    def test_uncommitted_and_rolled_back_changes_stay_invisible(self):
+        self.writer.execute('BEGIN IMMEDIATE')
+        self.writer.execute('UPDATE train_migration_operations SET pending=1')
+        self.writer.execute('UPDATE train_migration_journal SET complete=0')
+        self.writer.execute('UPDATE train_queue SET revision=2')
+        before = self.plan(self.bound)
+        self.writer.rollback()
+        if before != self.plan(self.bound):
+            self.fail('Dirty reads changed rehearsal')
+
+    def test_missing_stale_incomplete_or_conflicting_journal_blocks(self):
+        cases = [
+            ('UPDATE train_migration_journal SET journal_revision=5', 'migration_source_changed'),
+            ("UPDATE train_migration_journal SET source_id='fixture-b'", 'migration_source_changed'),
+            ('UPDATE train_migration_journal SET complete=0', 'incomplete_journal'),
+            ('UPDATE train_migration_journal SET operation_count=0', 'journal_coverage_mismatch'),
+            ('DELETE FROM train_migration_journal', 'journal_header_required'),
+            ('INSERT INTO train_migration_journal SELECT * FROM train_migration_journal', 'journal_header_required'),
+            ('DELETE FROM train_migration_operations', 'journal_coverage_mismatch'),
+            ('UPDATE train_migration_operations SET pending=1', 'pending_write'),
+            ('UPDATE train_migration_operations SET outcome_json=NULL', 'pending_write'),
+            ("UPDATE train_migration_operations SET operation_id='other'", 'journal_operation_mismatch'),
+            ('INSERT INTO train_migration_operations SELECT * FROM train_migration_operations',
+             'journal_operation_mismatch'),
+            ('DELETE FROM train_queue', 'source_queue_required'),
+            ('UPDATE train_queue SET revision=2', 'migration_source_changed'),
+            ("UPDATE train_migration_journal SET landings_json='[]'", 'migration_source_changed'),
+            ("UPDATE train_migration_journal SET snapshot_sha256='wrong'", 'migration_source_changed'),
+            ("UPDATE train_migration_operations SET pending='0'", 'pending_write'),
+            ("""UPDATE train_queue SET state_json='{"nodes":[]}'""", 'migration_source_changed'),
+        ]
+        backup = sqlite3.connect(':memory:')
+        self.addCleanup(backup.close)
+        self.writer.backup(backup)
+        for sql, reason in cases:
+            with self.subTest(sql=sql):
+                self.writer.execute('BEGIN')
+                self.writer.execute(sql)
+                self.writer.commit()
+                self.reject(reason, self.plan, self.bound)
+                backup.backup(self.writer)
+
+    def test_wrong_database_or_pinned_reader_is_rejected(self):
+        detached = SQLiteObservation(self.snapshot, self.connect)
+        self.reject('independent_source_required', self.plan, MigrationSource.from_sqlite(self.export, detached))
+        uri = self.db.path.as_uri() + '?mode=ro'
+        wrong = SQLiteObservation(self.snapshot, lambda _: sqlite3.connect(uri, uri=True))
+        self.reject('source_database_mismatch', wrong.read, 'develop')
+        reader = self.connect(self.db.path.as_uri() + '?mode=ro&cache=private')
+        reader.execute('BEGIN')
+        reader.execute('SELECT * FROM train_queue').fetchall()
+        self.reject('fresh_reader_required', SQLiteObservation(self.db.path, lambda _: reader).read, 'develop')
+
+    def test_same_count_replacement_and_unknown_result_block(self):
+        intent = self.evidence['intents'][0] | {'attempt': 2}
+        outcome = self.evidence['outcomes'][0] | {'intent_digest': digest([self.export['manifest_digest'], intent])}
+        self.writer.execute('UPDATE train_migration_operations SET intent_json=?, outcome_json=?',
+                            (json.dumps(intent), json.dumps(outcome)))
+        self.reject('migration_source_changed', self.plan, self.bound)
+        outcome.update(status='unknown', result_sha=None)
+        self.writer.execute('UPDATE train_migration_operations SET outcome_json=?', (json.dumps(outcome),))
+        self.reject('pending_write', self.plan, self.bound)
+
+    def test_independent_component_revision_and_tail_fence(self):
+        key = 'train-board:develop'
+        board = json.dumps({'run_id': key, 'revision': 1, 'nodes': []})
+        self.writer.execute('INSERT INTO run_state VALUES (?, 1, ?)', (key, board))
+        self.reject('migration_source_changed', self.plan, self.bound)
+        self.writer.execute('UPDATE run_state SET revision=2')
+        self.reject('source_component_mismatch', self.plan, self.bound)
+        key = 'train-tail:develop'
+        self.writer.execute('INSERT INTO run_state VALUES (?, 1, ?)', (key, json.dumps({'run_id': key, 'revision': 1})))
+        self.reject('tail_history_review', self.plan, self.bound)

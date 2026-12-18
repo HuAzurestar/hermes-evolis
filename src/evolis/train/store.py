@@ -1,8 +1,11 @@
-"""Offline inventory of a detached legacy queue. No upgrade, binding or writer path."""
+"""Read-only inventory of legacy exports and independent journal observations. No upgrade, binding or writer path."""
 
 import hashlib
 import json
-from dataclasses import asdict, replace
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from pydantic import TypeAdapter
@@ -14,7 +17,7 @@ from evolis.workflows.merge_train.queue import RunNode, plan_queue
 
 from .graph import digest
 
-__all__ = ['preview_migration']
+__all__ = ['SQLiteObservation', 'preview_migration']
 
 _SCHEMA = 3
 _STATE = TypeAdapter(FleetState)
@@ -63,8 +66,7 @@ def _check_fields(raw, projected):
             _check_fields(value, item)
 
 
-def _inventory(path, target):
-    view = QueueStorage(Database(path), target).snapshot(require_schema=True)
+def _inventory(view, target):
     row = view['queue']
     revision, payload = row if row is not None else (0, '{"nodes": []}')
     if row and (type(revision) is not int or revision < 1):
@@ -168,7 +170,107 @@ def preview_migration(snapshot: Path, *, snapshot_sha256: str, target: str) -> d
         raise ValueError('invalid_target')
     path = snapshot.absolute()
     _check_copy(path, snapshot_sha256)
-    report = _project(target, *_inventory(path, target))
+    view = QueueStorage(Database(path), target).snapshot(require_schema=True)
+    report = _project(target, *_inventory(view, target))
     _check_copy(path, snapshot_sha256)
     report.update(snapshot_sha256=snapshot_sha256, schema_version=_SCHEMA, cutover_allowed=False)
     return {**report, 'manifest_digest': digest(report)}
+
+
+def _component(conn, key, default):
+    rows = conn.execute('SELECT revision, snapshot_json FROM main.run_state WHERE run_id = ?', (key,)).fetchall()
+    if not rows:
+        return default
+    (revision, payload), = rows
+    record = json.loads(payload, object_pairs_hook=_unique)
+    if not isinstance(record, dict) or record.get('run_id') != key or record.get('revision') != revision:
+        raise ValueError('source_component_mismatch')
+    return record
+
+
+def _current_queue(conn, target):
+    rows = conn.execute('SELECT revision, state_json FROM main.train_queue WHERE target = ?', (target,)).fetchall()
+    if len(rows) != 1:
+        raise ValueError('source_queue_required')
+    # No tail history is eligible for an archive-only rehearsal. Never infer a missing selection.
+    if _component(conn, 'train-tail:' + target, None) is not None:
+        raise ValueError('tail_history_review')
+    inbox = 'train-admission:' + target
+    board = 'train-board:' + target
+    view = {'queue': rows[0], 'dispatch': _component(conn, 'train-dispatch:' + target, None),
+            'inbox': _component(conn, inbox, {'run_id': inbox, 'revision': 0, 'cars': {}}),
+            'board': _component(conn, board, {'run_id': board, 'revision': 0, 'nodes': []}),
+            'reservation_revision': 0, 'tail_selection': None}
+    return _project(target, *_inventory(view, target))
+
+
+def _operations(conn, target, expected):
+    rows = conn.execute('SELECT operation_id, pending, intent_json, outcome_json '
+                        'FROM main.train_migration_operations WHERE target = ?', (target,))
+    intents, outcomes, seen = [], [], set()
+    for key, pending, request, response in rows:
+        if type(pending) is not int or pending != 0 or response is None:
+            raise ValueError('pending_write')
+        intent = json.loads(request, object_pairs_hook=_unique)
+        outcome = json.loads(response, object_pairs_hook=_unique)
+        if (not isinstance(intent, dict) or not isinstance(outcome, dict) or key in seen
+                or intent.get('operation_id') != key or outcome.get('operation_id') != key):
+            raise ValueError('journal_operation_mismatch')
+        if outcome.get('status') in (None, 'unknown'):
+            raise ValueError('pending_write')
+        seen.add(key)
+        intents.append(intent)
+        outcomes.append(outcome)
+    if len(seen) != expected:
+        raise ValueError('journal_coverage_mismatch')
+    return intents, outcomes
+
+
+def _journal(conn, target, report):
+    headers = conn.execute('SELECT source_id, repository, snapshot_sha256, journal_revision, operation_count, '
+                           'complete, deliveries_json, landings_json FROM main.train_migration_journal '
+                           'WHERE target = ?', (target,)).fetchall()
+    if len(headers) != 1:
+        raise ValueError('journal_header_required')
+    identity, repo, checksum, revision, count, complete, deliveries, landings = headers[0]
+    if type(complete) is not int or complete != 1:
+        raise ValueError('incomplete_journal')
+    intents, outcomes = _operations(conn, target, count)
+    report.update(snapshot_sha256=checksum, schema_version=_SCHEMA, cutover_allowed=False)
+    scope = dict(repository=repo, target=target, manifest_digest=digest(report))
+    pin = dict(scope, source_id=identity, revision=report['revision'], journal_revision=revision,
+               operation_count=count, journal_complete=True, pending_writes=0)
+    bundle = dict(scope, intents=intents, outcomes=outcomes,
+                  deliveries=json.loads(deliveries, object_pairs_hook=_unique),
+                  landings=json.loads(landings, object_pairs_hook=_unique))
+    return pin, bundle
+
+
+@dataclass(frozen=True)
+class SQLiteObservation:
+    """Read the synthetic export contract, never initialize a Profile or create journal tables.
+
+    The trusted connector must open the supplied mode=ro URI on a new private connection.
+    Each call owns that connection and sees one committed generation across every query.
+    """
+
+    path: Path
+    connect: Callable[[str], sqlite3.Connection]
+
+    def read(self, target: str) -> tuple[dict, dict]:
+        if target not in {'develop', 'main'} or not self.path.is_absolute() or not self.path.is_file():
+            raise ValueError('invalid_migration_source')
+        with closing(self.connect(self.path.as_uri() + '?mode=ro&cache=private')) as conn:
+            if conn.in_transaction:
+                raise ValueError('fresh_reader_required')
+            conn.execute('PRAGMA query_only=ON')
+            conn.execute('PRAGMA trusted_schema=OFF')
+            conn.execute('PRAGMA read_uncommitted=OFF')
+            conn.execute('BEGIN')
+            main, = conn.execute('PRAGMA database_list').fetchall()
+            if not main[2] or not self.path.samefile(main[2]):
+                raise ValueError('source_database_mismatch')
+            if conn.execute('PRAGMA main.user_version').fetchone()[0] != _SCHEMA:
+                raise ValueError('unsupported_source_schema')
+            report = _current_queue(conn, target)
+            return _journal(conn, target, report)
