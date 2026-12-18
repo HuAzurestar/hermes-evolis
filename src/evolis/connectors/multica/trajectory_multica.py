@@ -10,6 +10,7 @@ from ...core.trajectory.trajectory_business import tags
 
 # Retain the legacy logger name for existing filters and handlers.
 _LOG = logging.getLogger(f'{__name__.rsplit(".", 3)[0]}.trajectory_multica')
+_MAX_TIMESTAMP_CHARS = 64
 _OUTCOMES = {
     'completed': 'ok', 'failed': 'error', 'timed_out': 'error',
     'cancelled': 'interrupted', 'canceled': 'interrupted',
@@ -22,7 +23,7 @@ def _count(value):
 
 
 def _timestamp(value):
-    if isinstance(value, str) and len(value) <= 64:
+    if isinstance(value, str) and len(value) <= _MAX_TIMESTAMP_CHARS:
         try:
             return _time(value)
         except (ValueError, OverflowError):

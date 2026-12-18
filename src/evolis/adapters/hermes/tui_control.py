@@ -2,8 +2,8 @@
 
 import argparse
 import asyncio
-from contextlib import AsyncExitStack
 import json
+from contextlib import AsyncExitStack
 from pathlib import Path
 from uuid import uuid4
 

@@ -8,7 +8,7 @@ from html import escape
 from ...adapters.hermes.clarify import _digest, approval_context, result_decision
 from ...core.session_binding import LEGACY_RESUME_BLOCKED, RESUME_BLOCKED, active_block
 
-
+_MAX_REPLY_CHARS = 4096
 FACTS = ('task_name', 'claim_id', 'binding_id', 'stop_revision', 'turn_id', 'call_id')
 
 
@@ -98,7 +98,7 @@ def submit_clarify(store, run_id, fields):
     for n, question in enumerate(form):
         values = fields.get(f'answer_{n}', [])
         choices = question.get('choices')
-        if (not values or any(not v.strip() or '\0' in v or len(v) > 4096 for v in values)
+        if (not values or any(not v.strip() or '\0' in v or len(v) > _MAX_REPLY_CHARS for v in values)
                 or (not question.get('multi_select') and len(values) != 1)
                 or len(set(values)) != len(values)
                 or (choices and any(v not in choices for v in values))):

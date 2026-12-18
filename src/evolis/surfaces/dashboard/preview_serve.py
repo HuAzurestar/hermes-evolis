@@ -1,16 +1,16 @@
 """Lifecycle for a disposable Tailscale Serve preview."""
 
-from contextlib import ExitStack, contextmanager
-from ipaddress import ip_address, ip_network
 import json
 import os
-from pathlib import Path
 import signal
 import ssl
 import subprocess
+import time
+from contextlib import ExitStack, contextmanager
+from ipaddress import ip_address, ip_network
+from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-import time
 from urllib.parse import urlsplit
 
 from ...adapters.hermes.child_env import generic_child_env

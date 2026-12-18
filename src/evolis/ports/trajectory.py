@@ -4,8 +4,7 @@ from collections.abc import Iterator
 from datetime import timezone
 from typing import Annotated, Generic, Literal, Protocol, TypeVar
 
-from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints,
-                      field_validator, model_validator)
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from .vcs import validate_repo_key
 
