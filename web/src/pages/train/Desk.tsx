@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { WorkbenchShell } from "../../WorkbenchShell.js";
+import { Outcomes } from "./Outcomes.js";
 import { Actions } from "./Actions.js";
 import { Assembly } from "./Assembly.js";
 import { Canvas, NodeInfo } from "./Graph.js";
@@ -21,7 +22,7 @@ type Props = {
   apply: (edit: Edit) => void;
   demo: () => void;
 };
-const views = ["四泳道", "依赖 DAG", "发车组装台"] as const;
+const views = ["四泳道", "依赖 DAG", "发车组装台", "执行核对"] as const;
 export function Desk({
   profile,
   root,
@@ -66,10 +67,10 @@ export function Desk({
       {tile && view === "四泳道" && (
         <Inspector tile={tile} simulation={false} />
       )}
-      {view !== "发车组装台" && (
+      {view !== "发车组装台" && view !== "执行核对" && (
         <section className="tw-summary">
           <div className="tw-toolbar">
-            <h3>服务端分批</h3>
+            <h3>分批预演</h3>
             <button type="button" onClick={showPlan}>
               查看组装台
             </button>
@@ -205,7 +206,14 @@ export function Desk({
               .join(" · ")}
           </p>
         )}
-        {view === "发车组装台" ? (
+        {view === "执行核对" ? (
+          <Outcomes
+            graph={consistent && !busy ? data?.graph : null}
+            selected={selected}
+            root={root}
+            select={pick}
+          />
+        ) : view === "发车组装台" ? (
           <section className="dashboard-panel">
             <h2>发车组装台</h2>
             <p className="tw-muted">沿用服务端分批 · 仅预演，不占用发车位</p>
@@ -215,7 +223,14 @@ export function Desk({
               <p>等待同一版本的队列、依赖、预演和策略。</p>
             )}
             <div className="tw-sequence">
-              实际晋级顺序、冒烟与回滚证据 · 未接入
+              <button
+                type="button"
+                onClick={() => {
+                  setView("执行核对");
+                }}
+              >
+                核对所选节点的执行结果
+              </button>
             </div>
           </section>
         ) : view === "依赖 DAG" && graph ? (

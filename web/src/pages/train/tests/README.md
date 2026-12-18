@@ -36,3 +36,44 @@ Keep operator confirmation separate from approval. Recheck B+C (with and without
 A), failed Pack, A/B gating F/G independent of E, concurrent pack while the target
 is occupied and the fourth car taking the free slot. Do not enable bare ejection,
 rollback or dispatch in place of the missing native flow.
+
+## Execution evidence · v1 at 0.3.56 (POLA-246 handoff)
+
+`workbench.py` uses loopback GETs against a disposable synthetic Fleet. Build with
+`pnpm --filter @evolis/dashboard build --outDir "$LAB/bundle"` for a fresh absolute
+scratch directory, not the tracked static bundle. In the isolated lab above run
+`"$PYTHON" -IB "$TESTS/workbench.py" "$LAB/bundle" walk-output` with Chrome available.
+The script seeds B solo and A+C as candidates, then applies synthetic external
+landings for B and C only, through the fixture writer. D becomes startable only
+when the server says so. A is not a prerequisite. Screenshots and the temporary
+listener trace are fixture evidence, not real pack, promotion or production acceptance.
+
+- `GET graph`: join `nodes` and `dag.nodes` by exact `run_id`. The DAG supplies
+  `source_run_id`, `lifecycle`, waits and `startable`; `status=completed` is not
+  `landed`. `fixed_tag` and `head_sha` identify the source, not the target.
+  A reconciled external landing need not imply a pack. No joins on display names,
+  branch conventions, timestamps, abbreviated IDs or list position.
+- `GET queue` and `GET plan` return `TrainPlan`; `can_prepack` is not a result.
+  `GET config` supplies policy. `POST pack` returns a preparation receipt and
+  `POST dispatch` only a reservation (`pending_promotion`). Neither is a history
+  lookup. Never send a mutation to recover missing evidence.
+- Backend owner: expose a read-only, revision-consistent train projection from
+  committed pack manifests, dispatch bindings/outcomes and verified promotion
+  landings. See `storage/train_dispatch.py`, `workflows/release_promote/train_landing.py`
+  and `workflows/merge_train/projections.py` under `src/evolis/`. Include the
+  following semantics in the Dashboard DTO, OpenAPI and generated TS together;
+  these are requirements, **not** an assumed endpoint or wire format:
+  1. Profile, project/repository, train, target and revision; stable node, source
+     Run and pinned source SHA/tag; exact per-source binding to an attempt.
+  2. Pack ID, Pack Run ID if one exists, actual accepted/excluded members, phase,
+     base/head/tree and failure reason. Distinguish solo, external and unknown.
+  3. Dispatch identity, server order/slot and phase, promotion Run ID, PR URL
+     and exact head. Preserve retries and superseded attempts rather than picking
+     the latest by time. Allow multiple sources to reference one promotion.
+  4. Per-source verified landing, merge/tree SHA, target fixed tag, smoke status
+     and evidence reference, and recovery/revert PR if any. Keep unavailable,
+     failed and not-applicable distinct. Do not derive eligibility from receipts.
+
+After contract freeze, verify shared promotion, failed or replaced packs, external
+landing, failed smoke, revision skew and cross-scope isolation. Rebuild the shipped
+bundle and verify the packaged route separately under release authorization.
