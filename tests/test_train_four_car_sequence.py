@@ -80,6 +80,7 @@ class FourCarSequenceTests(TestCase):
         receipt = pack.fetch('assembly/' + reserved['operation_id'])['dispatch_receipt']
         if receipt['status'] != 'reserved' or receipt['promotion_run_id'] is not None:
             self.fail('The reservation does not itself own a promotion')
+        self.active = reserved
 
     def bind(self, *, interrupt):
         session = self.session(self.issue)
