@@ -189,6 +189,7 @@ it("hides cached receipts and private labels in a read-only preview", () => {
     </QueryClientProvider>,
   );
   expect(html).toContain("预览模式");
+  expect(html).not.toContain("刷新历史");
   expect(html).not.toContain(id);
   expect(html).not.toMatch(
     /2026-02-03|原 Run 已确认消费|Profile 不匹配|核对 CI/,

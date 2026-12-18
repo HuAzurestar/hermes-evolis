@@ -125,6 +125,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/gateway/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description List redacted Gateway operations for this Profile. */
+        get: operations["listGatewayOperations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/gateway/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read one operation and its steps within the selected history. */
+        get: operations["getGatewayOperation"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/insights": {
         parameters: {
             query?: never;
@@ -1469,6 +1503,75 @@ export interface components {
             task: string | null;
             /** Workflow */
             workflow: string;
+        };
+        /** GatewayDetail */
+        GatewayDetail: {
+            operation: components["schemas"]["GatewayOperation"];
+            /** Profile */
+            profile: string;
+            /** Steps */
+            steps: components["schemas"]["GatewayStep"][];
+        };
+        /** GatewayOperation */
+        GatewayOperation: {
+            /** Caller */
+            caller: string;
+            /** Endpoint */
+            endpoint: string;
+            /** Executor */
+            executor: string;
+            /** Issue */
+            issue: string | null;
+            /** Operation Id */
+            operation_id: string;
+            /** Purpose */
+            purpose: string;
+            /** Reason */
+            reason: string | null;
+            /** Run Id */
+            run_id: string | null;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Step Count */
+            step_count: number;
+            /** Task */
+            task: string | null;
+            /** Transport */
+            transport: string | null;
+            /** Updated At */
+            updated_at: string | null;
+        };
+        /** GatewayPage */
+        GatewayPage: {
+            /** Items */
+            items: components["schemas"]["GatewayOperation"][];
+            /** Partial */
+            partial: boolean;
+            /** Profile */
+            profile: string;
+            /** Truncated */
+            truncated: boolean;
+            /** Window Hours */
+            window_hours: number;
+        };
+        /** GatewayStep */
+        GatewayStep: {
+            /** Action */
+            action: string;
+            /** Caller */
+            caller: string;
+            /** Executor */
+            executor: string;
+            /** Reason */
+            reason: string | null;
+            /** Receipt */
+            receipt: string | null;
+            /** Source */
+            source: string;
+            /** Timestamp */
+            timestamp: string | null;
         };
         /** HealthBreakdown */
         HealthBreakdown: {
@@ -3899,6 +4002,184 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExtensionInventory"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    listGatewayOperations: {
+        parameters: {
+            query?: {
+                /** @description History window in hours. */
+                window_hours?: number;
+                /** @description Limit history to one endpoint; omit for all endpoints. */
+                endpoint?: "github" | "hermes" | "multica" | "gateway";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayPage"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getGatewayOperation: {
+        parameters: {
+            query?: {
+                /** @description History window in hours. */
+                window_hours?: number;
+                /** @description Limit history to one endpoint; omit for all endpoints. */
+                endpoint?: "github" | "hermes" | "multica" | "gateway";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Opaque operation identifier. */
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GatewayDetail"];
                 };
             };
             /** @description Invalid input, query or cursor. */
