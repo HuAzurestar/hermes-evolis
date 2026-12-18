@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 
 from .trajectory import INDEX_DIMENSIONS, OUTCOMES, TOKEN_FIELDS
 
+_RATE_KEY_SIZE = 2
 BILLABLE = TOKEN_FIELDS[:-1]  # Reasoning is a reported subset of output, not priced twice.
 _MILLION = Decimal(1_000_000)
 ANNOTATION = 'rsi.annotation'
@@ -44,7 +45,8 @@ class Pricing:
     def __init__(self, rates, *, usd_to_cny=None):
         self.rates = {}
         for key, row in rates.items():
-            if (not isinstance(key, tuple) or len(key) != 2 or not all(isinstance(k, str) and k for k in key)
+            if (not isinstance(key, tuple) or len(key) != _RATE_KEY_SIZE
+                    or not all(isinstance(k, str) and k for k in key)
                     or not isinstance(row, Mapping) or set(row) != set(BILLABLE)):
                 raise ValueError('each price needs a provider, model, and all four billing rates')
             self.rates[key] = {name: _decimal(value) for name, value in row.items()}

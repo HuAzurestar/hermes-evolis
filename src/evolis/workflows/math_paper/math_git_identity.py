@@ -16,6 +16,8 @@ from ...connectors.git.workspace import (_configure_worktree_author, _git, _git_
 IDENTITY = 'git_identity'
 ROLES = ('lean', 'writer', 'pdf-builder')
 SCOPE = ('repository', 'run_id', 'workspace_id', 'parent_issue_id', 'agent_id', 'role', 'round_number', 'attempt_number')
+_MAX_NAME_CHARS = 160
+_MAX_EMAIL_CHARS = 100
 _MAX_JSON = 4096
 
 
@@ -24,7 +26,7 @@ def _public_pair(pair):
         raise workspace.WorkspaceError('Expected a configured public Git identity.')
     name, email = pair['name'], pair['email']
     _git_author({'git_author_name': name, 'git_author_email': email})
-    if len(name) > 160 or '@' in name or len(email) > 100:
+    if len(name) > _MAX_NAME_CHARS or '@' in name or len(email) > _MAX_EMAIL_CHARS:
         raise workspace.WorkspaceError('Use a public Git display name and GitHub noreply address for math handoff.')
     return pair
 

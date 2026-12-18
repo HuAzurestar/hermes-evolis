@@ -1,15 +1,14 @@
 """Load v1 workflow templates without starting a Run or loading providers."""
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
-import re
 
 from ruamel.yaml import YAML
 from ruamel.yaml.constructor import ConstructorError, SafeConstructor
 from ruamel.yaml.error import YAMLError
-
 
 SCHEMA_V1 = 'evolis.workflow/v1'
 
