@@ -80,7 +80,30 @@ def latest_handoff(snapshot: dict[str, Any]) -> dict[str, Any]:
 
 def handoff_view(snapshot: dict[str, Any]) -> dict[str, Any]:
     context = latest_handoff(snapshot)
-    return {'binding_epoch': binding_epoch(snapshot), 'handoff_context': context} if context else {}
+    view: dict[str, object] = {'binding_epoch': binding_epoch(snapshot), 'handoff_context': context} if context else {}
+    # Historical takeover context is not the live state of the current turn.
+    definition = snapshot['definition']
+    control = snapshot['control']
+    if (definition['id'] != 'evolis-development' or control.get('execution_allowed') is not True
+            or control.get('session_ended') or terminal_state(snapshot)):
+        return view
+    states = snapshot['task_states']
+    task = next((node['id'] for node in definition['tasks'] if states[node['id']] not in ('C', 'S')), None)
+    if task is None:
+        return view
+    if states[task] == 'Q':
+        view['continuation_hint'] = ('Q：等待外部结果。等待原操作唤醒，不主动续接、不重派、不发确认卡。'
+                                     '核验时只按原 operation_id 回读；若缺失则先核账，不推定成功。')
+    else:
+        binding: dict[str, str] = control.get('binding') or {}
+        claim: dict[str, str] = control['claims'].get(task) or {}
+        scope = dict(binding_id=binding.get('binding_id'), claim_id=claim.get('claim_id'),
+                     stop_revision=control.get('stop_revision'))
+        if not (stalled := _handoff_stalled(snapshot, task, scope)):
+            return view
+        reason = stalled.get('reason', '连续无进展')
+        view['continuation_hint'] = f'Stalled：{reason}。说明阻因、责任方和恢复条件；无新证据不空转，续接不授予权限。'
+    return view
 
 
 def _handoff_git(snapshot: dict[str, Any], git: Any) -> dict[str, Any] | None:
