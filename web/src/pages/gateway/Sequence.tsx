@@ -9,7 +9,7 @@ export type Message = {
   action: string;
   when: string;
   evidence: string;
-  kind: "ack" | "consumed" | "request" | "result" | "observation";
+  kind: "ack" | "consumed" | "request" | "result" | "observation" | "step";
 };
 
 // A fact on one lifeline is not a message to another participant. In
@@ -41,6 +41,7 @@ const labels = {
   consumed: "原 Run 消费",
   result: "结果",
   observation: "状态记录",
+  step: "操作步骤",
 };
 
 export function Sequence({

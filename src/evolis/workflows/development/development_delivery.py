@@ -29,7 +29,8 @@ def _journal(snapshot, tool, key):
 
 
 def _once(snapshot, tool, key, authorize, operation):
-    require(not _journal(snapshot, tool, key), 'Earlier write is unconfirmed. Read back the original target; no repeat.')
+    require(not _journal(snapshot, tool, key),
+            'Earlier write is unconfirmed. Read back the original target; no repeat.')
     authorize(reserve=True, write_key=key)
     return operation()
 
@@ -81,11 +82,13 @@ def _context(root, snapshot, cwd, *, pin=True):
     gh._origin(cwd, url)
     mc = gh._multica(root, cwd, issue)
     _, command = multica_settings(root)
-    require('--server-url' in command and '--profile' in command, 'An explicit Multica server and CLI Profile are required.')
+    require('--server-url' in command and '--profile' in command,
+            'An explicit Multica server and CLI Profile are required.')
     connection = gh.sha256(json.dumps(command, ensure_ascii=True).encode('ascii')).hexdigest()
     if pin:
         accepted = gh._receipt(snapshot, ACCEPT, accepted=True)
-        require(accepted['policy'] == p and accepted['connection'] == connection, 'Development delivery scope changed after intake.')
+        require(accepted['policy'] == p and accepted['connection'] == connection,
+                'Development delivery scope changed after intake.')
     return issue, p, url, mc, connection
 
 
@@ -156,7 +159,8 @@ def _pr_info(cwd, policy, snapshot, issue, prepared, head, authorize):
     number = gh._pr(rows[0], policy, branch, head)
     read = gh._gh(cwd, f'{path}/{number}')
 
-    require(gh._pr(read, policy, branch, head) == number and read.get('state') == 'open' and read.get('draft') is False and
+    require(gh._pr(read, policy, branch, head) == number and read.get('state') == 'open' and
+            read.get('draft') is False and
             isinstance(read.get('body'), str) and read['body'].strip() == marker and
             gh._remote(cwd, gh._ref(cwd, policy['base_branch'])) == prepared['base_sha'], 'Exact open PR not verified.')
     return {'ready': True, 'pr_number': number, 'pr_url': f'https://github.com/{repo}/pull/{number}',
@@ -199,7 +203,8 @@ def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
         _update_issue(snapshot, tool, 'mark-review', command, cwd, issue,
                       {'status': policy['review_status'], 'assignee_id': policy['assignee_id']},
                       ['--status', policy['review_status']],
-                      lambda r: r.get('status') == policy['active_status'] and r.get('assignee_id') == policy['assignee_id'], authorize)
+                      lambda r: r.get('status') == policy['active_status']
+                                and r.get('assignee_id') == policy['assignee_id'], authorize)
         trigger = _comment_once(snapshot, tool, 'request:'+head, command, cwd, issue, request, authorize)
     else:
         prior = gh._receipt(snapshot, gh.REQUEST, allow_pending=True)
@@ -222,7 +227,8 @@ def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
             return {**result, 'ready': True}
         return {**result, 'ready': False, 'state': 'review_not_successful'}
     if status != 'completed':
-        return {**result, 'ready': False, 'state': 'review_in_progress' if status in gh.REVIEW_ACTIVE else 'review_not_successful'}
+        return {**result, 'ready': False,
+                'state': 'review_in_progress' if status in gh.REVIEW_ACTIVE else 'review_not_successful'}
     replies = [r for r in rows if r.get('parent_id') == trigger and r.get('author_type') == 'agent' and
                r.get('author_id') == reviewer and r.get('source_task_id') == review_id]
     if len(replies) != 1 or not isinstance(text := replies[0].get('content'), str) or len(text) > 24000:
@@ -238,7 +244,8 @@ def _review_round(root, snapshot, cwd, tool, authorize, facts, prepared):
     if not verdict or not any(r.strip().startswith('Evidence:') and r.strip()[9:].strip() for r in detail.splitlines()):
         return {**result, 'ready': False, 'state': 'unverified_review_verdict'}
     landed = gh._landing(cwd, policy, branch, published, {'base_sha': base}, url)
-    require(landed['ready'] and landed['merge_sha'] == verdict[1], 'Reviewer report does not match the actual GitHub merge.')
+    require(landed['ready'] and landed['merge_sha'] == verdict[1],
+            'Reviewer report does not match the actual GitHub merge.')
     return {**result, **landed, 'reviewer_id': reviewer}
 
 
@@ -274,7 +281,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
                 'assignee_id': assignee, 'status': row['status'], 'comment_id': cid}
     if tool == PREPARE:
         base = gh._remote(cwd, base_ref)
-        require(base and _clean(cwd) and gh._remote(cwd, ref) is None, 'Target missing, worktree dirty, or remote branch already exists.')
+        require(base and _clean(cwd) and gh._remote(cwd, ref) is None,
+                'Target missing, worktree dirty, or remote branch already exists.')
         current = _git(cwd, 'rev-parse', 'HEAD')
         local = _local_ref(cwd, ref)
         # Recognize a prior tool-owned local branch creation even if the process died before checkout.
@@ -287,7 +295,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
             _once(snapshot, tool, key, authorize, lambda: _git(cwd, 'switch', '-c', branch, base))
         else:
             require(_journal(snapshot, tool, key) and local == current == base and
-                    _git(cwd, 'symbolic-ref', 'HEAD') == ref, 'Existing local branch is not this Run’s prepared branch.')
+                    _git(cwd, 'symbolic-ref', 'HEAD') == ref,
+                    'Existing local branch is not this Run’s prepared branch.')
         require(_git(cwd, 'symbolic-ref', 'HEAD') == ref and _git(cwd, 'rev-parse', 'HEAD') == base,
                 'Prepared branch was not verified.')
         return {'ready': True, 'branch': branch, 'base_sha': base, 'worktree': str(cwd)}
@@ -295,7 +304,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
     require(prepared['branch'] == branch, 'Prepared branch identity changed.')
     if tool == gh.CANDIDATE:
         head = args['head_sha']
-        require(gh._remote(cwd, base_ref) == prepared['base_sha'], 'Target drifted; do not publish the initial candidate.')
+        require(gh._remote(cwd, base_ref) == prepared['base_sha'],
+                'Target drifted; do not publish the initial candidate.')
         _candidate(cwd, head, branch, prepared['base_sha'])
         return {'ready': True, 'head_sha': head}
     if tool == PUBLISH:
@@ -305,10 +315,12 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         _candidate(cwd, head, branch, base)
         remote = gh._remote(cwd, ref)
         key = 'initial-push:'+head
-        require(remote is None or (remote == head and _journal(snapshot, tool, key)), 'Remote working branch belongs to another write.')
+        require(remote is None or (remote == head and _journal(snapshot, tool, key)),
+                'Remote working branch belongs to another write.')
         if remote is None:
-            _once(snapshot, tool, key, authorize, lambda: _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no',
-                                                             '--force-with-lease='+ref+':', 'origin', head+':'+ref))
+            _once(snapshot, tool, key, authorize,
+                  lambda: _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no',
+                               '--force-with-lease='+ref+':', 'origin', head+':'+ref))
         require(gh._remote(cwd, ref) == head, 'Pushed branch did not read back.')
         return _pr_info(cwd, policy, snapshot, issue, prepared, head, authorize)
     if tool in (gh.REQUEST, gh.REVIEW):
@@ -317,7 +329,8 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         last = _published(snapshot)
         feedback = gh._receipt(snapshot, gh.REVIEW, allow_pending=True)
         head, old = args['head_sha'], last['head_sha']
-        require(feedback.get('state') in ('changes_requested', 'base_changed') and feedback['head_sha'] == old and head != old,
+        require(feedback.get('state') in ('changes_requested', 'base_changed')
+                and feedback['head_sha'] == old and head != old,
                 'The current review must request changes or confirm a moved base before the same PR can be updated.')
         base = gh._remote(cwd, base_ref)
         require(base, 'GitHub base is missing.')
@@ -337,29 +350,35 @@ def execute(root, snapshot, cwd, tool, args, authorize):
         existing = gh._remote(cwd, ref)
         pr_path = f'repos/{policy["repository"]}/pulls/{last["pr_number"]}'
         pr = gh._gh(cwd, pr_path)
-        require(existing == old or (existing == head and _journal(snapshot, tool, key)), 'Remote branch drifted during revision.')
+        require(existing == old or (existing == head and _journal(snapshot, tool, key)),
+                'Remote branch drifted during revision.')
         require(gh._pr(pr, policy, branch, existing) == last['pr_number'] and pr.get('state') == 'open' and
                 pr.get('draft') is False and gh._remote(cwd, base_ref) == base, 'Original open PR or its base drifted.')
         if existing == old:
-            _once(snapshot, tool, key, authorize, lambda: _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no',
-                                                               'origin', head+':'+ref))
-        require(gh._remote(cwd, ref) == head and gh._pr(gh._gh(cwd, pr_path), policy, branch, head) == last['pr_number'],
+            _once(snapshot, tool, key, authorize,
+                  lambda: _git(cwd, 'push', '--no-follow-tags', '--recurse-submodules=no',
+                               'origin', head+':'+ref))
+        require(gh._remote(cwd, ref) == head
+                and gh._pr(gh._gh(cwd, pr_path), policy, branch, head) == last['pr_number'],
                 'The revised head has not read back on the original PR.')
         return {**last, 'head_sha': head, 'base_sha': base}
     merged = gh._receipt(snapshot, gh.REVIEW, accepted=True)
     published = _published(snapshot)
     landed = gh._landing(cwd, policy, branch, published, {'base_sha': published['base_sha']}, url)
-    require(landed.get('ready') and landed['merge_sha'] == merged['merge_sha'], 'No exact verified merge. No cleanup or closure.')
+    require(landed.get('ready') and landed['merge_sha'] == merged['merge_sha'],
+            'No exact verified merge. No cleanup or closure.')
     if tool == CLEANUP:
         worktree = Path(snapshot['workspace']['worktree'])
         repo = Path(snapshot['workspace']['repo_dir'])
         container = Path(snapshot['workspace']['run_container'])
         require(_local_ref(repo, ref) in (None, merged['head_sha']), 'Local branch has other changes.')
         require(container == worktree.parent and container.name == snapshot['run_id'] and not container.is_symlink() and
-                (not container.exists() or set(container.iterdir()).issubset({worktree})), 'Run directory contains other data.')
+                (not container.exists() or set(container.iterdir()).issubset({worktree})),
+                'Run directory contains other data.')
         if cwd == worktree:
             require(_clean(cwd, ignored=True) and _git(cwd, 'rev-parse', 'HEAD') == merged['head_sha'] and
-                    _git(cwd, 'symbolic-ref', 'HEAD') == ref, 'Run worktree has local files or an unexpected branch; preserved.')
+                    _git(cwd, 'symbolic-ref', 'HEAD') == ref,
+                    'Run worktree has local files or an unexpected branch; preserved.')
         remote = gh._remote(cwd, ref)
         require(remote in (None, merged['head_sha']), 'Remote work branch changed. No deletion.')
         if remote is not None:
@@ -378,22 +397,28 @@ def execute(root, snapshot, cwd, tool, args, authorize):
             container.rmdir()
         return {'ready': True, 'merge_sha': merged['merge_sha'], 'branch': branch}
     cleaned = gh._receipt(snapshot, CLEANUP, accepted=True)
-    require(cleaned['merge_sha'] == merged['merge_sha'] and gh._remote(cwd, ref) is None and _local_ref(cwd, ref) is None,
+    require(cleaned['merge_sha'] == merged['merge_sha'] and gh._remote(cwd, ref) is None
+            and _local_ref(cwd, ref) is None,
             'Cleanup receipt does not match the merge or a working branch reappeared.')
     summary = (f'Evolis Run: {snapshot["run_id"]}\nDevelopment delivered.\n{landed["pr_url"]}\n'
                f'Merge SHA: {merged["merge_sha"]}\nRun worktree and branches cleaned.')
     owner = _issue_row(command, cwd, issue)
-    require(owner.get('assignee_id') == assignee and owner.get('status') in (policy['review_status'], policy['done_status']),
+    require(owner.get('assignee_id') == assignee
+            and owner.get('status') in (policy['review_status'], policy['done_status']),
             'Original issue owner or status changed after review.')
     cid = _comment_once(snapshot, tool, 'delivery-comment', command, cwd, issue, summary, authorize)
     done = _update_issue(snapshot, tool, 'mark-done', command, cwd, issue,
-                         {'status': policy['done_status'], 'assignee_id': assignee}, ['--status', policy['done_status']],
-                         lambda r: r.get('status') == policy['review_status'] and r.get('assignee_id') == assignee, authorize)
-    return {'ready': True, 'issue_id': issues, 'status': done['status'], 'comment_id': cid, 'merge_sha': merged['merge_sha']}
+                         {'status': policy['done_status'], 'assignee_id': assignee},
+                         ['--status', policy['done_status']],
+                         lambda r: r.get('status') == policy['review_status']
+                                   and r.get('assignee_id') == assignee, authorize)
+    return {'ready': True, 'issue_id': issues, 'status': done['status'],
+            'comment_id': cid, 'merge_sha': merged['merge_sha']}
 
 
 def _delete_local(repo, ref, expected):
-    require(not _git(repo, 'for-each-ref', '--format=%(worktreepath)', ref), 'Another worktree has checked out this branch.')
+    require(not _git(repo, 'for-each-ref', '--format=%(worktreepath)', ref),
+            'Another worktree has checked out this branch.')
     _git(repo, 'update-ref', '-d', ref, expected)
 
 

@@ -14,6 +14,7 @@ import {
 } from "./projection.js";
 import { Coverage, useDelegation } from "./Evidence.js";
 import { CiEvidence } from "./CiEvidence.js";
+import { History } from "./History.js";
 import "./gateway.css";
 
 const initial = {
@@ -119,8 +120,26 @@ function Desk({ profile, root }: { profile: string; root: string }) {
   }
   return (
     <section className="gw" aria-label="Gateway">
+      <div className="gw-bar">
+        <h1>Gateway</h1>
+        <strong className="gw-tag">只读</strong>
+        {!online && (
+          <span role="alert">连接中断 · 保留上次读取结果，重连后重新读取</span>
+        )}
+      </div>
+      {panel ? (
+        <History profile={profile} root={root} online={online} />
+      ) : preview ? (
+        <p role="status">预览模式不公开操作历史。</p>
+      ) : (
+        <p role="status">
+          {system.isPending
+            ? "正在确认历史访问范围…"
+            : "无法确认 Profile，未读取操作历史。"}
+        </p>
+      )}
+      <h2>当前快照与补充核对</h2>
       <div className="gw-bar gw-summary">
-        <strong>只读</strong>
         <button
           type="button"
           disabled={
@@ -148,18 +167,12 @@ function Desk({ profile, root }: { profile: string; root: string }) {
         <span>端点健康 · 未接入</span>
       </div>
       <div className="gw-bar">
-        <h1>Gateway</h1>
-        <span className="gw-tag">操作时序</span>
-        {!online ? (
-          <span role="alert">连接中断 · 保留最后快照，重连后重新读取</span>
-        ) : (
-          (runs.isFetching || system.isFetching) && (
-            <span role="status">正在同步快照…</span>
-          )
+        {online && (runs.isFetching || system.isFetching) && (
+          <span role="status">正在同步快照…</span>
         )}
         <span className="gw-hint">
           当前唤醒、按需核对的委派与最近一条服务级 Hook ·
-          重连只补齐当前投影，非完整账本
+          仅为快照，不与历史操作拼接或合计
         </span>
       </div>
       <Coverage panel={panel} />
