@@ -31,7 +31,7 @@ from .continuation_handoff import (
 )
 from .run_events import continuation_revoked, read_observations
 from .run_store import RunConflictError, RunStore, normalize_summary
-from .session_entry import EntryPlan, EntryPlanner, EntryServices, bind_entry, plan_entry
+from .session_entry import EntryPlan, EntryPlanner, EntryServices, LoggedOutIssue, bind_entry, plan_entry
 from .workflow import CapabilityRegistry, list_workflow_ids
 from .workflow_registry import WorkflowRegistry
 
@@ -48,14 +48,6 @@ _SESSION_ID_LIMIT = 256
 class Caller:
     session_id: str
     session_key: str
-
-
-@dataclass(frozen=True)
-class _LoggedOutIssue:
-    run_id: str
-    revision: int
-    session_key: str
-    logout_turn: str
 
 
 def require_controller(snapshot, caller):
@@ -274,7 +266,7 @@ class SessionBinding:
         self.registry = registry
         self._view = partial(run_view, registry=registry)
         # Host-only logout tickets, protected by the Profile binding lock.
-        self._logged_out: dict[str, _LoggedOutIssue] = {}
+        self._logged_out: dict[str, LoggedOutIssue] = {}
 
     def _owned(self, caller):
         matches = []
@@ -443,28 +435,36 @@ class SessionBinding:
         with pin_project_registry(self.profile_root, self.config.pin().project_registry()):
             return plan_entry(self.profile_root, services, args, summary, expected_issue=expected_issue)
 
-    def reopen_candidate(self, caller: Caller, turn_id: str | None) -> _LoggedOutIssue | None:
+    def reopen_candidate(self, caller: Caller, turn_id: str | None) -> LoggedOutIssue | None:
         """Capture only the opportunity already available at human input admission."""
         with self.store.binding_lock():
             return self._reopen_candidate(caller, turn_id)
 
-    def _reopen_candidate(self, caller: Caller, turn_id: str | None) -> _LoggedOutIssue | None:
+    def _reopen_candidate(self, caller: Caller, turn_id: str | None) -> LoggedOutIssue | None:
         ticket = self._logged_out.get(caller.session_id)
         if ticket and turn_id and turn_id != ticket.logout_turn and caller.session_key == ticket.session_key:
             return ticket
         return None
 
     def reopen(self, caller: Caller, registry: CapabilityRegistry, *, turn_id: str | None,
-               candidate: _LoggedOutIssue | None) -> dict[str, Any]:
+               candidate: LoggedOutIssue | None, promotion: tuple[str, dict[str, str]] | None = None) -> dict[str, Any]:
         """Host-only: arguments cannot supply or override the issue, repo or release target."""
         with self.store.binding_lock():
-            if (candidate is None or candidate != self._reopen_candidate(caller, turn_id)
-                    or self._owned(caller)):
+            ticket = self._logged_out.get(caller.session_id) if promotion else self._reopen_candidate(caller, turn_id)
+            if promotion and ticket and ticket.logout_turn == turn_id:
+                candidate = ticket  # This human turn observed the completed Run before logging out.
+            if (not candidate or candidate != ticket or candidate.session_key != caller.session_key
+                    or (promotion and promotion[0] != candidate.run_id) or self._owned(caller)):
                 raise ControlDenied('There is no eligible Run just logged out by this session.')
             source = self.store.read(candidate.run_id)
-            if source['revision'] != candidate.revision or source['decisions'][-1]['kind'] != 'logout':
+            if (source['revision'] != candidate.revision or source['decisions'][-1]['kind'] != 'logout'
+                    or promotion and terminal_state(source) != 'completed'):
                 raise ControlDenied('The logged-out Run changed; start from a fresh issue reference.')
             scope = source['execution_scope']
+            if promotion:
+                args, issue = candidate.promotion_args(cast('dict[str, object]', scope), _view(source), promotion[1])
+                result = self._create(caller, args, registry, expected_issue=issue)
+                return {**result, 'carryover': candidate.receipt(issue)}
             mode = {'review_only': True} if 'review_only' in scope and scope['review_only'] is True else {}
             return self._create(caller, {'issue_url': source['control']['human_issue_entry']['ref'],
                                          'repository': scope['repository'], **mode}, registry,
@@ -602,6 +602,6 @@ class SessionBinding:
             self._logged_out.pop(caller.session_id, None)
             if (turn_id and binding['session_key'] == caller.session_key
                     and (control.get('human_issue_entry') or {}).get('binding_id') == binding['binding_id']):
-                self._logged_out[caller.session_id] = _LoggedOutIssue(
+                self._logged_out[caller.session_id] = LoggedOutIssue(
                     snapshot['run_id'], committed['revision'], caller.session_key, turn_id)
             return {'run_id': snapshot['run_id'], 'unbound': True}
