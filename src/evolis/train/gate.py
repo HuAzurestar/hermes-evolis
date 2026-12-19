@@ -84,7 +84,7 @@ def _triage(root, snapshot, tool, args, authorize, **context):
             raise WorkspaceError('stale_baseline_inputs')
         authorize(**options)
 
-    return trigger.begin(snapshot, plan, checked, context.get('host'))
+    return trigger.begin(snapshot, plan, checked, context.get('host'), profile_root=root)
 
 
 def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
@@ -110,7 +110,7 @@ def execute(root: Path, snapshot: dict[str, Any], _cwd: Path | None, tool: str,
                     raise WorkspaceError('stale_pack_intent')
             authorize(**options)
 
-        return trigger.begin(snapshot, plan, checked, context.get('host'))
+        return trigger.begin(snapshot, plan, checked, context.get('host'), profile_root=root)
     if tool == PLAN:
         if not local_history(snapshot['decisions']):
             raise WorkspaceError('unverified_gate_history')

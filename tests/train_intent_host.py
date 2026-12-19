@@ -7,7 +7,7 @@ from test_train_staging_owner import Authority
 
 from evolis.connectors.github.pack_dispatch import staging_branch
 from evolis.core.run_store import RunStore
-from evolis.train import trigger
+from evolis.train import staging, trigger
 from evolis.train.graph import digest
 
 __all__ = ['Sender']
@@ -34,8 +34,11 @@ class Sender:
         self.revoke_after_intent = False
         self.actor = self.auth.owner['actor_id']
 
-    def install(self):
-        setattr(self.case.host, self.port, self.auth.connect())
+    def install(self, *, send=True):
+        row = staging.PhaseHost(self.case.root, self.plan['phase'], self.auth.connect(), send=send)
+        staging.install(self.case.host, (row,))
+        if getattr(self.case.host, self.port) is not row:
+            raise AssertionError('Wrong phase port')
         self.case.read_path = self.read
 
     def intents(self):
@@ -98,7 +101,7 @@ class Sender:
         other.auth.grants.side_effect = AssertionError('Grant requested during read-only recovery')
         other.auth.principal.side_effect = AssertionError('Write principal requested during recovery')
         other.auth.receipts.side_effect = other.lookup
-        other.install()
+        other.install(send=False)
         return other
 
     def read(self, key):

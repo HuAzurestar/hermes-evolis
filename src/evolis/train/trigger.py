@@ -30,7 +30,6 @@ SUB_READ = 'train_pack_subset_read'
 ROUTES = {START: (TASK, PROVIDER, TOOL), BASE_START: (TRIAGE, BASE, BASE_READ),
           SUB_START: (TRIAGE, SUBSET, SUB_READ)}
 _STARTS = {'pack': START, 'baseline': BASE_START, 'subset': SUB_START}
-_PORTS = {'pack': 'pack_dispatch', 'baseline': 'pack_baseline', 'subset': 'pack_subset'}
 
 
 def start_time(provider, target, clock):
@@ -121,17 +120,14 @@ def _previous(snapshot, plan):
                  and row['result'].get('plan') == plan), None)
 
 
-def begin(snapshot, plan, authorize, host):
+def begin(snapshot, plan, authorize, host, *, profile_root=None):
     scope = _intent(snapshot, plan)
     pin = _previous(snapshot, plan)
     if (not host or not host.available() or host.stopped.is_set()
             or not snapshot['control']['binding'].get('session_key')):
         raise WorkspaceError('pack_await_host_required')
     if pin is None:
-        port = getattr(host, _PORTS[plan['phase']], None)
-        if port is None:
-            raise WorkspaceError('pack_dispatch_not_authorized')
-        port = staging.bind(port, plan, scope)
+        port = staging.resolve(host, plan, scope, profile_root)
         if scope is None:
             scope = _scope(plan, port, host.clock())
             authorize(reserve=True, write_key='pack:' + plan['trigger_id'], push_scope=scope)

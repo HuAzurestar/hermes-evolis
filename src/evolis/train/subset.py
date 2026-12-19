@@ -142,4 +142,4 @@ def execute(root, snapshot, tool, args, authorize, **context):
             raise WorkspaceError('stale_subset_inputs')
         authorize(**options)
 
-    return trigger.begin(snapshot, result['plan'], checked, context.get('host'))
+    return trigger.begin(snapshot, result['plan'], checked, context.get('host'), profile_root=root)

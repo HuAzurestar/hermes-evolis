@@ -3,12 +3,13 @@
 import math
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 from ..connectors.github.pack_dispatch import PackDispatch, staging_branch  # noqa: TID252 - relocatable Hermes payload
 from .graph import digest
 
-__all__ = ['StagingHost', 'bind', 'ownership', 'recheck']
+__all__ = ['PhaseHost', 'StagingHost', 'bind', 'install', 'ownership', 'recheck', 'resolve']
 
 _DENIED = 'pack_dispatch_not_authorized'
 _UNKNOWN = 'pack_dispatch_reconcile_required'
@@ -24,6 +25,63 @@ class StagingHost:
     receipts: Callable
     clock: Callable
     principal: Callable
+
+
+@dataclass(frozen=True)
+class PhaseHost:
+    """One Profile and one phase. Read-only unless explicitly enabled at host startup.
+
+    Supply a tuple of these via ctx.evolis_pack_hosts. Even an enabled port needs
+    an independent live grant. Disable writes on restart without discarding the
+    owner and receipt readers; use grant revocation to stop a running sender.
+    """
+
+    profile_root: Path
+    phase: str
+    source: StagingHost
+    send: bool = False
+
+
+_PORTS = {'pack': 'pack_dispatch', 'baseline': 'pack_baseline', 'subset': 'pack_subset'}
+
+
+def _valid(row, root):
+    if type(row) is not PhaseHost or not isinstance(row.profile_root, Path) or row.profile_root != root:
+        return False
+    if (type(row.phase) is not str or row.phase not in _PORTS
+            or type(row.source) is not StagingHost or type(row.send) is not bool):
+        return False
+    source = row.source
+    reads = (source.owners, source.receipts, source.request)
+    return all(map(callable, reads + ((source.grants, source.principal, source.clock) if row.send else ())))
+
+
+def install(wake, rows):
+    """Install once before the supervisor starts; an ambiguous bundle enables nothing."""
+    wake.pack_scoped = True
+    for name in _PORTS.values():
+        setattr(wake, name, None)
+    if type(rows) is not tuple or not rows:
+        return
+    root = wake.binding.profile_root
+    if (not root.is_absolute() or root.resolve() != root or not all(_valid(row, root) for row in rows)
+            or len({row.phase for row in rows}) != len(rows) or len({id(row.source) for row in rows}) != len(rows)):
+        return
+    for row in rows:
+        setattr(wake, _PORTS[row.phase], row)
+
+
+def resolve(wake, plan, scope, root):
+    phase = plan['phase']
+    port = getattr(wake, _PORTS[phase], None)
+    if isinstance(port, PhaseHost):
+        if (not _valid(port, root) or port.phase != phase or wake.binding.profile_root != root
+                or not port.send and scope is None):
+            raise WorkspaceError(_UNKNOWN if scope is not None else _DENIED)
+        return bind(port.source, plan, scope)
+    if port is None or getattr(wake, 'pack_scoped', None) is True:
+        raise WorkspaceError(_UNKNOWN if scope is not None else _DENIED)
+    return bind(port, plan, scope)
 
 
 def _one(rows, reason):
