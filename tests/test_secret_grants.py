@@ -1,4 +1,7 @@
+import base64
+import hashlib
 import json
+import os
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -6,10 +9,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from unittest.mock import Mock, patch
 
 from pydantic import ValidationError
 
 from evolis.contracts.secrets import GrantBinding, GrantRequest, Scope
+from evolis.core.secrets import env_secrets as vault
 from evolis.core.secrets.grants import ClaimRef, GrantApproval, GrantContext, GrantDenied, GrantStore, UseResult
 from evolis.storage.database import Database
 
@@ -241,3 +246,64 @@ class GrantTests(unittest.TestCase):
         self.assertTrue(self.new_store().record_result(use, UseResult(outcome='secret_unavailable')))
         self.assertEqual(self.events()[-1][1]['result'], {'outcome': 'secret_unavailable', 'key_fingerprint': None})
         self.denied('revoked', self.store.consume, grant.grant_id, ctx)
+
+    def isolated_vault(self):
+        key = os.urandom(32)
+        env = {'EVOLIS_SECRET_MASTER_KEY': base64.urlsafe_b64encode(key).decode(), _NAME: 'ambient'}
+        for guard in (patch.dict(os.environ, env, clear=True), patch.object(vault, '_native_backend', return_value=None)):
+            guard.start()
+            self.addCleanup(guard.stop)
+        return hashlib.sha256(key).hexdigest()[:16]
+
+    def test_inject_exact_slot_after_spend_and_clear_child_environment(self):
+        fingerprint = self.isolated_vault()
+        slots = [('profile', None), ('project', 'demo'), ('run', _RUN)]
+        for scope, subject in slots:
+            vault.set_scoped_secret(self.root, scope=scope, subject=subject, name=_NAME, value='canary-' + scope)
+        for scope, _ in slots:
+            ctx = self.context(scope=scope)
+            grant = self.issue(ctx, approval_id=scope, limit=1)
+            seen = []
+
+            def child(env):
+                seen.append((env.copy(), env, self.events()[-1][0]))
+                return True
+
+            outcome = self.store.inject(grant.grant_id, ctx, child)
+            self.assertEqual(seen, [({_NAME: 'canary-' + scope}, {}, 'secret_used')])
+            self.assertEqual(os.environ[_NAME], 'ambient')
+            self.assertEqual(outcome, UseResult(outcome='succeeded', key_fingerprint=fingerprint))
+            self.assertEqual(self.events()[-1][1]['result'], outcome.model_dump())
+            self.denied('uses_exhausted', self.new_store().inject, grant.grant_id, ctx, child)
+            self.assertEqual(len(seen), 1)
+        self.assertNotIn('canary-', json.dumps(self.events()))
+
+    def test_injection_denial_precedes_vault_and_missing_slot_never_falls_back(self):
+        self.isolated_vault()
+        vault.set_scoped_secret(self.root, scope='profile', name=_NAME, value='profile-canary')
+        ctx = self.context()
+        grant = self.issue(ctx, limit=1)
+        child = Mock()
+        with patch.object(vault, 'deliver_scoped_secret') as resolve:
+            self.denied('scope_mismatch', self.store.inject, grant.grant_id, self.context(claim='other'), child)
+            resolve.assert_not_called()
+        result = self.store.inject(grant.grant_id, ctx, child)
+        self.assertEqual(result, UseResult(outcome='secret_unavailable'))
+        self.denied('uses_exhausted', self.store.inject, grant.grant_id, ctx, child)
+        self.assertEqual([kind for kind, _ in self.events()], ['grant.issued', 'secret_used', 'grant.use_result'])
+        child.assert_not_called()
+
+    def test_child_errors_and_output_stay_private_and_revocation_fences_injection(self):
+        self.isolated_vault()
+        ctx = self.context(scope='run')
+        vault.set_scoped_secret(self.root, scope='run', subject=_RUN, name=_NAME, value='private-canary')
+        grant = self.issue(ctx, limit=3)
+        child = Mock(side_effect=[RuntimeError('private-canary'), 'private-canary'])
+        for _ in range(2):
+            result = self.store.inject(grant.grant_id, ctx, child)
+            self.assertEqual(result.outcome, 'failed')
+            self.assertEqual(child.call_args.args, ({},))
+        self.store.revoke_claim(ctx.claim)
+        self.denied('revoked', self.new_store().inject, grant.grant_id, ctx, child)
+        self.assertEqual(child.call_count, 2)
+        self.assertNotIn('private-canary', json.dumps(self.events()))

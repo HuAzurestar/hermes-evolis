@@ -3,7 +3,7 @@
 import json
 import logging
 from collections import deque
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from math import isfinite
@@ -12,13 +12,11 @@ from threading import Event, Lock, Thread, current_thread
 from types import MappingProxyType
 from typing import Any, Literal, cast
 
-from ruamel.yaml import YAML, YAMLError
-from ruamel.yaml.constructor import SafeConstructor
-from ruamel.yaml.events import AliasEvent
-from ruamel.yaml.nodes import MappingNode, Node
+from ruamel.yaml import YAMLError
 
-from . import project_context
+from . import project_context, workflow_config
 from .environment import process_environment
+from .profile_document import load_document, parse_yaml, read_optional, split_projects
 from .project_context import PROJECTS, ProjectRegistry
 from .project_context import config_contract as contract
 
@@ -102,6 +100,11 @@ class ProfileSnapshot:
     project_source: Path | None  # Profile-relative path
     generation: int
     _projects_json: str = field(repr=False)
+    _overrides_json: str = field(default='{}', repr=False)
+
+    def inline_override(self, workflow: str) -> dict[str, object] | None:
+        """A detached YAML override; None means use the existing workflow JSON reader."""
+        return json.loads(self._overrides_json).get(workflow)
 
     @property
     def projects(self) -> contract.ProjectsConfig:
@@ -112,37 +115,6 @@ class ProfileSnapshot:
         """Return a detached registry in the legacy routing shape."""
         validate: Callable[[object], ProjectRegistry] = _untyped_member(project_context, 'validate_project_registry')
         return validate(json.loads(self._projects_json))
-
-
-class _ConfigConstructor(SafeConstructor):
-    def flatten_mapping(self, node: MappingNode) -> None:
-        entries: list[tuple[Node, Node]] = _untyped_member(node, 'value')
-        if any(_untyped_member(key, 'tag') == 'tag:yaml.org,2002:merge' for key, _ in entries):
-            raise ValueError('YAML merge keys are not supported.')
-        flatten: Callable[[MappingNode], None] = _untyped_member(super(), 'flatten_mapping')
-        flatten(node)
-
-
-def _read(path: Path) -> str | None:
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return None
-    if not path.is_file():
-        raise ValueError('Expected a regular config file.')
-    return path.read_text(encoding='utf-8')
-
-
-def _yaml(raw: str) -> object:
-    parser = YAML(typ='safe', pure=True)
-    parser.allow_duplicate_keys = False
-    parser.Constructor = _ConfigConstructor
-    # Aliases are unnecessary for these documents and can form cyclic graphs.
-    parse: Callable[[str], Iterator[object]] = _untyped_member(parser, 'parse')
-    if any(isinstance(event, AliasEvent) for event in parse(raw)):
-        raise ValueError('YAML aliases are not supported.')
-    load: Callable[[str], object] = _untyped_member(parser, 'load')
-    return load(raw)
 
 
 def _json_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -186,34 +158,38 @@ _INPUT_ERRORS = (OSError, ValueError, TypeError, YAMLError, RecursionError, Over
 
 
 def _settings(root: Path, env: Mapping[str, str], cli: Mapping[str, object]
-              ) -> tuple[ProfileSettings, Mapping[str, ConfigSource]]:
+              ) -> tuple[ProfileSettings, Mapping[str, ConfigSource], dict[str, object], str]:
     try:
-        raw = _read(root / contract.DAEMON_CONFIG)
-        payload = _yaml(raw) if raw is not None else dict[str, object]()
-        if not isinstance(payload, dict):
-            raise ValueError('Expected a configuration mapping.')
-        document = cast(dict[str, object], payload)
+        document = load_document(root)
+        registry = split_projects(document)
+        overrides = workflow_config.inline_overrides(document)
         resolve: Callable[..., contract.EvolisConfig] = _untyped_member(contract, 'resolve_config')
         config = resolve(yaml=document, env=env, cli=dict(cli))
-        return ProfileSettings.from_config(config), _sources(document, env, cli)
+        return (ProfileSettings.from_config(config), _sources(document, env, cli), registry,
+                json.dumps(overrides, sort_keys=True))
     except _INPUT_ERRORS:
         raise ConfigError('Invalid evolis.yaml or recognized configuration override.') from None
 
 
-def _projects(root: Path) -> tuple[Path | None, str]:
+def _projects(root: Path, inline: dict[str, object]) -> tuple[Path | None, str]:
     yaml_path, json_path = Path(contract.PROJECTS_CONFIG), PROJECTS
     try:
-        yaml_text, json_text = _read(root / yaml_path), _read(root / json_path)
-        if yaml_text is not None and json_text is not None:
-            raise ConfigError('Configure only one of evolis/projects.json or evolis/projects.yaml.')
-        if yaml_text is not None:
-            projects = contract.ProjectsConfig.model_validate(_yaml(yaml_text))
-            source = yaml_path
-        elif json_text is not None:
-            projects = contract.ProjectsConfig.model_validate(json.loads(json_text, object_pairs_hook=_json_pairs))
-            source = json_path
+        if inline:
+            projects = contract.ProjectsConfig.model_validate(inline)
+            source = Path(contract.DAEMON_CONFIG)
         else:
-            return None, '{"projects":{}}'
+            yaml_text, json_text = read_optional(root / yaml_path), read_optional(root / json_path)
+            if yaml_text is not None and json_text is not None:
+                raise ConfigError('Configure only one of evolis/projects.json or evolis/projects.yaml.')
+            if yaml_text is not None:
+                projects = contract.ProjectsConfig.model_validate(parse_yaml(yaml_text))
+                source = yaml_path
+            elif json_text is not None:
+                data = json.loads(json_text, object_pairs_hook=_json_pairs)
+                projects = contract.ProjectsConfig.model_validate(data)
+                source = json_path
+            else:
+                return None, '{"projects":{}}'
         project_context.require_registered_projects(root, projects)
         return source, json.dumps(projects.model_dump(by_alias=True, exclude_unset=True), sort_keys=True)
     except ConfigError:
@@ -230,9 +206,9 @@ def load_snapshot(root: str | Path, *, env: Mapping[str, str] | None = None,
     overrides. Only supplied CLI overrides participate. No .env or vault is read.
     """
     root = Path(root).absolute()
-    settings, sources = _settings(root, _environment(env), cli or {})
-    project_source, projects = _projects(root)
-    return ProfileSnapshot(root, settings, sources, project_source, 1, projects)
+    settings, sources, inline, overrides = _settings(root, _environment(env), cli or {})
+    project_source, projects = _projects(root, inline)
+    return ProfileSnapshot(root, settings, sources, project_source, 1, projects, overrides)
 
 
 Subscriber = Callable[[ProfileSnapshot], None]
