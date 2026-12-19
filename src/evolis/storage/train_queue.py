@@ -310,13 +310,27 @@ class QueueStorage:
             return True
         if event == 'resume' and dispatch['phase'] == 'post_smoke_failed':
             raise QueueChanged('Review the failed landing before resuming this train')
-        if event in {'background_eject', 'external_landing'}:
+        if event in {'eject', 'background_eject', 'external_landing'}:
             raise QueueChanged('A reserved dispatch takes precedence over queue reconciliation')
         if event != 'pause' and admissions(conn, self.target)['cars']:
             raise QueueChanged('Retire the reservation before editing deferred sources')
         return False
 
-    def write(self, expected: int, state: str, event: str, *, proof: dict[str, str | int] | None = None) -> int:
+    def _guard_eject(self, conn, check_eject):
+        # A native claim need not advance the Fleet revision or occupy the promotion slot.
+        view = _snapshot(conn, self.target)
+        board = view['board']
+        preview = board.get('last_preview')
+        saved = load_run(conn, 'train-selection:' + preview) if preview else None
+        if view['tail_holder'] or (saved and saved['selection']['revision'] == view['revision']):
+            raise QueueChanged('native_disposition_required')
+        if board['nodes']:
+            if check_eject is None:
+                raise QueueChanged('missing_ejection_check')
+            check_eject(board['nodes'])
+
+    def write(self, expected: int, state: str, event: str, *, proof: dict[str, str | int] | None = None,
+              check_eject=None) -> int:
         with self.database.connect() as conn, conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (self.target,)).fetchone()
@@ -325,6 +339,8 @@ class QueueStorage:
                 raise QueueChanged('Train queue changed; reload and confirm the new revision')
             if self._reserved(conn, event, state, proof):
                 return current
+            if event in {'eject', 'background_eject'}:
+                self._guard_eject(conn, check_eject)
             revision = current + 1
             conn.execute(
                 'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '

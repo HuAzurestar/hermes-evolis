@@ -7,6 +7,7 @@ from pydantic import TypeAdapter
 
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - relocatable Hermes payload
+from ...train import admission  # noqa: TID252 - relocatable Hermes payload
 from .planning import Car
 from .queue import DEFAULT_PACK_SIZE, ExternalLanding, QueuePlan, RunNode, plan_queue
 
@@ -136,7 +137,15 @@ class Fleet:
             raise ValueError('Only a pending or completed Run can be ejected')
         rejected = set(run_ids)
         nodes = tuple(replace(node, status='ejected') if node.run_id in rejected else node for node in state.nodes)
-        return self._commit(expected, replace(state, nodes=nodes), 'background_eject' if background else 'eject')
+        updated = replace(state, nodes=nodes)
+        plan = self._plan(updated)
+
+        def check_eject(board_nodes):
+            admission.require_legacy_eject(self.storage.database.path, board_nodes, rejected)
+
+        event = 'background_eject' if background else 'eject'
+        revision = self.storage.write(expected, _STATE.dump_json(updated).decode(), event, check_eject=check_eject)
+        return QueueSnapshot(revision, updated, plan)
 
     def set_pause(self, expected: int, *, paused: bool, reason: str = '') -> QueueSnapshot:
         state = self._read_at(expected)

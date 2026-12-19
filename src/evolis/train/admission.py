@@ -1,4 +1,4 @@
-"""Match single-car Fleet admission to the same promotion graph used by native intake."""
+"""Keep legacy Fleet admission and ejection consistent with native board ownership."""
 
 from dataclasses import asdict
 from uuid import UUID
@@ -10,7 +10,7 @@ from ..core.workflow import read_workflow_definition  # noqa: TID252 - relocatab
 from ..storage.train_queue import QueueChanged  # noqa: TID252 - relocatable Hermes payload
 from .graph import HEAT, PROMOTE, assembly, digest, project
 
-__all__ = ['require_single', 'single']
+__all__ = ['require_legacy_eject', 'require_single', 'single']
 
 
 def _identity(root, key):
@@ -35,6 +35,18 @@ def _managed(root, nodes, key):
             or linked[0]['definition_digest'] != definition or linked[0]['project_id'] != issue['project_id']):
         raise QueueChanged('ambiguous_source_binding')
     return True
+
+
+def require_legacy_eject(database, nodes, keys):
+    """On a mixed board only a positively identified, unrelated delivery is legacy."""
+    if database.name != 'storage.sqlite3' or database.parent.name != 'evolis':
+        raise QueueChanged('unknown_source_identity')
+    try:
+        if any(n['run_id'] in keys for n in nodes) or any(
+                _managed(database.parent.parent, nodes, key) for key in keys):
+            raise QueueChanged('native_disposition_required')
+    except (AttributeError, KeyError, OSError, TypeError, ValueError) as exc:
+        raise QueueChanged('unknown_source_identity') from exc
 
 
 def _check_plan(root, nodes, queue, key):
