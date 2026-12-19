@@ -11,7 +11,7 @@ from unittest.mock import patch
 import test_train_staging_owner as fixture
 from test_guides import Host
 
-from evolis import _plugin as plugin
+import evolis._plugin as plugin
 from evolis.connectors.git.workspace import WorkspaceError
 from evolis.train import staging, trigger
 
