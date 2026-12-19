@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import test_external_wake_cli as loopback
 import test_promotion_await as promotion
 
+from evolis.adapters.hermes.external_await_observation import local_wake_outcome
 from evolis.adapters.hermes.external_wake_cli import resume_local_session
 from evolis.core.assets.asset_install import CAPABILITIES
 from evolis.core.continuation import Continuation
@@ -196,6 +197,61 @@ class ExternalResultTests(unittest.TestCase):
         case.service.store.commit(case.rid, expected_revision=snap['revision'], task_states={}, decision=original)
         self.lease()
         self.check('paused_ghost', 'external_result_unconsumed')
+        token = case.deliver.call_args.args[0]
+        reply = Continuation(case.service, case.deliver).consume(case.caller, 'fresh', token)
+        if not reply or 'ci_passed' not in reply['context']:
+            self.fail('A late tool receipt suppressed the current delivery')
+        self.check('active', 'execution_lease')
+        case.external.sweep()
+        case.deliver.assert_called_once()
+
+    def test_admission_without_consumption_warns_once_and_does_not_resubmit(self):
+        case = self.case
+        self.detach()
+        case.observe_ready()
+        snap = case.read()
+        logger = 'evolis.adapters.hermes.external_await_observation'
+        with self.assertNoLogs(logger, 'WARNING'):
+            case.external.sweep()
+        with (patch(logger + '.datetime', wraps=datetime) as clock, self.assertLogs(logger, 'WARNING') as logs):
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(minutes=5)
+            case.now += 300
+            case.external.sweep()
+            case.external.sweep()
+        if len(logs.output) != 1 or 'external_result_unconsumed' not in logs.output[0]:
+            self.fail('Missing or repeated consumption warning')
+        if case.rid not in logs.output[0] or snap['decisions'][-1]['delivery_id'] in logs.output[0]:
+            self.fail('Missing Run identity or exposed delivery token')
+        if case.read() != snap:
+            self.fail('Observation changed the Run')
+        self.gateway.assert_called_once()
+        self.reconnect()
+        token = self.gateway.call_args.args[-1]
+        reply = Continuation(case.service, case.deliver).consume(case.caller, 'fresh', token)
+        if not reply or 'ci_passed' not in reply['context']:
+            self.fail('The warning revoked a valid delivery')
+        with self.assertNoLogs(logger, 'WARNING'):
+            case.external.sweep()
+        self.check('paused_ghost', 'no_execution_lease')
+
+    def test_foreign_receipt_cannot_turn_uncertainty_into_success(self):
+        case = self.case
+        self.detach()
+        case.observe_ready()
+        snap = case.read()
+        finish = snap['decisions'][-1]
+        did = finish['delivery_id']
+        offer = dict(candidate=dict(finish, binding_id='foreign'), delivery_id=did)
+        record_delivery(case.service.store, snap, offer, 'delivery_consumed', 'other')
+        receipt = dict(status='uncertain', reason='gateway_admission_unconfirmed')
+        if local_wake_outcome(case.service.store, snap, did, receipt) != (False, receipt['reason']):
+            self.fail('Foreign receipt established consumption')
+        with self.assertLogs('evolis.adapters.hermes.external_await_observation', 'WARNING') as logs:
+            case.external.sweep()
+        if 'external_wake_receipt_mismatch' not in logs.output[0]:
+            self.fail('Conflicting receipt was not flagged')
+        self.gateway.assert_called_once()
+        self.check('paused_ghost', 'external_result_unconsumed', 'session_ended')
 
     def test_stale_scope_and_previous_snapshot_cannot_confer_consumption(self):
         case = self.case

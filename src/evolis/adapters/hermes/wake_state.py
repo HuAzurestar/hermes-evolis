@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from ...core import run_events  # noqa: TID252 - relocatable Hermes payload
 from ...core.session_binding import is_local_route, terminal_state  # noqa: TID252 - relocatable Hermes payload
+from .wake_lease import heartbeat_versions, lease_status, version_warning
 
 try:
     import fcntl
@@ -38,6 +39,7 @@ class WakeLease:
 
     def __init__(self, root):
         self.path = Path(root) / 'evolis' / 'wake.lease'
+        self._last_mismatch = None
 
     @property
     def owner(self):
@@ -61,15 +63,24 @@ class WakeLease:
             try:
                 state = json.loads(lease.read(1024))
                 live = 0 <= monotonic() - state['heartbeat'] < LEASE_SECONDS
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
                 state, live = {}, False
             if live and state.get('owner') != self.owner:
                 yield False
                 return
 
+            versions = heartbeat_versions(self.path.parent.parent)
+            mismatch = version_warning(versions) == 'plugin_version_mismatch'
+            if mismatch and versions != self._last_mismatch:
+                LOG.warning('plugin_version_mismatch: running=%s installed=%s; restart the host Gateway',
+                            versions['running_plugin_version'], versions['installed_plugin_version'])
+            self._last_mismatch = versions if mismatch else None
+
             def heartbeat(owner, pid):
+                # A grant is not evidence about the peer's loaded code.
+                fields = versions if owner == self.owner else {'handoff': True}
                 lease.seek(0)
-                json.dump({'owner': owner, 'pid': pid, 'heartbeat': monotonic()}, lease)
+                json.dump({'owner': owner, 'pid': pid, 'heartbeat': monotonic(), **fields}, lease)
                 lease.truncate()
                 lease.flush()
 
@@ -298,12 +309,7 @@ def _main():
     if args.action == 'clear-stale':
         sys.stdout.write(json.dumps({'cleared': WakeState(root).clear_stale(time())}) + '\n')
         return
-    try:
-        state = json.loads(WakeLease(root).path.read_text(encoding='ascii'))
-        age = monotonic() - state['heartbeat']
-        report = {'pid': state['pid'], 'heartbeat_age_seconds': age, 'live': 0 <= age < LEASE_SECONDS}
-    except (OSError, ValueError, TypeError, KeyError):
-        report = {'live': False, 'reason': 'heartbeat_unavailable'}
+    report = lease_status(root, LEASE_SECONDS)
     sys.stdout.write(json.dumps(report) + '\n')
 
 
