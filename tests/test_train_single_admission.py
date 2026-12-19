@@ -10,6 +10,7 @@ from uuid import uuid4
 
 import test_train_board as board
 from test_train_admission import car
+from train_single_fixture import prepared
 
 from evolis.contracts.train_board import AssemblyPreview, BindDelivery, DeclareWorkflow, SetDependencies, SetPolicy
 from evolis.storage.train_dispatch import DispatchIndex, QueueChanged
@@ -62,7 +63,9 @@ class SingleAdmissionTests(TestCase):
         rev = self.fleet.read().revision
         pin = car(1)
         source = dict(run_id=self.key, branch=pin.branch, head_sha=pin.head, tag=pin.fixed_tag)
-        self.index.record_pack(_PACK, dict(pack_id=_PACK, target=_TARGET, queue_revision=rev, sources=[source]))
+        row = dict(pack_id=_PACK, target=_TARGET, queue_revision=rev, sources=[source],
+                   base_sha='b' * 40, head_sha='c' * 40, tree_sha='d' * 40, version='0.3.33', ejected=[])
+        self.index.record_pack(_PACK, prepared(self.root, row))
         return rev
 
     def reserve(self, revision):

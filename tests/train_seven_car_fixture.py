@@ -6,6 +6,7 @@ from uuid import uuid4
 
 import test_train_actions_await as actions
 from test_merge_train_flow import TrainScenario, git
+from train_single_fixture import prepared
 
 from evolis.core.session_binding import Caller
 from evolis.storage.train_dispatch import DispatchIndex
@@ -127,7 +128,7 @@ class SevenPack(actions.PackAwaitTests):
         tree = git(path, 'rev-parse', 'HEAD^{tree}')
         manifest = dict(pack_id=pack, version=version, target='develop', queue_revision=queue.revision,
                         base_sha=base, head_sha=head, tree_sha=tree, sources=[source], ejected=[], ejection_reasons={})
-        self.index.record_pack(pack, manifest)
+        self.index.record_pack(pack, prepared(self.root, manifest))
         dispatch.reserve_dispatch(self.root, self.fleet, queue.revision, pack)
         owner = self.index.bind('develop', pack, uuid4().hex)
         if letter in 'AB':

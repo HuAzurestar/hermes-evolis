@@ -10,12 +10,12 @@ from evolis.connectors.git.workspace import run_git
 from evolis.connectors.github.merge_train import GitHubTrainVcs
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
-from evolis.train import admission
+from evolis.train import admission, single
 from evolis.workflows.release_promote.release_policy import REPO
 from evolis.workflows.release_promote.release_promotion import select_version
 
 from .dispatch import LandingBlocked, check_admission, requires_native_pack, verify_candidate
-from .engine import PreparedBatch, StaleTrainBase, Train
+from .engine import PreparedBatch, SingleAssembly, StaleTrainBase, Train
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .gates import Candidate
 from .journal import TrainJournal
@@ -31,6 +31,7 @@ class LocalPack:
     pack_id: str
     preparation: QueuePreparation
     version: str | None
+    workflow_digest: str | None = None
 
 
 def _single(snapshot: QueueSnapshot, revision: int, run_ids: tuple[str, ...]) -> None:
@@ -51,13 +52,15 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
     database = Database.for_profile(root)
     execution = root / 'evolis' / 'train' / 'packs'
     vcs = GitHubTrainVcs(repo, execution / 'worktrees', REPO)
-    key = sha256('\0'.join((fleet.storage.target, str(revision), *run_ids)).encode()).hexdigest()
     by_id = {node.run_id: node for node in snapshot.state.nodes}
     nodes = tuple(by_id[key] for key in run_ids)
 
     base = check_admission(root, repo, vcs, nodes) if fleet.storage.target == 'develop' else None
+    workflow = single.policy(root) if fleet.storage.target == 'develop' else None
+    identity = (fleet.storage.target, str(revision), *run_ids)
+    key = sha256('\0'.join(('single.v1', workflow, *identity) if workflow else identity).encode()).hexdigest()
     manifest = DispatchIndex(database).latest_pack(key)
-    if cached := _cached_pack(manifest, snapshot, run_ids, (vcs, repo), base):
+    if cached := _cached_pack(manifest, snapshot, run_ids, (vcs, repo), (base, workflow)):
         if fleet.read().revision != revision:
             raise QueueChanged('Train queue changed during cached pack verification')
         return cached
@@ -72,8 +75,9 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
         pack_id = uuid4().hex
         evidence = execution / pack_id
         evidence.mkdir(mode=0o700)
-        train = Train(vcs, LocalPackGate(vcs, evidence), TrainJournal(database, pack_id), finalize,
-                      expected_base=base)
+        journal = TrainJournal(database, pack_id)
+        train = (SingleAssembly(vcs, None, journal, finalize, expected_base=base) if workflow else
+                 Train(vcs, LocalPackGate(vcs, evidence), journal, finalize, expected_base=base))
         try:
             preparation = prepare_queue_batch(fleet, train, revision, run_ids, background=background)
         except StaleTrainBase:
@@ -82,7 +86,7 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
             continue
         candidate = preparation.result.candidate
         version = package_version(repo, candidate.head) if candidate else None
-        saved = LocalPack(pack_id, preparation, version)
+        saved = LocalPack(pack_id, preparation, version, workflow)
         if candidate is not None:
             _record_manifest(database, repo, snapshot, saved, key)
         return saved
@@ -90,34 +94,45 @@ def pack_local(root: Path, fleet: Fleet, revision: int, run_ids: tuple[str, ...]
 
 
 def _cached_pack(manifest, snapshot: QueueSnapshot, run_ids: tuple[str, ...],
-                 host: tuple[GitHubTrainVcs, Path], base: str | None) -> LocalPack | None:
-    if manifest is None or requires_native_pack(manifest) or (base and manifest['base_sha'] != base):
+                 host: tuple[GitHubTrainVcs, Path], policy) -> LocalPack | None:
+    base, workflow = policy
+    if not manifest or (base and manifest.get('base_sha') != base) or requires_native_pack(manifest):
         return None
-    candidate = Candidate(manifest['target'], manifest['base_sha'], manifest['head_sha'])
     try:
+        if workflow:
+            single.require(manifest, workflow)
+            if manifest['queue_revision'] != snapshot.revision or manifest['sources'] != _sources(snapshot, run_ids):
+                return None
         verify_candidate(*host, manifest)
     except QueueChanged:
         return None
+    candidate = Candidate(manifest['target'], manifest['base_sha'], manifest['head_sha'])
     nodes = {node.run_id: node for node in snapshot.state.nodes}
     prepared = PreparedBatch(candidate, tuple(nodes[run_id].pinned_car() for run_id in run_ids), ())
     return LocalPack(manifest['pack_id'], QueuePreparation(snapshot.revision, run_ids, run_ids, (), prepared),
-                     manifest['version'])
+                     manifest['version'], workflow)
+
+
+def _sources(snapshot, run_ids):
+    nodes = {node.run_id: node for node in snapshot.state.nodes}
+    return [dict(run_id=key, branch=car.branch, head_sha=car.head, tag=car.fixed_tag)
+            for key in run_ids for car in (nodes[key].pinned_car(),)]
 
 
 def _record_manifest(database: Database, repo: Path, snapshot: QueueSnapshot, pack: LocalPack, key: str) -> None:
     result = pack.preparation
     candidate = result.result.candidate
     if candidate is None or result.result.blocked or pack.version is None:
-        raise ValueError('Only a tested train candidate can be recorded')
+        raise ValueError('Only a prepared train candidate can be recorded')
     tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', candidate.head + '^{tree}', local_only=True)
     nodes = {node.run_id: node for node in snapshot.state.nodes}
-    cars = {run_id: nodes[run_id].pinned_car() for run_id in result.accepted}
     reasons = dict(result.result.ejection_reasons)
-    sources = [{'run_id': run_id, 'branch': car.branch, 'head_sha': car.head, 'tag': car.fixed_tag}
-               for run_id, car in cars.items()]
-    DispatchIndex(database).record_pack(pack.pack_id, {
+    manifest = {
         'pack_id': pack.pack_id, 'queue_revision': result.revision, 'version': pack.version,
         'target': candidate.target, 'base_sha': candidate.base, 'head_sha': candidate.head, 'tree_sha': tree,
-        'sources': sources, 'ejected': list(result.ejected),
+        'sources': _sources(snapshot, result.accepted), 'ejected': list(result.ejected),
         'ejection_reasons': {run_id: reasons[nodes[run_id].pinned_car().branch] for run_id in result.ejected},
-    }, cache_key=None if result.ejected else key)
+    }
+    if pack.workflow_digest:
+        manifest['single'] = single.seal(manifest, pack.workflow_digest)
+    DispatchIndex(database).record_pack(pack.pack_id, manifest, cache_key=None if result.ejected else key)

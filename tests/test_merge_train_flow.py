@@ -8,6 +8,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
+from train_single_fixture import install
+
 from evolis.connectors.git.merge_train import assemble, finalize_version, package_version
 from evolis.ports import NodeResult, PullRequest, Worktree
 from evolis.storage.database import Database
@@ -210,25 +212,27 @@ class TrainScenario(unittest.TestCase):
         selected = ('a' * 32, 'b' * 32)
         cars = self.cars()[:2]
         for index, (run_id, car) in enumerate(zip(selected, cars, strict=True)):
-            fleet.add(index, RunNode(run_id, replace(car, changes=()), status='completed'))
+            fleet.add(index, RunNode(run_id, replace(car, changes=()), status='completed', no_pack=True))
+        install(self.root)
         bases = []
+        finalize = pack_service.finalize_version
 
-        def gate(node, context):
-            bases.append(context.inputs['base_sha'])
+        def advance(path, version):
+            bases.append(git(path, 'rev-parse', 'HEAD^1'))
             if len(bases) == 1:
                 git(self.repo, 'switch', 'develop')
                 self.commit_file(self.repo, 'target-advanced', 'new target tip')
                 git(self.repo, 'switch', '--detach', self.base)
-            return self.check(node, context)
+            return finalize(path, version)
 
-        self.gate.execute.side_effect = gate
         self.vcs.fixed_tags.return_value = frozenset()
         module = 'evolis.workflows.merge_train.pack_service'
         with (patch(module + '.source_repository', return_value=self.repo),
               patch(module + '.GitHubTrainVcs', return_value=self.vcs),
               patch('evolis.workflows.merge_train.reconciliation._run_pin',
                     side_effect=lambda _root, key: (cars[selected.index(key)].branch, cars[selected.index(key)].head)),
-              patch(module + '.LocalPackGate', return_value=self.gate)):
+              patch(module + '.finalize_version', side_effect=advance),
+              patch(module + '.LocalPackGate', side_effect=AssertionError('unexpected local gate'))):
             result = pack_local(self.root, fleet, 2, selected[:1], background=True)
             self.assertEqual(pack_local(self.root, fleet, 2, selected[:1]), result)
         tip = git(self.repo, 'rev-parse', 'develop')
@@ -242,7 +246,9 @@ class TrainScenario(unittest.TestCase):
         self.vcs.open_pull_request.assert_not_called()
         manifest = DispatchIndex(fleet.storage.database).pack(result.pack_id)
         assert manifest is not None and len(manifest['sources']) == 1
-        self.exercise_native_dispatch(fleet, result.pack_id, selected[:1], prepared.result.candidate.head)
+        assert manifest['single']['stage'] == 'assembled_pending_verification'
+        with patch('evolis.train.promotion._anchor', return_value='fixture-issue'):
+            self.exercise_native_dispatch(fleet, result.pack_id, selected[:1], prepared.result.candidate.head)
 
     def test_exact_historical_multi_owner_can_resume_and_recheck_native_approval(self):
         fleet = Fleet(QueueStorage(Database.for_profile(self.root), 'develop'))

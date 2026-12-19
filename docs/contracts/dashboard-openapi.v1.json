@@ -1960,6 +1960,19 @@
             "title": "Pack Id",
             "type": "string"
           },
+          "preparation": {
+            "anyOf": [
+              {
+                "const": "assembled_pending_verification",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preparation"
+          },
           "revision": {
             "minimum": 0,
             "title": "Revision",
@@ -3820,6 +3833,19 @@
             "pattern": "^[0-9a-f]{32}$",
             "title": "Pack Id",
             "type": "string"
+          },
+          "preparation": {
+            "anyOf": [
+              {
+                "const": "assembled_pending_verification",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Preparation"
           },
           "requested": {
             "items": {

@@ -11,6 +11,7 @@ import test_dashboard_api_runtime as runtime
 import test_merge_train_flow as fixture
 import test_merge_train_pack_gate as package
 import test_merge_train_surfaces as surfaces
+from train_single_fixture import install, prepared
 
 from evolis.connectors.git.merge_train import landing_history
 from evolis.core.run_store import publish_json
@@ -44,6 +45,7 @@ class ReconciliationFixture(surfaces.discovery.DashboardHTTPCase):
 
     def setUp(self):
         super().setUp()
+        install(self.root)
         self.repo = self.root / 'reconciliation-fixture'
         self.repo.mkdir()
         _git(self.repo, 'init', '-b', 'develop')
@@ -95,6 +97,7 @@ class ReconciliationFixture(surfaces.discovery.DashboardHTTPCase):
         manifest = {'pack_id': _PACK, 'queue_revision': 1, 'target': 'develop', 'base_sha': base,
                     'head_sha': base, 'tree_sha': tree, 'version': '0.3.42', 'ejected': [],
                     'sources': [{'run_id': _RUN, 'head_sha': self.source, 'branch': _BRANCH, 'tag': _TAG}]}
+        manifest = prepared(self.root, manifest)
         self.index.record_pack(_PACK, manifest)
         return manifest
 
@@ -355,9 +358,9 @@ else:
         head = self.resolve_ref('HEAD')
         tree = _git(self.repo, 'rev-parse', head + '^{tree}')
         _git(self.repo, 'switch', 'develop')
-        self.index.record_pack(pack_id, {'pack_id': pack_id, 'queue_revision': self.fleet.read().revision,
-                                         'target': 'develop', 'base_sha': base, 'head_sha': head, 'tree_sha': tree,
-                                         'version': version, 'ejected': [], 'sources': [source]})
+        row = dict(pack_id=pack_id, queue_revision=self.fleet.read().revision, target='develop', base_sha=base,
+                   head_sha=head, tree_sha=tree, version=version, ejected=[], sources=[source])
+        self.index.record_pack(pack_id, prepared(self.root, row))
         return head
 
     def test_second_batch_dispatches_after_disjoint_shared_file_change(self):

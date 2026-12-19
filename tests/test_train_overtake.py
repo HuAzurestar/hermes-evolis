@@ -7,6 +7,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import test_train_pack_assembly as fixture
+from train_single_fixture import prepared
 
 from evolis.contracts.train_board import SelectFirst
 from evolis.storage.train_queue import QueueChanged
@@ -78,8 +79,9 @@ class OvertakeTests(fixture.base.PackFixture):
         queue = self.fleet.read()
         pin = next(n for n in queue.state.nodes if n.run_id == self.last).pinned_car()
         source = dict(run_id=self.last, branch=pin.branch, head_sha=pin.head, tag=pin.fixed_tag)
-        self.index.record_pack(pack, dict(pack_id=pack, version='0.3.33', target='develop',
-                                          queue_revision=queue.revision, base_sha=base, sources=[source]))
+        row = dict(pack_id=pack, version='0.3.33', target='develop', queue_revision=queue.revision,
+                   base_sha=base, head_sha='b' * 40, tree_sha='c' * 40, sources=[source], ejected=[])
+        self.index.record_pack(pack, prepared(self.root, row))
         return queue.revision, pack
 
     def test_explicit_choice_then_separate_reservation_and_fresh_assembly(self):

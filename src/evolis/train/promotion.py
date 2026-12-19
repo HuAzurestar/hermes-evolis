@@ -2,16 +2,16 @@
 
 from dataclasses import asdict
 
-from ..connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocatable Hermes payload
+from ..connectors.git.workspace import EVOLIS_REPO, WorkspaceError  # noqa: TID252 - relocatable Hermes payload
 from ..connectors.multica.multica_intake import BINDING_IDENTITY, binding  # noqa: TID252 - relocatable Hermes payload
 from ..core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payload
 from ..core.session_binding import terminal_state  # noqa: TID252 - relocatable Hermes payload
 from ..core.workflow import read_workflow_definition  # noqa: TID252 - relocatable Hermes payload
 from ..storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
-from . import intake, pack_await, reservation
+from . import intake, pack_await, reservation, single
 from .graph import HEAT, PROMOTE, digest
 
-__all__ = ['publish_scope', 'reconcile_publish', 'validate', 'validate_plan']
+__all__ = ['publish_scope', 'reconcile_publish', 'validate', 'validate_plan', 'single_scope']
 
 
 def publish_scope(plan):
@@ -111,10 +111,27 @@ def validate(root, index, row, owner, anchor):
         raise WorkspaceError('unverified_native_promotion') from exc
 
 
-def validate_plan(root, index, row, owner, plan):
+def single_scope(root, row, owner, anchor):
+    try:
+        proof = single.require(row, single.policy(root))
+        identity = dict(row, repository=EVOLIS_REPO, workflow_digest=proof['workflow_digest'])
+        issue = _anchor(RunStore(root), identity, owner, anchor)
+        return dict(**proof, anchor=anchor, issue_digest=issue, promotion_run_id=owner)
+    except (KeyError, OSError, TypeError, ValueError, RuntimeError) as exc:
+        raise WorkspaceError('changed_single_promotion') from exc
+
+
+def validate_plan(root, index, row: dict, owner, plan):
     train = plan['train']
-    native = train.get('native') or {}
-    expected = validate(root, index, row, owner, native.get('anchor'))
+    if 'single' in row or 'single' in train:
+        if 'native' in train:
+            raise WorkspaceError('Ambiguous promotion proof')
+        native = train.get('single') or {}
+        expected = single_scope(root, row, owner, native.get('anchor'))
+        row = {**row, 'repository': EVOLIS_REPO}
+    else:
+        native = train.get('native') or {}
+        expected = validate(root, index, row, owner, native.get('anchor'))
     pins = [{k: car.get(k) for k in ('run_id', 'head_sha', 'branch', 'tag')} for car in train['sources']]
     first = row['sources'][0]
     if (digest(native) != digest(expected) or pins != row['sources'] or train['ejected'] != row['ejected']

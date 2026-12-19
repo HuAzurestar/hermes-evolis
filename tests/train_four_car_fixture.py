@@ -5,6 +5,7 @@ from uuid import uuid4
 import test_train_actions_await as actions
 import test_train_overtake as overtake
 from test_merge_train_flow import TrainScenario, git
+from train_single_fixture import prepared
 
 from evolis.core.session_binding import Caller
 from evolis.workflows.merge_train import dispatch
@@ -81,9 +82,10 @@ class FourCarPack(actions.PackAwaitTests):
         git(path, 'merge', '--no-ff', '--no-edit', pin.head)
         head = self.bump(path, '0.3.33')
         key = uuid4().hex
-        self.index.record_pack(key, dict(pack_id=key, version='0.3.33', target='develop', queue_revision=queue.revision,
-                                         base_sha=base, head_sha=head, tree_sha=git(path, 'rev-parse', 'HEAD^{tree}'),
-                                         sources=[source], ejected=[], ejection_reasons={}))
+        row = dict(pack_id=key, version='0.3.33', target='develop', queue_revision=queue.revision,
+                   base_sha=base, head_sha=head, tree_sha=git(path, 'rev-parse', 'HEAD^{tree}'),
+                   sources=[source], ejected=[], ejection_reasons={})
+        self.index.record_pack(key, prepared(self.root, row))
         dispatch.reserve_dispatch(self.root, self.fleet, queue.revision, key)
         owner = self.index.bind('develop', key, uuid4().hex)
         self.new_base = self.land_single(owner)

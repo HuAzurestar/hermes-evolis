@@ -175,6 +175,7 @@ class PackTrain(RevisionInput):
 
 
 class PackReceipt(WireModel):
+    preparation: Literal['assembled_pending_verification'] | None = None
     target: TrainTarget
     revision: Count
     pack_id: RunId
@@ -214,6 +215,7 @@ class RollbackReceipt(ReleaseReceipt):
 
 
 class DispatchReceipt(WireModel):
+    preparation: Literal['assembled_pending_verification'] | None = None
     dispatch_receipt: NativeDispatchReceipt | None
     target: TrainTarget
     revision: Count

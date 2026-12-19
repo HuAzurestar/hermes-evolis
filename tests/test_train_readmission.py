@@ -7,7 +7,6 @@ import test_train_actions_plan as fixture
 
 from evolis.connectors.git.workspace import WorkspaceError
 from evolis.core.session_binding import Caller
-from evolis.ports import NodeResult
 from evolis.storage.train_dispatch import DispatchIndex, QueueChanged
 from evolis.train.graph import digest
 from evolis.workflows.merge_train.dispatch import LandingBlocked, requires_native_pack, reserve_dispatch
@@ -103,16 +102,15 @@ class SingleTests(AfterIsolation):
         else:
             self.fail('Old queue revision accepted')
 
-        def passed(_node, ctx):
-            return NodeResult('succeeded', ctx.inputs)
-
-        with patch.object(LocalPackGate, 'execute', side_effect=passed) as run:
+        with patch.object(LocalPackGate, 'execute', side_effect=AssertionError('unexpected installation')) as run:
             result = pack_local(self.root, self.fleet, revision, ids)
-            run.assert_called_once()
+            run.assert_not_called()
         manifest = DispatchIndex(self.fleet.storage.database).pack(result.pack_id)
         if (not manifest or requires_native_pack(manifest) or result.pack_id == previous['pack_run_id']
                 or manifest['queue_revision'] != revision or [m['run_id'] for m in manifest['sources']] != list(ids)
-                or manifest['head_sha'] != run.call_args.args[-1].inputs['head_sha']
+                or manifest['single']['stage'] != 'assembled_pending_verification'
+                or not result.preparation.result.candidate
+                or manifest['head_sha'] != result.preparation.result.candidate.head
                 or manifest['head_sha'] == previous['head_sha'] or result.preparation.accepted != ids):
             self.fail('Single source did not obtain an independent gate and manifest')
         self.check_history(record)
@@ -143,7 +141,8 @@ class SingleTests(AfterIsolation):
         else:
             self.fail('Ejected source bound the replacement')
         authorize.assert_not_called()
-        plan = bind(owner, source)
+        with patch('evolis.train.promotion._anchor', return_value='fixture-issue'):
+            plan = bind(owner, source)
         current = index.current('develop')
         if (not current or current['promotion_run_id'] != owner or plan['train']['pack_id'] != pack
                 or plan['train']['head_sha'] != manifest['head_sha']
@@ -156,5 +155,6 @@ class SingleTests(AfterIsolation):
                 self.fail('Unexpected replacement of first owner')
         else:
             self.fail('Second owner accepted')
-        authorize.assert_called_once_with()
+        if list(authorize.call_args_list) != [((), {}), ((), {})]:
+            self.fail('Expected authorization before binding and inside its transaction')
         legacy.assert_not_called()

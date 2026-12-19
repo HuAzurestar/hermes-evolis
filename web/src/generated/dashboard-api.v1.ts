@@ -1741,6 +1741,11 @@ export interface components {
             head_sha: string;
             /** Pack Id */
             pack_id: string;
+            /**
+             * Preparation
+             * @default null
+             */
+            preparation: "assembled_pending_verification" | null;
             /** Revision */
             revision: number;
             /** Run Ids */
@@ -2300,6 +2305,11 @@ export interface components {
             head_sha: string | null;
             /** Pack Id */
             pack_id: string;
+            /**
+             * Preparation
+             * @default null
+             */
+            preparation: "assembled_pending_verification" | null;
             /** Requested */
             requested: string[];
             /** Revision */

@@ -1,4 +1,4 @@
-"""Freeze a tested pack as an exact local handoff, never as an approval."""
+"""Freeze a prepared pack as an exact local handoff, never as an approval."""
 
 import re
 from pathlib import Path
@@ -13,7 +13,7 @@ from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes paylo
 from ...storage.database import Database  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_dispatch import DispatchIndex  # noqa: TID252 - relocatable Hermes payload
 from ...storage.train_queue import QueueStorage  # noqa: TID252 - relocatable Hermes payload
-from ...train import admission, reservation  # noqa: TID252 - relocatable Hermes payload
+from ...train import admission, reservation, single  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
 from . import reconciliation, sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
@@ -27,7 +27,7 @@ _PACK_ID = re.compile(r'[a-f0-9]{32}')
 
 
 class LandingBlocked(QueueChanged):
-    """The live landing gate rejected a tested pack; message is operator-safe."""
+    """The live landing gate rejected a prepared pack; message is operator-safe."""
 
 
 def source_repository(root: Path, run_ids: tuple[str, ...]) -> Path:
@@ -106,8 +106,7 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
     if active:
         if (active['pack_id'], active['queue_revision']) != (pack_id, revision):
             raise QueueChanged('A different promotion dispatch is still reserved for this target')
-        if 'pack_checkout' in active or (not active.get('promotion_run_id') and requires_native_pack(active)):
-            verify_reservation(root, index, active)
+        _check_replay(root, index, active)
         return _current_receipt(fleet, revision, active)
     manifest = index.pack(pack_id)
     if manifest is None or manifest['target'] != target:
@@ -129,13 +128,24 @@ def reserve_dispatch(root: Path, fleet: Fleet, revision: int, pack_id: str) -> d
         # compares the edit fence once more under the queue write lock.
         if admission.single(root, fleet, revision, accepted[0]) != edit:
             raise QueueChanged('train_board_changed')
+        single.require(manifest, single.policy(root))
         reserved = index.dispatch_single(target, revision, manifest, board_edit=edit)
     return _current_receipt(fleet, revision, reserved)
 
 
+def _check_replay(root, index, active):
+    if 'pack_checkout' in active or (not active.get('promotion_run_id') and requires_native_pack(active)):
+        verify_reservation(root, index, active)
+    elif not active.get('promotion_run_id'):
+        single.require(active, single.policy(root))
+
+
 def _pack_checkout(root, manifest):
     if not requires_native_pack(manifest):
+        single.require(manifest, single.policy(root))
         return None
+    if 'single' in manifest:
+        raise LandingBlocked('native_pack_required')
     try:
         return reservation.verify(root, manifest)
     except (KeyError, AttributeError, OSError, TypeError, RuntimeError, ValueError, StopIteration) as exc:
@@ -185,7 +195,7 @@ def _check_manifest_sources(manifest: dict[str, Any], selected: tuple[str, ...],
     for source in manifest['sources']:
         car = nodes[source['run_id']].pinned_car()
         if (car.branch, car.head, car.fixed_tag) != (source['branch'], source['head_sha'], source['tag']):
-            raise LandingBlocked('Dispatch blocked: tested source does not match the exact queued car')
+            raise LandingBlocked('Dispatch blocked: prepared source does not match the exact queued car')
 
 
 def _check_reconciled_prerequisites(snapshot: QueueSnapshot, selected: tuple[str, ...], repo: Path, base: str) -> None:
@@ -217,7 +227,7 @@ def verify_candidate(vcs: GitHubTrainVcs, repo: Path, manifest: dict[str, Any]) 
     head = manifest['head_sha']
     tree = run_git(repo, 'rev-parse', '--verify', '--end-of-options', head + '^{tree}', local_only=True)
     if tree != manifest['tree_sha']:
-        raise QueueChanged('The exact tested train tree is unavailable')
+        raise QueueChanged('The exact prepared train tree is unavailable')
     for source in manifest['sources']:
         branch = vcs.resolve_ref(f'refs/heads/{source["branch"]}', repo_key=PRIMARY_REPO_KEY)
         tag = vcs.resolve_ref(f'refs/tags/{source["tag"]}^{{commit}}', repo_key=PRIMARY_REPO_KEY)
