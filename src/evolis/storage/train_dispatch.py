@@ -9,7 +9,7 @@ from .database import Database
 from .state import append_audit, load_run, save_run
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
+           'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -134,6 +134,37 @@ def commit_handoff(conn, manifest):
         return
     _record(conn, key, manifest, 'native_pack_prepared')
     _record(conn, owner, pointer, 'native_pack_indexed')
+
+
+def _link_start(conn, run_id, operation):
+    link = 'train-start-run:' + run_id
+    if load_run(conn, link):
+        raise QueueChanged('start_run_conflict')
+    _save(conn, {'run_id': link, 'revision': 0, 'operation_id': operation})
+
+
+def commit_start(conn, entry, previous):
+    """Write under QueueStorage's immediate lock. Slots survive cancellation and restart."""
+    request = entry['request']
+    operation = request['operation_id']
+    identity = 'train-start:' + operation
+    slot = f"train-start-slot:{request['node_id']}:{request['generation']}"
+    owner = load_run(conn, slot)
+    current = load_run(conn, identity)
+    if current and not previous and current['entry']['request'] == request:
+        return current['entry']
+    if previous is None:
+        if owner or current:
+            raise QueueChanged('start_conflict')
+        _save(conn, {'run_id': slot, 'revision': 0, 'operation_id': operation})
+    elif not owner or owner['operation_id'] != operation or not current or current['entry'] != previous:
+        raise QueueChanged('start_changed')
+    if entry['observation'] and not (previous and previous['observation']):
+        _link_start(conn, entry['observation']['run_id'], operation)
+    revision = current['revision'] if current else 0
+    _save(conn, {'run_id': identity, 'revision': revision, 'entry': entry})
+    append_audit(conn, 'merge_train.start_recorded', actor=request['actor_digest'], details=entry)
+    return entry
 
 
 def commit_board(conn, board, record):

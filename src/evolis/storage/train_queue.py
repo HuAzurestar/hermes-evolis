@@ -14,6 +14,7 @@ from .train_dispatch import (
     commit_handoff,
     commit_isolation,
     commit_selection,
+    commit_start,
     defer_admission,
     retire_tail,
 )
@@ -92,6 +93,35 @@ def _isolate(row, receipt):
     return json.dumps(state, allow_nan=False)
 
 
+def _guard_starts(conn, before, nodes):
+    updated = {n['node_id']: n for n in nodes}
+    for node in before:
+        key = node['node_id']
+        replacement = updated.get(key)
+        if replacement == node:
+            continue
+        slot = load_run(conn, f"train-start-slot:{key}:{node['generation']}")
+        _check_start(conn, slot, replacement)
+
+
+def _check_start(conn, slot, replacement):
+    if replacement and replacement['run_id']:
+        link = load_run(conn, 'train-start-run:' + replacement['run_id'])
+        if link and (not slot or link['operation_id'] != slot['operation_id']):
+            raise QueueChanged('start_run_conflict')
+    if slot:
+        record = load_run(conn, 'train-start:' + slot['operation_id'])
+        if not record or not _allowed_edit(record['entry'], replacement):
+            raise QueueChanged('start_protected')
+
+
+def _allowed_edit(entry, replacement):
+    if entry['phase'] == 'cancelled':
+        return not replacement or replacement['generation'] > entry['request']['generation']
+    return (entry['phase'] == 'reported' and not entry['cancel_requested'] and replacement
+            and replacement['run_id'] == entry['observation']['run_id'])
+
+
 class QueueStorage:
     def __init__(self, database: Database, target: str) -> None:
         if target not in {'develop', 'main'}:
@@ -147,6 +177,21 @@ class QueueStorage:
             'operation_id': record['receipt']['operation_id'], 'proof': choice,
         })
 
+    def record_start(self, entry, *, previous):
+        if self.target != 'develop':
+            raise QueueChanged('invalid_start_target')
+        with self.database.connect() as conn, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            view = _snapshot(conn, self.target)
+            if entry['observation'] and previous and not previous['observation'] and any(
+                n['run_id'] == entry['observation']['run_id'] for n in view['board']['nodes']
+            ):
+                raise QueueChanged('start_run_conflict')
+            if (entry['phase'] in {'reserved', 'unknown'} and not entry['cancel_requested']
+                    and view['revision'] != entry['request']['expected_revision']):
+                raise QueueChanged('stale_revision')
+            return commit_start(conn, entry, previous)
+
     def publish(self, expected: int, nodes: list, record: dict, *, advance: str | None = None) -> dict:
         """Commit local DAG and operation together. No external action is implied."""
         with self.database.connect() as conn, conn:
@@ -159,6 +204,7 @@ class QueueStorage:
             if view['revision'] != expected:
                 raise QueueChanged('stale_revision')
             board = view['board']
+            _guard_starts(conn, board['nodes'], nodes)
             action = record['receipt']['action']
             if (action == 'select_first') != (advance is not None):
                 raise QueueChanged('invalid_first_choice')

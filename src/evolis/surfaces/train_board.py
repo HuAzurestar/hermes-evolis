@@ -29,6 +29,7 @@ from evolis.train.graph import HEAT, assembly, digest, project, validate
 from evolis.train.overtake import select_first
 from evolis.train.preview import compare_first
 from evolis.train.receipts import dispatch_receipt
+from evolis.train.start import StartJournal
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.queue import RunNode
 
@@ -76,6 +77,10 @@ class TrainBoard:
         for key, node in deferred.items():
             self.sources[key] = _NODE.validate_python(node)
         self.rows = project(self.nodes, self.sources, self.slot, paused=queue.state.paused)
+
+    def start_journal(self) -> StartJournal:
+        """Internal only; no CLI/HTTP action or implicit host launch."""
+        return StartJournal(self)
 
     def dag(self) -> dict:
         edges = [{'predecessor': k, 'successor': n['node_id']} for n in self.nodes for k in n['after']]
