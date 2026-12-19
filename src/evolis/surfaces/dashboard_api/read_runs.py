@@ -23,6 +23,7 @@ from evolis.surfaces.dashboard.dashboard_clarify import approval_expired, pendin
 from .actions import approval_choice
 from .read_common import aware_time, is_preview, page_items, page_window, read_cursor, safe_identifier, safe_text
 from .read_delegation import queued_delegation
+from .read_disclosure import disclosure_projection
 from .read_run_identity import run_identity
 from .read_run_wake import run_wake_status
 from .read_session import session_context, session_fields
@@ -189,15 +190,21 @@ def _ended_at(snapshot, summary):
     return None
 
 
+class _IndexQueries(Queries):
+    """Retain the one snapshot used by run_show for this projection only."""
+
+    def run_snapshot(self, run_id):
+        self.snapshot = super().run_snapshot(run_id)
+        return self.snapshot
+
+
 def project_indexed_run(root, run_id, mtime):
-    queries = Queries(root)
+    queries = _IndexQueries(root)
     try:
         run = queries.run_show(run_id)
-        snapshot = queries.run_snapshot(run_id)
     except QueryNotFound as exc:
         raise FileNotFoundError('Run no longer exists') from exc
-    if run['revision'] != snapshot['revision']:
-        raise OSError('Run changed while indexing')
+    snapshot = queries.snapshot
     run['updated_at'] = snapshot.get('updated_at') or datetime.fromtimestamp(mtime, timezone.utc)
     pending_wake = run['control_state'] == 'session_ended' and _has_wake(queries, snapshot)
     summary = run_summary(run, pending_wake=pending_wake)
@@ -207,6 +214,7 @@ def project_indexed_run(root, run_id, mtime):
     repository = safe_identifier(scope.get('repository') or (scope.get('workflow_config') or {}).get('repository'),
                                  pattern=r'[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}')
     return dict(run_id=run_id, revision=summary.revision, workflow=summary.workflow_id,
+                disclosure=disclosure_projection(snapshot),
                 version=safe_identifier(snapshot.get('evolis_version')) or '',
                 repository=repository or '', state=summary.state, control_state=summary.control_state,
                 activity=summary.activity, current_task=summary.current_task, created_at=_iso(summary.created_at),
