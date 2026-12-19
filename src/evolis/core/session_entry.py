@@ -7,12 +7,43 @@ Runs, grant control, or modify the host's logout tickets.
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from .config import workflow_config
 from .workflow_registry import WorkflowRegistry
 
-__all__ = ['EntryPlan', 'EntryPlanner', 'EntryServices', 'bind_entry', 'plan_entry']
+__all__ = ['EntryPlan', 'EntryPlanner', 'EntryServices', 'LoggedOutIssue', 'bind_entry', 'plan_entry']
+
+
+@dataclass(frozen=True)
+class LoggedOutIssue:
+    run_id: str
+    revision: int
+    session_key: str
+    logout_turn: str
+
+    def receipt(self, issue: dict[str, object]) -> str:
+        return f"已承接同会话上游工单 {issue['identifier']}（来源 Run {self.run_id}）"
+
+    def promotion_args(self, scope: dict[str, object], view: dict[str, object],
+                       args: dict[str, str]) -> tuple[dict[str, object], dict[str, object]]:
+        """Only the host ticket identifies the Run; never narrow the planner's uniqueness check."""
+        issue = cast('dict[str, object]', scope.get('issue') or {})
+        bound = cast('dict[str, object]', view.get('multica_issue') or {})
+        identity = ('workspace_id', 'project_id', 'issue_id', 'identifier', 'repository',
+                    'connection', 'connection_fingerprint')
+        if (view['run_id'] != self.run_id or view['workflow_name'] != 'evolis-development' or view['state'] != 'S'
+                or scope.get('review_only') or not issue.get('identifier') or not issue.get('issue_id')
+                or not issue.get('repository') or issue['repository'] != scope['repository']
+                or any(bound.get(key) != issue.get(key) for key in identity)):
+            raise ValueError('Carryover requires a completed development Run with a verified issue.')
+        if (args.get('workflow_name') != 'evolis-release-promote'
+                or args.keys() - {'workflow_name', 'issue_url', 'summary'}
+                or args.get('issue_url', issue['issue_id']) not in filter(None, (
+                    issue['issue_id'], issue['identifier'], issue.get('issue_url')))):
+            raise ValueError('Use the verified source issue without overrides for promotion.')
+        ref = issue.get('issue_url') or issue['issue_id']
+        return {**args, 'issue_url': ref, 'repository': scope['repository']}, issue
 
 
 @dataclass(frozen=True)

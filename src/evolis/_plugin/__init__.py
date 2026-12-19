@@ -15,6 +15,7 @@ from .ask import Ask, PROPERTIES as ASK_PROPERTIES
 from .host_signals import HostRecovery
 from .host_signals import TurnToolProgress, edit_fingerprint, execution_failure, native_async_active, notify_stalled
 from .host_signals import start_background_services, wake_host_id
+from .issue_carryover import IssueIntent
 
 HOOKS = ("pre_llm_call", "post_llm_call", "pre_tool_call", "post_tool_call")
 IDS = ("session_id", "turn_id", "tool_call_id")
@@ -46,8 +47,8 @@ SYSTEM_GUIDE = (
     'Read-only questions and quoted examples do not start work.\n'
     '2. Use the configured repository unless the human confirms an offered slug. For non-Multica work use '
     'evolis-development for Hermes Evolis or generic-pr-development for another Git repo. Promotion requires '
-    'workflow_name=evolis-release-promote and a confirmed source issue_url; disambiguate multiple deliveries '
-    'with the issue and exact source_run_id. After logout, use reopen=true alone only on explicit human request.\n'
+    'workflow_name=evolis-release-promote. For immediate same-session promotion, log out of the completed Run '
+    'and omit issue_url; else confirm issue_url and if ambiguous source_run_id. Reopen only on explicit request.\n'
     '3. Use the latest committed state and Task Guide. Follow next_call to claim P before acting; do not reclaim '
     'the same Task. Run listed task_tools through evolis_task_tool in the bound worktree. Missing config or denied '
     'tools do not permit a workaround. Never change connections or credentials from chat.\n'
@@ -314,7 +315,7 @@ def _register_run_tools(ctx):
         refs: tuple
         repos: frozenset
         release: str | None
-        source_runs: frozenset
+        intent: IssueIntent
         candidates: dict | None = None
         confirm: IssueOffer | None = None
         pending: tuple | None = None  # exact ref, verified issue, offered repository slugs
@@ -493,7 +494,7 @@ def _register_run_tools(ctx):
                     issue_entries.pop(next(iter(issue_entries)))
                 refs, repos, release = issue_entities(user_message)
                 entry = IssueTurn(turn, caller.session_key, submission, refs, repos, release,
-                                  frozenset(re.findall(r'(?<![\w/-])[a-f0-9]{32}(?![\w/-])', user_message)))
+                                  IssueIntent.capture(user_message, service, caller, turn, previous))
                 if len(user_message) <= 128 and _REOPEN.fullmatch(user_message.strip()):
                     entry.finished = True  # A reopen command never authorizes ordinary intake or repository carry.
                     turn_key, submission_key = (session, turn), (session, submission)
@@ -513,7 +514,6 @@ def _register_run_tools(ctx):
                     if len(selected) == 1 and (not refs or refs == (ref,)):
                         entry.pending, entry.carried = previous.pending, True
                         entry.release = release or previous.release
-
                         carried = (ref, next(iter(selected)))
                 issue_entries[caller.session_id] = entry
         try:
@@ -761,10 +761,10 @@ def _register_run_tools(ctx):
                     raise ControlDenied('Reopen requires a fresh, explicit human request in the session that just logged out.')
                 reopen_turns.pop(caller.session_id)
                 return service.reopen(caller, capabilities, turn_id=turn, candidate=staged[2])
-        if 'issue_url' not in args:
+        if 'issue_url' not in args and args.get('workflow_name') != 'evolis-release-promote':
             return service.run(caller, args, capabilities)
         turn = _host_call_ids().get('turn_id')
-        ref = args['issue_url']
+        ref = args.get('issue_url')
         repository = args.get('repository')
         expected = None
         with issue_entry_lock:
@@ -779,10 +779,10 @@ def _register_run_tools(ctx):
                 expected = pending[1]
             elif candidate and candidate['issue_url'] == ref:
                 expected = candidate
-            elif ref not in entry.refs:
+            elif ref not in entry.refs and not entry.intent.allows(entry, args):
                 raise ControlDenied('Use a Multica issue reference explicitly supplied by the user, or confirm a search candidate with native clarify.')
             if (args.get('release_branch') not in (None, entry.release)
-                    or 'source_run_id' in args and args['source_run_id'] not in entry.source_runs):
+                    or 'source_run_id' in args and args['source_run_id'] not in entry.intent.source_runs):
                 raise ControlDenied('The same human turn must supply the issue and explicit release branch or source Run.')
             if entry.release is not None:
                 args = {**args, 'release_branch': entry.release}
@@ -804,7 +804,7 @@ def _register_run_tools(ctx):
             elif repository is None and len(entry.repos) == 1:
                 args = {**args, 'repository': next(iter(entry.repos))}
         try:
-            result = service.run(caller, args, capabilities, expected_issue=expected, human_issue=True)
+            result = entry.intent.start(service, caller, args, capabilities, expected=expected)
         except RepositoryChoice as choice:
             with issue_entry_lock:
                 if issue_turn(caller, turn) is not entry:
@@ -874,7 +874,7 @@ def _register_run_tools(ctx):
                   {'task_name', 'metadata', 'evidence'}, lambda caller, args: checkout.record_evidence(
                       caller, **args, turn_id=_host_call_ids().get('turn_id')))
     register_tool('evolis_run', 'Start from a user-supplied Multica issue_url or workflow_name, or reconnect by run_id. '
-                  'For promotion only, combine workflow_name=evolis-release-promote with a user-confirmed source issue_url. '
+                  'For evolis-release-promote, omit issue_url only immediately after a same-session development Run logout. '
                   'For an issue, pass its exact full link, short ID or UUID from the current human input or use a confirmed '
                   'evolis_issue_search candidate. Repository defaults are automatic; choose only a user-confirmed registered slug. '
                   'After logout, use reopen=true alone only for a fresh explicit same-session human reopen request. '
