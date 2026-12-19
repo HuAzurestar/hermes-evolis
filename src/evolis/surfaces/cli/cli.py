@@ -241,9 +241,13 @@ def _import_storage(args, legacy_runs, parser, source_dir, argv):
 def _update_command(args, parser, source_dir, argv):
     from ...adapters.hermes.updates import UpdateError, update
     try:
-        return update(args.channel, check=args.check, source_dir=source_dir)
+        if args.check:
+            return update(args.channel, check=True, source_dir=source_dir)
+        return import_module('.update_command', __package__).install(args.channel, source_dir)
     except ModuleNotFoundError as exc:
         return missing_dependency(parser, exc, source_dir, argv)
+    except KeyboardInterrupt:
+        return 130
     except UpdateError as exc:
         print(f'evolis update: {exc}', file=sys.stderr)
         return 1
