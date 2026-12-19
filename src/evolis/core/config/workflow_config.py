@@ -8,6 +8,7 @@ import tempfile
 from typing import Any, cast
 
 from ...connectors.multica import multica_integration as multica
+from .profile_document import load_document
 from .project_context import global_resources, load_projects
 from ...connectors.git.workspace import EVOLIS, GENERIC, WorkspaceError, _unique_keys, github_repository, repository_merge_allowed
 
@@ -139,9 +140,33 @@ def validate_override(payload, workflow) -> dict:
     return result
 
 
+def inline_overrides(document: dict[str, object]) -> dict[str, dict[str, object]]:
+    """Consume complete, schema-tagged overrides keyed by workflow; no field merging."""
+    rows = document.pop('workflow_configs', {})
+    if not isinstance(rows, dict):
+        raise WorkspaceError('Expected workflow_configs mapping.')
+    result: dict[str, dict[str, object]] = {}
+    for workflow, payload in cast(dict[str, object], rows).items():
+        value = cast(dict[str, object], validate_override(payload, workflow))
+        if len(json.dumps(value, indent=2, allow_nan=False)) + 1 > _LIMIT:
+            raise WorkspaceError('Workflow configuration exceeds the size limit.')
+        result[workflow] = value
+    return result
+
+
+def _inline(root: Path, workflow: str) -> dict[str, object] | None:
+    try:
+        return inline_overrides(load_document(root)).get(workflow)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise WorkspaceError('Invalid evolis.yaml workflow configuration.') from None
+
+
 def load_override(root, workflow):
     """Read the optional Profile file, not overrides supplied by a task."""
-    data = _read(_path(root, workflow))
+    path = _path(root, workflow)
+    data = _inline(Path(cast(str | Path, root)), cast(str, workflow))
+    if data is None:
+        data = _read(path)
     return {'schema': SCHEMA} if data is None else validate_override(data, workflow)
 
 
@@ -152,6 +177,8 @@ def save_override(root, workflow, payload):
     if len(text.encode('utf-8')) > _LIMIT:
         raise WorkspaceError('Workflow configuration exceeds the size limit.')
     path = _path(root, workflow)
+    if _inline(Path(cast(str | Path, root)), cast(str, workflow)) is not None:
+        raise WorkspaceError('Edit this workflow in evolis.yaml instead of writing a shadowed override.')
     temporary = None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
