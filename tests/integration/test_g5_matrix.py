@@ -43,7 +43,8 @@ class HeartMatrix(unittest.TestCase):
     def plan(args, summary, *, expected_issue):
         flow = args['workflow_name']
         if flow == 'evolis-release-promote':
-            issue = {'issue_id': str(uuid4()), 'workspace_id': str(uuid4())}
+            issue = {'issue_id': str(uuid4()), 'workspace_id': str(uuid4()),
+                     'roles': {'reviewer': {'agent_id': str(uuid4())}}}
             return EntryPlan(flow, summary, scope={'tracker': 'multica', 'issue': issue})
         return EntryPlan(flow, summary)
 
