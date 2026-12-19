@@ -701,6 +701,9 @@ def execute(root: Path | None, snapshot: dict[str, Any], cwd: Path, tool: str, a
 
 def _verify_stage(stage, args, repository):
     snapshot, cwd, plan, revisions = stage.snapshot, stage.cwd, stage.plan, stage.revisions
+    if 'review' in snapshot.get('task_states', {}):
+        from .promotion_review import issue_for, reviewer_for
+        reviewer_for(issue_for(snapshot))
     number, debugging, publishing, revise = landing_gate.verify_options(args, revisions, gh._require)
     if revisions:
         plan = _revision_plan(snapshot, cwd, plan, revisions, create=revise)
@@ -721,9 +724,6 @@ def _verify_stage(stage, args, repository):
     tested = landing_gate.tested_candidate(stage, plan, VERIFY, STAGES[VERIFY], (head, tree))
     if tested is None:
         raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
-    if 'review' in snapshot.get('task_states', {}):
-        from .promotion_review import issue_for, reviewer_for
-        reviewer_for(issue_for(snapshot))
     if publishing:
         resolution = publish_draft(snapshot, cwd, tested, stage.authorize, revised=bool(revisions))
         if isinstance(resolution, dict):
