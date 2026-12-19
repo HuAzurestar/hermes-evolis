@@ -338,8 +338,10 @@ class MigrationTests(TestCase):
         _check(_open_version(Database(self.root / 'unrelated.db')) == _V3)
 
     def test_late_failure_rolls_back_schema_data_and_version(self):
-        self.script.write_text(_SCHEMA + ";DELETE FROM train_queue;INSERT INTO missing_table VALUES (1);",
-                               encoding='utf-8')
+        with self.script.open('w', encoding='utf-8') as script:
+            script.write(_SCHEMA)
+            script.write(';DELETE FROM train_queue;')
+            script.write('INSERT INTO missing_table VALUES (1);')
         try:
             _open_version(self.future)
         except sqlite3.OperationalError as exc:
