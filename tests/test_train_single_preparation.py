@@ -21,11 +21,12 @@ __all__: list[str] = []
 
 
 @contextmanager
-def denied(error, message):
+def denied(error, message, *, exact=False):
     try:
         yield
     except error as exc:
-        if message not in str(exc):
+        matches = str(exc) == message if exact else message in str(exc)
+        if not matches:
             raise
         return
     raise AssertionError('Missing rejection: ' + message)
@@ -95,12 +96,14 @@ class SinglePreparationTests(fixture.PlanFixture):
     def test_no_verification_tool_blocks_cache_and_dispatch(self):
         key = self.assemble_one()
         self.card.write_bytes(self.card.read_bytes().replace(b'evolis_verify_promote', b'other_tool'))
-        with denied(QueueChanged, 'promotion_verification_unavailable'):
-            pack_service.pack_local(self.root, self.fleet, self.rev, (self.anchor,))
-        with denied(QueueChanged, 'promotion_verification_unavailable'):
+        with patch.object(DispatchIndex, 'latest_pack', side_effect=AssertionError('cache read')) as cached:
+            with denied(QueueChanged, 'promotion_definition_changed', exact=True):
+                pack_service.pack_local(self.root, self.fleet, self.rev, (self.anchor,))
+            cached.assert_not_called()
+        with denied(QueueChanged, 'promotion_verification_unavailable', exact=True):
             dispatch.reserve_dispatch(self.root, self.fleet, self.rev, key)
-        if self.index.current('develop') is not None:
-            self.fail("Unexpected result: self.index.current('develop')")
+        if self.index.last_dispatch('develop') is not None:
+            self.fail('Rejected single wrote a dispatch slot')
 
     def test_issue_bound_claim_cannot_publish_without_its_own_suite(self):
         key = self.assemble_one()
