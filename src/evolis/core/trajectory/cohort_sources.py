@@ -5,6 +5,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -28,7 +29,7 @@ SELECT run_id,
        SUM(CASE WHEN kind='run.stalled_alert' OR
                 (kind='friction_detected' AND friction_code IN ('F1','F2','F3','F4','F5','F6','F7')) THEN 1 ELSE 0 END),
        MAX(CASE WHEN track='evolis' AND kind='task.checkout' AND checkout_action='revise' THEN 1 ELSE 0 END),
-       SUM(CASE WHEN kind='run.interaction_result' THEN 1 ELSE 0 END)
+       SUM(CASE WHEN track='evolis' AND kind IN ('run.interaction_result','run.clarify_result') THEN 1 ELSE 0 END)
 FROM events WHERE run_id IS NOT NULL GROUP BY run_id
 """
 _LABELS = """
@@ -86,6 +87,7 @@ def _identity(key: str, value: object) -> str:
 @dataclass
 class Observation:
     labels: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    attributed_models: set[str] = field(default_factory=set[str])
     timestamps: dict[int, str] = field(default_factory=dict[int, str])
     workflow: str = ''
     completed: bool = False
@@ -104,7 +106,17 @@ class Observation:
             return
         digest = value.rsplit('@sha256:', 1)[-1]
         if key == 'model':
-            digest = _identity(key, [provider, value])
+            # An unqualified header/event is a fallback, not a second exposure.
+            # Keep distinct providers even when the model names coincide.
+            fallback = _identity(key, [None, value])
+            if provider:
+                self.attributed_models.add(fallback)
+                self.labels[key].discard(fallback)
+                digest = _identity(key, [provider, value])
+            elif fallback in self.attributed_models:
+                return
+            else:
+                digest = fallback
         elif not re.fullmatch('[a-f0-9]{64}', digest):
             digest = _identity(key, value)
         self.labels[key].add(digest)
@@ -175,8 +187,7 @@ def _header(row: Observation, header: RunHeader) -> None:
     row.label('prompt', header.prompt_fp)
     if not row.labels.get('runtime'):
         row.label('runtime', vector.runtime)
-    if not row.labels.get('model'):
-        row.label('model', vector.model)
+    row.label('model', vector.model)
 
 
 def _event(row: Observation, event: TrajectoryEvent) -> None:
@@ -191,6 +202,8 @@ def _event(row: Observation, event: TrajectoryEvent) -> None:
 
 def _v1(db: sqlite3.Connection, path: Path, runs: dict[str, Observation]) -> None:
     db.execute('ATTACH DATABASE ? AS v1', (_storage_uri(path),))
+    db.execute('PRAGMA query_only=ON')
+    db.execute('BEGIN')
     if not db.execute("SELECT 1 FROM v1.sqlite_master WHERE name='trajectory_run_headers'").fetchone():
         return
     headers = db.execute('SELECT run_id, header_json, requirement_snapshot_sha IS NOT NULL '
@@ -210,7 +223,7 @@ def _v1(db: sqlite3.Connection, path: Path, runs: dict[str, Observation]) -> Non
 
 
 def observations(root: Path, pricing: UsagePricing | None) -> Iterator[Observation]:
-    """Use the committed RSI index, enriched with optional v1 observations.
+    """Read independent committed snapshots of the RSI index and v1 store.
 
     Imported trajectories without a canonical Run have no trustworthy workflow
     or completion state. Leave the workflow empty rather than guessing from a Task.
@@ -219,11 +232,13 @@ def observations(root: Path, pricing: UsagePricing | None) -> Iterator[Observati
     storage = root / 'evolis' / 'storage.sqlite3'
     runs: dict[str, Observation] = {}
     with committed_index(TrajectoryStore(root)) as db:
-        if db is None:
-            return
-        _legacy(db, runs, pricing)
-        if storage.is_file():
-            _v1(db, storage, runs)
+        if db is not None:
+            _legacy(db, runs, pricing)
+    if storage.is_file():
+        # A private in-memory main database keeps the read-only v1 attachment
+        # independent of the legacy recorder, without creating a scratch file.
+        with closing(sqlite3.Connection(':memory:', uri=True)) as reader:
+            _v1(reader, storage, runs)
     store = cast(_Reader, RunStore(root))
     for run_id, row in sorted(runs.items()):
         if re.fullmatch('[a-f0-9]{32}', run_id):

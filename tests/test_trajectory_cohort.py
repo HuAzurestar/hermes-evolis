@@ -55,11 +55,11 @@ class CohortTests(unittest.TestCase):
     def add(self, run, kind, track='evolis', **fields):
         self.log.append(trajectory_id=run, run_id=run, track=track, kind=kind, **fields)
 
-    def header(self, run):
+    def header(self, run, *, model=None):
         header = RunHeader.model_validate({
             'schema': RUN_HEADER_SCHEMA, 'run_id': run, 'repository': 'owner/repo', 'sha': 'a' * 40,
             'experiment_vector': {'asset_refs': {'prompt': 'private-ref'}, 'fingerprints': {'prompt': 'b' * 64},
-                                  'runtime': 'hermes', 'tier': 1, 'baseline': {'primary': 'c' * 40}},
+                                  'runtime': 'hermes', 'model': model, 'tier': 1, 'baseline': {'primary': 'c' * 40}},
             'work_snapshot': {'repositories': {'primary': {'head_sha': 'a' * 40, 'dirty': False}}},
         })
         self.v1.write_header(header, requirement_snapshot=b'private requirement')
@@ -119,6 +119,49 @@ class CohortTests(unittest.TestCase):
         self.assertEqual((code, error), (0, ''))
         self.assertEqual(json.loads(output), report)
         self.assertIn('candidate-baseline', self.cli(*args)[1])
+
+    def test_v1_only_profile_reads_header_and_distinct_models_without_creating_index(self):
+        run, _ = self.sample()
+        self.log.root.rename(self.root / 'archived-legacy')
+        self.header(run, model='first')
+        self.event(run, 'friction_detected', friction_code='F2', model_id='second')
+        self.event(run, 'human_decision', model_id='second')
+        before = self.files()
+        report = cohort_report(self.root, CohortQuery(group_by='model'))
+        self.assertEqual(len(report['cohorts']), 2)
+        for group in report['cohorts']:
+            self.assertEqual(group['workflow'], 'build')
+            for key in ('runs', 'success_rate', 'friction_density', 'human_decisions'):
+                self.assertEqual(group['metrics'][key], 1)
+        self.assertEqual(json.loads(self.cli('--json', '--group-by', 'model')[1]), report)
+        self.assertEqual(self.files(), before)
+        self.assertFalse(self.log.root.exists())
+
+    def test_mixed_models_prefer_provider_for_matching_name_only(self):
+        run, _ = self.sample()
+        query = CohortQuery(group_by='model')
+        self.add(run, 'llm.usage', 'agent', model='same', provider='p1')
+        original, = cohort_report(self.root, query)['cohorts']
+        self.header(run, model='same')
+        self.event(run, 'friction_detected', friction_code='F2', model_id='same')
+        mixed, = cohort_report(self.root, query)['cohorts']
+        self.assertEqual(mixed['fingerprint'], original['fingerprint'])
+        self.assertEqual(mixed['metrics']['friction_density'], 1)
+        self.add(run, 'turn.finished', 'agent', model='same')
+        self.add(run, 'turn.finished', 'agent', model='other')
+        self.add(run, 'llm.usage', 'agent', model='same', provider='p2')
+        self.event(run, 'human_decision', model_id='other')
+        self.assertEqual(len(cohort_report(self.root, query)['cohorts']), 3)
+        self.add(run, 'llm.usage', 'agent', model='other', provider='p1')
+        self.assertEqual(len(cohort_report(self.root, query)['cohorts']), 3)
+
+    def test_human_decisions_only_count_evolis_results(self):
+        run, _ = self.sample()
+        for count, kind in enumerate(('run.interaction_result', 'run.clarify_result'), start=1):
+            self.add(run, kind)
+            self.add(run, kind, 'agent')
+            group, = cohort_report(self.root)['cohorts']
+            self.assertEqual(group['metrics']['human_decisions'], count)
 
     def test_v1_diagnostics_requirement_and_cost_without_side_effects(self):
         run, _ = self.sample()
