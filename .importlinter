@@ -22,6 +22,7 @@ ignore_imports =
     evolis.connectors.github.github_delivery -> evolis.workflows.release_promote.release_promotion
     evolis.core.assets.asset_install -> evolis.adapters.hermes.await_tool
     evolis.core.assets.asset_install -> evolis.adapters.hermes.external_await
+    # POLA-247: lifecycle() and _version() only; see test_arch_asset_boundary.
     evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle
     evolis.core.assets.asset_install -> evolis.adapters.hermes.lifecycle_payload
     evolis.core.assets.asset_install -> evolis.connectors.github.github_delivery
