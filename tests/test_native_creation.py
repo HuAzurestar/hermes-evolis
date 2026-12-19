@@ -1,7 +1,9 @@
 """Native allocations on private connections only. No default migration, Run or host."""
 
+import hashlib
 import json
 import multiprocessing
+import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -14,7 +16,11 @@ from unittest.mock import patch
 from uuid import UUID, uuid4
 
 from evolis.storage import native_creation as ledger
-from evolis.storage.database import Database
+from evolis.storage.database import MIGRATIONS, Database
+from evolis.storage.train_queue import QueueStorage
+from evolis.train.store import SQLiteObservation, preview_migration
+from evolis.workflows.merge_train.fleet import Fleet
+from evolis.workflows.merge_train.queue import RunNode
 
 __all__: list[str] = []
 
@@ -224,3 +230,211 @@ class AllocationTests(TestCase):
             _denied(lambda: ledger.revoke(self.db, replace(row, revision=False)), 'invalid_counter')
             _denied(lambda: ledger.begin_attempt(self.db, replace(row, run_id=uuid4().hex)), 'stale_allocation')
         _check(ledger.lookup(self.db, self.request.operation_id) == row and len(_audit(self.db)) == 1)
+
+
+# Test-only migration policy. Do not put this script in the installed migrations.
+_V3 = 3
+_V4 = 4
+_GUARD = """
+CREATE TABLE migration_guard (pending INTEGER CONSTRAINT unresolved_start CHECK (pending = 0));
+INSERT INTO migration_guard SELECT EXISTS (
+    SELECT 1 FROM run_state WHERE run_id GLOB 'train-start:*'
+    OR run_id GLOB 'train-start-slot:*' OR run_id GLOB 'train-start-run:*'
+);
+DROP TABLE migration_guard;
+"""
+
+
+def _version(db):
+    _check(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)])
+    _check(not db.execute('PRAGMA foreign_key_check').fetchall())
+    return db.execute('PRAGMA user_version').fetchone()[0]
+
+
+def _history(db):
+    return (db.execute('SELECT * FROM train_queue ORDER BY target').fetchall(),
+            db.execute('SELECT * FROM run_state ORDER BY run_id').fetchall(), _audit(db))
+
+
+def _backup(source, path):
+    _check(not path.exists())
+    with closing(sqlite3.connect(path)) as dest:
+        source.backup(dest)
+        _check(dest.execute('PRAGMA journal_mode = DELETE').fetchone() == ('delete',))
+        _check(_version(dest) == _version(source) and _history(dest) == _history(source))
+    return path
+
+
+def _preview(path):
+    before = (path.read_bytes(), path.stat().st_mtime_ns, set(path.parent.iterdir()))
+    try:
+        return preview_migration(path, snapshot_sha256=hashlib.sha256(before[0]).hexdigest(), target='develop')
+    finally:
+        _check(before == (path.read_bytes(), path.stat().st_mtime_ns, set(path.parent.iterdir())))
+        _check(all(not Path(str(path) + suffix).exists() for suffix in ('-wal', '-shm', '-journal')))
+
+
+def _open_version(store):
+    with store.connect() as db:
+        return _version(db)
+
+
+def _observe(path):
+    return SQLiteObservation(path, lambda uri: sqlite3.connect(uri, uri=True)).read('develop')
+
+
+def _unique_keys(db):
+    return {tuple(row[0] for row in db.execute('SELECT name FROM pragma_index_info(?) ORDER BY seqno', (index,)))
+            for (index,) in db.execute('SELECT name FROM pragma_index_list(?) WHERE "unique" = 1 AND partial = 0',
+                                       ('native_start_allocations',))}
+
+
+def _require_fixture_schema(db):
+    if _version(db) != _V4:
+        raise ValueError('wrong_fixture_version')
+    required = {('operation_id',), ('node_id', 'generation'), ('run_id',), ('initial_binding_id',), ('attempt_id',)}
+    if not required.issubset(_unique_keys(db)):
+        raise ValueError('incomplete_fixture_schema')
+
+
+class MigrationTests(TestCase):
+    """Drive the real upgrader with a private script; the production reader remains v3-only."""
+
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.old = Database(self.root / 'source.db')
+        self.queue = QueueStorage(self.old, 'develop')
+        Fleet(self.queue).add(0, RunNode('legacy', None, placeholder=True))
+        self.scripts = self.root / 'scripts'
+        shutil.copytree(MIGRATIONS, self.scripts)
+        self.script = self.scripts / '0004_fixture.sql'
+        _check(not self.script.exists())
+        self.script.write_text(_SCHEMA + ';' + _GUARD, encoding='utf-8')
+        self.future = Database(self.old.path, migrations=self.scripts)
+        with self.old.connect() as db:
+            _check(_version(db) == _V3)
+            self.before = _history(db)
+            self.archive = _backup(db, self.root / 'before #3.db')
+
+    def unchanged(self):
+        with self.old.connect() as db:
+            _check(_version(db) == _V3 and _history(db) == self.before)
+            _check(not db.execute("SELECT name FROM sqlite_master WHERE name IN "
+                                  "('migration_guard','native_start_allocations')").fetchall())
+
+    def test_upgrade_reopens_without_rewriting_legacy_archive(self):
+        raw = self.archive.read_bytes()
+        report = _preview(self.archive)
+        _check(report['schema_version'] == _V3 and report['cutover_allowed'] is False)
+        _check([e['legacy_run_id'] for e in report['entries']] == ['legacy'])
+        for _ in range(2):
+            with self.future.connect() as db:
+                _require_fixture_schema(db)
+                _check(_history(db) == self.before)
+                _check(not db.execute('SELECT * FROM native_start_allocations').fetchall())
+        _check(self.archive.read_bytes() == raw and _preview(self.archive) == report)
+        _check(_open_version(Database(self.root / 'unrelated.db')) == _V3)
+
+    def test_late_failure_rolls_back_schema_data_and_version(self):
+        self.script.write_text(_SCHEMA + ";DELETE FROM train_queue;INSERT INTO missing_table VALUES (1);",
+                               encoding='utf-8')
+        try:
+            _open_version(self.future)
+        except sqlite3.OperationalError as exc:
+            _check(str(exc) == 'no such table: missing_table')
+        else:
+            self.fail('Broken upgrade succeeded')
+        self.unchanged()
+        self.script.write_text(_SCHEMA + ';' + _GUARD, encoding='utf-8')
+        with self.future.connect() as db:
+            _require_fixture_schema(db)
+            _check(_history(db) == self.before)
+
+    def test_unknown_version_refused_by_upgrade_preview_and_observer(self):
+        with self.old.connect() as db:
+            db.execute('PRAGMA user_version = 99')
+            copy = _backup(db, self.root / 'unknown.db')
+        for store in (self.old, self.future):
+            _denied(lambda store=store: _open_version(store), 'Unsupported database schema version: 99')
+        _denied(lambda: _preview(copy), 'unsupported_snapshot_schema')
+        _denied(lambda: _observe(self.old.path), 'unsupported_source_schema')
+        with closing(sqlite3.connect(self.old.path.as_uri() + '?mode=ro', uri=True)) as db:
+            _check(db.execute('PRAGMA user_version').fetchone() == (99,) and _history(db) == self.before)
+
+    def test_fixture_guard_preserves_unknown_and_late_cancelled_report(self):
+        operation = uuid4().hex
+        node = uuid4().hex
+        request = dict(operation_id=operation, node_id=node, generation=1, expected_revision=1, actor_digest='1' * 64)
+        reserved = dict(request=request, phase='reserved', cancel_requested=False, observation=None)
+        pending = dict(reserved, phase='unknown')
+        self.queue.record_start(reserved, previous=None)
+        self.queue.record_start(pending, previous=reserved)
+        self.reject_pending()
+        cancelled = dict(pending, cancel_requested=True)
+        self.queue.record_start(cancelled, previous=pending)
+        run_id = uuid4().hex
+        late = dict(cancelled, phase='reported', observation=dict(run_id=run_id, binding_id=uuid4().hex))
+        self.queue.record_start(late, previous=cancelled)
+        self.reject_pending()
+        with self.old.connect() as db:
+            records = {k: json.loads(v) for k, v in db.execute('SELECT run_id, snapshot_json FROM run_state')}
+            _check(records['train-start:' + operation]['entry'] == late)
+            _check(records[f'train-start-slot:{node}:1']['operation_id'] == operation)
+            _check(records['train-start-run:' + run_id]['operation_id'] == operation)
+
+    def reject_pending(self):
+        with self.old.connect() as db:
+            self.before = _history(db)
+        try:
+            _open_version(self.future)
+        except sqlite3.IntegrityError as exc:
+            _check(str(exc) == 'CHECK constraint failed: unresolved_start')
+        else:
+            self.fail('Fixture discarded unresolved start ownership')
+        self.unchanged()
+
+    def test_v4_attempt_survives_old_reader_refusal_and_backup(self):
+        request = ledger.AllocationRequest(uuid4().hex, uuid4().hex, 1, '1' * 64, '2' * 64, 'fixture',
+                                           '3' * 64, '4' * 64, '5' * 64, '6' * 64, '7' * 40)
+        with self.future.connect() as db:
+            _require_fixture_schema(db)
+            with db:
+                db.execute('BEGIN IMMEDIATE')
+                row, fresh = ledger.allocate(db, request)
+                attempted = ledger.begin_attempt(db, row)
+                _check(fresh and attempted.attempt_id is not None)
+            history = _history(db)
+            archive = _backup(db, self.root / 'pending.db')
+        _denied(lambda: _open_version(self.old), 'Unsupported database schema version: 4')
+        _denied(lambda: _preview(archive), 'unsupported_snapshot_schema')
+        _denied(lambda: _observe(self.old.path), 'unsupported_source_schema')
+        for path in (archive, self.old.path):
+            with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as reader:
+                _require_fixture_schema(reader)
+                _check(_history(reader) == history and ledger.lookup(reader, request.operation_id) == attempted)
+        _check(_allocate(self.old.path, request) == (attempted, False))
+        _check(_preview(self.archive)['schema_version'] == _V3)
+
+    def test_version_alone_cannot_prove_fixture_constraints(self):
+        with self.future.connect() as db:
+            _require_fixture_schema(db)
+            db.execute('DROP TABLE native_start_allocations')
+            _denied(lambda: _require_fixture_schema(db), 'incomplete_fixture_schema')
+            db.execute(_SCHEMA.replace('run_id TEXT UNIQUE', 'run_id TEXT'))
+            _denied(lambda: _require_fixture_schema(db), 'incomplete_fixture_schema')
+
+    def test_pinned_wal_reader_does_not_mix_v3_and_v4(self):
+        with self.old.connect() as reader:
+            reader.execute('BEGIN')
+            _check(_version(reader) == _V3 and _history(reader) == self.before)
+            with self.future.connect() as writer:
+                _require_fixture_schema(writer)
+            pinned = _backup(reader, self.root / 'pinned.db')
+            _check(_version(reader) == _V3 and _preview(pinned)['schema_version'] == _V3)
+            reader.rollback()
+            _require_fixture_schema(reader)
+            current = _backup(reader, self.root / 'current.db')
+        _denied(lambda: _preview(current), 'unsupported_snapshot_schema')
+        _check(_preview(pinned)['state_digest'] == _preview(self.archive)['state_digest'])
