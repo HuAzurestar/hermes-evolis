@@ -6,7 +6,7 @@ import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http import HTTPStatus
 from io import StringIO
 from pathlib import Path
@@ -14,10 +14,13 @@ from unittest.mock import patch
 from urllib.error import URLError
 from urllib.request import ProxyHandler, build_opener
 
+from evolis.contracts.rpc import PROTOCOL_VERSION, ProtocolError, ToolProxyResult
 from evolis.core.config.profile import OWNER, OWNER_FILE
 from evolis.surfaces.cli.cli import main
 
 _ROOT = Path(__file__).resolve().parents[1]
+_STATUS = 'evolis.surfaces.daemon.client.LocalRPCClient.call_tool'
+_READY = ToolProxyResult(output={'status': 'ready', 'rpc_version': PROTOCOL_VERSION})
 
 
 @unittest.skipUnless(sys.platform in {'linux', 'darwin'}, 'Unix daemon requires Linux or macOS')
@@ -60,6 +63,10 @@ class UpTests(unittest.TestCase):
     def test_no_hosts_still_starts_dashboard_and_repairs_missing_config(self):
         first = self._up()
         url = self._dashboard(first)
+        for section in ('integrations', 'projects'):
+            self.assertIn(url + section, first.stderr)
+            with self.http.open(url + section, timeout=3) as response:
+                self.assertEqual(response.status, HTTPStatus.OK)
         for host in ('Hermes', 'Claude Code', 'Pi'):
             self.assertIn(f'{host}: not found\n', first.stdout)
         self.assertEqual((self.profile / OWNER_FILE).read_bytes(), OWNER)
@@ -87,9 +94,14 @@ class UpTests(unittest.TestCase):
         # The lifecycle is exercised separately with a short socket path.
         output = StringIO()
         with (patch.dict(os.environ, self.env, clear=True), redirect_stdout(output),
+              patch(_STATUS, return_value=_READY) as health,
               patch('evolis.surfaces.daemon.lifecycle.start_dashboard', return_value='http://127.0.0.1:1/') as start):
             self.assertEqual(main(['up', '--profile', 'p']), 0)
         start.assert_called_once_with(self.profile)
+        health.assert_called_once()
+        request = health.call_args.args[0]
+        self.assertEqual((request.name, request.arguments), ('evolis_daemon_status', {}))
+        self.assertIsNone(request.context.run_id)
         for host, path in {'Hermes': hermes, 'Claude Code': claude, 'Pi': pi}.items():
             self.assertIn(f'{host}: {path}\n', output.getvalue())
         self.assertEqual((self.profile / 'config.yaml').read_bytes(), b'{}\n')
@@ -101,10 +113,47 @@ class UpTests(unittest.TestCase):
     def test_standalone_named_profile_uses_evolis_home(self):
         expected = self.home / '.evolis' / 'profiles' / 'offline'
         with (patch.dict(os.environ, {**self.env, 'EVOLIS_PROFILE': 'offline'}, clear=True),
+              patch(_STATUS, return_value=_READY),
               patch('evolis.surfaces.daemon.lifecycle.start_dashboard', return_value='http://127.0.0.1:1/') as start):
             self.assertEqual(main(['up']), 0)
         start.assert_called_once_with(expected)
         self.assertEqual((expected / OWNER_FILE).read_bytes(), OWNER)
+
+    def test_never_publishes_untrusted_dashboard_address(self):
+        for url in ('https://example.org/', 'http://127.0.0.1:65536/', 'http://127.0.0.1:1/?key=private',
+                    'http://127.0.0.1:***@other/', 'http://127.0.0.1:0/'):
+            with (self.subTest(url=url), patch('evolis.surfaces.cli.up_command.shutil.which', return_value=None),
+                  patch('evolis.surfaces.daemon.lifecycle.start_dashboard', return_value=url),
+                  patch(_STATUS) as health, redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err):
+                self.assertEqual(main(['up', '--profile-root', str(self.profile)]), 1)
+                self.assertNotIn(url, out.getvalue() + err.getvalue())
+                health.assert_not_called()
+
+    def test_dashboard_alone_is_not_ready_and_never_stops_an_existing_worker(self):
+        replies = [None, {'rpc_version': PROTOCOL_VERSION}, {'status': 'ready', 'rpc_version': True},
+                   {'status': 'ready', 'rpc_version': PROTOCOL_VERSION + 1},
+                   {'status': 'busy', 'rpc_version': PROTOCOL_VERSION}]
+        with (patch('evolis.surfaces.cli.up_command.shutil.which', return_value=None),
+              patch('evolis.surfaces.daemon.lifecycle.start_dashboard', return_value='http://127.0.0.1:1/'),
+              patch('evolis.surfaces.daemon.lifecycle.stop_daemon') as stop,
+              patch(_STATUS, side_effect=[*(ToolProxyResult(output=r) for r in replies), ProtocolError(-32003)])):
+            for _ in range(len(replies) + 1):
+                with redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+                    self.assertEqual(main(['up', '--profile-root', str(self.profile)]), 1)
+                    self.assertNotIn('Dashboard:', out.getvalue())
+                    self.assertNotIn('Optional setup:', err.getvalue())
+                    self.assertIn('Daemon', err.getvalue())
+            stop.assert_not_called()
+
+    def test_rejects_redirected_dashboard_settings_before_repair(self):
+        self.profile.mkdir(mode=0o700)
+        (self.profile / OWNER_FILE).write_bytes(OWNER)
+        (self.profile / 'evolis.yaml').symlink_to(self.home / 'other.yaml')
+        result = self._up()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('owner-controlled file', result.stderr)
+        self.assertFalse((self.profile / 'config.yaml').exists())
+        self.assertFalse((self.profile / 'evolis').exists())
 
     def test_reuses_preexisting_rpc_daemon_and_does_not_overwrite_config(self):
         self.profile.mkdir(mode=0o700)
