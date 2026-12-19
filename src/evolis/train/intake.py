@@ -16,6 +16,7 @@ from ..storage.train_queue import QueueChanged, QueueStorage  # noqa: TID252 - r
 from ..workflows.merge_train import dispatch, sources  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train.fleet import Fleet  # noqa: TID252 - relocatable Hermes payload
 from ..workflows.merge_train.planning import LineRange  # noqa: TID252 - relocatable Hermes payload
+from ..workflows.merge_train.queue import ACTIONS_PACK_LIMIT  # noqa: TID252 - relocatable Hermes payload
 from . import cancellation
 from .graph import HEAT, PROMOTE, assembly, digest, project
 from .tail import next_batch
@@ -25,15 +26,17 @@ __all__ = ['TASK', 'TOOL', 'WORKFLOW', 'delivery', 'execute', 'revalidate', 'suc
 WORKFLOW = 'evolis-train-pack'
 TASK = 'pack-intake'
 TOOL = 'train_pack_claim'
-_MIN_CARS, _MAX_CARS = 2, 16
+_MIN_CARS = 2
 _ID = re.compile('[a-f0-9]{32}')
 _FIELDS = {'target', 'queue_revision', 'ordered_source_run_ids', 'operation_id'}
 
 
 def _request(args):
     ids = args.get('ordered_source_run_ids')
+    if isinstance(ids, list) and len(ids) > ACTIONS_PACK_LIMIT:
+        raise WorkspaceError('pack_capacity_exceeded')
     if (args.keys() != _FIELDS or args.get('target') != 'develop' or type(args.get('queue_revision')) is not int
-            or not isinstance(ids, list) or not _MIN_CARS <= len(ids) <= _MAX_CARS
+            or not isinstance(ids, list) or len(ids) < _MIN_CARS
             or not all(isinstance(k, str) and _ID.fullmatch(k) for k in [*ids, args['operation_id']])
             or len(set(ids)) != len(ids)):
         raise WorkspaceError('invalid_pack_request')

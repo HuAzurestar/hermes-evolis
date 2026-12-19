@@ -207,7 +207,10 @@ class BoardTest(discovery.DashboardHTTPCase):
             self.assertEqual(node['eligibility']['blocked_by'], waiting)
         self.post(self.change('set_policy', node_id=pairs[4][1], generation=1, priority=0, no_pack=True))
         self.assertEqual(self.fetch('dag')['edges'], before['edges'])
-        self.assertEqual([len(b['cars']) for b in self.fetch('assembly')['batches']], [4, 1])
+        batches = self.fetch('assembly')['batches']
+        if ([len(b['cars']) for b in batches] != [3, 1, 1]
+                or [b['split_reason'] for b in batches] != [None, 'size_limit', 'no_pack']):
+            self.fail(batches)
         index = DispatchIndex(self.fleet.storage.database)
         for number in (1, 2):
             rev = self.fleet.read().revision
