@@ -44,7 +44,8 @@ class ScopedSecretVaultTests(unittest.TestCase):
     def test_public_exports_include_legacy_selector_and_scoped_vault(self):
         self.assertEqual(set(vault.__all__), {
             'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
-            'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
+            'deliver_scoped_secret', 'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault',
+            'revoke_scoped_secret',
             'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name',
             'vault_health',
         })

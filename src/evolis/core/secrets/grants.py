@@ -28,6 +28,8 @@ from evolis.contracts.secrets import (
 )
 from evolis.storage.database import Database
 
+from . import env_secrets
+
 __all__ = ['ClaimRef', 'GrantApproval', 'GrantContext', 'GrantDenied', 'GrantStore', 'UseResult', 'outstanding_claims']
 
 
@@ -311,6 +313,28 @@ class GrantStore:
         if count >= grant.request.max_uses:
             raise GrantDenied('uses_exhausted')
         return count
+
+    def inject(self, grant_id: str, context: GrantContext, consumer: Callable[[dict[str, str]], bool]) -> UseResult:
+        """Spend before vault access and call the registered synchronous consumer once.
+
+        Hold live claim authority throughout. The trusted caller selects the consumer
+        for binding.tool, never from tool arguments. Pass only the exact bound env
+        name to a clean child; do not retain the mapping or publish child output.
+        A failure (including an audit write failure) never authorizes replay.
+        """
+        ctx = self._context(context)
+        use = self.consume(grant_id, ctx)
+        subject = use.run_id if use.scope == 'run' else ctx.binding.project
+        try:
+            ok, fingerprint = env_secrets.deliver_scoped_secret(
+                self._root, scope=use.scope, subject=subject, name=use.secret, consumer=consumer,
+            )
+        except env_secrets.SecretError:
+            result = UseResult(outcome='secret_unavailable')
+        else:
+            result = UseResult(outcome='succeeded' if ok else 'failed', key_fingerprint=fingerprint)
+        self.record_result(use, result)
+        return result
 
     def record_result(self, use: SecretUsed, result: UseResult) -> bool:
         """Append A5 metadata after trusted tool IO; first result is immutable.

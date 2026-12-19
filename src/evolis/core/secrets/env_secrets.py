@@ -36,8 +36,9 @@ class SecretError(ValueError):
 
 __all__ = [
     'KeySource', 'Scope', 'ScopedSecretMetadata', 'SecretError', 'cleanup_run_secrets',
-    'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault', 'revoke_scoped_secret',
-    'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets', 'validate_env_name', 'vault_health',
+    'deliver_scoped_secret', 'list_scoped_secrets', 'read_scoped_secret', 'rekey_scoped_vault',
+    'revoke_scoped_secret', 'secret_transaction', 'select_secret', 'set_scoped_secret', 'store_secrets',
+    'validate_env_name', 'vault_health',
 ]
 
 _NAME = re.compile(r'[A-Z][A-Z0-9_]{1,63}\Z', re.ASCII)
@@ -395,17 +396,37 @@ def set_scoped_secret(profile: Path | str, *, scope: Scope, name: str, value: st
 
 
 @_safe_vault_errors
-def read_scoped_secret(profile: Path | str, *, scope: Scope, name: str, subject: str | None = None) -> str:
-    """Resolve material for an already authorized trusted caller; never fall back."""
+def _resolve(profile: Path | str, scope: Scope, name: str, subject: str | None) -> tuple[str, str]:
     owner = _scope_owner(scope, subject)
     validate_env_name(name)
     with _scoped_vault(profile) as (root, path):
-        if _exists(path):
-            _, cipher, rows = _load_scoped(root, path)
-            entry = rows.get(owner, {}).get(name)
-            if entry is not None:
-                return _open(cipher, entry, _aad(root, scope, owner, name)).decode()
+        _, _, cipher, fingerprint, rows = cast(
+            'tuple[object, KeySource, AESGCM, str, _Rows]', _load(root, path, must_exist=True),
+        )
+        entry = rows.get(owner, {}).get(name)
+        if entry is not None:
+            return _open(cipher, entry, _aad(root, scope, owner, name)).decode(), fingerprint
     raise SecretError('Credential unavailable.')
+
+
+def read_scoped_secret(profile: Path | str, *, scope: Scope, name: str, subject: str | None = None) -> str:
+    """Resolve material for an already authorized trusted caller; never fall back."""
+    return _resolve(profile, scope, name, subject)[0]
+
+
+def deliver_scoped_secret(profile: Path, *, scope: Scope, name: str, subject: str | None,
+                          consumer: Callable[[dict[str, str]], bool]) -> tuple[bool, str]:
+    """Trusted post-spend boundary. Resolve the key fingerprint and entry under the same lock."""
+    value, fingerprint = _resolve(profile, scope, name, subject)
+    env = {name: value}
+    try:
+        succeeded = consumer(env) is True
+    except Exception:
+        # Child errors and non-boolean results must not cross the credential boundary.
+        succeeded = False
+    finally:
+        env.clear()
+    return succeeded, fingerprint
 
 
 @_safe_vault_errors
