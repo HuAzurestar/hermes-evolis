@@ -118,8 +118,8 @@ def _check_start(conn, slot, replacement):
 def _allowed_edit(entry, replacement):
     if entry['phase'] == 'cancelled':
         return not replacement or replacement['generation'] > entry['request']['generation']
-    return (entry['phase'] == 'reported' and not entry['cancel_requested'] and replacement
-            and replacement['run_id'] == entry['observation']['run_id'])
+    # A reported ID is not a verified creation. A read-only check cannot authorize this transaction.
+    return False
 
 
 class QueueStorage:
