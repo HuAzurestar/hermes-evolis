@@ -22,7 +22,16 @@ def trajectory_parser(commands, query_options, profile_options):
                             help='Export a structure-only benchmark to stdout')
     compare = sub.add_parser('compare', parents=[query_options], help='Compare two local benchmark artifacts')
     compact = sub.add_parser('compact', parents=[query_options], help='Seal and compress local log segments')
-    for leaf in (timeline, stats, annotate, export, compact):
+    cohort = sub.add_parser('cohort', parents=[query_options], help='Compare observed Run cohorts (read-only)',
+                            description='One Run per distinct exposure. Groups can overlap. Use full fingerprints '
+                                        'from the report for candidate minus baseline within one workflow.')
+    cohort.add_argument('--workflow', help='Exact workflow ID (required for comparisons)')
+    cohort.add_argument('--group-by', choices=('task_guide_fp', 'asset_fp', 'model', 'runtime'),
+                        default='task_guide_fp')
+    cohort.add_argument('--asset', default='workflow', help='Fingerprint key for asset_fp, e.g. task, prompt or skill')
+    cohort.add_argument('--baseline', metavar='FINGERPRINT')
+    cohort.add_argument('--candidate', metavar='FINGERPRINT')
+    for leaf in (timeline, stats, annotate, export, compact, cohort):
         profile_options(leaf)
         leaf.set_defaults(profile_parser=leaf)
     for leaf in (timeline, stats, export):
@@ -38,7 +47,7 @@ def trajectory_parser(commands, query_options, profile_options):
     stats.add_argument('--outcome-kind', required=True, help='Single terminal event kind for outcome rates')
     stats.add_argument('--group-by', action='append', default=[], metavar='DIMENSION',
                        help='Group by an event dimension such as run_id or model (repeatable)')
-    for leaf in (stats, export):
+    for leaf in (stats, export, cohort):
         leaf.add_argument('--pricing', type=Path, metavar='FILE',
                           help='Local JSON with a rates array (provider, model, and four billable token rates '
                                'in USD per million) and optional usd_to_cny')
@@ -103,11 +112,39 @@ def trajectory_command(args, *, profile_root, on_missing):
     except ModuleNotFoundError as exc:
         return on_missing(exc)
 
-    if args.trajectory_action in ('annotate', 'export-case', 'export', 'compare'):
+    if args.trajectory_action in ('annotate', 'export-case', 'export', 'compare', 'cohort'):
         return _trajectory_benchmark(args, profile_root, trajectory.TrajectoryStore, stats.Pricing)
     if args.trajectory_action == 'compact':
         return _compact(trajectory.TrajectoryStore(profile_root(args, args.profile_parser)))
     return _trajectory_read(args, profile_root, trajectory, stats)
+
+
+def _cohort_table(report):
+    fields = ('runs', 'success_rate', 'friction_free_first_pass_rate', 'friction_rate', 'friction_density',
+              'rework_rate', 'mean_duration_ms', 'input_tokens', 'output_tokens', 'cache_read_tokens',
+              'cache_write_tokens', 'cost_usd', 'human_decisions')
+    lines = ['\t'.join(('workflow', report['group_by'], *fields))]
+
+    def line(workflow, label, metrics):
+        values = ['-' if metrics[k] is None else str(metrics[k]) for k in fields]
+        return '\t'.join((json.dumps(workflow), label or '-', *values))
+
+    for row in report['cohorts']:
+        lines.append(line(row['workflow'], row['fingerprint'], row['metrics']))
+    if comparison := report['comparison']:
+        lines.append(line(comparison['workflow'], 'candidate-baseline', comparison['delta']))
+    return '\n'.join(lines)
+
+
+def _cohort(args, root, pricing_class):
+    cohort = import_module('evolis.core.trajectory.cohort')
+    try:
+        query = cohort.CohortQuery(workflow=args.workflow, group_by=args.group_by, asset=args.asset,
+                                   baseline=args.baseline, candidate=args.candidate)
+    except ValueError as exc:
+        args.profile_parser.error(str(exc))
+    pricing = load_pricing(args.pricing, pricing_class) if args.pricing is not None else None
+    return cohort.cohort_report(root, query, pricing=pricing)
 
 
 def _compact(store):
@@ -233,6 +270,8 @@ def _trajectory_benchmark(args, profile_root, store_class, pricing_class):
     try:
         if action == 'compare':
             result = rsi.compare_benchmarks(_read_benchmark(args.before), _read_benchmark(args.after))
+        elif action == 'cohort':
+            result = _cohort(args, profile_root(args, args.profile_parser), pricing_class)
         else:
             root = profile_root(args, args.profile_parser)
             store = store_class(root)
@@ -240,7 +279,8 @@ def _trajectory_benchmark(args, profile_root, store_class, pricing_class):
                 result = _annotations(args, store, rsi)
             else:
                 result = _export_benchmark(args, root, store, pricing_class, rsi)
-        output = json.dumps(result, indent=None if args.json else 2, allow_nan=False)
+        output = (_cohort_table(result) if action == 'cohort' and not args.json
+                  else json.dumps(result, indent=None if args.json else 2, allow_nan=False))
     except rsi.AnnotationError as exc:
         sys.stderr.write(f'evolis trajectory {action}: {exc}\n')
         return 1

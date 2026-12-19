@@ -12,7 +12,8 @@ from typing import cast
 from .trajectory import INDEX_VERSION, TrajectoryStore
 from .tree_index import TreeEntry, tree_page
 
-__all__ = ['IndexPosition', 'business_observed_at', 'health_groups', 'index_activity', 'run_observations', 'run_tree']
+__all__ = ['IndexPosition', 'business_observed_at', 'committed_index', 'health_groups', 'index_activity',
+           'run_observations', 'run_tree']
 
 IndexPosition = tuple[int, str]
 _HealthKey = tuple[Path, str, str]
@@ -58,6 +59,17 @@ def _read_index(index: Path, versions: tuple[int, ...]) -> Generator[sqlite3.Con
         db.execute('BEGIN')  # The anchor and rows must describe the same commit.
         version, = db.execute('PRAGMA user_version').fetchone()
         yield db if version in versions else None
+
+
+@contextmanager
+def committed_index(store: TrajectoryStore) -> Generator[sqlite3.Connection | None, None, None]:
+    """Keep multi-query reports on a single published index revision."""
+    with _read_index(store.index, (INDEX_VERSION,)) as db:
+        if db is not None:
+            db.execute('PRAGMA query_only=ON')
+        elif store.index.exists() or store.has_history():
+            raise OSError('Trajectory index unavailable')
+        yield db
 
 
 def _event_anchor(db: sqlite3.Connection, run_id: str, cursor: str | None) -> tuple[str, str]:
