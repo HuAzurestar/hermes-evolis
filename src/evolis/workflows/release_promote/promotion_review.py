@@ -6,6 +6,8 @@ from ...connectors.multica.multica_intake import _uuid
 
 
 IDENTITY = ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')
+_RESTART = ('This Run has a frozen scope. Do not retry. Ask the operator to Cancel it and start '
+            'evolis-release-promote with the confirmed source issue_url.')
 
 
 def issue_for(snapshot):
@@ -13,21 +15,29 @@ def issue_for(snapshot):
     issue = scope.get('issue')
     gh._require(scope.get('tracker') == 'multica' and isinstance(issue, dict)
                 and all(_uuid(issue.get(k)) for k in ('issue_id', 'workspace_id')),
-                'Native promotion review requires a verified Multica source issue.')
+                'Native promotion review requires a verified Multica source issue. ' + _RESTART)
     return issue
 
 
 def pinned_source(snapshot):
     if 'review' in snapshot['task_states']:
-        issue_for(snapshot)
+        reviewer_for(issue_for(snapshot))
     return (snapshot.get('execution_scope') or {}).get('promotion_source_run')
 
 
+def _agent_id(issue, name):
+    roles = issue.get('roles')
+    role = roles.get(name) if isinstance(roles, dict) else None
+    return role.get('agent_id') if isinstance(role, dict) else None
+
+
 def reviewer_for(issue, backup=False):
-    roles = issue.get('roles') or {}
-    primary = (roles.get('reviewer') or {}).get('agent_id')
-    reviewer = (roles.get('maintainer') or {}).get('agent_id') if backup else primary
-    gh._require(_uuid(reviewer) and (not backup or reviewer != primary),
+    primary = _agent_id(issue, 'reviewer')
+    if not backup:
+        gh._require(_uuid(primary), 'Configure a Multica reviewer before restarting. ' + _RESTART)
+        return primary
+    reviewer = _agent_id(issue, 'maintainer')
+    gh._require(_uuid(reviewer) and reviewer != primary,
                 'No distinct reviewer is configured for this promotion review attempt.')
     return reviewer
 
@@ -63,8 +73,7 @@ def review(root, snapshot, cwd, facts, args, authorize):
     result = collaboration.review(root, snapshot, cwd, facts, authorize, promotion_issue=issue,
                                   reviewer_id=reviewer_for(issue, backup),
                                   backup=collaboration.ReviewAttempt(backup, primary_failure))
-    roles = (issue or {}).get('roles') or {}
-    alternate = (roles.get('maintainer') or {}).get('agent_id')
+    alternate = _agent_id(issue, 'maintainer')
     if (result.get('recovery') == 'human_required' and not backup and _uuid(alternate)
             and alternate != result.get('reviewer_id')):
         result = {**result, 'recovery': 'backup_available'}
