@@ -9,9 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from evolis.core.run_store import RunStore
-from evolis.core.trajectory.cohort import CohortQuery, cohort_report
 from evolis.core.trajectory.trajectory import TrajectoryStore
 from evolis.core.trajectory.trajectory_business import guide_fingerprint
+from evolis.core.trajectory.trajectory_rsi_cohort import CohortQuery, cohort_report
 from evolis.core.trajectory.trajectory_stats import BILLABLE, Pricing
 from evolis.core.trajectory.v1_store import SQLiteTrajectoryStore
 from evolis.core.workflow import CapabilityRegistry

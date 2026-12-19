@@ -137,7 +137,7 @@ def _cohort_table(report):
 
 
 def _cohort(args, root, pricing_class):
-    cohort = import_module('evolis.core.trajectory.cohort')
+    cohort = import_module('evolis.core.trajectory.trajectory_rsi_cohort')
     try:
         query = cohort.CohortQuery(workflow=args.workflow, group_by=args.group_by, asset=args.asset,
                                    baseline=args.baseline, candidate=args.candidate)

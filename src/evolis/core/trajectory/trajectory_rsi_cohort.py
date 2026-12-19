@@ -1,4 +1,4 @@
-"""Run-level RSI cohorts; compare observed exposure, not causal attribution."""
+"""Run-level RSI cohorts: compare observed exposure, not causal attribution."""
 
 from collections import defaultdict
 from dataclasses import dataclass
