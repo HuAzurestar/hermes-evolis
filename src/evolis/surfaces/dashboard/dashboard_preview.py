@@ -15,13 +15,24 @@ CARDS = WORKFLOWS + '/tasks'
 
 
 
-PROFILE_CSS = """
-.profile-switch{position:relative;display:inline-block;min-width:0;max-width:100%;margin:0 0 .6rem;font: .82rem/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
-.profile-switch summary{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:2rem;padding:.3rem .6rem;border:1px solid var(--outline,gray);background:var(--panel,Canvas);color:var(--text,CanvasText);list-style:none;cursor:pointer}
-.profile-switch summary::-webkit-details-marker{display:none}.profile-switch summary::after{content:'▾';flex:none}.profile-switch[open] summary::after{content:'▴'}
-.profile-options{position:absolute;z-index:5;inset:calc(100% + .25rem) 0 auto;min-width:min(11rem,100%);max-height:45vh;overflow:auto;padding:.25rem;margin:0;border:1px solid var(--outline,gray);background:var(--panel,Canvas);color:var(--text,CanvasText);list-style:none}
-.profile-options li{margin:0;padding:0}.profile-options :is(a,span){display:block;padding:.3rem .4rem}.profile-options a:hover,.profile-options a:focus-visible{background:var(--bg,ButtonFace)}.profile-options [aria-current]{font-weight:650}
-"""
+PROFILE_CSS = (
+    "\n"
+    ".profile-switch{position:relative;display:inline-block;min-width:0;max-width:100%;margin:0 0 .6rem;"
+    "font: .82rem/1.4 system-ui,sans-serif;overflow-wrap:anywhere}\n"
+    ".profile-switch summary{display:flex;align-items:center;justify-content:space-between;gap:.5rem;"
+    "min-height:2rem;padding:.3rem .6rem;border:1px solid var(--outline,gray);background:var(--panel,Canvas);"
+    "color:var(--text,CanvasText);list-style:none;cursor:pointer}\n"
+    ".profile-switch summary::-webkit-details-marker{display:none}"
+    ".profile-switch summary::after{content:'▾';flex:none}"
+    ".profile-switch[open] summary::after{content:'▴'}\n"
+    ".profile-options{position:absolute;z-index:5;inset:calc(100% + .25rem) 0 auto;min-width:min(11rem,100%);"
+    "max-height:45vh;overflow:auto;padding:.25rem;margin:0;border:1px solid var(--outline,gray);"
+    "background:var(--panel,Canvas);color:var(--text,CanvasText);list-style:none}\n"
+    ".profile-options li{margin:0;padding:0}"
+    ".profile-options :is(a,span){display:block;padding:.3rem .4rem}"
+    ".profile-options a:hover,.profile-options a:focus-visible{background:var(--bg,ButtonFace)}"
+    ".profile-options [aria-current]{font-weight:650}\n"
+)
 
 
 def _nav(path, label, selected):
@@ -56,7 +67,8 @@ def _workflow_detail(workflow_id, definition, scope):
                      f'<small>依赖步骤：{_refs(node["rely"], "起点")}</small></div>'
                      f'<div class="step-card">{link(target, "任务卡：" + node["uses"])}</div>{detail}</li>')
     workspace = 'Git 工作区' if definition.get('workspace') == 'git' else '无需 Git 工作区'
-    return f'<p class="page-meta">已安装 · {len(items)} 个步骤 · {workspace}</p><ol class="step-list">{"".join(items)}</ol>'
+    return (f'<p class="page-meta">已安装 · {len(items)} 个步骤 · {workspace}</p>'
+            f'<ol class="step-list">{"".join(items)}</ol>')
 
 
 def status_badge(state):
@@ -171,7 +183,8 @@ def _asset_items(definitions, base, selected, refs=None, partial=False, statuses
 def platform_page(title, body, *, scope, profiles, current, unified, items='', item_title='',
                   active='runs', switch_to=HOME, crumbs='', count=0, badge='', list_params=None):
     demo = ' · 演示数据' if current.startswith('demo-profile') else ''
-    mode = ('服务级' if active in ('requests', 'updates') else 'Profile 设置' if active in ('integrations', 'projects', 'workflow-settings')
+    mode = ('服务级' if active in ('requests', 'updates')
+            else 'Profile 设置' if active in ('integrations', 'projects', 'workflow-settings')
             else '只读' if unified else '只读预览')
     service_scope = scope if unified else ''
     aux = _nav(scope + '/trajectory', '轨迹与统计', active == 'trajectory')
@@ -187,9 +200,13 @@ def platform_page(title, body, *, scope, profiles, current, unified, items='', i
     return f'''<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{text(title)} · Evolis</title><style>{LAYOUT_CSS}{PROFILE_CSS}</style></head>
-<body><div class="frame{' no-items' if not items else ''}"><aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
+<body><div class="frame{' no-items' if not items else ''}">\
+<aside class="rail"><div class="rail-head"><div class="brand">Evolis</div>
 {profile_switcher(current, profiles, with_run_filters(switch_to, list_params or {}))}</div>
-<nav aria-label="主导航">{_nav(with_run_filters(scope + HOME, list_params or {}), '运行', active == 'runs')}<span class="nav-caption">资产</span>{_nav(scope + WORKFLOWS, '工作流', active in ('workflows', 'workflow-settings'))}{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
+<nav aria-label="主导航">{_nav(with_run_filters(scope + HOME, list_params or {}), '运行', active == 'runs')}\
+<span class="nav-caption">资产</span>\
+{_nav(scope + WORKFLOWS, '工作流', active in ('workflows', 'workflow-settings'))}\
+{_nav(scope + CARDS, '任务卡', active == 'cards')}</nav>
 <nav aria-label="辅助入口" class="secondary">{aux}</nav></aside>
 <main class="main">{drawer}
 <header class="page-heading"><span class="eyebrow">{text(item_title + ' / ' if item_title else '')}{mode}{demo}</span>
@@ -262,7 +279,8 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None, params
         body = f'<p>还没有{"任务卡" if cards else "工作流定义"}。</p>'
     elif not cards:
         body = ('<section><h2>只读 Workflow 模板</h2>' + _workflow_detail(key, definitions[key], scope) + '</section>'
-                if assets is None or key in workflows else '<section><h2>只读 Workflow 模板</h2><p>此 Profile 尚未安装模板。</p></section>')
+                if assets is None or key in workflows
+                else '<section><h2>只读 Workflow 模板</h2><p>此 Profile 尚未安装模板。</p></section>')
     elif definitions[key] is None:
         body = '<p>无法读取任务卡，请检查本机 YAML。</p>'
     else:
@@ -275,6 +293,7 @@ def render_preview(queries, path, *, scope='', profiles=(), profile=None, params
         body += asset_detail(queries.root, scope, statuses, key, definitions.get(key), cards)
         if not cards:
             body += configuration(queries.root, scope, key, assets[1])
-    return page(title, body, active='cards' if cards else 'workflow-settings' if assets is not None else 'workflows', switch_to=base,
+    return page(title, body, active='cards' if cards else 'workflow-settings' if assets is not None else 'workflows',
+                switch_to=base,
                 items=_asset_items(definitions, scope + base, key, refs if cards else None, partial, captions),
                 item_title=category + '列表', count=len(definitions))
