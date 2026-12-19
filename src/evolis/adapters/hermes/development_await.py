@@ -16,7 +16,13 @@ from ...core.await_engine import (  # noqa: TID252 - relocatable Hermes payload
     Observation,
 )
 from ...core.session_binding import ControlDenied  # noqa: TID252 - relocatable Hermes payload
-from ...workflows.development.landing_ci import LAND, PROVIDER, target  # noqa: TID252 - relocatable Hermes payload
+from ...workflows.development.landing_ci import (  # noqa: TID252 - relocatable Hermes payload
+    LAND,
+    PROVIDER,
+    READY_TIMEOUT,
+    matches_ready,
+    target,
+)
 
 __all__ = ['LAND', 'PROVIDER', 'target', 'DevelopmentObserver', 'reconcile', 'drain']
 
@@ -39,7 +45,7 @@ class DevelopmentObserver:
 
 def _spec(run, op):
     scope = {k: str(op[k]) for k in ('claim_id', 'binding_id', 'session_id', 'stop_revision')}
-    return AwaitSpec(op['operation_id'], PROVIDER, op['target'], timeout=1800,
+    return AwaitSpec(op['operation_id'], PROVIDER, op['target'], timeout=READY_TIMEOUT,
                      scope=dict(scope, run_id=run['run_id']))
 
 
@@ -55,6 +61,10 @@ def _poll(host, run, op):
         journal.retire_wake(spec.await_id, 'stopped', run['revision'])
         return journal, AwaitReadback('failed', 'stopped', 'Original Ready operation stopped.', None,
                                      'Reconcile the previous approval. No further write.')
+    # A journal may not exist yet after restart. Verify the admission against
+    # the Run before importing it or handing off an already completed wake.
+    if not matches_ready(run, op):
+        raise ControlDenied('Development CI no longer matches its Ready intent or approval.')
     observer = DevelopmentObserver(host.clock, op['started_at'] + spec.timeout)
     engine = AwaitEngine(journal, {PROVIDER: observer}, clock=host.clock, poll_interval=20)
     try:
@@ -95,9 +105,10 @@ def _handoff(journal, state, run, owns):
         return
     finish = next((r for r in rows if r['kind'] == 'external_operation_finished'), None)
     if finish:
-        fields = ('task_name', 'provider', 'claim_id', 'session_id', 'binding_id', 'target', 'started_at')
+        fields = ('task_name', 'provider', 'claim_id', 'session_id', 'binding_id', 'target', 'started_at',
+                  'stop_revision')
         if (finish.get('status') == 'finished' and finish.get('delivery_id') == _delivery(key)
-                and all(finish.get(k) == op[k] for k in fields)
+                and all(finish.get(k) == op.get(k) for k in fields)
                 and finish.get('result') == json.loads(json.dumps(asdict(state.readback)))):
             journal.acknowledge_wake(key)
         else:

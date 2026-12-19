@@ -154,13 +154,12 @@ def pending_approval(snapshot, task, claim):
         if (row.get('kind') == 'task_tool_finished' and row.get('tool_name') == ACCEPT and row.get('status') == 'ok'
                 and row.get('claim_id') == claim and row.get('binding_id') == bid
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
-            facts = row['result']
-            if row.get('dashboard_approval') and (row.get('stop_revision') != snapshot['control'].get('stop_revision')
-                    or any(d.get('claim_id') == claim and d.get('binding_id') == bid
-                           and row['call_id'] in (d.get('development_approval'), d.get('development_declined'))
-                           for d in snapshot['decisions'])):
+            if row.get('dashboard_approval') and row.get('stop_revision') != snapshot['control'].get('stop_revision'):
                 return None
-            return (row['call_id'], _approval_form(facts)) if facts.get('ready') else None
+            if (snapshot['definition']['id'] == EVOLIS or row.get('dashboard_approval')) and handoff_approval_answer(
+                    snapshot, task, claim, include_legacy=True):
+                return None
+            return (row['call_id'], _approval_form(row['result'])) if row['result'].get('ready') else None
     return None
 
 
@@ -172,14 +171,15 @@ def approval_context(snapshot, task, claim, presentation):
 def handoff_approval_answer(snapshot, task, claim, *, include_legacy):
     """Do not issue a second form on an approval or decline continuation."""
     control = snapshot['control']
-    binding = control['binding']['binding_id']
-    offers = {row['call_id'] for row in snapshot['decisions']
-              if row.get('tool_name') == ACCEPT and row.get('kind') == 'task_tool_finished'
+    bid = control['binding']['binding_id']
+    offers = {row['call_id'] for row in snapshot['decisions'] if row.get('call_id')
+              and row.get('tool_name') == ACCEPT and row.get('kind') == 'task_tool_finished'
               and row.get('status') == 'ok' and row.get('task_name') == task and row.get('claim_id') == claim
-              and row.get('binding_id') == binding and (include_legacy or row.get('dashboard_approval'))}
+              and row.get('binding_id') == bid and not row.get('late_after_stop') and not row.get('late_after_takeover')
+              and (include_legacy or row.get('dashboard_approval') or snapshot['definition']['id'] == EVOLIS)}
     for row in reversed(snapshot['decisions']):
         if (row.get('kind') not in ('interaction_result', 'clarify_result') or row.get('task_name') != task
-                or row.get('claim_id') != claim or row.get('binding_id') != binding
+                or row.get('claim_id') != claim or row.get('binding_id') != bid
                 or row.get('stop_revision') != control.get('stop_revision')):
             continue
         for field, answer in (('development_approval', 'approved'), ('development_declined', 'declined')):

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from unittest.mock import patch
 
+from evolis.core.config import workflow_config
 from evolis.core.config.project_context import load_projects, matched_projects, pin_project_registry
 from evolis.core.config.snapshot import ConfigError, ConfigStore, load_snapshot
 
@@ -184,3 +185,76 @@ class ConfigSnapshotTests(unittest.TestCase):
             finally:
                 release.set()
             self.assertEqual(future.result(5).settings.daemon.request_timeout_ms, 42)
+
+    def test_inline_registry_replaces_not_merges_and_json_is_untouched(self):
+        self.trust_repository()
+        legacy = self.projects.with_suffix('.json')
+        before = json.dumps(self.project_data('old')).encode()
+        legacy.write_bytes(before)
+        self.write('daemon: {request_timeout_ms: 222}')
+        store = self.store()
+        original = store.pin()
+        self.assertEqual(original.project_registry(), load_projects(self.root))
+        self.assertEqual(original.project_source, Path('evolis/projects.json'))
+        self.write(json.dumps({'daemon': {'request_timeout_ms': 42}, **self.project_data('new')}))
+        new = store.reload()
+        self.assertEqual(new.settings.daemon.request_timeout_ms, 42)
+        self.assertEqual(new.project_source, Path('evolis.yaml'))
+        self.assertEqual(new.project_registry(), load_projects(self.root))
+        self.assertEqual(matched_projects(load_projects(self.root), {'routing_labels': ['new']}), ('demo',))
+        with pin_project_registry(self.root, original.project_registry()):
+            self.assertEqual(matched_projects(load_projects(self.root), {'routing_labels': ['old']}), ('demo',))
+        self.write('projects: {}')
+        self.assertEqual(store.reload().project_registry(), ({}, {}, {}))
+        self.assertEqual(load_projects(self.root), ({}, {}, {}))
+        self.path.unlink()
+        self.assertEqual(store.reload().project_registry(), original.project_registry())
+        self.assertEqual(legacy.read_bytes(), before)
+
+    def test_workflow_precedence_is_per_workflow_and_no_shadow_writes(self):
+        workflow = workflow_config.EVOLIS
+        other = workflow_config.GENERIC
+        old = {'schema': workflow_config.SCHEMA, 'repository': 'example/old', 'require_remote_preview': True}
+        for key in (workflow, other):
+            workflow_config.save_override(self.root, key, old)
+        path = self.root / workflow_config.DIRECTORY / (workflow + '.json')
+        before = path.read_bytes()
+        self.write('workflow_configs:\n  evolis-development:\n    schema: evolis.workflow-config/v1\n'
+                   '    landing_mode: manual\n    merge_method: squash\n')
+        expected = {'schema': workflow_config.SCHEMA, 'landing_mode': 'manual', 'merge_method': 'squash'}
+        store = self.store()
+        snap = store.pin()
+        detached = snap.inline_override(workflow)
+        if detached is None:
+            self.fail('Missing inline override')
+        detached.clear()
+        self.assertEqual(snap.inline_override(workflow), expected)
+        self.assertEqual(workflow_config.load_override(self.root, workflow), expected)
+        self.assertEqual(workflow_config.load_override(self.root, other), old)
+        with self.assertRaisesRegex(workflow_config.WorkspaceError, 'evolis.yaml'):
+            workflow_config.save_override(self.root, workflow, old)
+        self.assertEqual(path.read_bytes(), before)
+        self.write('{}')
+        self.assertIsNone(store.reload().inline_override(workflow))
+        self.assertEqual(workflow_config.load_override(self.root, workflow), old)
+        self.assertEqual(snap.inline_override(workflow), expected)
+
+    def test_invalid_inline_policy_never_falls_back_or_leaks(self):
+        self.projects.with_suffix('.json').write_text('{"projects":{}}', encoding='utf-8')
+        store = self.store()
+        old = store.pin()
+        for text in ('projects: null', 'global: {hosts: demo}', 'projects: {demo: {repositories: {x: org/untrusted}}}',
+                     'projects: {demo: {token: private-sentinel}}', 'projects: {}\nprojects: {}',
+                     'workflow_configs: null', 'workflow_configs: {other: {}}',
+                     'workflow_configs: {evolis-development: {schema: evolis.workflow-config/v1, token: private-sentinel}}',
+                     'workflow_configs: {evolis-development: {schema: evolis.workflow-config/v1, landing_mode: bad}}'):
+            with self.subTest(text=text):
+                self.write(text)
+                self.assertIs(store.reload(), old)
+                self.assertTrue(store.last_error)
+                self.assertNotIn('private-sentinel', store.last_error or '')
+                with self.assertRaises(workflow_config.WorkspaceError):
+                    if text.startswith('workflow_configs'):
+                        workflow_config.load_override(self.root, workflow_config.EVOLIS)
+                    else:
+                        load_projects(self.root)
