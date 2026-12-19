@@ -3,12 +3,14 @@
 import base64
 import contextlib
 import io
+import json
 import os
 import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 from unittest.mock import patch
 
 from evolis.adapters.hermes.lifecycle import Installation, lifecycle
@@ -44,6 +46,24 @@ class DoctorTests(unittest.TestCase):
               contextlib.redirect_stdout(output), contextlib.redirect_stderr(output)):
             self.assertEqual(main(['doctor', '--profile', self.target.name]), 0)
         return output.getvalue()
+
+    def test_doctor_distinguishes_legacy_and_old_plugin_without_changing_lease(self):
+        path = self.profile / 'evolis/wake.lease'
+        path.parent.mkdir(exist_ok=True)
+        state = dict(pid=42, heartbeat=monotonic(), owner='private-canary')
+        path.write_text(json.dumps(state), encoding='ascii')
+        legacy = self.doctor()
+        if 'plugin_version_unverified' not in legacy or 'plugin_version_mismatch' in legacy:
+            self.fail('Legacy lease was not distinguished from a confirmed mismatch')
+        state.update(running_plugin_version='0.0.1')
+        path.write_text(json.dumps(state), encoding='ascii')
+        before = path.read_bytes()
+        result = self.doctor()
+        if path.read_bytes() != before or 'private-canary' in result:
+            self.fail('Doctor modified the lease or exposed the owner identifier')
+        for field in ('plugin_version_mismatch', 'pid=42', 'running=0.0.1', 'installed=', 'restart the host Gateway'):
+            if field not in result:
+                self.fail(f'Missing diagnostic: {field}')
 
     def test_reports_only_known_deprecated_settings_and_plaintext_credential_presence(self):
         self.env_file.write_text(

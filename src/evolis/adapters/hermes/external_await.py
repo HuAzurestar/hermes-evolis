@@ -17,6 +17,7 @@ from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
 from . import development_await as dev_ci
+from .external_await_observation import current_release, local_wake_outcome, observe_receipts
 from .external_wake_cli import wake_guard
 from .promotion_await import (PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, reconcile_outbox,
                               release_delivery_id, release_engine, release_readback)
@@ -130,6 +131,8 @@ def external_candidate(snapshot, task):
                 and row.get('status') == 'finished' and _owns(snapshot, row, 'R')):
             return row
         if row['kind'] == 'external_operation_finished' and row['task_name'] == task and _owns(snapshot, row, 'R'):
+            if row.get('provider') in (PROMOTION_RELEASE, dev_ci.PROVIDER):
+                return current_release(snapshot, task)
             observer = OBSERVERS.get(row.get('provider'))
             if not observer or any(d['kind'] == 'task_tool_finished' and d.get('task_name') == task
                                   and d.get('binding_id') == row['binding_id'] and d.get('claim_id') == row['claim_id']
@@ -144,15 +147,6 @@ def external_candidate(snapshot, task):
 def _valid_role_event_id(value):
     return isinstance(value, str) and 0 < len(value) <= 1024
 
-
-def _local_wake_outcome(store, snapshot, delivery_id, receipt):
-    # Gateway admission schedules delivery; consumption is recorded by the recipient.
-    if receipt.get('status') == 'scheduled' and receipt.get('reason') == 'gateway_admitted':
-        return True, 'gateway_admitted'
-    current = store.read(snapshot['run_id'])
-    consumed = any(row['kind'] == 'delivery_consumed' and row.get('delivery_id') == delivery_id
-                   for row in run_events.read_observations(store, current))
-    return (True, None) if consumed else (False, receipt.get('reason', 'cli_resume_refused'))
 
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
@@ -447,8 +441,9 @@ class ExternalAwait:
         did, release = finish['delivery_id'], finish.get('provider') in (PROMOTION_RELEASE, dev_ci.PROVIDER)
         offer = {'candidate': candidate, 'delivery_id': did}
         received = {'delivery_consumed', 'delivery_accepted'} if release else {'delivery_consumed'}
-        if any(e.get('delivery_id') == did and e['kind'] in received
-               for e in run_events.read_observations(self.store, snapshot)):
+        events = run_events.read_observations(self.store, snapshot)
+        if any(e.get('delivery_id') == did and e['kind'] in received for e in events):
+            observe_receipts(snapshot, finish, events, WAKE_RETRY_SECONDS)
             return
         now = self.clock()
         scope = self.scope(snapshot)
@@ -493,7 +488,7 @@ class ExternalAwait:
                     fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
-                    scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
+                    scheduled, failure = local_wake_outcome(self.store, snapshot, did, fallback)
         return scheduled, channel, failure
 
     def _may_resume(self, route):

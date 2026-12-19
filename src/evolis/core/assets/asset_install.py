@@ -12,7 +12,9 @@ from ...adapters.hermes.await_tool import TOOL as AWAIT_TOOL, AwaitTool
 from ...adapters.hermes.external_await import MATH_ROLE_AWAIT
 from ...connectors.github.github_delivery import REVIEW_AWAIT
 from ..checkout import BUILTIN_ACCEPTANCE
-from ...adapters.hermes.lifecycle import LifecycleError, atomic_write, child, lifecycle
+from ..profile_files import LifecycleError, atomic_write, child
+# POLA-247: deprecated reverse bindings; only host installation and version parsing remain.
+from ...adapters.hermes.lifecycle import lifecycle
 from ...adapters.hermes.lifecycle_payload import _version
 from ..run_store import _writer_lock
 from ..task_tools import TASK_TOOL_REGISTRY, preflight_task_tool

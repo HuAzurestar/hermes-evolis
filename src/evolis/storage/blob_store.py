@@ -143,7 +143,10 @@ class ProfileBlobStore:
             return None
         try:
             if 0 < size <= MAX_PREVIEW_BYTES:
-                return os.read(fd, MAX_PREVIEW_BYTES).decode('utf-8') or None
+                data = os.read(fd, size)
+                # Never disclose a partial head after a short read or a concurrent rewrite.
+                if len(data) == size and os.fstat(fd).st_size == size:
+                    return data.decode('utf-8')
         except (OSError, UnicodeError):
             return None
         finally:
