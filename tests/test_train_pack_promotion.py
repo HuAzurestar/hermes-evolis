@@ -40,10 +40,11 @@ class NativePromotionTests(TestCase):
         self.root = pack.root
         self.active = dispatch.reserve_dispatch(self.root, pack.fleet, pack.fleet.read().revision, self.key)
         self.anchor = pack.ids[-1]
-        source = binding(pack.service.store.read(self.anchor)) or {}
-        self.issue = dict(source, roles={'reviewer': {'agent_id': str(uuid4())}})
+        self.issue = binding(pack.service.store.read(self.anchor)) or {}
 
     def session(self, issue):
+        # Single, four-car and seven-car fixtures also use this entry planner without setUp.
+        issue = dict(issue, roles={'reviewer': {'agent_id': str(uuid4())}})
         scope = dict(tracker='multica', repository=release.EVOLIS_REPO, issue=issue, promotion_source_run=self.anchor)
         entry = EntryPlan(release.WORKFLOW, 'isolated promotion', scope, (self.pack.repo, self.root / 'promotion'))
         service = SessionBinding(self.root, entry_planner=Mock(return_value=entry))
