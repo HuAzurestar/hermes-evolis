@@ -57,7 +57,7 @@ class MulticaReadTests(unittest.TestCase):
         env = {'WORK_MULTICA_TOKEN': self.TOKEN, 'MULTICA_TOKEN': 'ambient-token',
                'MULTICA_WORKSPACE_ID': self.W2, 'MULTICA_SERVER_URL': 'https://ambient.example'}
         for fixture in (patch.dict(sys.modules, modules), patch.dict(os.environ, env, clear=True),
-                        patch('evolis.multica_integration.subprocess.run', side_effect=self.cli)):
+                        patch('evolis.gateway.multica.subprocess.run', side_effect=self.cli)):
             fixture.start()
             self.addCleanup(fixture.stop)
         plugin._register_run_tools(self.host)

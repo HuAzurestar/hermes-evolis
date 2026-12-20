@@ -1,18 +1,16 @@
 """Read-only issue, reply and runtime monitoring on an authorized Multica route."""
 
-import asyncio
-import json
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from re import sub
-from shutil import which
 from time import monotonic, time
 from typing import Any
 
 from evolis.core.await_engine import Observation
-from evolis.core.await_engine.provider_io import OutputLimitError, capture
 from evolis.core.config.environment import generic_child_env
+from evolis.gateway.multica import Failure
+from evolis.gateway.multica_observer import observe
 
 from .multica_integration import MulticaReadFailure, command_for_bound, is_uuid, response_rows
 
@@ -25,23 +23,10 @@ _HEARTBEAT_LIMIT = 120
 
 
 def _run(command: list[str], env: Mapping[str, str] | None, budget: float) -> Any:
-    executable = which(command[0])
-    if not executable:
-        raise MulticaReadFailure('executable_missing')
     try:
-        code, out, _ = capture([executable, *command[1:]], budget, env=generic_child_env(env))
-    except asyncio.TimeoutError:
-        raise MulticaReadFailure('timeout') from None
-    except OutputLimitError:
-        raise MulticaReadFailure('output_limit') from None
-    except OSError as exc:
-        raise MulticaReadFailure('spawn_error', errno=exc.errno) from None
-    if code:
-        raise MulticaReadFailure('cli_exit', exit_code=code)
-    try:
-        return json.loads(out.decode('utf-8-sig'))
-    except (ValueError, RecursionError):
-        raise MulticaReadFailure('invalid_json') from None
+        return observe(command, generic_child_env(env), budget)
+    except Failure as exc:
+        raise MulticaReadFailure(exc.kind, **exc.facts) from None
 
 
 class MulticaRuntimeObserver:

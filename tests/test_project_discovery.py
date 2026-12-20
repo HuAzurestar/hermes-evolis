@@ -55,7 +55,7 @@ class ProjectDiscoveryTests(unittest.TestCase):
         }, clear=True)
         self.env.start()
         self.addCleanup(self.env.stop)
-        cli = patch.object(multica_integration.subprocess, 'run', side_effect=self.cli_response)
+        cli = patch('evolis.gateway.multica.subprocess.run', side_effect=self.cli_response)
         self.cli = cli.start()
         self.addCleanup(cli.stop)
 
