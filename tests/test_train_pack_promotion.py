@@ -40,7 +40,8 @@ class NativePromotionTests(TestCase):
         self.root = pack.root
         self.active = dispatch.reserve_dispatch(self.root, pack.fleet, pack.fleet.read().revision, self.key)
         self.anchor = pack.ids[-1]
-        self.issue = binding(pack.service.store.read(self.anchor)) or {}
+        source = binding(pack.service.store.read(self.anchor)) or {}
+        self.issue = dict(source, roles={'reviewer': {'agent_id': str(uuid4())}})
 
     def session(self, issue):
         scope = dict(tracker='multica', repository=release.EVOLIS_REPO, issue=issue, promotion_source_run=self.anchor)
