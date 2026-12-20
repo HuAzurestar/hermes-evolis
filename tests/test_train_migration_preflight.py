@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from test_native_creation import ALLOCATION_SCHEMA
+
 from evolis.storage.database import Database
 from evolis.train.graph import digest
 from evolis.train.migration import MigrationSource, preflight_migration
@@ -339,3 +341,67 @@ class SQLitePreflightTests(PreflightFixture):
         key = 'train-tail:develop'
         self.writer.execute('INSERT INTO run_state VALUES (?, 1, ?)', (key, json.dumps({'run_id': key, 'revision': 1})))
         self.reject('tail_history_review', self.plan, self.bound)
+
+    def test_v4_observation_binds_actual_version_without_authority(self):
+        self.writer.execute(ALLOCATION_SCHEMA)
+        self.writer.execute('PRAGMA user_version=4')
+        self.reject('migration_source_changed', self.plan, self.bound)
+        with closing(sqlite3.connect(self.snapshot)) as backup:
+            backup.execute(ALLOCATION_SCHEMA)
+            backup.execute('PRAGMA user_version=4')
+        self.pin = hashlib.sha256(self.snapshot.read_bytes()).hexdigest()
+        report = preview_migration(self.snapshot, snapshot_sha256=self.pin, target='develop')
+        manifest = report['manifest_digest']
+        self.writer.execute('UPDATE train_migration_journal SET snapshot_sha256=?', (self.pin,))
+        outcome = self.evidence['outcomes'][0] | {'intent_digest': digest([manifest, self.evidence['intents'][0]])}
+        self.writer.execute('UPDATE train_migration_operations SET outcome_json=?', (json.dumps(outcome),))
+        self.evidence.update(manifest_digest=manifest, outcomes=[outcome])
+        pin = self.export | {'manifest_digest': manifest, 'evidence_digest': _coverage(self.evidence)}
+        before = list(self.writer.iterdump()), self.snapshot.read_bytes()
+        with patch.object(Database, 'connect', side_effect=AssertionError('writer opened')):
+            result = preflight_migration(self.snapshot, snapshot_sha256=self.pin, target='develop',
+                                         source=MigrationSource.from_sqlite(pin, self.reader), evidence=self.evidence)
+        if (result['blockers'] or result['cutover_allowed'] or result['replay_allowed']
+                or manifest == self.export['manifest_digest'] or result['manifest_digest'] != manifest
+                or before != (list(self.writer.iterdump()), self.snapshot.read_bytes())):
+            self.fail('Unpinned or mutating v4 observation')
+
+    def test_wal_schema_and_start_are_read_with_queue_generation(self):
+        committed = []
+
+        def trace(statement):
+            if 'FROM main.train_queue' in statement and not committed:
+                self.writer.execute('BEGIN IMMEDIATE')
+                self.writer.execute(ALLOCATION_SCHEMA)
+                self.writer.execute('PRAGMA user_version=4')
+                self.writer.execute('UPDATE train_queue SET revision=2')
+                self.writer.execute("INSERT INTO run_state VALUES ('train-start:unknown',0,'{}')")
+                self.writer.commit()
+                committed.append(statement)
+
+        def concurrent(uri):
+            conn = self.connect(uri)
+            conn.set_trace_callback(trace)
+            return conn
+
+        first, _ = SQLiteObservation(self.db.path, concurrent).read('develop')
+        if len(committed) != 1 or first['manifest_digest'] != self.export['manifest_digest']:
+            self.fail('Mixed old schema and new queue')
+        self.reject('start_reconciliation_required', self.reader.read, 'develop')
+
+    def test_unrecognized_write_result_is_not_a_completed_operation(self):
+        outcome = self.evidence['outcomes'][0] | {'status': 'unrecognized'}
+        self.writer.execute('UPDATE train_migration_operations SET outcome_json=?', (json.dumps(outcome),))
+        self.reject('pending_write', self.reader.read, 'develop')
+
+    def test_detached_copy_with_pending_journal_cannot_hide_it(self):
+        self.writer.execute('UPDATE train_migration_operations SET pending=1')
+        with closing(sqlite3.connect(self.snapshot)) as backup:
+            self.writer.backup(backup)
+            backup.execute('PRAGMA journal_mode=DELETE')
+        original = self.snapshot.read_bytes()
+        checksum = hashlib.sha256(original).hexdigest()
+        self.reject('pending_write', lambda: preview_migration(
+            self.snapshot, snapshot_sha256=checksum, target='develop'))
+        if self.snapshot.read_bytes() != original:
+            self.fail('Rejected preview wrote to the backup')

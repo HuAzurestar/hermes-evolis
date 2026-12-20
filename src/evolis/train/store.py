@@ -12,6 +12,7 @@ from pydantic import TypeAdapter
 
 from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueStorage
+from evolis.storage.train_snapshot import SUPPORTED_VERSIONS, inspect_version
 from evolis.workflows.merge_train.fleet import FleetState
 from evolis.workflows.merge_train.queue import RunNode, plan_queue
 
@@ -19,13 +20,12 @@ from .graph import digest
 
 __all__ = ['SQLiteObservation', 'preview_migration']
 
-_SCHEMA = 3
 _STATE = TypeAdapter(FleetState)
 _DEFERRED = TypeAdapter(dict[str, RunNode])
 _ARCHIVE = {'landed', 'ejected', 'replaced'}
 
 
-def _check_copy(path: Path, expected: str) -> None:
+def _check_copy(path: Path, expected: str) -> int:
     if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
         raise ValueError('detached_snapshot_required')
     for suffix in ('-wal', '-shm', '-journal'):
@@ -38,13 +38,15 @@ def _check_copy(path: Path, expected: str) -> None:
         header = stream.read(100)
         if not header.startswith(b'SQLite format 3\x00') or header[18:20] != b'\x01\x01':
             raise ValueError('standalone_backup_required')
-        if int.from_bytes(header[60:64], 'big') != _SCHEMA:
+        version = int.from_bytes(header[60:64], 'big')
+        if version not in SUPPORTED_VERSIONS:
             raise ValueError('unsupported_snapshot_schema')
         checksum.update(header)
         for block in iter(lambda: stream.read(1024 * 1024), b''):
             checksum.update(block)
     if checksum.hexdigest() != expected:
         raise ValueError('snapshot_changed')
+    return version
 
 
 def _unique(items):
@@ -169,11 +171,11 @@ def preview_migration(snapshot: Path, *, snapshot_sha256: str, target: str) -> d
     if target not in {'develop', 'main'}:
         raise ValueError('invalid_target')
     path = snapshot.absolute()
-    _check_copy(path, snapshot_sha256)
-    view = QueueStorage(Database(path), target).snapshot(require_schema=True)
+    version = _check_copy(path, snapshot_sha256)
+    view = QueueStorage(Database(path), target).snapshot(require_schema=True, migration_version=version)
     report = _project(target, *_inventory(view, target))
     _check_copy(path, snapshot_sha256)
-    report.update(snapshot_sha256=snapshot_sha256, schema_version=_SCHEMA, cutover_allowed=False)
+    report.update(snapshot_sha256=snapshot_sha256, schema_version=version, cutover_allowed=False)
     return {**report, 'manifest_digest': digest(report)}
 
 
@@ -216,7 +218,7 @@ def _operations(conn, target, expected):
         if (not isinstance(intent, dict) or not isinstance(outcome, dict) or key in seen
                 or intent.get('operation_id') != key or outcome.get('operation_id') != key):
             raise ValueError('journal_operation_mismatch')
-        if outcome.get('status') in (None, 'unknown'):
+        if outcome.get('status') not in ('confirmed', 'not_written'):
             raise ValueError('pending_write')
         seen.add(key)
         intents.append(intent)
@@ -226,7 +228,7 @@ def _operations(conn, target, expected):
     return intents, outcomes
 
 
-def _journal(conn, target, report):
+def _journal(conn, target, report, version):
     headers = conn.execute('SELECT source_id, repository, snapshot_sha256, journal_revision, operation_count, '
                            'complete, deliveries_json, landings_json FROM main.train_migration_journal '
                            'WHERE target = ?', (target,)).fetchall()
@@ -236,7 +238,7 @@ def _journal(conn, target, report):
     if type(complete) is not int or complete != 1:
         raise ValueError('incomplete_journal')
     intents, outcomes = _operations(conn, target, count)
-    report.update(snapshot_sha256=checksum, schema_version=_SCHEMA, cutover_allowed=False)
+    report.update(snapshot_sha256=checksum, schema_version=version, cutover_allowed=False)
     scope = dict(repository=repo, target=target, manifest_digest=digest(report))
     pin = dict(scope, source_id=identity, revision=report['revision'], journal_revision=revision,
                operation_count=count, journal_complete=True, pending_writes=0)
@@ -270,7 +272,6 @@ class SQLiteObservation:
             main, = conn.execute('PRAGMA database_list').fetchall()
             if not main[2] or not self.path.samefile(main[2]):
                 raise ValueError('source_database_mismatch')
-            if conn.execute('PRAGMA main.user_version').fetchone()[0] != _SCHEMA:
-                raise ValueError('unsupported_source_schema')
+            version = inspect_version(conn, target)
             report = _current_queue(conn, target)
-            return _journal(conn, target, report)
+            return _journal(conn, target, report, version)

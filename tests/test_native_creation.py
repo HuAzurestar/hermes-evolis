@@ -22,10 +22,10 @@ from evolis.train.store import SQLiteObservation, preview_migration
 from evolis.workflows.merge_train.fleet import Fleet
 from evolis.workflows.merge_train.queue import RunNode
 
-__all__: list[str] = []
+__all__ = ['ALLOCATION_SCHEMA']
 
 _CONTENDERS = 2
-_SCHEMA = """
+ALLOCATION_SCHEMA = """
 CREATE TABLE native_start_allocations (
     operation_id TEXT PRIMARY KEY NOT NULL,
     node_id TEXT NOT NULL,
@@ -90,7 +90,7 @@ class AllocationTests(TestCase):
         with Database(self.path).connect() as db:
             _check(db.execute('PRAGMA journal_mode').fetchone() == ('wal',))
             _check(not db.execute("SELECT 1 FROM sqlite_master WHERE name='native_start_allocations'").fetchone())
-            db.execute(_SCHEMA)
+            db.execute(ALLOCATION_SCHEMA)
         self.request = ledger.AllocationRequest(
             operation_id=uuid4().hex, node_id=uuid4().hex, generation=1, profile_digest='1' * 64,
             actor_digest='2' * 64, session_id='fixture', scope_digest='3' * 64, definition_digest='4' * 64,
@@ -298,7 +298,7 @@ def _require_fixture_schema(db):
 
 
 class MigrationTests(TestCase):
-    """Drive the real upgrader with a private script; the production reader remains v3-only."""
+    """Drive the real upgrader with a private script; the default writer remains v3-only."""
 
     def setUp(self):
         tmp = TemporaryDirectory()
@@ -311,7 +311,7 @@ class MigrationTests(TestCase):
         shutil.copytree(MIGRATIONS, self.scripts)
         self.script = self.scripts / '0004_fixture.sql'
         _check(not self.script.exists())
-        self.script.write_text(_SCHEMA + ';' + _GUARD, encoding='utf-8')
+        self.script.write_text(ALLOCATION_SCHEMA + ';' + _GUARD, encoding='utf-8')
         self.future = Database(self.old.path, migrations=self.scripts)
         with self.old.connect() as db:
             _check(_version(db) == _V3)
@@ -339,7 +339,7 @@ class MigrationTests(TestCase):
 
     def test_late_failure_rolls_back_schema_data_and_version(self):
         with self.script.open('w', encoding='utf-8') as script:
-            script.write(_SCHEMA)
+            script.write(ALLOCATION_SCHEMA)
             script.write(';DELETE FROM train_queue;')
             script.write('INSERT INTO missing_table VALUES (1);')
         try:
@@ -349,7 +349,7 @@ class MigrationTests(TestCase):
         else:
             self.fail('Broken upgrade succeeded')
         self.unchanged()
-        self.script.write_text(_SCHEMA + ';' + _GUARD, encoding='utf-8')
+        self.script.write_text(ALLOCATION_SCHEMA + ';' + _GUARD, encoding='utf-8')
         with self.future.connect() as db:
             _require_fixture_schema(db)
             _check(_history(db) == self.before)
@@ -389,6 +389,9 @@ class MigrationTests(TestCase):
     def reject_pending(self):
         with self.old.connect() as db:
             self.before = _history(db)
+            path = _backup(db, self.root / (uuid4().hex + '.db'))
+        _denied(lambda: _preview(path), 'start_reconciliation_required')
+        _denied(lambda: _observe(self.old.path), 'start_reconciliation_required')
         try:
             _open_version(self.future)
         except sqlite3.IntegrityError as exc:
@@ -410,8 +413,8 @@ class MigrationTests(TestCase):
             history = _history(db)
             archive = _backup(db, self.root / 'pending.db')
         _denied(lambda: _open_version(self.old), 'Unsupported database schema version: 4')
-        _denied(lambda: _preview(archive), 'unsupported_snapshot_schema')
-        _denied(lambda: _observe(self.old.path), 'unsupported_source_schema')
+        _denied(lambda: _preview(archive), 'allocation_reconciliation_required')
+        _denied(lambda: _observe(self.old.path), 'allocation_reconciliation_required')
         for path in (archive, self.old.path):
             with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as reader:
                 _require_fixture_schema(reader)
@@ -424,7 +427,7 @@ class MigrationTests(TestCase):
             _require_fixture_schema(db)
             db.execute('DROP TABLE native_start_allocations')
             _denied(lambda: _require_fixture_schema(db), 'incomplete_fixture_schema')
-            db.execute(_SCHEMA.replace('run_id TEXT UNIQUE', 'run_id TEXT'))
+            db.execute(ALLOCATION_SCHEMA.replace('run_id TEXT UNIQUE', 'run_id TEXT'))
             _denied(lambda: _require_fixture_schema(db), 'incomplete_fixture_schema')
 
     def test_pinned_wal_reader_does_not_mix_v3_and_v4(self):
@@ -438,5 +441,46 @@ class MigrationTests(TestCase):
             reader.rollback()
             _require_fixture_schema(reader)
             current = _backup(reader, self.root / 'current.db')
-        _denied(lambda: _preview(current), 'unsupported_snapshot_schema')
+        view = _preview(current)
+        _check(view['schema_version'] == _V4 and view['cutover_allowed'] is False)
+        _check(view['state_digest'] == _preview(pinned)['state_digest'])
         _check(_preview(pinned)['state_digest'] == _preview(self.archive)['state_digest'])
+
+    def test_incomplete_or_weakened_v4_never_yields_a_preview(self):
+        with self.future.connect() as db:
+            for ddl in (None, ALLOCATION_SCHEMA.replace('UNIQUE(node_id, generation)', 'UNIQUE(node_id)'),
+                        ALLOCATION_SCHEMA.replace('revoked IN (0, 1)', 'revoked >= 0'),
+                        ALLOCATION_SCHEMA.replace('run_id TEXT UNIQUE', 'run_id TEXT')):
+                db.execute('DROP TABLE IF EXISTS native_start_allocations')
+                if ddl:
+                    db.execute(ddl)
+                path = _backup(db, self.root / (uuid4().hex + '.db'))
+                _denied(lambda path=path: _preview(path), 'invalid_allocation_schema')
+                _denied(lambda: _observe(self.old.path), 'invalid_allocation_schema')
+
+    def test_downgraded_version_cannot_hide_the_allocation_table(self):
+        with self.future.connect() as db:
+            db.execute('PRAGMA user_version = 3')
+            path = _backup(db, self.root / 'downgraded.db')
+        _denied(lambda: _preview(path), 'unexpected_allocation_schema')
+        _denied(lambda: _observe(self.old.path), 'unexpected_allocation_schema')
+
+    def test_orphan_start_links_and_unknown_names_block_both_versions(self):
+        for store in (self.old, self.future):
+            with store.connect() as db:
+                for key in ('train-start-run:unknown', 'train-start-slot:orphan:1', 'train-start-new:other'):
+                    db.execute('INSERT INTO run_state VALUES (?, 0, ?)', (key, '{}'))
+                    path = _backup(db, self.root / (uuid4().hex + '.db'))
+                    _denied(lambda path=path: _preview(path), 'start_reconciliation_required')
+                    _denied(lambda: _observe(self.old.path), 'start_reconciliation_required')
+                    db.execute('DELETE FROM run_state WHERE run_id = ?', (key,))
+
+    def test_audit_only_and_missing_queue_require_review(self):
+        with self.future.connect() as db:
+            db.execute("INSERT INTO audit_events(event_type,actor,details_json) VALUES ('native_start.lost','a','{}')")
+            path = _backup(db, self.root / 'audit-only.db')
+            _denied(lambda: _preview(path), 'start_reconciliation_required')
+            _denied(lambda: _observe(self.old.path), 'start_reconciliation_required')
+        with closing(sqlite3.connect(path)) as copy:
+            copy.execute('DROP TABLE train_queue')
+        _denied(lambda: _preview(path), 'incomplete_train_schema')

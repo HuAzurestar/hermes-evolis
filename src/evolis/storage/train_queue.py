@@ -18,6 +18,7 @@ from .train_dispatch import (
     defer_admission,
     retire_tail,
 )
+from .train_snapshot import inspect_version
 
 __all__ = ['QueueChanged', 'QueueStorage']
 
@@ -129,13 +130,18 @@ class QueueStorage:
         self.database = database
         self.target = target
 
-    def read(self, *, detail: bool = False, identity: str = '', require_schema: bool = False, handoff=None):
+    def read(self, *, detail: bool = False, identity: str = '', require_schema: bool = False, handoff=None,
+             migration_version: int | None = None):
         """Read all requested components under one committed SQLite snapshot."""
         path = self.database.path
-        if not path.is_file():
+        if migration_version is None and not path.is_file():
             return _empty() if detail else None
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
             conn.execute('BEGIN')
+            if migration_version is not None:
+                conn.execute('PRAGMA query_only=ON')
+                conn.execute('PRAGMA trusted_schema=OFF')
+                inspect_version(conn, self.target, expected=migration_version)
             if not conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'train_queue'"
             ).fetchone():
@@ -340,8 +346,8 @@ class QueueStorage:
             raise QueueChanged('unverified_handoff')
         return saved_pack
 
-    def snapshot(self, *, require_schema: bool = False) -> dict:
-        view = self.read(detail=True, require_schema=require_schema)
+    def snapshot(self, *, require_schema: bool = False, migration_version: int | None = None) -> dict:
+        view = self.read(detail=True, require_schema=require_schema, migration_version=migration_version)
         if not isinstance(view, dict):
             raise OSError('Train snapshot unavailable')
         return view
