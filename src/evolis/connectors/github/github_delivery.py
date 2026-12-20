@@ -13,6 +13,9 @@ import time
 from tempfile import TemporaryDirectory
 from urllib.parse import urlencode
 
+from ...gateway.multica import (  # noqa: TID252 - relocatable Hermes payload
+    Command as _MulticaCommand, Delivery as MulticaDelivery,
+)
 from ...core.config import environment
 from ..multica.multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
 from ..git import workspace as git_workspace
@@ -192,6 +195,8 @@ def remote_read(operation):
 def _cli(cmd, label, cwd, data=None, *, child_env=None):
     env = cli_environment(cmd[0], child_env)
     try:
+        if isinstance(cmd, MulticaDelivery):
+            return cmd.execute(cwd, env, data)
         payload = None if data is None else data.encode('utf-8')
         result = subprocess.run(cmd, cwd=cwd, env=env, input=payload, capture_output=True,
                                 check=True, timeout=30)
@@ -308,17 +313,10 @@ def _multica(root, cwd, issue):
     return [*command, '--workspace-id', issue['workspace_id'], 'issue', 'comment']
 
 
-class _MulticaCommand(list):
-    def __init__(self, argv, env):
-        super().__init__(argv)
-        self.env = env
-
-
 def _multica_cli(command, argv, label, cwd, **kwargs):
-    child_env = getattr(command, 'env', None)
-    if child_env is not None:
-        kwargs['child_env'] = child_env
-    return _cli(argv, label, cwd, **kwargs)
+    if (env := getattr(command, 'env', None)) is not None:
+        kwargs['child_env'] = env
+    return _cli(MulticaDelivery(argv), label, cwd, **kwargs)
 
 
 def _comments(command, cwd, issue, *filters):

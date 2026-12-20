@@ -4,9 +4,7 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import tempfile
-import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -14,6 +12,7 @@ from urllib.parse import urlsplit
 from uuid import uuid4
 
 from ...core.config import environment
+from ...gateway import multica  # noqa: TID252 - relocatable Hermes payload
 from ..git import workspace
 
 generic_child_env = environment.generic_child_env
@@ -281,36 +280,19 @@ def _bound_fingerprint(cfg, name, *, cli=None):
     return hashlib.sha256(f'{generation}:{route}'.encode()).hexdigest() if generation else route
 
 
+def profile_command(root, connection, cfg, *, cli=None):
+    command, env = _command(connection, cfg, cli=cli)
+    name = next(k for k, item in cfg['connections'].items() if item is connection)
+    generation = _bound_fingerprint(cfg, name, cli=command[0])
+    return [multica.Endpoint(command[0], root, generation), *command[1:]], env
+
+
 def _read_json(command: list[str], env: Mapping[str, str] | None = None) -> Any:
-    for delay in (*workspace.network.READ_BACKOFF, None):
-        try:
-            return _read_json_once(command, env)
-        except MulticaReadFailure as failure:
-            if delay is None or failure.facts['kind'] not in ('timeout', 'transient_network_error'):
-                raise
-        time.sleep(delay)
-    raise AssertionError('Multica retry loop did not complete.')
-
-
-def _read_json_once(command, env):
     try:
-        response = subprocess.run(command, capture_output=True, check=True, timeout=20, env=generic_child_env(env))
-    except subprocess.CalledProcessError as exc:
-        kind = 'transient_network_error' if workspace.network.transient_remote(exc) else 'cli_exit'
-        raise MulticaReadFailure(kind, exit_code=exc.returncode) from None
-    except subprocess.TimeoutExpired:
-        raise MulticaReadFailure('timeout') from None
-    except OSError as exc:
-        kind = 'transient_network_error' if workspace.network.transient_remote(exc) else 'spawn_error'
-        raise MulticaReadFailure(kind, errno=exc.errno, winerror=getattr(exc, 'winerror', None)) from None
-    except (ValueError, subprocess.SubprocessError):
-        raise MulticaReadFailure('subprocess_error') from None
-    try:
-        return json.loads(response.stdout.decode('utf-8-sig'), object_pairs_hook=_unique_keys)
-    except UnicodeDecodeError:
-        raise MulticaReadFailure('output_encoding') from None
-    except (ValueError, RecursionError):
-        raise MulticaReadFailure('invalid_json') from None
+        return multica.read_json(command, generic_child_env(env), pairs=_unique_keys,
+                                 transient=workspace.network.transient_remote, backoff=workspace.network.READ_BACKOFF)
+    except multica.Failure as exc:
+        raise MulticaReadFailure(exc.kind, **exc.facts) from None
 
 
 def _rows(data, key):
@@ -418,7 +400,7 @@ def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
     # The legacy settings return the literal 'multica' only when no path was configured.
     cli = _effective_cli(None if command[0] == 'multica' else command[0])
     if cfg is None:
-        return [cli, *command[1:]], None
+        return [multica.Endpoint(cli, profile_root), *command[1:]], None
     cfg = _active(cfg)
     if '--server-url' in command and '--profile' in command:
         legacy_route = {'server_url': _server(command[command.index('--server-url') + 1]),
@@ -426,10 +408,26 @@ def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
                                                         'cli_profile': command[command.index('--profile') + 1]}}
         matches = [c for c in cfg['connections'].values() if _fingerprint(c) == _fingerprint(legacy_route)]
         if len(matches) == 1:
-            command, env = _command(matches[0], cfg, cli=cli)
+            command, env = profile_command(profile_root, matches[0], cfg, cli=cli)
             _require_workspace(matches[0], workspace_id, command, env)
             return command, env
     raise WorkspaceError('The legacy Multica route is not authorized by the migrated integration.')
+
+
+def attach_run(snapshot, issue) -> None:
+    """Decorate only the binding copy; the committed decision and wire fields stay unchanged."""
+    owner = snapshot.get('run_id')
+    if not isinstance(owner, str) or not re.fullmatch('[0-9a-f]{32}', owner):
+        return
+    if not isinstance(issue, dict) or not _uuid(issue.get('workspace_id')):
+        return
+    slot = None
+    if (snapshot.get('definition') or {}).get('id') == 'math-paper':
+        # Mirror _enter_review's reservation, never advance on a read, timeout or status change.
+        revisions = sum(1 for r in snapshot['decisions'] if r.get('kind') == 'checkout'
+                        and r.get('task_name') == 'review' and r.get('action') == 'revise' and r.get('to') == 'C')
+        slot = f'math-review:{revisions + 1}'
+    issue['workspace_id'] = multica.BoundWorkspace(issue['workspace_id'], owner, issue.get('issue_id'), slot)
 
 
 def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, str] | None]:
@@ -447,18 +445,18 @@ def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, s
                            for s in scopes)):
             raise WorkspaceError('The legacy Multica workspace or project is outside the configured scope.')
         return _legacy_command(profile_root, workspace_id, command, cfg=cfg)
-    _, command, env = _bound_workspace(cfg, bound_issue)
+    _, command, env = _bound_workspace(profile_root, cfg, bound_issue)
     return command, env
 
 
-def _bound_workspace(cfg, bound_issue):
+def _bound_workspace(root, cfg, bound_issue):
     cfg = _active(cfg)
     name = bound_issue.get('connection')
     connection = _named(cfg, name)
     cli = _effective_cli(connection.get('cli_path'))
     if bound_issue.get('connection_fingerprint') != _bound_fingerprint(cfg, name, cli=cli):
         raise WorkspaceError('The bound Multica connection, server, CLI, or authentication reference changed.')
-    command, env = _command(connection, cfg, cli=cli)
+    command, env = profile_command(root, connection, cfg, cli=cli)
     workspace = _workspace_row(connection, bound_issue.get('workspace_id'), command, env)
     return f"{connection['server_url']}/{workspace['slug']}", command, env
 
@@ -470,7 +468,7 @@ def bound_issue_url(root, issue, target):
     if any(issue.get(key) != target.get(key) for key in ('workspace_id', 'issue_id')):
         return None
     try:
-        base, _, _ = _bound_workspace(_load(root), issue)
+        base, _, _ = _bound_workspace(root, _load(root), issue)
     except WorkspaceError:
         return None
     return f"{base}/issues/{target['issue_id']}"
