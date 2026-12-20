@@ -394,22 +394,22 @@ class PackAwaitTests(fixture.PlanFixture):
             reply = self.start_pack()
             if reply.get('task_state') != 'Q' or reply['pin']['actions_run_id'] != self.response['workflow_run_id']:
                 self.fail(reply)
+            self.now += 61  # A late first sweep still probes the pinned attempt before the deadline.
+            self.host.sweep()
+            self.consume()
             posts = [call for call in api.call_args_list if call.args[0][5] == 'POST']
-            if len(posts) != 1:
-                self.fail(posts)
-        self.host.sweep()
-        self.consume()
-        if self.gate()['gate']['status'] != 'passed':
-            self.fail('Exact transport response not credited')
+        if len(posts) != 1 or self.gate()['gate']['status'] != 'passed':
+            self.fail('Expected one dispatch and exact late readback')
 
-    def test_expired_start_probe_does_not_retry_or_report_red(self):
+    def test_deadline_before_first_sweep_does_not_retry_or_report_red(self):
         self.arm()
-        self.now += 61
+        self.now += self.original['timeout_seconds']
         self.host.sweep()
         self.consume()
         self.reader.assert_not_called()
-        if self.gate().get('error') != 'pack_await_blocked:ci_not_triggered':
-            self.fail('Missed start probe credited')
+        self.port.dispatch.assert_called_once()
+        if self.gate().get('error') != 'pack_await_blocked:timeout':
+            self.fail('Expired Pack must time out without a verdict')
 
     def test_timeout_after_running_is_not_red(self):
         self.run_data.update(status='in_progress', conclusion=None)
