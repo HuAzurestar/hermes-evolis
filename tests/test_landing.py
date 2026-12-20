@@ -207,6 +207,50 @@ class DispatchFenceTests(unittest.TestCase):
 
 
 class ReadbackTests(unittest.TestCase):
+    def test_filtered_squash_checks_landed_commit_parent_and_tree(self):
+        with TemporaryDirectory() as repo:
+            _git(repo, 'init', '--quiet', '--object-format=sha1')
+            _git(repo, 'config', 'user.email', 'fixture@example.invalid')
+            _git(repo, 'config', 'user.name', 'Fixture')
+            _git(repo, 'config', 'uploadpack.allowFilter', 'true')
+            empty = _git(repo, 'write-tree')
+            base = _git(repo, 'commit-tree', empty, '-m', 'base')
+            (Path(repo) / 'fixture').write_text('payload')
+            _git(repo, 'add', 'fixture')
+            tree = _git(repo, 'write-tree')
+            blob = _git(repo, 'rev-parse', ':fixture')
+            head = _git(repo, 'commit-tree', tree, '-p', base, '-m', 'candidate')
+            merged = _git(repo, 'commit-tree', tree, '-p', base, '-m', 'squash')
+            tip = _git(repo, 'commit-tree', tree, '-p', merged, '-m', 'later commit')
+            _git(repo, 'update-ref', 'refs/heads/release-test', tip)
+            policy = {'url': Path(repo).as_uri(), 'base_branch': 'release-test'}
+            facts = {'head_sha': head, 'base_sha': base, 'policy': policy}
+            pr = {'state': 'closed', 'merged': True, 'merge_commit_sha': merged}
+            fetches = []
+
+            def git(cwd, *args):
+                result = _git(cwd, *args)
+                if args[0] == 'fetch':
+                    fetches.append(args)
+                    objects = _git(cwd, 'rev-list', '--objects', '--missing=print', 'FETCH_HEAD')
+                    self.assertIn('?' + blob, objects.splitlines())
+                return result
+
+            result = landing.read_landing(repo, pr, facts, methods=('squash',), git=git)
+            self.assertEqual(fetches, [
+                ('fetch', '--no-tags', '--filter=blob:none', 'origin', 'refs/heads/release-test'),
+            ])
+            self.assertEqual((result['merge_sha'], result['target_sha']), (merged, tip))
+            with self.assertRaises(WorkspaceError):
+                landing.read_landing(repo, {**pr, 'merge_commit_sha': head}, facts, methods=('squash',))
+            with self.assertRaisesRegex(WorkspaceError, 'tree or parents'):
+                landing.read_landing(repo, {**pr, 'merge_commit_sha': tip}, facts, methods=('squash',))
+            other = _git(repo, 'commit-tree', empty, '-p', base, '-m', 'different candidate')
+            with self.assertRaisesRegex(WorkspaceError, 'tree or parents'):
+                landing.read_landing(repo, pr, {**facts, 'head_sha': other}, methods=('squash',))
+            with self.assertRaisesRegex(WorkspaceError, 'tree or parents'):
+                landing.read_landing(repo, pr, facts, methods=('squash',), expected_tree=empty)
+
     def test_rebase_checks_linear_series_and_target_ancestry(self):
         with TemporaryDirectory() as repo:
             _git(repo, 'init', '--quiet', '--object-format=sha1')

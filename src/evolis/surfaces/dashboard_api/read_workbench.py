@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from evolis.adapters.hermes.gateway_bridge import GatewayBridge
 from evolis.contracts.dashboard import RunSummary
+from evolis.core.continuation_alerts import HOST_APPROVAL
 from evolis.core.continuation_state import ExecutionObservation, StateReconciler
 from evolis.core.query import QueryNotFound
 from evolis.core.session_binding import local_route_profile
@@ -73,6 +74,7 @@ def workbench_item(views, row, session, identity_fields, interaction_for):
     interaction = interaction_for(snapshot, base.current_task, pending=pending) if pending else None
     return RunSummary.model_validate(base.model_dump() | identity_fields(views, base, snapshot, session) | {
         **execution_fields(execution.state, execution.reason, evidence.diagnostic if evidence else None),
+        'status_label': row['status_label'] if execution.reason == HOST_APPROVAL else base.status_label,
         'execution_observed_until': evidence.expires_at if evidence and execution.reason == 'execution_lease' else None,
         'interaction_kind': interaction.kind if interaction else None,
         'wake_delivery': None if is_preview(views) else run_wake_status(views.queries.root, snapshot),

@@ -30,7 +30,6 @@ DECLINE_PUBLISH = 'Do not publish'
 HEAT = re.compile(r'release-([0-9]{14})-([a-f0-9]{3})')
 VERSION = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?')
 
-
 def select_version(base, target, tags):
     """Select a legal successor without skipping a develop batch on a stale ref."""
     match = VERSION.fullmatch(base)
@@ -49,7 +48,6 @@ def select_version(base, target, tags):
             series.append((int(candidate[1]), int(candidate[2])))
     major, minor = max(series)
     return f'{major}.{minor + 1}'
-
 
 def pin_heat(cwd, source):
     match = HEAT.fullmatch(source) if isinstance(source, str) else None
@@ -73,7 +71,6 @@ def pin_heat(cwd, source):
     gh._require(tag_commit(cwd, tag) == head, 'The fixed heat tag does not resolve to the source commit.')
     return head, tag
 
-
 def tag_commit(cwd, tag):
     ref = f'refs/tags/{tag}'
     rows = _git(cwd, 'ls-remote', 'origin', ref, ref + '^{}').splitlines()
@@ -84,7 +81,6 @@ def tag_commit(cwd, tag):
                     'Remote returned an invalid tag identity.')
         refs[name] = oid
     return refs.get(ref + '^{}') or refs.get(ref)
-
 
 def pin_preview(cwd, source):
     from ..development.builtin_pipeline import _version
@@ -100,10 +96,8 @@ def pin_preview(cwd, source):
                 'Develop tip must have its reviewed fixed preview tag before stable promotion.')
     return sha, tag
 
-
 def check_source(cwd, plan):
     train_binding.check_sources(cwd, plan, gh._remote, tag_commit)
-
 
 def prepare(cwd, repository, source, target, *, source_commit=None):
     gh._require(target in TARGETS, 'Promotion target must be develop or main.')
@@ -146,7 +140,6 @@ def prepare(cwd, repository, source, target, *, source_commit=None):
             'source_sha': source_sha, 'source_tag': source_tag, 'base_branch': target, 'base_sha': base,
             'version': version, 'alias': TARGETS[target], 'conflicts': conflicts}
 
-
 def ancestor(cwd, a, b):
     try:
         _git(cwd, 'merge-base', '--is-ancestor', a, b)
@@ -155,7 +148,6 @@ def ancestor(cwd, a, b):
         if exc.facts.get('exit_code') == 1:
             return False
         raise
-
 
 def validate_head(cwd, plan):
     from ..development.builtin_pipeline import _version
@@ -182,12 +174,10 @@ def validate_head(cwd, plan):
     gh._require(not tag_commit(cwd, plan['version']), 'Candidate fixed tag is already occupied.')
     return head, _git(cwd, 'rev-parse', head + '^{tree}')
 
-
 TEST_COMMAND = ('uv', 'run', '--no-project', '--with', '.', 'python', '-m', 'unittest', 'discover', '-s', 'tests')
 DEBUG_TEST_COMMAND = (*TEST_COMMAND, '-v')
 _LOG = logging.getLogger(__name__)
 _TEST_LINE = r'(test_[A-Za-z0-9_]{1,80}) \((test_[A-Za-z0-9_]{1,80}\.[A-Za-z0-9_.]{1,120})\)'
-
 
 def _test_failure_summary(exc):
     summary = f'Full promotion test suite failed (exit {exc.returncode}).'
@@ -225,7 +215,6 @@ def _test_failure_summary(exc):
             summary += ' Diagnostic category: dependency preparation.'
     return summary
 
-
 def test_candidate(cwd, head, *, debug=False):
     """Test committed content in an isolated directory, not ignored local files."""
     with TemporaryDirectory(prefix='evolis-promote-test-') as directory:
@@ -251,7 +240,6 @@ def test_candidate(cwd, head, *, debug=False):
         if debug:
             _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
 
-
 def prior(snapshot: dict[str, Any], tool: str) -> dict[str, Any]:
     task = STAGES[tool]
     gh._require(snapshot['task_states'].get(task) == 'S', f'Checkout must first complete {task}.')
@@ -274,7 +262,6 @@ def prior(snapshot: dict[str, Any], tool: str) -> dict[str, Any]:
                 return row['result']
     raise WorkspaceError('Missing the committed ready receipt from the preceding promotion stage.')
 
-
 def pr_facts(cwd, plan, head, number, *, allow_base_drift=False):
     repo = plan['repository']
     path = f'repos/{repo}/pulls/{number}'
@@ -290,19 +277,15 @@ def pr_facts(cwd, plan, head, number, *, allow_base_drift=False):
                     'PR does not match the pinned repository, branches and commits.')
     return pr
 
-
 def _assert_unmerged(pr):
     gh._require(pr.get('merged') is False and pr.get('state') in ('open', 'closed'),
                 'The previous PR is merged or its merge status is unconfirmed; read back the landing.')
 
-
 def _require_unmerged(cwd, facts):
     _assert_unmerged(pr_facts(cwd, facts, facts['head_sha'], facts['pr_number'], allow_base_drift=True))
 
-
 def _close_superseded(snapshot, cwd, facts, authorize, action):
     from ..development.builtin_pipeline import _patch_pr
-
     for _, previous in _revisions(snapshot):
         number, head = previous['pr_number'], previous['head_sha']
         pr = pr_facts(cwd, previous, head, number, allow_base_drift=True)
@@ -317,10 +300,8 @@ def _close_superseded(snapshot, cwd, facts, authorize, action):
         gh._require(closed.get('state') == 'closed' and closed.get('merged') is False,
                     'Superseded Draft closure unconfirmed.')
 
-
 def _check_superseded_landing(cwd, revisions, facts, pr, merged):
     """Allow GitHub's inherited merge marker only after proving the new merge."""
-
     for _, previous in revisions:
         old_head = previous['head_sha']
         old = pr_facts(cwd, previous, old_head, previous['pr_number'], allow_base_drift=True)
@@ -339,11 +320,9 @@ def _check_superseded_landing(cwd, revisions, facts, pr, merged):
                     and old_time is not None and landed_time is not None and old_time >= landed_time,
                     'The previous PR was independently merged or its inherited merge cannot be verified.')
 
-
 def revision_candidate(snapshot: dict[str, Any], cwd: Path) -> dict[str, Any]:
     """Read the checked-out candidate before atomically superseding it."""
     from ..development.builtin_pipeline import _reserved
-
     facts = prior(snapshot, VERIFY)
     gh._require(not _reserved(snapshot, LAND, 'merge:' + facts['head_sha']),
                 'Read back the outstanding merge before revising this promotion.')
@@ -351,17 +330,14 @@ def revision_candidate(snapshot: dict[str, Any], cwd: Path) -> dict[str, Any]:
     _require_unmerged(cwd, facts)
     return facts
 
-
 def _revisions(snapshot):
     return [(index, row['promotion_revision']) for index, row in enumerate(snapshot['decisions'])
             if row.get('kind') == 'checkout' and row.get('task_name') in (STAGES[REVIEW], STAGES[LAND])
             and row.get('action') == 'revise' and row.get('promotion_revision')]
 
-
 def _revision_plan(snapshot, cwd, original, revisions, *, create):
     """Describe a new local branch; never switch or write a remote ref here."""
     from ..development.builtin_pipeline import _version
-
     index, previous = revisions[-1]
     for row in snapshot['decisions'][index + 1:]:
         if (row.get('kind') == 'task_tool_finished' and row.get('tool_name') == VERIFY
@@ -369,7 +345,6 @@ def _revision_plan(snapshot, cwd, original, revisions, *, create):
                 and row['result'].get('revision_generation') == index + 1
                 and not (row.get('late_after_stop') or row.get('late_after_takeover'))):
             return row['result']
-
     gh._require(create, 'First call verify-promote with revise=true to pin the new branch plan.')
     check_source(cwd, original)
     target = original['base_branch']
@@ -395,7 +370,6 @@ def _revision_plan(snapshot, cwd, original, revisions, *, create):
                     'base_sha': base, 'version': version, 'conflicts': [], 'start_sha': previous['head_sha']}
     raise WorkspaceError('Could not allocate a fresh promotion branch.')
 
-
 def from_run(store, repository, run_id):
     from ..development.builtin_pipeline import EVOLIS, LAND as HEAT_LAND, _ready
     if store is None or not isinstance(run_id, str) or not re.fullmatch(r'[a-f0-9]{32}', run_id):
@@ -407,7 +381,6 @@ def from_run(store, repository, run_id):
     policy = landed['policy']
     gh._require(policy['repository'] == repository, 'Source Run is from another repository.')
     return policy['base_branch'], landed['merge_sha']
-
 
 def source_run_for_issue(store: Any, issue: dict[str, Any], source_run_id: str | None = None) -> str:
     from ...connectors.multica.multica_intake import BINDING_IDENTITY, binding
@@ -425,10 +398,8 @@ def source_run_for_issue(store: Any, issue: dict[str, Any], source_run_id: str |
     from_run(store, issue['repository'], matches[0])
     return matches[0]
 
-
 def _retirement_scope(snapshot):
     return [dict(pr_number=old['pr_number'], head_sha=old['head_sha']) for _, old in _revisions(snapshot)]
-
 
 def approval_context(snapshot, task, claim, presentation):
     if snapshot['definition']['id'] != WORKFLOW or not presentation:
@@ -446,12 +417,10 @@ def approval_context(snapshot, task, claim, presentation):
                     and scope.get('superseded_drafts', []) == _retirement_scope(snapshot) else None)
     return None
 
-
 def offer_retired(snapshot, task, claim, binding, call_id):
     return any(row.get('kind') == 'interaction_expired_recovered'
                and (row.get('task_name'), row.get('claim_id'), row.get('binding_id'), row.get('expired_offer_call_id'))
                == (task, claim, binding, call_id) for row in snapshot['decisions'])
-
 
 def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> dict[str, Any] | None:
     from ..development.builtin_pipeline import APPROVE, DECLINE
@@ -514,11 +483,11 @@ def approval(snapshot: dict[str, Any], action: str, facts: dict[str, Any]) -> di
             'authorization': {'action': action, 'scope': scope, 'expires': expires},
             'clarify': {'questions': [{'question': text, 'choices': choices}]}}
 
-
 def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     from ..development.builtin_pipeline import _reserved
     repository, branch, head, base = (facts[k] for k in ('repository', 'branch', 'head_sha', 'base_branch'))
     path = f'repos/{repository}/pulls'
+    # Read back a previous write even when its reply was lost. Never create a second PR.
     from urllib.parse import urlencode
     query = urlencode({'state': 'all', 'head': repository.split('/')[0] + ':' + branch, 'per_page': 100})
     found = gh._gh(cwd, f'{path}?{query}')
@@ -532,8 +501,7 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
         return number
     if pending := approval(snapshot, 'publish', facts):
         return pending
-    remote = gh._remote(cwd, f'refs/heads/{branch}')
-    ref = f'refs/heads/{branch}'
+    remote = gh._remote(cwd, ref := f'refs/heads/{branch}')
     train_binding.reconcile_publish(snapshot, facts, remote=remote)
     gh._require(not revised or remote is None or _reserved(snapshot, VERIFY, 'push:' + head),
                 'The revised source ref already exists outside this Run’s publishing route.')
@@ -556,15 +524,45 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     gh._require(type(number) is int and number > 0, 'Draft creation unconfirmed; read back the same source.')
     return number
 
-
 @dataclass(frozen=True)
 class _DirectLanding:
     release_ci: dict
 
-
 class CIIntegrationMismatch(WorkspaceError):
     pass
 
+def _input_job(cwd, facts, run):
+    rid, attempt = run['id'], run['run_attempt']
+    if not all(type(n) is int and n > 0 for n in (rid, attempt)):
+        raise ValueError
+    data = gh._gh(cwd, f"repos/{facts['repository']}/actions/runs/{rid}/attempts/{attempt}/jobs")
+    job, = data['jobs']
+    steps = job['steps']
+    step, = (s for s in steps if s['name'] == 'Record integration input')
+    numbers = [s['number'] for s in steps]
+    ids = (data['total_count'], job['id'], job['run_id'], job['run_attempt'], *numbers)
+    if not (isinstance(data['jobs'], list) and isinstance(steps, list)
+            and all(type(n) is int and n > 0 for n in ids) and data['total_count'] == 1
+            and job['run_id'] == rid and job['run_attempt'] == attempt and job['head_sha'] == facts['head_sha']
+            and job['name'] == 'release-integration' and numbers == sorted(set(numbers))
+            and all(s['status'] == 'completed' and s['conclusion'] == 'success' for s in (job, step))):
+        raise ValueError
+    return job['id'], step
+
+def _input_block(rows, step, pattern):
+    command = "git show -s --format='commit=%H tree=%T parents=%P' HEAD"
+    start, = (i for i, row in enumerate(rows) if row.endswith(' ##[group]Run ' + command))
+    end, = (i for i, row in enumerate(rows) if re.search(r'\bcommit=[0-9a-f]{40} ', row))
+    stamps, body = zip(*(r.split(' ', 1) for r in rows[start:end+2]), strict=True)
+    lower, upper = (datetime.strptime(step[k], '%Y-%m-%dT%H:%M:%SZ') for k in ('started_at', 'completed_at'))
+    times = [datetime.strptime(t[:19], '%Y-%m-%dT%H:%M:%S') for t in stamps]
+    return (all(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z', t) for t in stamps)
+            and list(stamps) == sorted(stamps)
+            and lower <= times[0] <= times[-2] <= upper and body[0] == '##[group]Run ' + command
+            and body[1] in (command, '^[[36;1m' + command + '^[[0m')
+            and all(s.startswith(('shell: ', 'env:', '  ')) and '##[' not in s for s in body[2:-3])
+            and body[-3] == '##[endgroup]' and pattern.fullmatch(body[-2])
+            and body[-1] == "##[group]Run python -m pip install 'tomli>=2,<3'")
 
 def check_ci_tree(cwd, facts, run):
     args = ['gh', 'run', 'view', str(run['id']), '--repo', facts['repository'], '--log']
@@ -578,13 +576,29 @@ def check_ci_tree(cwd, facts, run):
             error = (gh.TransientNetworkError('Release CI log: transient network or service failure.')
                      if gh.transient_remote(exc) else WorkspaceError('Could not verify Release CI integration log.'))
         raise error
-    result = gh.remote_read(read_log)
+    lines = gh.remote_read(read_log).stdout.splitlines()
     identity = f'tree={facts["tree_sha"]} parents={facts["base_sha"]} {facts["head_sha"]}'
-    pattern = re.compile(r'\bcommit=[a-f0-9]{40} ' + re.escape(identity) + r'\s*$')
-    if not any(line.split('\t', 2)[1:2] == ['Record integration input'] and pattern.search(line)
-               for line in result.stdout.splitlines()):
-        raise CIIntegrationMismatch('Release CI did not log the pinned integration tree and parents.')
-
+    pattern = re.compile(r'\bcommit=[a-f0-9]{40} ' + re.escape(identity) + '$')
+    labelled = 'release-integration\tRecord integration input\t'
+    records = [line for line in lines if re.search(r'\bcommit=[a-f0-9]{40} ', line)]
+    if len(records) == 1 and records[0].startswith(labelled) and pattern.search(records[0]):
+        return
+    # Missing labels: require a complete, ordered replay of the exact attempt's sole job log.
+    prefix = 'release-integration\tUNKNOWN STEP\t'
+    if lines and all(line.startswith(prefix) for line in lines):
+        try:
+            job_id, step = _input_job(cwd, facts, run)
+            rows = [line[len(prefix):].replace('\x1b', '^[') for line in lines]
+            if _input_block(rows, step, pattern):
+                args = ['gh', 'api', '--hostname', 'github.com', '--method', 'GET', '--allow-escape-sequences',
+                        f"repos/{facts['repository']}/actions/jobs/{job_id}/logs"]
+                if gh.remote_read(read_log).stdout.replace('\x1b', '^[').splitlines() == rows:
+                    return
+        except WorkspaceError:
+            raise
+        except (KeyError, ValueError, TypeError, IndexError):
+            pass
+    raise CIIntegrationMismatch('Release CI did not log the pinned integration tree and parents.')
 
 def _matches_ci_tree(cwd, facts, run):
     # A mismatch can be an older run for the same head and a different base.
@@ -595,11 +609,9 @@ def _matches_ci_tree(cwd, facts, run):
         return False
     return True
 
-
 def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     from ..development.builtin_pipeline import _evolis_checks, _merge_permission, _release_ci
     from ..development.landing import ready_intents, ready_wait, retry_ready
-
     repo, head, number = (facts[k] for k in ('repository', 'head_sha', 'pr_number'))
     gh._require(_merge_permission(root, WORKFLOW, repo), 'Direct merge is not allowed for this Profile; use manual readback.')
     gh._require(pr.get('state') == 'open', 'Only an open PR can be landed.')
@@ -617,14 +629,12 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
     def allowed():
         return (validate_head(cwd, facts) == (head, facts['tree_sha'])
                 and _merge_permission(root, WORKFLOW, repo) and approval(snapshot, 'merge', facts) is None)
-
     if pr.get('draft') is True:
         def read_open():
             current = read_pr()
             gh._require(current.get('state') == 'open' and current.get('merged') is not True,
                         'The exact PR must still be open before Ready.')
             return current
-
         retry_ready(cwd, pr, facts=facts, read_open=read_open,
                     authorize=authorize, checkpoint=lambda: max(checkpoint, _release_ci(cwd, facts).get('id', 0)),
                     allowed=allowed, prior=prior, operator=operator)
@@ -649,10 +659,8 @@ def land_direct(root, snapshot, cwd, facts, pr, authorize, *, ready_only=False):
         pin = landing_gate.ready_pin(facts, checkpoint, run) if prior else None
         gh._require(_evolis_checks(cwd, facts, ready_after=checkpoint, ready=pin) and allowed(), 'Merge retry denied.')
         authorize(reserve=True, write_key='merge-retry:' + head)
-
     merge_with_readback(lambda: gh._merge_exact(cwd, f'repos/{repo}/pulls/{number}', head), read_pr, retry)
     return _DirectLanding(run)
-
 
 def _origin(snapshot, cwd):
     url, repository = github_origin(cwd)
@@ -661,7 +669,6 @@ def _origin(snapshot, cwd):
                 'This promotion uses the Evolis release policy only in its registered repository.')
     gh._origin(cwd, url)
     return repository
-
 
 def execute(root: Path | None, snapshot: dict[str, Any], cwd: Path, tool: str, args: dict[str, Any],
             authorize: Callable[..., None], *, store: object | None = None) -> dict[str, Any]:
@@ -693,9 +700,11 @@ def execute(root: Path | None, snapshot: dict[str, Any], cwd: Path, tool: str, a
         return _verify_stage(stage, args, repository)
     return _land_stage(stage, tool, args)
 
-
 def _verify_stage(stage, args, repository):
     snapshot, cwd, plan, revisions = stage.snapshot, stage.cwd, stage.plan, stage.revisions
+    if 'review' in snapshot.get('task_states', {}):
+        from .promotion_review import issue_for, reviewer_for
+        reviewer_for(issue_for(snapshot))
     number, debugging, publishing, revise = landing_gate.verify_options(args, revisions, gh._require)
     if revisions:
         plan = _revision_plan(snapshot, cwd, plan, revisions, create=revise)
@@ -706,19 +715,13 @@ def _verify_stage(stage, args, repository):
         gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
                     'Commit a new candidate on top of the superseded head before testing.')
     if not args or debugging:
-        if debugging:
-            test_candidate(cwd, head, debug=True)
-        else:
-            test_candidate(cwd, head)
+        test_candidate(cwd, head, **({'debug': True} if debugging else {}))
         gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
         return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
                 'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
     tested = landing_gate.tested_candidate(stage, plan, VERIFY, STAGES[VERIFY], (head, tree))
     if tested is None:
         raise WorkspaceError('Run the full suite for this exact candidate before binding the Draft.')
-    if 'review' in snapshot.get('task_states', {}):
-        from .promotion_review import issue_for, reviewer_for
-        reviewer_for(issue_for(snapshot))
     if publishing:
         resolution = publish_draft(snapshot, cwd, tested, stage.authorize, revised=bool(revisions))
         if isinstance(resolution, dict):
@@ -733,7 +736,6 @@ def _verify_stage(stage, args, repository):
     return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
             'pr_url': f'https://github.com/{repository}/pull/{number}',
             'policy': {'repository': repository, 'base_branch': plan['base_branch']}}
-
 
 def _land_stage(stage, tool, args):
     from ..development.builtin_pipeline import _release_ci
@@ -775,7 +777,6 @@ def _land_stage(stage, tool, args):
         pr = pr_facts(cwd, plan, head, facts['pr_number'])
     return _finish_landing(stage, candidate, plan, pr, run)
 
-
 def _finish_landing(stage, candidate, plan, pr, run):
     root, snapshot, cwd, facts = stage.root, stage.snapshot, stage.cwd, candidate.facts
     pending = landing_gate.landing_ci_status(candidate, pr, run, _matches_ci_tree)
@@ -788,7 +789,6 @@ def _finish_landing(stage, candidate, plan, pr, run):
     gh._require(fixed == merged, 'Fixed tag points to a different version candidate.')
     return train_rollback.complete_landing(root, snapshot, cwd, (facts, merged, plan),
                                            (stage.raw_authorize, approval, tag_commit))
-
 
 def _verified_merge(cwd, plan, facts, pr, revisions):
     """Verify the exact merge tree and ordered parents before checking its fixed tag."""

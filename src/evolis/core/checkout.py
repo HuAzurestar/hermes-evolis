@@ -387,8 +387,8 @@ def _intake_summary(context: _Submission, outcome: _Outcome) -> str | None:
     return None
 
 
-# Interim built-in composition: keep the established import edges so the same
-# Checkout API is available to both the host package and the standalone plugin.
+# deprecated (POLA-247): direct verifier and policy imports remain shared by
+# the host package and standalone plugin until the G5 checkout migration.
 _REVISION_DENIED = 'Revision requires a current review, acceptance or landing claim and a reason only.'
 _MAX_REASON = 1024
 

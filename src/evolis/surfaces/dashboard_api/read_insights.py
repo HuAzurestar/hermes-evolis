@@ -119,9 +119,7 @@ def _costs(db, pricing, args, groups, totals):
                 values['cost_cny'] = values['cost_usd'] * float(pricing.usd_to_cny)
     if not pricing.rates:
         return
-    for row in db.execute('SELECT * FROM billing WHERE dimension=:dim AND day>=:start AND day<:end '
-                          'AND (:workflow IS NULL OR workflow=:workflow) AND (:version IS NULL OR version=:version)',
-                          args):
+    for row in _cohort_rows(db, args, 'SELECT * FROM billing WHERE dimension=:dim'):
         # Only same-price, same-reporting-mask samples are aggregated together.
         usage = {key: row[key] if row['mask'] & (1 << i) else None for i, key in enumerate(BILLABLE)}
         if (usd := pricing.usd(dict(provider=row['provider'], model=row['model'], usage=usage))) is None:
@@ -132,6 +130,30 @@ def _costs(db, pricing, args, groups, totals):
             values['cost_usd'] += float(usd)
             if pricing.usd_to_cny is not None:
                 values['cost_cny'] += float(usd * pricing.usd_to_cny)
+
+
+# The primary key starts with (dimension, day, workflow, version). A day
+# range followed by an optional workflow predicate visits every workflow.
+# For a selected cohort, seek each of the at most 90 days by equality.
+_COHORT_DAYS = """WITH RECURSIVE days(day) AS (
+    SELECT :start UNION ALL SELECT date(day, '+1 day') FROM days WHERE date(day, '+1 day') < :end
+) """
+_COHORT_FILTER = ' AND day IN (SELECT day FROM days) AND workflow=:workflow'
+_METRICS = 'SELECT day, workflow, version, label, metric, amount FROM daily_rollups WHERE dimension=:dim'
+_RUN_TOTALS = "SELECT metric, SUM(amount) FROM daily_rollups WHERE dimension='workflow' AND metric GLOB 'run*'"
+_HOTSPOTS = 'SELECT repository, workflow, task, subtype, SUM(hits) AS hits FROM hotspot_counts WHERE 1'
+_HOT_ORDER = """ GROUP BY repository, workflow, task, subtype
+    ORDER BY hits DESC, repository, workflow, task, subtype LIMIT 20"""
+
+
+def _cohort_rows(db, args, query, suffix=''):
+    if args['workflow'] is not None:
+        query = _COHORT_DAYS + query + _COHORT_FILTER
+    else:
+        query += ' AND day>=:start AND day<:end'
+    if args['version'] is not None:
+        query += ' AND version=:version'
+    return db.execute(query + suffix, args)
 
 
 def _daily_insights(views, params, pricing):
@@ -147,27 +169,17 @@ def _daily_insights(views, params, pricing):
         if db is not None:
             args = dict(dim=dim, start=start, end=end, workflow=params.get('workflow_id'),
                         version=params.get('evolis_version'))
-            for day, workflow, version, label, metric, amount in db.execute(
-                'SELECT day, workflow, version, label, metric, amount FROM daily_rollups '
-                'WHERE dimension=:dim AND day>=:start AND day<:end AND (:workflow IS NULL OR workflow=:workflow) '
-                'AND (:version IS NULL OR version=:version) ORDER BY day, workflow, version, label', args,
-            ):
+            rows = _cohort_rows(db, args, _METRICS, ' ORDER BY day, workflow, version, label')
+            for day, workflow, version, label, metric, amount in rows:
                 groups[day, workflow, version, label][metric] = amount
                 if dim == 'workflow' or not metric.startswith('run'):
                     totals[metric] += amount
             if dim != 'workflow':
-                totals.update(dict(db.execute('SELECT metric, SUM(amount) FROM daily_rollups '
-                                              "WHERE dimension='workflow' AND day>=:start AND day<:end "
-                                              'AND (:workflow IS NULL OR workflow=:workflow) '
-                                              'AND (:version IS NULL OR version=:version) '
-                                              "AND metric GLOB 'run*' GROUP BY metric", args)))
+                totals.update(dict(_cohort_rows(db, args, _RUN_TOTALS, ' GROUP BY metric')))
             _costs(db, pricing, args, groups, totals)
+            hot_rows = _cohort_rows(db, args, _HOTSPOTS, _HOT_ORDER)
             hotspots = [Hotspot(repository=repo or None, workflow=workflow, task=task or None, subtype=subtype,
-                                count=count) for repo, workflow, task, subtype, count in db.execute('''
-                SELECT repository, workflow, task, subtype, SUM(hits) AS hits FROM hotspot_counts
-                WHERE day>=:start AND day<:end AND (:workflow IS NULL OR workflow=:workflow)
-                    AND (:version IS NULL OR version=:version) GROUP BY repository, workflow, task, subtype
-                ORDER BY hits DESC, repository, workflow, task, subtype LIMIT 20''', args)]
+                                count=count) for repo, workflow, task, subtype, count in hot_rows]
             complete = _complete(db)
     return DailyInsights(since=since, until=until, dimension=dim, complete=complete,
                          totals=RollupMetrics.model_validate(metric_values(totals)), hotspots=hotspots,

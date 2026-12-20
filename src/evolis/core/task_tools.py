@@ -9,6 +9,7 @@ import re
 from subprocess import TimeoutExpired
 from uuid import uuid4
 
+# deprecated (POLA-247): frozen direct tool providers; migrate only under the G5 matrix.
 from ..workflows.development import builtin_development as builtin
 from ..workflows.development import builtin_pipeline as pipeline
 from ..workflows.development import development_delivery as development
@@ -85,8 +86,7 @@ def _register_paper_and_promotion(registry: TaskToolRegistry) -> None:
     registry.register(math_landing.LAND, TaskToolRoute(lambda: cast('_Handler', math_landing.execute), land))
     _stages(registry, math_workflow.STAGES, lambda: cast('_Handler', math_workflow.execute),
             lambda task: TaskToolScope(paper, task, 'Tool is scoped to its math-paper stage.'))
-    pack = promotion.PACK
-    intake = pack.intake
+    pack, intake = promotion.PACK, promotion.PACK.intake
     assembly = TaskToolScope((intake.WORKFLOW,), pack.TASK, 'Only native pack assembly can build a selection.')
     registry.register(pack.TOOL, TaskToolRoute(lambda: pack.execute, assembly, needs_git=False))
     gate = TaskToolScope((intake.WORKFLOW,), pack.gate.TASK, 'Only native pack gate can read assembly proof.')
@@ -149,12 +149,8 @@ def _task_tool_route(workflow: str, name: str, service: Any) -> TaskToolRoute | 
     if (route := _ROUTES.route(workflow, name)) is not None:
         return route
     registry: WorkflowRegistry | None = getattr(service, 'registry', None)
-    if registry is None:
-        return None
-    handler = registry.tools().get(name)
-    if handler is None:
-        return None
-    return TaskToolRoute(lambda: partial(_custom_handler, handler), needs_git=False)
+    handler = registry.tools().get(name) if registry is not None else None
+    return None if handler is None else TaskToolRoute(lambda: partial(_custom_handler, handler), needs_git=False)
 
 
 def _failure_kind(exc):
@@ -181,16 +177,24 @@ def _failure_kind(exc):
     return 'tool_exec_error'
 
 
-def _scope_field(tool: str) -> str:
-    return 'pack_scope' if tool in promotion.PACK.gate.STARTS else 'push_scope'
-
-
 def _bind_host(handler: _Handler, tool: str, external: object, turn: str | None) -> _Handler:
     if tool in promotion.PACK.gate.STARTS:
         if not turn or turn == 'unknown':
             raise ControlDenied('Pack CI requires a confirmed host turn.')
         return partial(handler, host=external)
     return handler
+
+
+def _development_wait(host: object, snapshot: object, caller: object, receipt: dict[str, object],
+                      turn_id: object) -> tuple[dict[str, object], dict[str, object]] | None:
+    admit = getattr(host, 'development_wait', None)
+    if admit is not None and receipt.get('tool_name') == pipeline.LAND:
+        try:
+            return admit(snapshot, caller, receipt, turn_id)
+        except (ControlDenied, WorkspaceError):
+            # A failed admission must never replay the already executed Ready write.
+            return None
+    return None
 
 
 def dispatch_task_tool(
@@ -252,8 +256,7 @@ def dispatch_task_tool(
             'binding_id': control['binding']['binding_id']}
     if turn_id is not None:
         call['turn_id'] = turn_id
-    # Compare-and-swap is the admission point: no handler runs if the claim
-    # or other persisted state changed after our read. Do not replay the call.
+    # Admit by CAS before running the handler. Never replay a call after a conflict.
     started = store.commit(run_id, expected_revision=snapshot['revision'], task_states={},
                            decision={**call, 'kind': 'task_tool_started'})
 
@@ -299,7 +302,7 @@ def dispatch_task_tool(
                 facts['ready_scope'] = ready_scope
                 facts['ready_attempt'] = ready_attempt
             if push_scope is not None:
-                facts[_scope_field(tool_name)] = push_scope
+                facts['pack_scope' if tool_name in promotion.PACK.gate.STARTS else 'push_scope'] = push_scope
             previous = landing.ready_intents(live, tool_name, write_key)
             if ready_scope is not None and ready_attempt != len(previous) + 1:
                 raise ControlDenied('Another Ready attempt was reserved; read back before retrying.')
@@ -461,7 +464,8 @@ def dispatch_task_tool(
                     finished['status'] = 'error'
                     finished['error_kind'] = 'control_denied'
                     reply = {'error': str(exc)}
-            waiting = None
+            waiting = _development_wait(cast('object', external), cast('object', latest), cast('object', caller),
+                                        cast('dict[str, object]', finished), cast('object', turn_id))
             if external is not None and tool_name in (promotion.REVIEW, promotion.LAND, *promotion.PACK.gate.STARTS):
                 try:
                     waiting = external.promotion_dispatch_wait(latest, caller, finished, turn_id)
@@ -482,7 +486,7 @@ def dispatch_task_tool(
                 reply = {**reply, 'task_state': 'B', 'outcome': 'deferred_to_dashboard',
                          'interaction_id': approval_wait['interaction_id']}
             elif waiting:
-                op, wait_control = waiting
+                op, wait_control = cast('tuple[dict[str, object], dict[str, object]]', waiting)
                 store.commit(run_id, expected_revision=latest['revision'], task_states={task_name: 'Q'},
                              decision=finished, followup=op, control=wait_control)
                 reply = {**reply, 'task_state': 'Q', 'operation_id': op['operation_id']}

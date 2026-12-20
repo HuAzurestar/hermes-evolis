@@ -8,7 +8,9 @@ import shutil
 import sqlite3
 import stat
 import subprocess
-from contextlib import closing
+from collections.abc import Callable
+from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
@@ -22,7 +24,8 @@ if TYPE_CHECKING:
     from . import gateway_bridge
 
 __all__ = ['LOCAL_SOURCES', 'OPT_IN', 'gateway_descriptor', 'local_gateway_profile', 'local_ws_url',
-           'managed_yolo', 'private_node', 'resume_local_session', 'session_ownership']
+           'managed_yolo', 'private_node', 'resume_local_session', 'session_ownership',
+           'identity_error', 'wake_guard', 'wake_current']
 
 LOCAL_SOURCES = frozenset(('cli', 'oneshot', 'tui', 'desktop', 'local'))
 _CLOSED_SESSIONS = frozenset(('cli_close', 'tui_close', 'new_session', 'resumed_other', 'branched'))
@@ -92,7 +95,14 @@ def _independent_worker(row, owner):
             or (not row['created_source'] and row['source'] == 'subagent'))
 
 
-def _owner_state(conn, session_id):
+def _desktop_owner(row):
+    # The gateway policy label is gui before peer refresh and local afterwards.
+    # Neither the mutable label nor the RPC alone proves Desktop provenance.
+    return (row['created_source'] == 'desktop' and row['source'] in ('local', 'desktop', 'gui')
+            and row['id'].startswith('local-') and row['chat_id'] == row['id'])
+
+
+def _owner_state(conn, session_id, desktop=False):
     conn.row_factory = sqlite3.Row
     conn.execute('BEGIN')  # Read the root and its immediate edges in one snapshot.
     columns = {row['name'] for row in conn.execute('PRAGMA table_info(sessions)')}
@@ -114,17 +124,21 @@ def _owner_state(conn, session_id):
             target = row
         elif not _independent_worker(row, session_id):
             return 'foreign'
-    if (not target or target['parent_session_id'] is not None or target['source'] not in LOCAL_SOURCES
+    if (not target or target['parent_session_id'] is not None or not (
+            _desktop_owner(target) if desktop or target['source'] == 'gui' else target['source'] in LOCAL_SOURCES)
             or target['chat_id'] not in owners or target['end_reason'] in ('compression', 'session_reset')):
         return 'foreign'
     markers = _markers(target['model_config'])
     if (markers is None or target['created_source'] not in (None, '', *LOCAL_SOURCES)
-            or any(k in markers for k in ('_delegate_from', '_reset_from', '_branched_from'))):
+            or any(k in markers for k in ('_delegate_from', '_reset_from', '_branched_from', '_chat_adopted'))):
         return 'foreign'
+    if target['created_source'] == 'desktop' and target['end_reason'] not in (
+            None, '', 'agent_close', 'ws_orphan_reap', 'startup_orphan_reap'):
+        return 'closed'
     return 'closed' if target['end_reason'] in _CLOSED_SESSIONS else 'owned'
 
 
-def session_ownership(home, session_id):
+def session_ownership(home, session_id, *, desktop=False):
     db = home / 'state.db'
     if not private_node(db, stat.S_ISREG):
         return 'foreign'
@@ -136,7 +150,42 @@ def session_ownership(home, session_id):
         except FileNotFoundError:
             pass
     with closing(sqlite3.connect(f'{db.as_uri()}?mode=ro', uri=True, timeout=0.2)) as conn:
-        return _owner_state(conn, session_id)
+        return _owner_state(conn, session_id, desktop)
+
+
+def identity_error(info, profile, session_id=None):
+    """Authenticate the RPC alias against the original local row, never a global gui allowlist."""
+    if not isinstance(info, dict):
+        return 'session_identity_changed'
+    source = info.get('source')
+    desktop = source in ('gui', 'desktop') and session_id is not None
+    if info.get('profile_id') != profile:
+        return 'profile_mismatch' if desktop else 'session_identity_changed'
+    if desktop:
+        if session_ownership(Path(profile), session_id, desktop=True) != 'owned':
+            return 'desktop_origin_mismatch'
+    elif not isinstance(source, str) or source not in LOCAL_SOURCES:
+        return 'session_identity_changed'
+    return None
+
+
+# Preserve the existing three-argument transport callback. The final fence is
+# task-local and checked after the potentially slow Gateway attach and resume.
+_WAKE_CHECK: ContextVar[Callable[[], bool] | None] = ContextVar('evolis_wake_check', default=None)
+
+
+@contextmanager
+def wake_guard(check):
+    token = _WAKE_CHECK.set(check)
+    try:
+        yield
+    finally:
+        _WAKE_CHECK.reset(token)
+
+
+def wake_current():
+    check = _WAKE_CHECK.get()
+    return check is None or check()
 
 
 def _launcher(home):

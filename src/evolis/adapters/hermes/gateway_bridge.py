@@ -179,11 +179,13 @@ class _Rpc:
 
     def resume(self):
         res = self.call('session.resume', omit_messages=True)
-        epoch = res.get('authority_epoch')
+        epoch, subscription = res.get('authority_epoch'), res.get('subscription_id')
         if (res.get('session_id') != self.session_id or res.get('stored_session_id') != self.session_id
-                or type(epoch) is not int or epoch < 1 or not res.get('subscription_id')
-                or not _local_info(res.get('info'), self.profile)):
+                or type(epoch) is not int or epoch < 1
+                or not isinstance(subscription, str) or not subscription.strip()):
             raise _refuse('session_identity_changed')
+        if reason := local.identity_error(res.get('info'), self.profile, self.session_id):
+            raise _refuse(reason)
         # The multiplexer runtime and the selected profile's session store
         # have independent authority epochs; admission receipts use the latter.
         self.session_epoch = epoch
@@ -212,7 +214,7 @@ def _rpc_result(response, method):
         error = response['error']
         data = error.get('data') if isinstance(error, dict) else None
         reason = data.get('reason') if isinstance(data, dict) else None
-        if reason == 'not_found' and method == 'session.info':
+        if reason == 'not_found' and method in ('session.info', 'session.resume'):
             raise GatewayBridgeError('dead', 'session_not_found')
         if reason == 'not_found' and method == 'approval.pending':
             # A stored, idle session need not have a live approval queue.
@@ -224,11 +226,6 @@ def _rpc_result(response, method):
     if not isinstance(result, dict):
         raise _degraded('invalid_gateway_response')
     return result
-
-
-def _local_info(info, profile):
-    return (isinstance(info, dict) and info.get('profile_id') == profile
-            and isinstance(info.get('source'), str) and info['source'] in local.LOCAL_SOURCES)
 
 
 @contextmanager
@@ -401,8 +398,8 @@ class GatewayBridge:
                     return dict(status='ready', **_turn_lease(home, session_id))
                 with _channel(home, profile, session_id) as rpc:
                     info = rpc.call('session.info')
-                    if not _local_info(info, rpc.profile):
-                        raise _refuse('session_identity_changed')
+                    if reason := local.identity_error(info, rpc.profile, session_id):
+                        raise _refuse(reason)
                     if rpc.draining:
                         return dict(status='degraded', reason='gateway_draining')
                     return dict(status='ready', reason='gateway_session_verified', **_turn_lease(home, session_id))
@@ -473,7 +470,7 @@ class GatewayBridge:
                     created = rpc.mutate('session.create', request_id=key, yolo=local.managed_yolo(home))
                     session_id = created.get('session_id')
                     if (not _exact_id(session_id, _SESSION_ID) or created.get('stored_session_id') != session_id
-                            or not _local_info(created.get('info'), str(home))):
+                            or local.identity_error(created.get('info'), str(home), session_id)):
                         raise GatewayBridgeError('uncertain', 'gateway_session_unconfirmed')
                     return dict(status='ready', session_id=session_id)
         except GatewayBridgeError as exc:
@@ -494,6 +491,8 @@ class GatewayBridge:
                         if rpc.draining:
                             raise _degraded('gateway_draining')
                         rpc.resume()
+                        if not local.wake_current():
+                            raise _refuse('superseded')
                         _reserve_wake(fd, now)
                         return _submit(rpc, text)
         except GatewayBridgeError as exc:

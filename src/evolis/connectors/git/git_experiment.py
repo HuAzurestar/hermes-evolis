@@ -1,9 +1,9 @@
 """A fixed-scope experiment against the designated public GitHub fixture."""
 
+import re
 from dataclasses import dataclass
 from hashlib import new as new_hash
 from pathlib import Path
-import re
 from tempfile import TemporaryDirectory
 
 from .workspace import WorkspaceError, _git, bound_worktree, git_status

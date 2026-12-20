@@ -9,9 +9,10 @@ from typing import Any, cast
 from ..connectors.multica.multica_intake import binding as multica_binding
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import STALLED_EVENTS, stalled_event, stalled_receipt
-from .continuation_recovery import HOST_APPROVAL, exhausted_model_retry
+from .continuation_external import ReleaseResult, pending_release
+from .continuation_recovery import HOST_APPROVAL, HOST_APPROVAL_LABELS, exhausted_model_retry
 from .continuation_state import ExecutionObservation, GatewayObservationPort, StateReconciler, gateway_observation
-from .run_events import read_observations
+from .run_events import read_delivery_observations, read_observations
 from .run_store import RunStore
 from .session_binding import terminal_state
 from .workflow import list_task_ids, list_workflow_ids, read_task_definition, read_workflow_definition
@@ -57,10 +58,13 @@ def _stalled_record(record: dict[str, Any], revision: int) -> dict[str, Any]:
             if reason in ('heat_approval_not_requested', 'host_approval_timeout', 'ci_not_triggered',
                           'automation_budget_exhausted', HOST_APPROVAL, BUDGET_PAUSE):
                 result['stalled_alert']['reason'] = reason
+            outcome = alert.get('outcome')
+            if reason == HOST_APPROVAL and isinstance(outcome, str) and outcome in HOST_APPROVAL_LABELS:
+                result['stalled_alert'].update(outcome=outcome, executed=False, fresh_permission_required=True)
     return result
 
 
-def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, Any] | None:
+def _current_stalled_alert(run: dict[str, Any], task: str | None, reason: str) -> dict[str, Any] | None:
     if task is None or run['task_states'][task] not in ('P', 'R'):
         return None
     control: dict[str, Any] = run.get('control') or {}
@@ -73,7 +77,11 @@ def _current_stalled_alert(run: dict[str, Any], task: str | None) -> dict[str, A
     if current := stalled_receipt(decisions, task, scope):
         revision, row = current
         if alert := _stalled_record(row, revision).get('stalled_alert'):
+            if reason == 'host_approval_pending' and alert.get('reason') == HOST_APPROVAL:
+                return None  # Mask the expired request, never clear its receipt on read.
             return {**alert, 'revision': revision}
+    if control.get('session_ended'):
+        return None
     if suspended := exhausted_model_retry(run, dict(task_name=task, **scope)):
         # Project the existing suspension, rather than committing an alert that would revoke manual retry.
         return dict(task_name=task, reason='model_retry_exhausted', timestamp=suspended.get('observed_at'),
@@ -86,14 +94,43 @@ def run_is_stalled(summary: dict[str, Any]) -> bool:
     return bool(summary.get('stalled_alert') or summary.get('wait_cause'))
 
 
-def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> dict[str, Any]:
+def _wait_label(reason: str, control: str, outcome: str) -> str | None:
+    if reason == 'host_approval_pending':
+        return '等待宿主审批'
+    if reason == HOST_APPROVAL:
+        return HOST_APPROVAL_LABELS.get(outcome, '等待宿主审批恢复')
+    ended = control == 'session_ended'
+    if reason == 'outstanding_operation' and ended:
+        return '等待外部结果 · 会话已结束'
+    labels = {'external_result_unconsumed': '外部结果已到（待消费）',
+              'external_result_pending_readback': '外部结果已到（待核实）'}
+    if reason in labels:
+        return labels[reason] + (' · 会话已结束' if ended else '')
+    return None
+
+
+def _release_receipt(root: Path, result: ReleaseResult) -> tuple[ReleaseResult, bool] | None:
+    # Bounded lookup, not a scan of every hook for every Run on the list path.
+    try:
+        rows = read_delivery_observations(root, result.run_id, result.snapshot_revision, result.delivery_id)
+        if not result.consumed(rows):
+            return result, False
+        earlier = read_delivery_observations(root, result.run_id, result.revision - 1, result.delivery_id)
+        return result, not result.consumed(earlier)
+    except (OSError, ValueError):
+        return None  # Cannot establish consumption; do not infer recovery.
+
+
+def _summary(run: dict[str, Any], observation: ExecutionObservation | None, root: Path) -> dict[str, Any]:
     states: dict[str, str] = run['task_states']
     tasks: list[dict[str, Any]] = run['definition']['tasks']
     active = next((node['id'] for node in tasks if states[node['id']] not in ('C', 'S')), None)
     control: dict[str, Any] = run.get('control') or {}
     binding: dict[str, Any] = control.get('binding') or {}
     state = states[active] if active is not None else 'S'
-    execution = StateReconciler.project(run, observation)
+    result = pending_release(run, active) if active and state == 'R' else None
+    receipt = _release_receipt(root, result) if result else None
+    execution = StateReconciler.project(run, observation, delivery=receipt)
     control_state = terminal_state(run)
     if control_state is None:
         if not binding:
@@ -106,9 +143,11 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
             control_state = 'reconnect_required'
         else:
             control_state = 'active'
-    stalled_alert = _current_stalled_alert(run, active)
+    stalled_alert = _current_stalled_alert(run, active, execution.reason)
     wait_cause = current_ci_blocker(run, active)
-    if control_state == 'active':
+    if label := _wait_label(execution.reason, control_state, (stalled_alert or {}).get('outcome', '')):
+        display_status = label
+    elif control_state == 'active':
         display_status = ('等待人工恢复' if execution.reason == BUDGET_PAUSE else
                           'Stalled' if stalled_alert or wait_cause else
                           _EXECUTION_LABELS.get(execution.state, _ACTIVE_LABELS['R']) if state == 'R' else
@@ -139,7 +178,7 @@ def _summary(run: dict[str, Any], observation: ExecutionObservation | None) -> d
 
 
 _PRIVATE_DECISION_FIELDS = frozenset((
-    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared'))
+    'retry_form', 'dashboard_response', 'interaction_result', 'stalled_alert_cleared', 'host_approval_wait_retained'))
 _BUDGET_RESET_FIELDS = ('kind', 'task_name', 'source', 'observed_at')
 
 
@@ -184,7 +223,7 @@ class Queries:
         observation = self.state_observer(run) if self.state_observer is not None else None
         if observation is None and self.gateway is not None:
             observation = gateway_observation(run, self.gateway)
-        return _summary(run, observation)
+        return _summary(run, observation, self.root)
 
     def workflow_list(self):
         return _view('workflow_list', workflows=list_workflow_ids(self.root))

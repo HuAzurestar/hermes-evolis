@@ -206,15 +206,12 @@ class ReleasePromotionTests(unittest.TestCase):
                 revision = dict(kind='checkout', task_name=promotion.STAGES[promotion.LAND],
                                 action='revise', promotion_revision=old_pinned)
                 decisions.append(revision)
-
                 def offer(call_id, result):
                     decisions.append(dict(kind='task_tool_finished', status='ok', tool_name=tool,
                                           call_id=call_id, result=result, **scope))
-
                 def approve(call_id):
                     decisions.append(dict(kind='interaction_result', approved_at=1000,
                                           development_approval=call_id, **scope))
-
                 offer('legacy', legacy)
                 self.assertIsNone(promotion.approval_context(snap, task, 'claim', legacy['clarify']['questions']))
                 fresh = promotion.approval(snap, action, facts)
@@ -321,7 +318,6 @@ class ReleasePromotionTests(unittest.TestCase):
         from evolis.asset_install import CAPABILITIES
         from evolis.continuation import Continuation
         from evolis.external_await import ExternalAwait
-
         root = self.work.parent / 'profile'
         assets = files('evolis.assets')
         for directory, names in {'workflow': [promotion.WORKFLOW], 'task': [
@@ -354,22 +350,16 @@ class ReleasePromotionTests(unittest.TestCase):
         repo = promotion.EVOLIS_REPO
         prs: dict[int, dict] = {}
         checks: dict[int, dict] = {}
-
         def read():
             return service.store.read(run_id)
-
         def submit(task, action, metadata=None):
             return checkout.submit(caller, task, action, metadata)
-
         def success(task, result):
             return submit(task, 'success', {'call_id': result['call_id']})
-
         def stage(tool, **args):
             return dispatch_task_tool(service, caller, promotion.STAGES[tool], tool, args)
-
         def run_review(candidate, verdict):
             from uuid import uuid4
-
             self.assertTrue(submit('review', 'claim')['accepted'])
             identity = {k: candidate[k] for k in ('pr_number', 'pr_url', 'head_sha', 'base_sha', 'tree_sha')}
             waiting = dict(identity, ready=False, state='review_in_progress',
@@ -380,12 +370,10 @@ class ReleasePromotionTests(unittest.TestCase):
             deliver = Mock(return_value=True)
             retry = verdict == 'PASS'
             failed = dict(waiting, state='review_run_not_successful', review_status='failed')
-            backup = dict(waiting, reviewer_id=backup_id,
-                          trigger_comment_id=str(uuid4()), review_run_id=str(uuid4()))
+            backup = dict(waiting, reviewer_id=backup_id, trigger_comment_id=str(uuid4()), review_run_id=str(uuid4()))
             states = iter(['failed', 'completed'] if retry else ['completed'])
             external = ExternalAwait(service, deliver, lambda: True,
                                      observe=lambda _root, _snapshot, target: {**target, 'review_status': next(states)})
-
             def dispatch_wait(turn, args, result):
                 initiated = dispatch_task_tool(service, caller, 'review', promotion.REVIEW, args,
                                                turn_id=turn, external=external)
@@ -396,14 +384,12 @@ class ReleasePromotionTests(unittest.TestCase):
                 wake = Continuation(service, deliver).consume(caller, turn + '-wake', deliver.call_args.args[0])
                 self.assertIn(promotion.REVIEW, wake['context'])
                 return stage(promotion.REVIEW)
-
             turn = f"dispatch-{candidate['pr_number']}"
             with patch('evolis.builtin_collaboration.review', side_effect=[waiting, failed if retry else outcome]):
                 result = dispatch_wait(turn, {}, waiting)
             if not retry:
                 return result
             self.assertEqual(result['review_status'], 'failed')
-
             def backup_provider(_root, _snapshot, _cwd, facts, authorize, *, reviewer_id, **kwargs):
                 self.assertTrue(kwargs['backup'])
                 self.assertEqual(reviewer_id, backup['reviewer_id'])
@@ -412,16 +398,13 @@ class ReleasePromotionTests(unittest.TestCase):
                     authorize(reserve=True, write_key=key)
                     return backup
                 return dict(backup, ready=True, state='approved', verdict='PASS')
-
             with patch('evolis.builtin_collaboration.review', side_effect=backup_provider):
                 return dispatch_wait(turn + '-backup', {'retry': True}, backup)
-
         def pr_for(number, candidate, draft=True):
             return dict(number=number, state='open', merged=False, draft=draft, node_id=f'node{number}',
                         mergeable=True, mergeable_state='clean',
                         head=dict(ref=candidate['branch'], sha=candidate['head_sha'], repo={'full_name': repo}),
                         base=dict(ref='develop', sha=candidate['base_sha'], repo={'full_name': repo}))
-
         def github(_cwd, path, *, body=None):
             if body:
                 self.assertTrue(body['draft'])
@@ -432,14 +415,12 @@ class ReleasePromotionTests(unittest.TestCase):
             if '?' in path:
                 return [{'number': 8}] if 8 in prs else []
             return prs[int(path.rsplit('/', 1)[-1])]
-
         def grant(task, offer):
             snap = read()
             service.store.commit(run_id, expected_revision=snap['revision'], task_states={},
                                  decision=dict(kind='clarify_result', task_name=task, binding_id='binding',
                                                claim_id=snap['control']['claims'][task]['claim_id'],
                                                approved_at=promotion.time.time(), development_approval=offer['call_id']))
-
         def merge_new(_cwd, path, sha):
             self.assertEqual((path, sha), (f'repos/{repo}/pulls/8', revised['head_sha']))
             if merge.call_count == 1:
@@ -452,12 +433,10 @@ class ReleasePromotionTests(unittest.TestCase):
             self.git('push', 'origin', 'develop')
             prs[8].update(state='closed', merged=True, merge_commit_sha=merged, merged_at='2026-12-02T15:50:07Z')
             return {'merged': True}
-
         def close_old(_cwd, path, **fields):
             self.assertEqual((path, fields), (f'repos/{repo}/pulls/7', {'state': 'closed'}))
             self.assertFalse(prs[7]['merged'])
             prs[7].update(fields)
-
         with (patch.object(promotion, 'github_origin', return_value=('fixture', repo)),
               patch.object(promotion.gh, '_origin'), patch.object(promotion.gh, '_gh', side_effect=github),
               patch.object(promotion, 'test_candidate') as test,
@@ -482,7 +461,6 @@ class ReleasePromotionTests(unittest.TestCase):
             prs[7] = pr_for(7, old_tests)
             old_verify = stage(promotion.VERIFY, pr_number=7)
             self.assertTrue(success(verify, old_verify)['accepted'])
-
             checks[7] = {'id': 1, 'status': 'completed', 'conclusion': 'success'}
             if native:
                 rejected = run_review(old_verify, 'FAIL')
@@ -499,14 +477,12 @@ class ReleasePromotionTests(unittest.TestCase):
                 checks[7] = {'id': 1, 'status': 'completed', 'conclusion': 'success'}
                 old_merge_offer = stage(promotion.LAND, merge=True)
                 grant(land, old_merge_offer)
-
                 snap = read()
                 prs[7].update(state='closed', merged=True)
                 with self.assertRaisesRegex(WorkspaceError, 'previous PR is merged'):
                     submit(land, 'revise', {'reason': 'too late'})
                 self.assertEqual(read(), snap)
                 prs[7].update(state='open', merged=False)
-
                 # An exact write intent must win over a later Checkout even if no
                 # GitHub response is available. Test on a read-only fork of the snapshot.
                 uncertain = {**snap, 'decisions': snap['decisions'] + [
@@ -515,7 +491,6 @@ class ReleasePromotionTests(unittest.TestCase):
                     with self.assertRaisesRegex(WorkspaceError, 'outstanding merge'):
                         submit(land, 'revise', {'reason': 'unknown merge outcome'})
                 self.assertEqual(read(), snap)
-
             self.git('switch', 'develop')
             self.version('0.2.12')
             (self.work / 'target-only.txt').write_text('new target content\n')
@@ -523,7 +498,6 @@ class ReleasePromotionTests(unittest.TestCase):
             self.git('push', 'origin', 'develop')
             prs[7] = pr_for(7, {**old_tests, 'base_sha': new_base})
             self.git('switch', plan['branch'])
-
             transition = submit('review' if native else land, 'revise', {'reason': 'fix review findings'})
             expected = {verify: 'P', land: 'C', **({'review': 'C'} if native else {})}
             self.assertEqual(transition['receipt']['task_states'], expected)
@@ -641,8 +615,7 @@ class ReleasePromotionTests(unittest.TestCase):
               patch('evolis.builtin_pipeline._release_ci', side_effect=[{'id': 8}, {'id': 9}, {'id': 9}, verified_ci]),
               patch('evolis.builtin_pipeline._evolis_checks', return_value=True),
               patch.object(promotion, 'approval', return_value=None),
-              patch.object(promotion, 'pr_facts', return_value=pr),
-              patch.object(promotion, 'check_ci_tree') as check,
+              patch.object(promotion, 'pr_facts', return_value=pr), patch.object(promotion, 'check_ci_tree') as check,
               patch.object(promotion.gh, '_ready_for_review', side_effect=ready),
               patch.object(promotion.gh, '_merge_exact', return_value={'merged': True}) as merge):
             def land():
@@ -666,8 +639,7 @@ class ReleasePromotionTests(unittest.TestCase):
         operator = {'request_id': 'operator-ready'}
         with (patch('evolis.builtin_pipeline._merge_permission', return_value=True),
               patch('evolis.builtin_pipeline._release_ci', return_value={'id': 9}),
-              patch('evolis.landing.ready_wait', return_value=(None, operator)),
-              patch('evolis.landing.time.sleep'),
+              patch('evolis.landing.ready_wait', return_value=(None, operator)), patch('evolis.landing.time.sleep'),
               patch.object(promotion, 'approval', return_value={'state': 'merge_approval_required'}) as approval,
               patch.object(promotion, 'pr_facts', return_value=pr),
               patch.object(promotion.gh, '_ready_for_review', side_effect=lambda *_: pr.update(draft=False)) as write,
@@ -693,25 +665,21 @@ class ReleasePromotionTests(unittest.TestCase):
         linked = dict(number=facts['pr_number'], head={'sha': head}, base={'sha': base, 'ref': facts['base_branch']})
         ci = dict(id=7, head_sha=head, event='pull_request', status='completed', conclusion='success', pull_requests=[])
         newer = dict(ci, id=8)
-        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={tree} parents={base} {head}"
+        log = f"release-integration\tRecord integration input\tUTC commit={'d'*40} tree={tree} parents={base} {head}"
         logs = {7: log, 8: log.replace(f'parents={base}', f"parents={'f'*40}")}
         reads = []
         runs = [ci]
-
         def release_runs(_cwd, url):
             self.assertIn('/actions/workflows/release-ci.yml/runs?', url)
             reads.append(pr['merged'])
             return {'workflow_runs': runs}
-
         def read_log(args, **_):
             return Mock(stdout=logs[int(args[3])])
-
         def merge(*_):
             pr.update(state='closed', merged=True, merge_commit_sha=merge_sha)
             runs[:] = [ci, newer, dict(ci, id=12, event='push'), dict(ci, id=11, head_sha='0'*40),
                        dict(ci, id=10, conclusion='failure'), dict(ci, id=9, status='in_progress')]
             return {'merged': True}
-
         tag = Mock(return_value=None)
         authorize = Mock()
         with (patch.object(promotion, '_origin'), patch.object(promotion, 'prior', return_value=facts),
@@ -751,7 +719,7 @@ class ReleasePromotionTests(unittest.TestCase):
 
     def test_check_ci_tree_requires_expected_step_tree_and_ordered_parents(self):
         facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
-        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={facts['tree_sha']} parents={facts['base_sha']} {facts['head_sha']}"
+        log = f"release-integration\tRecord integration input\tcommit={'d'*40} tree={'c'*40} parents={'a'*40} {'b'*40}"
         with patch.object(promotion.subprocess, 'run', return_value=Mock(stdout=log)):
             promotion.check_ci_tree(self.work, facts, {'id': 19})
         for wrong in (log.replace('Record integration input', 'Untrusted step'), log.replace('c'*40, 'e'*40),
@@ -760,9 +728,41 @@ class ReleasePromotionTests(unittest.TestCase):
                 with self.assertRaisesRegex(WorkspaceError, 'pinned integration tree'):
                     promotion.check_ci_tree(self.work, facts, {'id': 19})
 
+    def test_unknown_step_requires_exact_job_and_unbroken_log(self):
+        facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
+        stamp, run = '2026-12-14T14:54:16', dict(id=19, run_attempt=1)
+        done = dict(status='completed', conclusion='success')
+        step = dict(name='Record integration input', number=5, started_at=stamp+'Z', completed_at=stamp+'Z', **done)
+        job = dict(name='release-integration', id=77, run_id=19, run_attempt=1, head_sha='b'*40, steps=[step], **done)
+        command = "git show -s --format='commit=%H tree=%T parents=%P' HEAD"
+        record = f"commit={'d'*40} tree={'c'*40} parents={'a'*40} {'b'*40}"
+        rows = [stamp+'.3321047Z '+s for s in ('##[group]Run '+command, command, '##[endgroup]', record,
+                                              "##[group]Run python -m pip install 'tomli>=2,<3'")]
+        log = '\n'.join('release-integration\tUNKNOWN STEP\t'+s for s in rows)
+        with (patch.object(promotion.subprocess, 'run') as cli, patch.object(promotion.gh, '_gh') as api):
+            def verify(text=log, candidate=job, target=run):
+                cli.side_effect = [Mock(stdout=text), Mock(stdout='\n'.join(rows))]
+                api.return_value = dict(total_count=1, jobs=[candidate])
+                promotion.check_ci_tree(self.work, facts, target)
+            verify()
+            self.assertEqual(cli.call_args_list[0].args[0][-2:], ['--attempt', '1'])
+            api.assert_called_once_with(self.work, f"repos/{facts['repository']}/actions/runs/19/attempts/1/jobs")
+            self.assertEqual(cli.call_args.args[0][-1], f"repos/{facts['repository']}/actions/jobs/77/logs")
+            for bad in (log.replace('d'*40, 'e'*40), log.replace(command, 'echo'), log+'\n'+log,
+                        log.replace(record, '##[endgroup]\n'+record), log.replace('14:54:16', '14:54:18')):
+                self.assertRaises(promotion.CIIntegrationMismatch, verify, bad)
+            for delta in (dict(id=None), dict(name='other'), dict(run_id=20), dict(run_attempt=True),
+                        dict(run_attempt=2), dict(head_sha='a'*40), dict(status='queued'), dict(conclusion='failed'),
+                        dict(steps=[step, step]), dict(steps=[dict(step, started_at='0Z')]),
+                        dict(steps=[dict(step, status='in_progress')]), dict(steps=[dict(step, conclusion='failure')])):
+                self.assertRaises(promotion.CIIntegrationMismatch, verify, log, dict(job, **delta))
+            self.assertRaises(promotion.CIIntegrationMismatch, verify, log, job, {'id': 19})
+            api.side_effect = promotion.gh.TransientNetworkError('offline')
+            self.assertRaises(promotion.gh.TransientNetworkError, verify)
+
     def test_check_ci_tree_honors_frozen_credentials(self):
         facts = dict(repository=promotion.EVOLIS_REPO, tree_sha='c'*40, base_sha='a'*40, head_sha='b'*40)
-        log = f"integration\tRecord integration input\tUTC commit={'d'*40} tree={facts['tree_sha']} parents={facts['base_sha']} {facts['head_sha']}"
+        log = f"release-integration\tRecord integration input\tcommit={'d'*40} tree={'c'*40} parents={'a'*40} {'b'*40}"
         ref = 'EVOLIS_GITHUB_TOKEN_FIXTURE'
         scope = {'execution_scope': {'project_context': {'github_token_ref': ref}}}
         with (patch.dict(os.environ, {'GH_TOKEN': 'ambient', ref: 'scoped',

@@ -352,7 +352,7 @@ def read_landing(cwd, pr, facts, *, methods, expected_tree=None, git=_git):
         url = facts['policy']['url']
         git(tmp, 'remote', 'add', 'origin', url)
         gh._origin(tmp, url)
-        git(tmp, 'fetch', '--no-tags', 'origin', gh._ref(tmp, facts['policy']['base_branch']))
+        git(tmp, 'fetch', '--no-tags', '--filter=blob:none', 'origin', gh._ref(tmp, facts['policy']['base_branch']))
         tip = git(tmp, 'rev-parse', 'FETCH_HEAD^{commit}')
         git(tmp, 'merge-base', '--is-ancestor', merged, tip)
         parents = git(tmp, 'rev-list', '--parents', '-1', merged).split()

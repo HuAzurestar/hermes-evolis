@@ -10,6 +10,8 @@ from sqlite3 import Error as SQLiteError
 
 from dotenv.parser import parse_stream
 
+from evolis.adapters.hermes.wake_lease import lease_status
+from evolis.adapters.hermes.wake_state import LEASE_SECONDS
 from evolis.core.config.environment import MASTER_KEY_ENV, environment_value, github_token_reference
 from evolis.core.config.migrate import legacy_dotenv_names
 from evolis.core.config.profile import is_managed
@@ -125,6 +127,12 @@ def _checks(profile: Path, name: str) -> list[str]:
                        'and interrupted transactions before attempting recovery; do not delete the vault.',
     }[vault_health(profile)]
     lines = [vault, *_grant_checks(profile), *_dotenv_checks(profile, name)]
+    lease = lease_status(profile, LEASE_SECONDS)
+    if warning := lease.get('warning'):
+        lines.append(f"WARNING: {warning}: wake.lease pid={lease['pid']} "
+                     f"running={lease['running_plugin_version'] or 'unknown'} "
+                     f"installed={lease['installed_plugin_version'] or 'unknown'}. "
+                     f"External CI monitoring may be incomplete. {lease['action']}")
     if environment_value('EVOLIS_ALLOW_LOCAL_CLI_WAKE') is not None:
         lines.append('WARNING: EVOLIS_ALLOW_LOCAL_CLI_WAKE is deprecated. '
                      'Set allow_local_cli_wake in the Profile evolis.yaml instead.')

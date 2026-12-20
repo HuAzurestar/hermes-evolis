@@ -16,6 +16,9 @@ from ...core.config.environment import environment_value
 from ...core import run_events
 from ...core.run_store import RunConflictError
 from ...core.session_binding import ControlDenied, require_current_turn, require_execution, terminal_state
+from . import development_await as dev_ci
+from .external_await_observation import current_release, local_wake_outcome, observe_receipts
+from .external_wake_cli import wake_guard
 from .promotion_await import (DURABLE, PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target,
                               reconcile_outbox, release_delivery_id, release_engine, release_readback, trigger)
 from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
@@ -52,12 +55,8 @@ class Observer:
 
 @dataclass(frozen=True)
 class RoleObservation:
-    """Verified read-only facts from a role adapter. None means unknown/stale.
-
-    Use 'pending' with a stable progress_key (not a poll timestamp) for live
-    work. Actionable events use the provider event's stable ID as event_id.
-    Summaries are data only; never include credentials or raw report bodies.
-    """
+    """Read-only role facts: stable progress/event IDs, no credentials or raw reports.
+    Pending must use a progress key, never a poll timestamp."""
     kind: str
     progress_key: str
     summary: str
@@ -96,6 +95,8 @@ OBSERVERS = {
                               ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
     'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values()),
                           action='external_role', identity='child_issue_id'),
+    dev_ci.PROVIDER: Observer(dev_ci.LAND, dev_ci.target, lambda *_: None, (dev_ci.LAND,),
+                              action='external_development', identity='source_id'),
     PROMOTION_RELEASE: Observer(PROMOTION_LAND, lambda *_: None, lambda *_: None, (PROMOTION_LAND,),
                                 action='external_release', identity='source_id'),
 }
@@ -131,6 +132,8 @@ def external_candidate(snapshot, task):
                 and row.get('status') == 'finished' and _owns(snapshot, row, 'R')):
             return row
         if row['kind'] == 'external_operation_finished' and row['task_name'] == task and _owns(snapshot, row, 'R'):
+            if row.get('provider') in (PROMOTION_RELEASE, dev_ci.PROVIDER):
+                return current_release(snapshot, task)
             observer = OBSERVERS.get(row.get('provider'))
             if not observer or any(d['kind'] == 'task_tool_finished' and d.get('task_name') == task
                                   and d.get('binding_id') == row['binding_id'] and d.get('claim_id') == row['claim_id']
@@ -146,15 +149,6 @@ def _valid_role_event_id(value):
     return isinstance(value, str) and 0 < len(value) <= 1024
 
 
-def _local_wake_outcome(store, snapshot, delivery_id, receipt):
-    # Gateway admission schedules delivery; consumption is recorded by the recipient.
-    if receipt.get('status') == 'scheduled' and receipt.get('reason') == 'gateway_admitted':
-        return True, 'gateway_admitted'
-    current = store.read(snapshot['run_id'])
-    consumed = any(row['kind'] == 'delivery_consumed' and row.get('delivery_id') == delivery_id
-                   for row in run_events.read_observations(store, current))
-    return (True, None) if consumed else (False, receipt.get('reason', 'cli_resume_refused'))
-
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
     if config_store is None:
@@ -164,9 +158,7 @@ def resume_profile_session(root, session_id, message, *, config_store=None):
                                 legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
 class ExternalAwait:
-    pack_dispatch: object | None = None
-    pack_baseline: object | None = None
-    pack_subset: object | None = None
+    pack_dispatch = pack_baseline = pack_subset = None
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
                  resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding, self.store, self.deliver, self.available = binding, binding.store, deliver, available
@@ -189,6 +181,7 @@ class ExternalAwait:
         self.wake_state, self.lease = WakeState(binding.profile_root, clock=self.clock), WakeLease(binding.profile_root)
         self._scope_instance, self.wake_handlers = uuid4().hex, {}
         self._release_engine = self._journal = None
+
 
     def register_wake_handler(self, name, handler):
         """Register a trusted in-process handler before supervise; never load from a request."""
@@ -266,6 +259,10 @@ class ExternalAwait:
         target = self.observers['multica-review'].target(self.binding.profile_root, pending, 'review',
                                                        receipt['claim_id'], receipt['call_id'])
         return self._wait(pending, caller, 'review', turn_id, 'multica-review', target)
+
+    def development_wait(self, snapshot, caller, receipt, turn_id):
+        target = dev_ci.target(snapshot, receipt)
+        return self._wait(snapshot, caller, 'landing', turn_id, dev_ci.PROVIDER, target) if target else None
 
     def promotion_landing_wait(self, snapshot, caller, receipt, turn_id):
         if target := promotion_landing_target(snapshot, receipt):
@@ -369,6 +366,7 @@ class ExternalAwait:
     def _sweep_locked(self):
         self.wake_state.drain(self.store, self.wake_handlers, self.stopped)
         self._journal = reconcile_outbox(self.binding.profile_root, self.store, _owns, self._journal)
+        dev_ci.drain(self._journal, self.store, _owns)
         for snapshot in self.store.list_runs():
             if self.stopped.is_set():
                 break
@@ -395,10 +393,11 @@ class ExternalAwait:
         if not op or not _owns(snapshot, op, 'Q'):
             return
         disconnected = control.get('session_ended') and not detached_local(control)
-        if disconnected and op.get('provider') not in DURABLE:
-            return
         observer = self.observers.get(op.get('provider'))
-        if not observer:
+        if not observer or disconnected and op.get('provider') not in (*DURABLE, dev_ci.PROVIDER):
+            return
+        if op.get('provider') == dev_ci.PROVIDER:
+            dev_ci.reconcile(self, snapshot, op, disconnected)
             return
         result = self._read_release(snapshot, op) if op.get('provider') in DURABLE else observer.observe(
             self.binding.profile_root, snapshot, op['target'])
@@ -410,8 +409,7 @@ class ExternalAwait:
             if observed is None:
                 return
             result, event = observed
-        # CAS against the exact revision that authorized the provider read.
-        # The result, unchanged claim, R and durable wake ID publish together.
+        # CAS publishes the result, unchanged claim, R and wake ID at the provider read revision.
         fid = release_delivery_id(op) if op.get('provider') in DURABLE else uuid4().hex
         finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
                       stop_revision=control.get('stop_revision'))
@@ -437,18 +435,19 @@ class ExternalAwait:
         caller = Caller(binding['session_id'], binding['session_key'])
         candidate, finish = _candidate(snapshot, caller, detached_external=offline)
         if not candidate or not finish or candidate['action'] not in (
-                'external_review', 'external_role', 'external_release', 'child_result'):
+                'external_review', 'external_role', 'external_release', 'external_development', 'child_result'):
             return
         if candidate['action'] == 'external_review':
             initial_target = review_wait_target(self.binding.profile_root, snapshot, candidate['task_name'],
                                                 candidate['claim_id'], finish['target']['request_call_id'])
             if initial_target != finish['target']:
                 return
-        did = finish['delivery_id']
+        did, release = finish['delivery_id'], finish.get('provider') in (*DURABLE, dev_ci.PROVIDER)
         offer = {'candidate': candidate, 'delivery_id': did}
-        received = {'delivery_consumed'} | ({'delivery_accepted'} if finish.get('provider') in DURABLE else set())
-        if any(e.get('delivery_id') == did and e['kind'] in received
-               for e in run_events.read_observations(self.store, snapshot)):
+        received = {'delivery_consumed', 'delivery_accepted'} if release else {'delivery_consumed'}
+        events = run_events.read_observations(self.store, snapshot)
+        if any(e.get('delivery_id') == did and e['kind'] in received for e in events):
+            observe_receipts(snapshot, finish, events, WAKE_RETRY_SECONDS)
             return
         now = self.clock()
         scope = self.scope(snapshot)
@@ -465,21 +464,20 @@ class ExternalAwait:
                     and _candidate(current, caller, run_events.read_observations(self.store, current),
                                    detached_external=offline)[0] == candidate)
 
-        scheduled, channel, failure = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        scheduled, channel, reason = self._deliver_external(snapshot, binding, did, _message(did), still_current)
+        if scheduled and (channel == 'native' or (release and reason == 'gateway_admitted')):
+            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
         now = self.clock()
         delay = WAKE_RETRY_SECONDS if scheduled else min(WAKE_MAX_SECONDS, max(WAKE_RETRY_SECONDS, previous_delay * 2))
         facts = {'kind': 'external_wake_attempt', 'operation_id': finish['operation_id'], 'delivery_id': did,
                  'task_name': candidate['task_name'], 'session_id': binding['session_id'], 'at': now,
                  'provider': finish.get('provider'), 'channel': channel,
-                 'status': 'scheduled' if scheduled else 'refused', 'reason': failure,
+                 'status': 'scheduled' if scheduled else 'refused', 'reason': reason,
                  'backoff_seconds': delay, 'next_retry_at': now + delay, 'transport_scope': scope}
         self.wake_state.record(snapshot['run_id'], did, scope, facts)
-        if scheduled and channel == 'native':
-            run_events.record_delivery(self.store, snapshot, offer, 'delivery_accepted', finish['origin_turn_id'])
+
     def _deliver_external(self, snapshot, binding, did, message, still_current):
-        rid = snapshot['run_id']
-        route = wake_request_scope(snapshot)
-        offline = route == 'cli_resume'
+        offline = (route := wake_request_scope(snapshot)) == 'cli_resume'
         scheduled, failure = False, None
         if not offline:
             try:
@@ -489,11 +487,12 @@ class ExternalAwait:
         channel = 'cli_resume' if offline else 'native'
         if not scheduled and failure is None:
             failure = 'detached_local_session' if offline else 'native_refused'
-            if self._may_resume(route) and still_current(self.store.read(rid)):
-                fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            if self._may_resume(route) and still_current(self.store.read(snapshot['run_id'])):
+                with wake_guard(lambda: still_current(self.store.read(snapshot['run_id']))):
+                    fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
                 if fallback.get('reason') != 'disabled' and fallback.get('status') not in ('disabled', 'not_local'):
                     channel = 'cli_resume'
-                    scheduled, failure = _local_wake_outcome(self.store, snapshot, did, fallback)
+                    scheduled, failure = local_wake_outcome(self.store, snapshot, did, fallback)
         return scheduled, channel, failure
 
     def _may_resume(self, route):

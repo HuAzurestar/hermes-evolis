@@ -41,7 +41,7 @@ This is an outbox handoff, not a transaction spanning SQLite and Run JSON.
 
 Not switched here: plugin/daemon assembly, removal of legacy I/O, numbered
 storage migration coordination with POLA-234, authenticated driver selection,
-status API/UI and real isolated Ready PR plus live Hermes acceptance. Cut over
+live status probes and real isolated Ready PR plus live Hermes acceptance. Cut over
 all wake routes for a given claim together under the existing owner lease.
 
 With the candidate installed, `python -m unittest discover -s tests -p test_gateway_delivery.py`
@@ -49,3 +49,29 @@ uses isolated fixtures. `python tests/gateway_ci_probe.py` additionally makes
 public GETs to the pinned PR #225. This checks historical CI and the closed-PR
 refusal separately; only the refusal is handed to the loopback Hermes peer.
 Neither probe demonstrates a live Ready transition or real Hermes admission.
+
+## Read-only operation history
+
+`GET /api/v1/profiles/{profile}/gateway/operations` and its `/{operation_id}`
+detail accept `window_hours` (1–720, default 24) and `endpoint` (`gateway`,
+`github`, `hermes`, `multica`). The id is a Profile- and source-scoped digest,
+not a delivery token. Both reads recompute the rolling window. An operation is
+included by its last known UTC observation; earlier steps can supply context.
+Undated steps sort last and are not proof of relative order. A disappearing
+row may have aged out. The list shows the newest 200; `truncated` also flags
+source budgets (2,048 rows per query, 256 recent Run files / 32 MiB). `partial`
+indicates incomplete evidence, e.g. an unreadable journal or a missing index.
+
+| Source | Authority and limit |
+| --- | --- |
+| `gateway_operations` + `gateway_events` | Ledger state and recorded transitions; submit intent is not delivery. |
+| `await_engine/awaits.sqlite3` | Last persisted CI state, selected attempt and retained errors, not every poll. Match original operation, target, start, session and scope; never use the next due time as a receipt. |
+| Committed Run decisions | Delegation, waits, terminal readback, local abort, host blocks and wake registration. Pair by operation and owner, not proximity. A review execution is not a verdict. |
+| `wake.sqlite3` + exact Run event files | Last attempt per transport, then independently recorded acceptance/rejection/consumption. Validate delivery, binding, Task and revision. A wake can be inspected separately as well as within its originating wait. |
+| Trajectory metadata index | Exact revision observation times, Multica child spans and Hermes approval hooks. No payload reads. Pair approval events only with session, turn and tool-call identity; no inference from a later successful tool. |
+
+This is a projection of retained evidence, not a new writer or a single
+transaction across stores. Missing historical records cannot be backfilled by
+GET. It does not contact a provider, probe session health, respond to an
+approval, repair a database or reissue a wake. Approval responses not recorded
+by the host remain unknown. Use the existing owner for recovery.

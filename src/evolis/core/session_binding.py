@@ -426,7 +426,7 @@ class SessionBinding:
         from ..workflows.development.development_entry import LOCAL_WORKFLOW, WORKFLOWS, development_selection
         from ..workflows.release_promote.release_promotion import WORKFLOW as PROMOTION, source_run_for_issue
         from .config.project_context import freeze_project_context, load_projects, pin_project_registry
-
+        # deprecated (POLA-247): direct connector and workflow routing; freeze until G5 migration.
         services = EntryServices(
             development_workflows=(*WORKFLOWS, LOCAL_WORKFLOW), promotion_workflow=PROMOTION,
             promotion_repository=EVOLIS_REPO,

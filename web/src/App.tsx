@@ -11,7 +11,9 @@ import { CurrentSession } from "./pages/OpenSession.js";
 import ReleaseNotice from "./ReleaseNotice.js";
 import { parseRoute, profileRunsPath, profileScope } from "./route.js";
 import { ThemePicker } from "./ThemePicker.js";
+import Train, { trainQuery, trainPreview } from "./pages/Train.js";
 
+const Gateway = lazy(() => import("./pages/gateway/Gateway.js"));
 const Runs = lazy(() => import("./pages/Runs.js"));
 const Trace = lazy(() => import("./pages/Trace.js"));
 const Insights = lazy(() => import("./pages/Insights.js"));
@@ -142,6 +144,13 @@ function useDashboardLocation() {
 export default function App() {
   const location = useDashboardLocation();
   const route = parseRoute(location.split("?", 1)[0]);
+  // From Runs, warm only the scoped read-only graph. Never prefetch mutations,
+  // planning, or information for an unselected Profile.
+  const fromRuns = route?.page === "runs" ? route.profile : undefined;
+  useEffect(() => {
+    if (fromRuns && !document.hidden)
+      void client.query(trainPreview(fromRuns)).catch(() => undefined);
+  }, [fromRuns]);
   if (!route)
     return (
       <main>
@@ -149,12 +158,22 @@ export default function App() {
       </main>
     );
   const { profile, root, page } = route;
+  // The existing Runs shell supports deep links and reloads under both mounts.
+  const gateway =
+    page === "runs" &&
+    new URLSearchParams(window.location.search).get("desk") === "gateway";
   const scope = profileScope(root);
   const props = { profile, root };
+  const previewTrain = () => {
+    if (page !== "train")
+      void client.query(trainQuery(profile)).catch(() => undefined);
+  };
   const nav = [
     ["runs", "Runs"],
+    ["train", "Train"],
     ["insights", "Insights"],
     ["approvals", "Approvals & input"],
+    ["gateway", "Gateway"],
     ["system", "System"],
     ["projects", "Projects"],
   ] as const;
@@ -173,14 +192,19 @@ export default function App() {
             {nav.map(([key, label]) => (
               <a
                 key={key}
+                onPointerEnter={key === "train" ? previewTrain : undefined}
+                onFocus={key === "train" ? previewTrain : undefined}
                 href={
-                  key === "projects"
-                    ? `${scope}/next/projects`
-                    : `${root}/${key}`
+                  key === "gateway"
+                    ? `${root}/runs?desk=gateway`
+                    : key === "projects"
+                      ? `${scope}/next/projects`
+                      : `${root}/${key}`
                 }
                 className="rounded-md px-3 py-2 text-sm font-medium text-slate-700 no-underline hover:bg-slate-100 aria-[current=page]:bg-slate-100"
                 aria-current={
-                  key === (page === "trace" ? "runs" : page)
+                  key ===
+                  (gateway ? "gateway" : page === "trace" ? "runs" : page)
                     ? "page"
                     : undefined
                 }
@@ -211,8 +235,12 @@ export default function App() {
           key={location}
           fallback={<p role="status">Loading Dashboard…</p>}
         >
-          {page === "runs" ? (
+          {gateway ? (
+            <Gateway {...props} />
+          ) : page === "runs" ? (
             <Runs {...props} />
+          ) : page === "train" ? (
+            <Train {...props} />
           ) : page === "trace" ? (
             <Trace {...props} runId={route.runId} />
           ) : page === "insights" ? (

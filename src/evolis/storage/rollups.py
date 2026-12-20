@@ -16,9 +16,10 @@ from time import monotonic
 from typing import get_args
 
 from ..ports.trajectory import ErrorClass, FrictionCode, TrajectoryEvent  # noqa: TID252 - relocatable Hermes payload
+from .rollup_wal import ensure_wal, writer_folders
 
 __all__ = ['indexed', 'stop_index', 'refresh', 'notify_run_published', 'read_index', 'dimensions', 'metric_values',
-           'installed_version']
+           'installed_version', 'source_stamp']
 
 _LOG = logging.getLogger(__name__)
 _RUN = re.compile(r'[0-9a-f]{32}')
@@ -44,6 +45,7 @@ CREATE TABLE IF NOT EXISTS runs_lite (
     created_at TEXT, updated_at TEXT, status_label TEXT, answerable INTEGER NOT NULL,
     waiting_since TEXT, answer_deadline TEXT, lease_session TEXT, ended_at TEXT
 );
+CREATE TABLE IF NOT EXISTS run_disclosure (run_id TEXT PRIMARY KEY, source TEXT NOT NULL, projection TEXT);
 CREATE INDEX IF NOT EXISTS lite_created ON runs_lite (created_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS lite_updated ON runs_lite (updated_at DESC, run_id);
 CREATE INDEX IF NOT EXISTS lite_workflow ON runs_lite (workflow, state);
@@ -61,15 +63,7 @@ CREATE TABLE IF NOT EXISTS billing (dimension TEXT, day TEXT, workflow TEXT, ver
 _COLUMNS = ('run_id', 'revision', 'source', 'workflow', 'version', 'repository', 'state', 'control_state',
             'activity', 'current_task', 'created_at', 'updated_at', 'status_label', 'answerable', 'waiting_since',
             'answer_deadline', 'lease_session', 'ended_at')
-_UPSERT = '''INSERT INTO runs_lite VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-ON CONFLICT(run_id) DO UPDATE SET
-    revision=excluded.revision, source=excluded.source, workflow=excluded.workflow, version=excluded.version,
-    repository=excluded.repository, state=excluded.state, control_state=excluded.control_state,
-    activity=excluded.activity, current_task=excluded.current_task, created_at=excluded.created_at,
-    updated_at=excluded.updated_at, status_label=excluded.status_label, answerable=excluded.answerable,
-    waiting_since=excluded.waiting_since, answer_deadline=excluded.answer_deadline,
-    lease_session=excluded.lease_session, ended_at=excluded.ended_at
-WHERE excluded.revision >= runs_lite.revision AND excluded.source != runs_lite.source'''
+_REPLACE = 'INSERT OR REPLACE INTO runs_lite VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 _WORKERS = {}
 _LOCK = Lock()
 
@@ -142,37 +136,43 @@ def _run_facts(counts, row, sign):
 def _write_runs(db, changed, removed=()):
     db.execute('BEGIN IMMEDIATE')
     counts = Counter()
-    run_ids = (*removed, *(new['run_id'] for new in changed))
-    old_rows = {run_id: db.execute('SELECT * FROM runs_lite WHERE run_id=?', (run_id,)).fetchone()
-                for run_id in run_ids}
+    select = 'SELECT * FROM runs_lite WHERE run_id=?'
     if removed:
         _reset_events(db)
     for run_id in removed:
-        if old := old_rows[run_id]:
+        if old := db.execute(select, (run_id,)).fetchone():
             _run_facts(counts, old, -1)
             db.execute('DELETE FROM runs_lite WHERE run_id=?', (run_id,))
+            db.execute('DELETE FROM run_disclosure WHERE run_id=?', (run_id,))
     for new in changed:
-        if not db.execute(_UPSERT, [new.get(key) for key in _COLUMNS]).rowcount:
+        old = db.execute(select, (new['run_id'],)).fetchone()
+        # Revision check and both projection writes share the immediate writer lock.
+        if old and old['revision'] > new['revision']:
             continue
-        if old := old_rows[new['run_id']]:
+        db.execute('INSERT OR REPLACE INTO run_disclosure VALUES (?, ?, ?)',
+                   (new['run_id'], new['source'], new.get('disclosure')))
+        if old and old['source'] == new['source']:
+            continue  # Backfilled disclosure for a pre-upgrade row, no change to totals.
+        if old:
             _run_facts(counts, old, -1)
             if any(old[key] != new[key] for key in ('workflow', 'version', 'repository')):
                 _reset_events(db)
+        db.execute(_REPLACE, [new.get(key) for key in _COLUMNS])
         _run_facts(counts, new, 1)
     _delta(db, counts)
 
 
-def _fingerprint(info):
+def source_stamp(info):
     # Access time is deliberately excluded: reads can update it.
     return ':'.join(map(str, (info.st_mtime_ns, info.st_ctime_ns, info.st_ino, info.st_size)))
 
 
 def _changed_run(root, path, run_id, before, project):
-    source = _fingerprint(info := path.stat())
+    source = source_stamp(info := path.stat())
     if source == before:
         return None
     new = project(root, run_id, info.st_mtime)
-    if _fingerprint(path.stat()) != source:
+    if source_stamp(path.stat()) != source:
         raise OSError('Run changed during indexing')
     return new | {'source': source}
 
@@ -181,7 +181,8 @@ def _scan(root, db, project):
     runs = root / 'evolis' / 'runs'
     if not runs.is_dir():
         return False
-    prior = dict(db.execute('SELECT run_id, source FROM runs_lite'))
+    prior = dict(db.execute('''SELECT r.run_id, COALESCE(d.source, '') FROM runs_lite r
+        LEFT JOIN run_disclosure d ON d.run_id=r.run_id AND d.source=r.source'''))
     invalid = False
     changed = []
     with os.scandir(runs) as entries:
@@ -420,20 +421,19 @@ def _sync_v1(root, db, safe):
 
 def refresh(root, project, safe):
     """One background reconciliation. Metadata checks never parse unchanged snapshots."""
-    folder = root / 'evolis'
-    if not folder.is_dir():
-        return
-    with closing(sqlite3.connect(folder / _INDEX, timeout=0.25)) as db:
-        db.row_factory = sqlite3.Row
-        if db.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
-            db.execute('PRAGMA journal_mode=WAL')
-        db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
-        runs_pending = _scan(root, db, project)
-        v1_pending = _sync_v1(root, db, safe)
-        events_pending = _sync_events(root, db, safe)
-        with db:
-            _set(db, 'runs_complete', int(not runs_pending))
-            _set(db, 'insights_complete', int(not runs_pending and not events_pending and not v1_pending))
+    for folder, staging in writer_folders(root / 'evolis', _INDEX):
+        with closing(sqlite3.connect(folder / _INDEX, timeout=0.25)) as db:
+            ensure_wal(db)
+            if staging:
+                continue  # Close the WAL seed before publication.
+            db.row_factory = sqlite3.Row
+            db.executescript('BEGIN IMMEDIATE;\n' + _SCHEMA + '\nCOMMIT;')
+            runs_pending = _scan(root, db, project)
+            v1_pending = _sync_v1(root, db, safe)
+            events_pending = _sync_events(root, db, safe)
+            with db:
+                _set(db, 'runs_complete', int(not runs_pending))
+                _set(db, 'insights_complete', int(not runs_pending and not events_pending and not v1_pending))
 
 
 class _Worker:

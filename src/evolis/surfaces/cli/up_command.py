@@ -1,12 +1,14 @@
 """Discover installed hosts and prepare a local diagnostic Profile."""
 
 import os
+import re
 import shutil
 import stat
 import subprocess
 import sys
 from importlib import import_module
 from pathlib import Path
+from uuid import uuid4
 
 from evolis.adapters.hermes.lifecycle_payload import LifecycleError
 from evolis.core.config.environment import environment_value
@@ -17,6 +19,7 @@ from .config_command import select_profile
 __all__ = ['add_up_parser', 'up_command']
 
 _HOSTS = {'Hermes': 'hermes', 'Claude Code': 'claude', 'Pi': 'pi'}
+_MAX_PORT = 65535
 
 
 def add_up_parser(commands) -> None:
@@ -91,6 +94,9 @@ def _initialize(home: Path) -> None:
     else:
         # Exclusive creation never blesses a pre-existing directory or file.
         _create_file(home / OWNER_FILE, OWNER)
+    settings = home / 'evolis.yaml'
+    if os.path.lexists(settings):
+        _regular_owned_file(settings)
     config = home / 'config.yaml'
     try:
         _create_file(config, b'{}\n')
@@ -101,6 +107,27 @@ def _initialize(home: Path) -> None:
 def _create_file(path: Path, data: bytes) -> None:
     with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'wb') as stream:
         stream.write(data)
+
+
+def _start_services(home: Path, lifecycle) -> str:
+    client = import_module('evolis.surfaces.daemon.client')
+    rpc = import_module('evolis.contracts.rpc')
+    url = lifecycle.start_dashboard(home)
+    endpoint = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})/', url)
+    if not endpoint or int(endpoint[1]) > _MAX_PORT:
+        raise RuntimeError('Dashboard did not return a valid local address')
+    # A handshake alone does not prove that a reused worker serves the status tool.
+    context = rpc.CallContext(session_id=f'up-{uuid4().hex}', turn_id='startup', call_id='health')
+    request = rpc.ToolProxyParams(context=context, name='evolis_daemon_status', arguments={})
+    daemon = client.LocalRPCClient(lifecycle.socket_path(home), timeout=2.0)
+    try:
+        status = daemon.call_tool(request).output
+    except rpc.ProtocolError:
+        raise RuntimeError('Daemon health check failed; check the Profile daemon and retry `evolis up`') from None
+    version = status.get('rpc_version') if isinstance(status, dict) else None
+    if type(version) is not int or version != rpc.PROTOCOL_VERSION or status.get('status') != 'ready':
+        raise RuntimeError('Daemon not ready or incompatible; check its version before retrying `evolis up`')
+    return url
 
 
 def up_command(args, *, on_missing) -> int:
@@ -115,7 +142,7 @@ def up_command(args, *, on_missing) -> int:
         home = _target(args.profile, args.profile_root, hosts['Hermes'])
         _initialize(home)
         sys.stdout.write(f'Managed Profile: {home}\n')
-        url = lifecycle.start_dashboard(home)
+        url = _start_services(home, lifecycle)
     except ModuleNotFoundError as exc:
         return on_missing(exc)
     except (ValueError, RuntimeError, LifecycleError, subprocess.SubprocessError) as exc:
@@ -127,4 +154,5 @@ def up_command(args, *, on_missing) -> int:
     except KeyboardInterrupt:
         return 130
     sys.stdout.write(f'Daemon: running (diagnostics only)\nDashboard: {url}\n')
+    sys.stderr.write(f'Optional setup: {url}integrations (connections), {url}projects (repositories)\n')
     return 0

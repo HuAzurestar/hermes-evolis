@@ -47,22 +47,24 @@ class AwaitEngine:
         if state.readback is not None or now < state.due_at:
             return state
         deadline = state.started_at + state.spec.timeout
-        startup = min(deadline, state.started_at + START_PROBE_SECONDS)
-        limit = startup if not state.started else deadline
         nxt = replace(state, revision=state.revision + 1)
-        if now >= limit:
-            return self.store.commit(self._expired(nxt))
+        # A missed startup sweep is not evidence of a missed trigger. Only the
+        # original operation deadline can preempt a due observation.
+        if now >= deadline:
+            return self.store.commit(self._timeout(nxt))
         target: Mapping[str, str] = MappingProxyType(state.spec.target | state.identity)
-        obs = self.observers[state.spec.kind].observe(target, budget=min(15, limit - now))
+        obs = self.observers[state.spec.kind].observe(target, budget=min(15, deadline - now))
         ended = self.clock()
+        if ended >= deadline:
+            return self.store.commit(self._timeout(nxt))
         if any(k in state.spec.target or (k in state.identity and state.identity[k] != v)
                for k, v in obs.identity.items()):
             obs = Observation('mid_failed', 'external_identity_changed',
                               'Observer returned a different identity.',
                               suggested_action='Reconcile the pinned external run before continuing.')
-        return self.store.commit(self._advance(nxt, obs, ended, limit, deadline))
+        return self.store.commit(self._advance(nxt, obs, ended, deadline))
 
-    def _advance(self, state: AwaitState, obs: Observation, now: float, limit: float, deadline: float) -> AwaitState:
+    def _advance(self, state: AwaitState, obs: Observation, now: float, deadline: float) -> AwaitState:
         if obs.identity:
             state = replace(state, identity={**state.identity, **obs.identity})
         if obs.status == 'passed':
@@ -72,39 +74,40 @@ class AwaitEngine:
         if obs.status == 'draft':
             return _finish(state, 'failed', obs, 'ci_not_triggered')
         if obs.status in ('retryable', 'rate_limited'):
-            return self._retry(state, obs, now, limit)
+            return self._retry(state, obs, now, deadline)
         state = replace(state, started=state.started or obs.status == 'running', errors=())
-        limit = deadline if state.started else limit
+        limit = deadline if state.started else state.started_at + START_PROBE_SECONDS
         if now >= limit:
-            return self._expired(state)
-        return replace(state, due_at=min(limit, now + self.poll_interval))
+            return self._missing(state)
+        return replace(state, due_at=min(deadline, limit, now + self.poll_interval))
 
     def _retry(self, state: AwaitState, obs: Observation, now: float, limit: float) -> AwaitState:
         errors = (*state.errors, {**obs.facts, 'cause': obs.cause, 'status': obs.status,
                                  'summary': obs.evidence_summary})
         state = replace(state, errors=errors)
         policy = state.spec.retry_policy
-        if len(errors) >= min(policy.max_retries + 1, state.spec.circuit_policy.failure_threshold) or now >= limit:
+        if len(errors) >= min(policy.max_retries + 1, state.spec.circuit_policy.failure_threshold):
             return _finish(state, 'degraded', obs, 'provider_unavailable')
         delay = min(policy.max_delay, policy.initial_delay * 2 ** (len(errors) - 1))
         return replace(state, due_at=min(limit, now + delay))
 
-    def _expired(self, state: AwaitState) -> AwaitState:
+    def _timeout(self, state: AwaitState) -> AwaitState:
         if state.errors:
             last = state.errors[-1]
             return _finish(state, 'degraded', Observation('retryable', last['cause'], last['summary'],
                            suggested_action='Check provider availability before retrying.'), 'provider_unavailable')
-        if not state.started:
-            cause = 'not_started'
-            if state.spec.kind in ('github_ci', 'release_ready_ci'):
-                cause = 'ci_not_triggered'
-            elif state.spec.kind == 'release_fixed_cd':
-                cause = 'cd_not_triggered'
-            obs = Observation('not_started', cause, 'No start observed before probe deadline.',
-                              suggested_action='Check trigger and exact target before retrying.')
-            return _finish(state, 'failed', obs, cause)
         return _finish(state, 'failed', Observation('running', 'await_timeout', 'No terminal result before deadline.',
                        suggested_action='Check the external operation.'), 'await_timeout')
+
+    def _missing(self, state: AwaitState) -> AwaitState:
+        cause = 'not_started'
+        if state.spec.kind in ('github_ci', 'release_ready_ci', 'development-ready-ci'):
+            cause = 'ci_not_triggered'
+        elif state.spec.kind == 'release_fixed_cd':
+            cause = 'cd_not_triggered'
+        obs = Observation('not_started', cause, 'No matching start found on the deadline probe.',
+                          suggested_action='Check trigger and exact target before retrying.')
+        return _finish(state, 'failed', obs, cause)
 
 
 def _finish(state: AwaitState, outcome: Outcome, obs: Observation, fallback: str) -> AwaitState:

@@ -15,6 +15,7 @@ from evolis.ports.trajectory import ErrorClass, FrictionCode
 from .dashboard_assets import asset_operations
 from .dashboard_disclosure import disclosure_operations, disclosure_stream_operation
 from .dashboard_extensions import extension_operations
+from .dashboard_gateway import gateway_operations
 from .dashboard_integrations import integration_operations
 from .dashboard_projects import project_operations
 from .dashboard_rollups import (DAILY_MEDIA, HOTSPOT_MEDIA, RUN_LITE_MEDIA, ControlState, RunActivity,
@@ -32,6 +33,9 @@ __all__ = [
     'SystemPanel', 'TrajectoryEvent', 'TrajectoryEventPage', 'TrajectoryNode', 'TrajectoryTreePage', 'WireModel',
     'openapi_document',
 ]
+
+_ASCII_SPACE = 32
+_ASCII_DEL = 127
 
 ProfileName = Annotated[str, StringConstraints(pattern=r'^[a-z0-9][a-z0-9_-]{0,63}$')]
 Repository = Annotated[str,
@@ -155,7 +159,9 @@ class QueuedDelegation(WireModel):
             try:
                 url = urlsplit(value)
                 valid = (url.hostname and url.username is None and url.password is None
-                         and '\\' not in value and not any(ord(char) < 32 or ord(char) == 127 for char in value)
+                         and '\\' not in value and not any(
+                             ord(char) < _ASCII_SPACE or ord(char) == _ASCII_DEL for char in value
+                         )
                          and '/issues/' in url.path and url.path.rsplit('/issues/', 1)[1].strip('/'))
             except ValueError:
                 valid = False
@@ -335,7 +341,7 @@ ERRORS = {
 
 
 def _profile_and_task_operations(operation, parameter, run_id):
-    for register in (asset_operations, project_operations, train_operations):
+    for register in (asset_operations, gateway_operations, project_operations, train_operations):
         register(operation, parameter)
     for register in (extension_operations, integration_operations, update_operations):
         register(operation)

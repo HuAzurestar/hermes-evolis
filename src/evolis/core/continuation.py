@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from uuid import uuid4
 
 from .checkout import has_success_payload
@@ -15,8 +15,10 @@ from .config.environment import generic_child_env
 from .ci_blocker import current_ci_blocker
 from .continuation_alerts import stalled_event, stalled_receipt
 from .continuation_budget import continuation_budget_exhausted
+from .continuation_external import current_completion
 from .continuation_guidance import (BRIDGE_GUIDE, continuation_exit_guidance, external_release_guidance,
-                                    external_review_guidance)
+                                    development_guidance, external_review_guidance)
+from .continuation_material import CheckoutMaterial, MaterialFactory, Planner, Row, pending_file_checkout
 from .continuation_motion import FinishSignals, FinishState, Motion, finish_state, measure_motion
 from .continuation_recovery import ContinuationRecovery, latest_offer, offer_scope_current, retry_input, same_scope
 from ..workflows.development.development_delivery import WORKFLOW as DEVELOPMENT_WORKFLOW
@@ -35,7 +37,8 @@ CLARIFY_WAKE = 'clarify_wake'
 _IDLE_LIMIT = 2
 _OFFER_LIMIT = 120
 _BUDGET_EXHAUSTED = 'automation_budget_exhausted'
-_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'external_release', 'child_result'))
+_WAIT_ACTIONS = frozenset(('external_review', 'external_role', 'external_release',
+                           'external_development', 'child_result'))
 _BOOKKEEPING = BUDGET_RECORDS | frozenset(('continuation_offer', 'continuation_suspended',
     'continuation_model_recovered', 'stalled_alert', 'stalled_alert_cleared', 'task_tool_started'))
 _HEAT_APPROVAL_MISSING = 'heat_approval_not_requested'
@@ -122,13 +125,12 @@ def _progress_revision(snapshot: dict[str, Any]) -> int:
             return revision
     return 0
 
-
-def _checkout_material(history, node):
+def _checkout_material(history, node, gate: CheckoutMaterial):
     rule = dict(node['task'].get('checkout', ())).get('success', {})
     for record in reversed(history):
         is_attempt = (record['kind'] == 'checkout' and record['action'] == 'attempt'
                       and record['from'] == record['to'] == 'R' and not record.get('missing'))
-        if ((record['kind'] == 'checkout_evidence' or is_attempt)
+        if ((record['kind'] == 'checkout_evidence' or is_attempt) and gate.check(cast(Row, node), cast(Row, record))
                 and has_success_payload(rule, record['metadata'], record['evidence'])):
             return record
     return None
@@ -208,64 +210,66 @@ def pending_clarify_wake(snapshot, observations):
     """Resolve the server-side offer, never a token or answer supplied by HTTP."""
     return _pending_clarify(snapshot, observations)[0]
 
+class _Planner(NamedTuple):
+    materials: MaterialFactory
 
-def _candidate(snapshot, caller, observed=(), *, detached_external=False):
-    if terminal_state(snapshot) == 'cancelled':
-        return None, None
-    control = require_controller(snapshot, caller)
-    binding = control['binding']
-    detached = detached_external and detached_local(control)
-    if not detached and (not caller.session_key or caller.session_key != binding['session_key']):
-        return None, None
-    if control['execution_allowed'] is not True:
-        return None, None
-    states = snapshot['task_states']
-    if 'F' in states.values():
-        return None, None
-    node = next((node for node in snapshot['definition']['tasks'] if states[node['id']] not in 'CS'), None)
-    if node is None or states[node['id']] not in 'PR':
-        return None, None
-    task = node['id']
-    claim = control['claims'].get(task, {}).get('claim_id')
-    if states[task] == 'P' and (claim or not all(states[p] == 'S' for p in node['rely'])):
-        return None, None
-    if states[task] == 'R' and not claim:
-        return None, None
-    if not detached:
-        require_execution(snapshot, caller, task_id=task, claim_id=claim)
-    draft = None
-    if states[task] == 'P':
-        action, progress = 'claim', None
-    else:
-        history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
-        if ready_blocker(snapshot):
-            return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
-        recorded = _checkout_material(history, node)
-        if recorded:
-            draft = {key: recorded[key] for key in ('metadata', 'evidence')}
-            action, progress = 'checkout', draft['evidence']
-            if digests := recorded.get('evidence_file_digests'):
-                progress = [progress, digests]
-        elif (completion := external_candidate(snapshot, task)) and not any(
-                row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
-                for row in observed):
-            draft, progress = completion, completion['operation_id']
-            action = external_action(completion)
+    def _candidate(self, snapshot, caller, observed=(), *, detached_external=False):
+        if terminal_state(snapshot) == 'cancelled':
+            return None, None
+        control = require_controller(snapshot, caller)
+        binding, states = control['binding'], snapshot['task_states']
+        detached = detached_external and detached_local(control)
+        if not detached and (not caller.session_key or caller.session_key != binding['session_key']):
+            return None, None
+        if control['execution_allowed'] is not True:
+            return None, None
+        if 'F' in states.values():
+            return None, None
+        node = next((node for node in snapshot['definition']['tasks'] if states[node['id']] not in 'CS'), None)
+        if node is None or states[node['id']] not in 'PR':
+            return None, None
+        task = node['id']
+        claim = control['claims'].get(task, {}).get('claim_id')
+        if states[task] == 'P' and (claim or not all(states[p] == 'S' for p in node['rely'])):
+            return None, None
+        if states[task] == 'R' and not claim:
+            return None, None
+        if not detached:
+            require_execution(snapshot, caller, task_id=task, claim_id=claim)
+        if states[task] == 'P':
+            action, progress, draft = 'claim', None, None
         else:
-            # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
-            action = 'execute' if node['hint'] else 'settle'
-            progress = sorted({_fingerprint(d['experiment_result']) for d in history
-                               if d['kind'] == 'task_tool_finished' and not d.get('late_after_stop')
-                               and 'experiment_result' in d})
-    # Only a verified external completion can reconnect a detached session.
-    if detached and action not in _WAIT_ACTIONS:
-        return None, None
-    candidate = {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
-                 'action': action, 'progress': _fingerprint(progress)}
-    if 'stop_revision' in control:
-        candidate['stop_revision'] = control['stop_revision']
-    return candidate, draft
+            history = [d for d in snapshot['decisions'] if d.get('claim_id') == claim]
+            if ready_blocker(snapshot):
+                return None, None  # Only a fresh operator turn may investigate a stopped Ready transition.
+            if recorded := _checkout_material(history, node, self.materials(cast('Row', snapshot))):
+                draft = {key: recorded[key] for key in ('metadata', 'evidence')}
+                action, progress = 'checkout', draft['evidence']
+                if (digests := recorded.get('evidence_file_digests')) or draft['metadata']:
+                    progress = [progress, draft['metadata'], digests]
+            elif ((completion := external_candidate(snapshot, task))
+                  and current_completion(cast('dict[str, object]', snapshot), cast('dict[str, object]', completion))
+                  and not any(row['kind'] == 'delivery_consumed' and row['delivery_id'] == completion['delivery_id']
+                              for row in observed)):
+                draft, progress, action = completion, completion['operation_id'], external_action(completion)
+            else:
+                # Ordinary tool dispatch and repeated/no-op outcomes are not progress.
+                action, draft = ('execute' if node['hint'] else 'settle'), None
+                progress = sorted({_fingerprint(d['experiment_result']) for d in history
+                                   if d['kind'] == 'task_tool_finished' and not d.get('late_after_stop')
+                                   and 'experiment_result' in d})
+        # Only a verified external completion can reconnect a detached session.
+        if detached and action not in _WAIT_ACTIONS:
+            return None, None
+        candidate = {'task_name': task, 'binding_id': binding['binding_id'], 'claim_id': claim,
+                     'action': action, 'progress': _fingerprint(progress)}
+        if 'stop_revision' in control:
+            candidate['stop_revision'] = control['stop_revision']
+        return candidate, draft
 
+    __call__ = cast('Planner', _candidate)
+
+_candidate = _Planner(CheckoutMaterial)
 
 def _observations(store: Any, snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     return cast('list[dict[str, Any]]', read_observations(store, snapshot))
@@ -282,8 +286,8 @@ def _retry_allowed(snapshot: dict[str, Any], candidate: dict[str, Any]) -> bool:
 
 def _finish_authorized(state: FinishState) -> bool:
     decisions: list[dict[str, Any]] = state.snapshot['decisions']
-    consumed = state.consumed
-    if consumed and continuation_revoked(state.snapshot, consumed):
+    if pending_file_checkout(state, _fingerprint) or (
+            state.consumed and continuation_revoked(state.snapshot, state.consumed)):
         return False
     if PREFIX in state.message and not _is_consumed_input(state, decisions):
         return False  # Hermes can finalize a turn that the pre-LLM hook vetoed.
@@ -319,17 +323,15 @@ def _delivery_matches(offer: dict[str, Any], candidate: dict[str, Any], token: t
             and not any(row.get('delivery_id') == offer['delivery_id']
                         and row['kind'] in ('delivery_consumed', 'delivery_rejected') for row in observed))
 
-
 class Continuation:
     def __init__(self, binding: Any, deliver: Any) -> None:
-        self.binding = binding
-        self.deliver = deliver
-        self.recovery = ContinuationRecovery(self.binding.store, _candidate, _message, _retry_allowed)
+        self.binding, self.deliver = binding, deliver
+        planner = _Planner(CheckoutMaterial.for_binding(binding))
+        self.recovery = ContinuationRecovery(binding.store, planner, _message, _retry_allowed)
 
     def finish(self, caller: Caller, turn_id: str, **facts: Any) -> dict[str, Any] | None:
-        if not callable(self.deliver):
-            return None
-        state = self._finish_state(caller, FinishSignals(turn_id, **facts))
+        signals = FinishSignals(turn_id, **facts)
+        state = self._finish_state(caller, signals) if callable(self.deliver) else None
         if state is None or not _finish_authorized(state) or (state := apply_budget(self.binding.store, state)) is None:
             return None
         snapshot, candidate = state.snapshot, state.candidate
@@ -355,7 +357,7 @@ class Continuation:
         observed = _observations(self.binding.store, snapshot)
         if pending_clarify_wake(snapshot, observed):
             return None  # The durable supervisor owns the next turn.
-        candidate = cast('dict[str, Any] | None', _candidate(snapshot, caller, observed)[0])
+        candidate = cast('dict[str, Any] | None', self.recovery.candidate(snapshot, caller, observed)[0])
         alert = next((event for row in reversed(decisions) if (event := stalled_event(row)) is not None), None)
         available = candidate if candidate and candidate['action'] not in _WAIT_ACTIONS else None
         if (signals.on_recovered and alert and alert['kind'] == 'stalled_alert'
@@ -402,7 +404,7 @@ class Continuation:
             state.signals.on_recovered()
         latest: dict[str, Any] = store.read(snapshot['run_id'])
         if (not offer_scope_current(latest, offer) or current_ci_blocker(latest, candidate['task_name'])
-                or _candidate(latest, caller, _observations(store, latest))[0] != candidate):
+                or self.recovery.candidate(latest, caller, _observations(store, latest))[0] != candidate):
             return
         accepted = self.deliver(_message(offer['delivery_id']), session_key=caller.session_key) is True
         record_delivery(store, committed, offer, 'delivery_accepted' if accepted else 'delivery_rejected', turn_id)
@@ -436,8 +438,8 @@ class Continuation:
         turn_id, delivery_id = token
         if not _matches_detached_profile(control, caller.session_key):
             raise ControlDenied('Wrong local Profile.')
-        detached_candidate, original = cast('tuple[Any, Any]',
-                                            _candidate(snapshot, caller, observed, detached_external=True))
+        plan = self.recovery.candidate
+        detached_candidate, original = cast('tuple[Any, Any]', plan(snapshot, caller, observed, detached_external=True))
         if (not detached_candidate or not original or original['delivery_id'] != delivery_id
                 or original['origin_turn_id'] == turn_id
                 or any(e.get('delivery_id') == delivery_id and e['kind'] == 'delivery_rejected' for e in observed)):
@@ -453,8 +455,7 @@ class Continuation:
         store = self.binding.store
         observed = _observations(store, snapshot)
         snapshot = self._restore_external_route(snapshot, caller, token, observed)
-        candidate, draft = cast('tuple[dict[str, Any] | None, dict[str, Any] | None]',
-                                _candidate(snapshot, caller, observed))
+        candidate, draft = cast('tuple[Row | None, Row | None]', self.recovery.candidate(snapshot, caller, observed))
         if candidate is None or (candidate['action'] not in _WAIT_ACTIONS and hard_budget_receipt(snapshot, candidate)):
             raise ControlDenied('No eligible continuation.')
         offer = _delivery_offer(snapshot, candidate, draft)
@@ -469,11 +470,10 @@ class Continuation:
     def _offer_context(self, snapshot: dict[str, Any], offer: dict[str, Any], candidate: dict[str, Any],
                        draft: dict[str, Any] | None) -> dict[str, str]:
         task = json.dumps(candidate['task_name'], ensure_ascii=True)
-        action: str = candidate['action']
         text = self._offer_text(snapshot, candidate, draft) + budget_guidance(snapshot, candidate)
         motion: dict[str, Any] = offer.get('motion') or {}
         text += continuation_exit_guidance(
-            task, action, phase=_heat_approval_phase(snapshot, candidate),
+            task, candidate['action'], phase=_heat_approval_phase(snapshot, candidate),
             last_idle_turn=bool(candidate['claim_id'] and motion.get('consecutive_idle_turns') == 1))
         guide = run_view(snapshot)
         guide.pop('workspace', None)
@@ -491,8 +491,8 @@ class Continuation:
                 smoke_merge=lambda: smoke_merge_enabled(self.binding.profile_root, snapshot))
         elif action == 'external_role' and draft is not None:
             text = role_wake_guidance(draft)
-        elif action == 'external_release' and draft is not None:
-            text = external_release_guidance(draft)
+        elif action in ('external_development', 'external_release') and draft is not None:
+            text = development_guidance(draft) if action == 'external_development' else external_release_guidance(draft)
         elif action == 'child_result' and draft is not None:
             args = {'task_name': candidate['task_name'], 'operation_id': draft['operation_id']}
             text = ('The original child Await completed. Call evolis_await_tool with these arguments and no goal: '

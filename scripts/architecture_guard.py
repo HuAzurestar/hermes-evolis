@@ -356,8 +356,26 @@ def trusted_io_entries(root: Path, commit: str) -> set[str]:
     return set(cross_process_io.baseline(cross_process_io.archived_sites(root, commit)))
 
 
+def reverse_ledger(actual: set[str], prior: set[str], reference: str) -> list[str]:
+    """Count distinct resolved edges, not individual imported symbols or raw ignores."""
+    def sources(edges: set[str]) -> Counter[str]:
+        return Counter(edge.partition(' -> ')[0] for edge in edges)
+
+    added, removed = actual - prior, prior - actual
+    counts, gains, losses = sources(actual), sources(added), sources(removed)
+    rows = [f'Reverse imports vs {reference}: {len(actual)} (net {len(actual) - len(prior):+d}, '
+            f'added {len(added)}, removed {len(removed)})']
+    for source in sorted(counts.keys() | losses.keys()):
+        rows.append(f'  {source}: {counts[source]} (net {gains[source] - losses[source]:+d}, '
+                    f'added {gains[source]}, removed {losses[source]})')
+    rows.extend(f'  + {edge}' for edge in sorted(added))
+    rows.extend(f'  - {edge}' for edge in sorted(removed))
+    return rows
+
+
 def check_base(
     root: Path, ref: str, baseline: dict, config: tuple[dict[str, str], set[str]],
+    *, actual: set[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     commit = git(root, 'rev-parse', '--verify', '--end-of-options', f'{ref}^{{commit}}').strip()
     errors, notes = [], []
@@ -366,6 +384,8 @@ def check_base(
         notes.append(f'{BASELINE} absent at {ref}; bootstrap (no prior AST baseline)')
     else:
         previous = load_baseline(old, legacy=True)
+        if actual is not None and previous['reverse_imports'] != baseline['reverse_imports']:
+            notes.extend(reverse_ledger(actual, set(previous['reverse_imports']), ref))
         # The only pre-rule allowance is the tracked legacy Hermes plugin tree.
         # Once the schema is present, removing the allowance makes it non-renewable.
         plugin = (SOURCE / '_plugin').as_posix()
@@ -404,10 +424,13 @@ def main() -> int:
     try:
         found = scan(ROOT)
         baseline = load_baseline((ROOT / BASELINE).read_text(encoding='utf-8'))
+        actual = set(found.reverse)
+        for row in reverse_ledger(actual, set(baseline['reverse_imports']), BASELINE):
+            sys.stdout.write(f'{row}\n')
         config = linter_settings((ROOT / LINTER).read_text(encoding='utf-8'))
         errors = check_current(found, baseline) + check_linter_edges(found, config[1])
         if args.base_ref is not None:
-            regressions, notes = check_base(ROOT, args.base_ref, baseline, config)
+            regressions, notes = check_base(ROOT, args.base_ref, baseline, config, actual=actual)
             errors.extend(regressions)
             for message in notes:
                 sys.stdout.write(f'architecture: {message}\n')

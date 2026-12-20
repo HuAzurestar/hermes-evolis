@@ -7,6 +7,7 @@ from time import time
 from uuid import uuid4
 
 from ...core.continuation import _message, detached_local, in_place_takeover
+from .external_wake_cli import wake_guard
 from .external_await import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, _owns, external_candidate, resume_profile_session
 from ...core.run_events import read_observations, record_delivery
 from ...core.session_binding import is_local_route
@@ -27,6 +28,7 @@ _REASONS = frozenset((
     'gateway_not_ready', 'attach_unavailable', 'unsupported_gateway', 'gateway_connect_failed',
     'websocket_client_unavailable', 'gateway_rpc_unavailable', 'gateway_write_unconfirmed',
     'gateway_admission_unconfirmed', 'session_identity_changed', 'runtime_draining',
+    'desktop_origin_mismatch', 'profile_mismatch', 'gateway_rpc_refused', 'invalid_gateway_response',
 ))
 
 
@@ -76,6 +78,21 @@ def _retry_at(last, now):
     return deadline if deadline is not None and now < deadline <= now + WAKE_MAX_SECONDS else None
 
 
+def _failure_stage(attempt):
+    if attempt.get('status') != 'refused':
+        return None
+    reason = attempt.get('reason')
+    if reason in ('session_identity_changed', 'profile_mismatch', 'desktop_origin_mismatch', 'session_not_local'):
+        return 'identity'
+    if reason in ('gateway_write_unconfirmed', 'gateway_admission_unconfirmed'):
+        return 'admission'
+    if reason in ('session_not_found', 'session_closed', 'gateway_rpc_refused'):
+        return 'resume'
+    if reason in ('gateway_absent', 'gateway_not_ready', 'gateway_connect_failed', 'attach_unavailable'):
+        return 'attach'
+    return 'native' if attempt.get('channel') == 'native' else 'transport'
+
+
 def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
     """Return redacted diagnostics; ``offer`` is an optional server-side clarify offer.
 
@@ -123,6 +140,7 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
             'accepted': bool(did and (did, 'delivery_accepted') in observation_keys),
             'consumed': bool(did and (did, 'delivery_consumed') in observation_keys),
         }
+        item['failure_stage'] = _failure_stage(item)
         if did in taken_over:
             item['status'] = 'superseded_in_place'
         elif (did, 'delivery_rejected') in observation_keys and not item['consumed']:
@@ -138,6 +156,11 @@ def wake_diagnostics(snapshot, observations, *, offer=None, now=None):
     return {'revision': snapshot['revision'], 'pending': active is not None,
             'retry_eligible': active is not None and retry_at is None, 'retry_at': retry_at,
             'current_pending': current_delivery is not None, 'current_attempt': current_attempt, 'attempts': attempts}
+
+
+def _accepted(observed, offer):
+    return any(row['kind'] == 'delivery_accepted' and row.get('delivery_id') == offer['delivery_id']
+               and row.get('binding_id') == offer['candidate']['binding_id'] for row in observed)
 
 
 class WakeRetry:
@@ -174,7 +197,8 @@ class WakeRetry:
         if self.available() is not True:
             return 'host_unavailable'
         current = self.store.read(reservation['run_id'])
-        if current['revision'] != reservation['revision'] or self._target(current) != target:
+        if (current['revision'] != reservation['revision'] or self._target(current) != target
+                or _accepted(read_observations(self.store, current), target[0])):
             return 'superseded'
         return None
 
@@ -238,7 +262,7 @@ class WakeRetry:
                                                             backoff_seconds=backoff, next_retry_at=at + backoff))
             except RunConflictError:
                 continue
-            if status == 'scheduled' and channel == 'native':
+            if status == 'scheduled' and (channel == 'native' or reason == 'gateway_admitted'):
                 record_delivery(self.store, committed, offer, 'delivery_accepted', offer['origin_turn_id'])
             return {'status': outcome, 'channel': channel, 'reason': reason}
         return {'status': 'uncertain'}
@@ -259,7 +283,8 @@ class WakeRetry:
         if not (offline or is_local_route(binding['session_key'])) or self._still_current(reservation, target):
             return 'refused', channel, reason, None
         try:
-            fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
+            with wake_guard(lambda: self._still_current(reservation, target) is None):
+                fallback = self.resume(self.binding.profile_root, binding['session_id'], message)
             if fallback.get('status') == 'scheduled' and fallback.get('reason') == 'gateway_admitted':
                 return 'scheduled', 'cli_resume', 'gateway_admitted', None if offline else reason
             fallback_reason = _reason(fallback.get('reason'), 'cli_resume_refused')

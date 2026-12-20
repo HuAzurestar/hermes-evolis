@@ -1,12 +1,11 @@
 """Reviewed credential consumers only. No shell, inherited env, or output capture."""
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 from typing import cast
 
 from .env_secrets import SecretError, environment, select_secret
-
 
 # Fixed read-only endpoint. Never follow redirects or read a response body.
 # Isolate the interpreter from the worktree, site hooks, proxies and user config.

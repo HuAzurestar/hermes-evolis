@@ -58,6 +58,7 @@ from evolis.surfaces.dashboard.dashboard_rsi import benchmark, feedback_history,
 from . import actions, reads, run_actions
 from .access import APIError, authorize, error_response, profile_views
 from .blobs import download
+from .gateway_routes import register_gateway_routes
 from .read_assets import (
     apply_upgrade,
     get_definition,
@@ -199,6 +200,7 @@ def _for_run(handler: Callable) -> Callable:
     return project
 
 
+register_gateway_routes(router, _PREFIX, _read_endpoint)
 register_train_routes(router, _PREFIX, _read_endpoint, _write_endpoint)
 
 for _path, _operation, _handler, _model in (
