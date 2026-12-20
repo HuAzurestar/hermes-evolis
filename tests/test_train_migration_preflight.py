@@ -396,12 +396,99 @@ class SQLitePreflightTests(PreflightFixture):
 
     def test_detached_copy_with_pending_journal_cannot_hide_it(self):
         self.writer.execute('UPDATE train_migration_operations SET pending=1')
+        self.check_copy('pending_write')
+
+    def check_copy(self, reason=None):
         with closing(sqlite3.connect(self.snapshot)) as backup:
             self.writer.backup(backup)
             backup.execute('PRAGMA journal_mode=DELETE')
-        original = self.snapshot.read_bytes()
-        checksum = hashlib.sha256(original).hexdigest()
-        self.reject('pending_write', lambda: preview_migration(
-            self.snapshot, snapshot_sha256=checksum, target='develop'))
-        if self.snapshot.read_bytes() != original:
-            self.fail('Rejected preview wrote to the backup')
+
+        def state():
+            return self.snapshot.read_bytes(), self.snapshot.stat().st_mtime_ns, set(self.root.iterdir())
+
+        original = state()
+        checksum = hashlib.sha256(original[0]).hexdigest()
+
+        def preview():
+            return preview_migration(self.snapshot, snapshot_sha256=checksum, target='develop')
+
+        with patch.object(Database, 'connect', side_effect=AssertionError('writer opened')):
+            if reason:
+                self.reject(reason, preview)
+            elif preview()['cutover_allowed'] is not False:
+                self.fail('Preview granted authority')
+        if state() != original:
+            self.fail('Preview changed backup or created sidecars')
+
+    def test_embedded_complete_empty_and_absent_journal(self):
+        self.check_copy()
+        self.writer.execute(ALLOCATION_SCHEMA)
+        self.writer.execute('PRAGMA user_version=4')
+        self.check_copy()
+        self.writer.execute('DELETE FROM train_migration_operations')
+        self.writer.execute('UPDATE train_migration_journal SET operation_count=0')
+        self.check_copy()
+        self.writer.execute('DROP TABLE train_migration_operations')
+        self.check_copy('incomplete_migration_journal')
+        self.writer.execute('DROP TABLE train_migration_journal')
+        self.check_copy()
+
+    def test_embedded_header_scope_and_exact_coverage(self):
+        cases = [
+            ('DELETE FROM train_migration_journal', 'journal_header_required'),
+            ('INSERT INTO train_migration_journal SELECT * FROM train_migration_journal', 'journal_header_required'),
+            ('UPDATE train_migration_journal SET complete=0', 'incomplete_journal'),
+            ('UPDATE train_migration_journal SET source_id=NULL', 'invalid_journal_header'),
+            ("UPDATE train_migration_journal SET operation_count='1'", 'invalid_journal_header'),
+            ('UPDATE train_migration_journal SET operation_count=1.0', 'invalid_journal_header'),
+            ('UPDATE train_migration_journal SET operation_count=0', 'journal_coverage_mismatch'),
+            ('DELETE FROM train_migration_operations', 'journal_coverage_mismatch'),
+            ('UPDATE train_migration_operations SET target=NULL', 'journal_header_required'),
+            ("UPDATE train_migration_operations SET target='main'", 'journal_header_required'),
+            ("UPDATE train_migration_journal SET deliveries_json='[{}]'", 'invalid_journal_payload'),
+            ('ALTER TABLE train_migration_operations RENAME COLUMN intent_json TO missing',
+             'incomplete_migration_journal'),
+        ]
+        with closing(sqlite3.connect(':memory:')) as original:
+            self.writer.backup(original)
+            for sql, reason in cases:
+                with self.subTest(sql=sql):
+                    original.backup(self.writer)
+                    self.writer.execute(sql)
+                    self.check_copy(reason)
+
+    def test_embedded_other_target_cannot_supply_selected_coverage(self):
+        self.writer.execute("INSERT INTO train_migration_journal SELECT 'main', source_id, repository, "
+                            "snapshot_sha256, journal_revision, operation_count, complete, deliveries_json, "
+                            "landings_json FROM train_migration_journal")
+        self.writer.execute("UPDATE train_migration_operations SET target='main'")
+        self.check_copy('journal_coverage_mismatch')
+        self.writer.execute("INSERT INTO train_migration_operations SELECT 'develop', operation_id, pending, "
+                            "intent_json, outcome_json FROM train_migration_operations")
+        self.check_copy()
+
+    def test_embedded_duplicate_operation_cannot_fill_missing_slot(self):
+        self.writer.execute('UPDATE train_migration_journal SET operation_count=2')
+        self.writer.execute('INSERT INTO train_migration_operations SELECT * FROM train_migration_operations')
+        self.check_copy('journal_operation_mismatch')
+
+    def test_embedded_request_and_result_must_match_row_identity(self):
+        intent, outcome = self.evidence['intents'][0], self.evidence['outcomes'][0]
+        mismatch = 'journal_operation_mismatch'
+        cases = [
+            (intent | {'operation_id': 'other'}, outcome, mismatch),
+            (intent, outcome | {'operation_id': 'other'}, mismatch),
+            ({}, outcome, mismatch),
+            (intent, {'status': 'confirmed'}, mismatch),
+            (intent | {'members': []}, outcome, 'invalid_journal_payload'),
+            (intent, outcome | {'result_sha': None}, 'invalid_journal_payload'),
+            (intent, outcome | {'status': 'unknown'}, 'pending_write'),
+        ]
+        for request, result, reason in cases:
+            with self.subTest(reason=reason):
+                self.writer.execute('UPDATE train_migration_operations SET intent_json=?, outcome_json=?',
+                                    (json.dumps(request), json.dumps(result)))
+                self.check_copy(reason)
+        self.writer.execute('UPDATE train_migration_operations SET intent_json=?',
+                            ('{"operation_id":"other","operation_id":"merge:1"}',))
+        self.check_copy('duplicate_snapshot_key')
