@@ -68,8 +68,13 @@ class SqlGuardTests(TestCase):
                     (self.root / name).write_text(_GOOD, encoding='utf-8')
 
     def check_prune(self):
-        # Use the production Ruff collector; a Pyright installation is not needed for this fixture.
-        with patch.object(guard, 'commands', return_value={'ruff': guard.commands()['ruff']}), \
+        # The retirement check needs both tools. Only Pyright is outside this SQL fixture.
+        collect = guard.collect
+
+        def fixture(root, tool, args):
+            return [] if tool == 'pyright' else collect(root, tool, args)
+
+        with patch.object(guard, 'collect', side_effect=fixture), \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
             return guard.check(self.root, None, prune=True)
 
