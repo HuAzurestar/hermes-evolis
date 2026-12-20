@@ -30,7 +30,7 @@ class SingleAdmissionTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         self.project = str(uuid4())
         for flow in (HEAT, PROMOTE):
             board.AssetManager(self.root).mutate('install', flow)

@@ -43,7 +43,7 @@ class StartTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
         (self.root / OWNER_FILE).write_bytes(OWNER)
         AssetManager(self.root).mutate('install', HEAT)
         self.project = str(uuid4())

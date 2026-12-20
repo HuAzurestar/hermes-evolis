@@ -28,9 +28,13 @@ def _commands():
     hook, = [h for repo in config['repos'] for h in repo['hooks'] if h['id'] == 'evolis-storage-sql']
     if not hook['always_run'] or hook['pass_filenames']:
         raise ValueError('SQL check must cover both roots on every commit')
-    steps = yaml.load(guard.ROOT / '.github/workflows/release-ci.yml')['jobs']['integration']['steps']
-    command, = [step['run'] for step in steps if 'S608' in step.get('run', '')]
-    return {'hook': hook['entry'], 'ci': command}
+    commands = {'hook': hook['entry']}
+    for workflow in ('release-ci', 'pack-ci'):
+        spec = yaml.load(guard.ROOT / f'.github/workflows/{workflow}.yml')
+        steps = spec['jobs']['integration']['steps']
+        command, = [step['run'] for step in steps if 'S608' in step.get('run', '')]
+        commands[workflow] = command
+    return commands
 
 
 @skipUnless(find_spec('ruff'), 'requires the quality extra')

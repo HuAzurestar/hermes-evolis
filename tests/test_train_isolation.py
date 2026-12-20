@@ -34,7 +34,8 @@ class IsolationTests(TestCase):
         if parent:
             nodes[1]['after'].append('a')
         self.storage.write(0, json.dumps(dict(nodes=nodes, paused=False)), 'add')
-        preview = dict(action='preview', status='succeeded', resource_ref='plan', committed_revision=2)
+        preview = dict(action='preview', operation_id=self.selected['operation_id'], status='succeeded',
+                       resource_ref='plan', committed_revision=2)
         self.storage.publish(1, [], dict(run_id='train-operation:op', digest='test', actor='test',
                                          revision=0, receipt=preview))
         self.storage.claim_preview(self.selected)

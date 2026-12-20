@@ -13,7 +13,8 @@ jobs:
   integration:
     name: release-integration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Leave five minutes for scheduling and readback within the 30-minute Ready wait.
+    timeout-minutes: 25
     steps:
       # Bind validation to the event's base/head; a retargeted PR can have an older merge ref.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
