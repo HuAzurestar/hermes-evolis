@@ -158,7 +158,9 @@ def resume_profile_session(root, session_id, message, *, config_store=None):
                                 legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
 class ExternalAwait:
-    pack_dispatch = pack_baseline = pack_subset = None
+    pack_dispatch: object | None = None
+    pack_baseline: object | None = None
+    pack_subset: object | None = None
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
                  resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding, self.store, self.deliver, self.available = binding, binding.store, deliver, available
@@ -176,8 +178,7 @@ class ExternalAwait:
             except ValueError:
                 role_heartbeat_seconds = ROLE_HEARTBEAT_SECONDS
         self.role_heartbeat_seconds = role_heartbeat_seconds
-        self.transport_scope = transport_scope
-        self.stopped = Event()
+        self.transport_scope, self.stopped = transport_scope, Event()
         self.wake_state, self.lease = WakeState(binding.profile_root, clock=self.clock), WakeLease(binding.profile_root)
         self._scope_instance, self.wake_handlers = uuid4().hex, {}
         self._release_engine = self._journal = None
