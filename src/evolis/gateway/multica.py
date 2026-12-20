@@ -13,7 +13,7 @@ from typing import Any
 
 from .multica_ledger import Operation, digest
 
-__all__ = ['Command', 'Delivery', 'Endpoint', 'Failure', 'exchange', 'read_json']
+__all__ = ['BoundWorkspace', 'Command', 'Delivery', 'Endpoint', 'Failure', 'exchange', 'read_json']
 
 _UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 _RUN = re.compile('[0-9a-f]{32}')
@@ -33,6 +33,22 @@ class Endpoint(str):
 
     def __getnewargs__(self):
         return str(self), self.root, self.generation
+
+
+class BoundWorkspace(str):
+    """The prefix shared by both legacy and configured routes retains the Run even without cwd."""
+
+    owner: str
+    parent: str | None
+    slot: str | None
+
+    def __new__(cls, workspace: str, owner: str, parent: str | None, slot: str | None):
+        obj = super().__new__(cls, workspace)
+        obj.owner, obj.parent, obj.slot = owner, parent, slot
+        return obj
+
+    def __getnewargs__(self):
+        return str(self), self.owner, self.parent, self.slot
 
 
 class Failure(ValueError):
@@ -79,6 +95,24 @@ class _Request:
         args = cmd[index + 1:] if cmd[index:index + 1] == ['issue'] else []
         return cls(_purpose(args), digest(generation, cmd[:index]), workspace, args)
 
+    def owner(self, cwd: Path | None) -> str:
+        if isinstance(self.workspace, BoundWorkspace) and _RUN.fullmatch(self.workspace.owner):
+            return self.workspace.owner
+        if not cwd:
+            return ''
+        path = Path(cwd)
+        # Flat worktrees end in a Run ID; nested worktrees add one repository component.
+        return next((name for name in (path.name, path.parent.name) if _RUN.fullmatch(name)), '')
+
+    def _update(self, owner: str, status: str, agent: str, detach: bool = False) -> str:
+        key = digest(self.scope, owner, 'update', self.args[1], status, agent)
+        if detach:
+            return digest(key, 'detach')
+        route = self.workspace
+        if isinstance(route, BoundWorkspace) and route.slot and route.parent == self.args[1]:
+            return digest(key, route.slot)
+        return key
+
     def write_key(self, data: str | None, owner: str) -> str | None:
         if self.purpose == 'comment_add':
             return digest(self.scope, 'comment', self.args[2], data)
@@ -87,7 +121,7 @@ class _Request:
                           _option(self.args, '--assignee-id'), _option(self.args, '--project'), data)
         if self.purpose == 'update':
             status = self.args[2] if self.args[0] == 'status' else _option(self.args, '--status')
-            return digest(self.scope, owner, 'update', self.args[1], status, _option(self.args, '--assignee-id'))
+            return self._update(owner, status, _option(self.args, '--assignee-id'), '--parent=' in self.args)
         if data is not None:
             return digest(self.scope, self.args, data)
         return None
@@ -126,9 +160,10 @@ class _Request:
                          row.get('assignee_id'), row.get('project_id') or '', row.get('description'))
             matches[key] = receipt
         if row.get('status') and owner:
-            for agent in ('', row.get('assignee_id')):
-                key = digest(self.scope, owner, 'update', row['id'], row['status'], agent)
-                matches[key] = receipt
+            for agent in ('', row.get('assignee_id') or ''):
+                matches[self._update(owner, row['status'], agent)] = receipt
+                if row.get('parent_issue_id', False) is None and row.get('stage', False) is None:
+                    matches[self._update(owner, row['status'], agent, detach=True)] = receipt
         return matches
 
 
@@ -181,8 +216,7 @@ def exchange(argv: Sequence[str], invoke: Callable[[], Any], *, data: str | None
             raise Failure('profile_required')
         return invoke()
     request = _Request.parse(argv, endpoint.generation)
-    owner = Path(cwd).name if cwd else ''
-    owner = owner if _RUN.fullmatch(owner) else ''
+    owner = request.owner(cwd)
     try:
         op = Operation.begin(endpoint.root, request.purpose, owner or None, request.write_key(data, owner))
         return _perform(op, request, invoke)
@@ -197,7 +231,7 @@ def _json(argv, runner: Callable, **options):
         raise Failure('executable_invalid')
     # Only the validated executable and individual arguments reach the child.
     # Keep the Endpoint object (and its Profile metadata) inside this process.
-    result = runner([str(executable), *argv[1:]], capture_output=True, check=True, **options)
+    result = runner([str(part) for part in argv], capture_output=True, check=True, **options)
     return result.stdout.decode('utf-8-sig')
 
 

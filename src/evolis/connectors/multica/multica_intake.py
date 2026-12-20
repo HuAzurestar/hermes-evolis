@@ -1,14 +1,14 @@
 """Verify Multica issue identities for Run intake and standalone reads."""
 
+import copy
 import json
 from pathlib import Path
 import re
 from ...gateway.multica import Endpoint  # noqa: TID252 - relocatable Hermes payload
 
-from .multica_integration import (
-    MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path, profile_command, _legacy_command, _load, _named,
-    _policy_allows, _read_json, _repo, _rows, _url, _uuid, _workspaces, command_for_bound,
-)
+from .multica_integration import (MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path,
+    profile_command, _legacy_command, _load, _named, _policy_allows, _read_json, _repo, _rows, _url,
+    _uuid, _workspaces, command_for_bound, attach_run)
 from .multica_tracker import ISSUE_IDENTIFIER as _ISSUE_IDENTIFIER
 from .multica_tracker import MulticaTracker, read_issue_row as _issue
 from ..git.workspace import WorkspaceError, _git
@@ -115,13 +115,13 @@ def _git_scopes(cwd, scopes):
 
 
 def binding(snapshot):
-    # The first accepted bind is immutable and lives alongside the successful
-    # Task call in one committed Run revision, not in an editable singleton.
     for decision in snapshot['decisions']:
         if (decision.get('kind') == 'task_tool_finished' and decision.get('tool_name') == BIND
                 and decision.get('status') == 'ok' and not decision.get('late_after_stop')
                 and not decision.get('late_after_takeover') and 'multica_binding' in decision):
-            return decision['multica_binding']
+            bound = copy.copy(decision['multica_binding'])
+            attach_run(snapshot, bound)
+            return bound
     return None
 
 

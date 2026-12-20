@@ -96,6 +96,12 @@ Before invoking a write, the outbox commits `SUBMIT_INTENT` and an
 write is refused. Subsequent full comment reads on the same route match the
 exact issue and unique root body, plus receipt ID when known. A child GET
 must match the staged request; a status read must match the owner and target.
+A Run binding carries its owner on the local workspace value, including for
+calls without a working directory. The subprocess only receives plain strings.
+For unbound commands the fallback recognizes flat and nested worktree paths.
+Paper review status writes and GETs share the committed parent review round;
+only a committed review revision advances that slot. A child retirement also
+requires explicit null parent and stage on readback.
 Ambiguity or missing evidence stays unknown. A read can race a late response;
 `RECONCILED` cannot regress. A transport receipt is not an execution or PASS.
 The existing Gateway list/detail GETs read this journal without opening a

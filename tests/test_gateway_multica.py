@@ -22,6 +22,7 @@ from evolis.gateway.multica import Delivery, Endpoint, Failure, exchange
 from evolis.gateway.multica_ledger import JOURNAL
 from evolis.gateway.multica_observer import observe
 from evolis.workflows.development import builtin_collaboration as collaboration
+from evolis.workflows.math_paper import math_workflow
 
 WS, ISSUE, REF, AGENT, RUNTIME = (str(UUID(int=n)) for n in range(1, 6))
 PRIVATE_MARKER = 'private-content-never-in-history'
@@ -199,6 +200,75 @@ class OutboxTests(unittest.TestCase):
             exchange(['multica', *self.argv[1:]], invoke, data=PRIVATE_MARKER)
         invoke.assert_not_called()
 
+    def test_nested_worktree_update_keys_and_reads_are_run_local(self):
+        prefix = route(self.root)
+        post = [*prefix, 'update', ISSUE, '--status', 'in_review']
+        get = [*prefix, 'get', ISSUE]
+        row = dict(workspace_id=WS, id=ISSUE, status='in_review')
+        first, second = (self.root / (letter * 32) / 'shared-repo' for letter in 'ab')
+        with fails(subprocess.TimeoutExpired):
+            exchange(post, Mock(side_effect=subprocess.TimeoutExpired(post, 1)), cwd=first)
+        key = history(self.root)[0].operation_id
+        exchange(post, lambda: row, cwd=second)
+        exchange(get, lambda: row, cwd=second)
+        equal(receipts(self.root, key), ['SUBMIT_INTENT', None])
+        exchange(get, lambda: row, cwd=first)
+        equal(receipts(self.root, key), ['SUBMIT_INTENT', None, 'RECONCILED'])
+        equal(sorted(op.run_id or '' for op in history(self.root)), sorted([first.parent.name, second.parent.name] * 2))
+        with fails(ValueError, 'No repeat'):
+            exchange(post, lambda: row, cwd=first)
+
+    def test_retirement_requires_explicit_detachment_and_cleared_stage(self):
+        prefix = route(self.root)
+        post = [*prefix, 'update', REF, '--status', 'cancelled', '--parent=']
+        cwd = self.root / ('a' * 32)
+        row = dict(workspace_id=WS, id=REF, status='cancelled')
+        exchange(post, lambda: row, cwd=cwd)
+        key = history(self.root)[0].operation_id
+        get = [*prefix, 'get', REF]
+        for extra in ({}, dict(parent_issue_id=ISSUE, stage=None), dict(parent_issue_id=None, stage=1),
+                      dict(parent_issue_id=None), dict(stage=None)):
+            exchange(get, Mock(return_value=dict(row, **extra)), cwd=cwd)
+            equal(receipts(self.root, key), ['SUBMIT_INTENT', 'ACKNOWLEDGED'])
+        exchange(get, lambda: dict(row, parent_issue_id=None, stage=None), cwd=cwd)
+        equal(receipts(self.root, key), ['SUBMIT_INTENT', 'ACKNOWLEDGED', 'RECONCILED'])
+
+    def test_paper_parent_review_uses_committed_round_not_repeated_reads(self):
+        scope = dict(workspace_id=WS, project_id=None, repository='Org/Repo')
+        config = self.root / 'evolis' / 'multica.json'
+        config.parent.mkdir()
+        config.write_text(json.dumps(dict(server_url='https://multica.invalid', scopes=[scope])))
+        issue = dict(scope, issue_id=ISSUE)
+        decisions = [dict(kind='task_tool_finished', tool_name=multica_intake.BIND, status='ok', multica_binding=issue)]
+        snapshot: dict = dict(run_id='a' * 32, definition={'id': 'math-paper'}, decisions=decisions)
+        cwd = self.root / snapshot['run_id']
+        row = dict(id=ISSUE, workspace_id=WS, project_id=None, status='in_progress')
+        writes = []
+        reserve = Mock()
+
+        def provider(argv, **_kwargs):
+            if 'status' in argv:
+                writes.append(argv)
+                row['status'] = 'in_review'
+            return Mock(stdout=json.dumps(row).encode())
+
+        with patch.object(collaboration, '_git_scopes', return_value=[scope]), \
+                patch('evolis.gateway.multica.subprocess.run', side_effect=provider):
+            for number in (1, 2):
+                row['status'] = 'in_progress'
+                math_workflow._enter_review(self.root, snapshot, cwd, scope, reserve)
+                reserve.assert_called_with(reserve=True, write_key=f'math-review:{number}')
+                row['status'] = 'in_progress'
+                with fails(github.WorkspaceError):
+                    math_workflow._enter_review(self.root, snapshot, cwd, scope, reserve)
+                equal(len(writes), number)
+                decisions.append(dict(kind='checkout', task_name='review', action='revise', to='C'))
+        equal(writes[0], writes[1])
+        check(issue['workspace_id'] is WS)
+        equal(json.loads(json.dumps(multica_intake.binding(snapshot))), issue)
+        check(all(not hasattr(arg, 'owner') for arg in writes[0]))
+        equal([op.status for op in history(self.root) if op.purpose == 'Multica 状态更新'], ['已回读对账'] * 2)
+
     def test_same_update_in_another_run_is_not_our_readback(self):
         prefix = route(self.root)
         cmd = [*prefix, 'update', ISSUE, '--status', 'in_review', '--assignee-id', AGENT]
@@ -278,6 +348,7 @@ class MulticaHTTPTests(dashboard.DashboardHTTPCase):
         equal(status, 200)
         (post,) = [op for op in json.loads(body)['items'] if op['purpose'] == 'Multica 评论委派']
         equal((post['reason'], post['status']), ('cli_exit', '结果未知 · 待回读'))
+        equal(post['run_id'], self.run_id)
         url = PATH + '/' + post['operation_id']
         check(PRIVATE_MARKER.encode() not in self.get(url)[2])
         result = collaboration.review(root, snapshot, None, facts, None, reviewer_id=AGENT)

@@ -414,6 +414,22 @@ def _legacy_command(profile_root, workspace_id, command, *, cfg=None):
     raise WorkspaceError('The legacy Multica route is not authorized by the migrated integration.')
 
 
+def attach_run(snapshot, issue) -> None:
+    """Decorate only the binding copy; the committed decision and wire fields stay unchanged."""
+    owner = snapshot.get('run_id')
+    if not isinstance(owner, str) or not re.fullmatch('[0-9a-f]{32}', owner):
+        return
+    if not isinstance(issue, dict) or not _uuid(issue.get('workspace_id')):
+        return
+    slot = None
+    if (snapshot.get('definition') or {}).get('id') == 'math-paper':
+        # Mirror _enter_review's reservation, never advance on a read, timeout or status change.
+        revisions = sum(1 for r in snapshot['decisions'] if r.get('kind') == 'checkout'
+                        and r.get('task_name') == 'review' and r.get('action') == 'revise' and r.get('to') == 'C')
+        slot = f'math-review:{revisions + 1}'
+    issue['workspace_id'] = multica.BoundWorkspace(issue['workspace_id'], owner, issue.get('issue_id'), slot)
+
+
 def command_for_bound(profile_root, bound_issue) -> tuple[list[str], dict[str, str] | None]:
     """Resolve a committed route, recheck its authority, and return CLI prefix and environment."""
     cfg = _load(profile_root)
