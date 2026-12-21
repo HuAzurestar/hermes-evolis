@@ -121,7 +121,7 @@ class DeliveryTests(unittest.TestCase):
                     status='todo', description='body must not be written to Run state')).encode())
             return original(argv, *args, **kwargs)
 
-        self.patch('evolis.multica_intake.subprocess.run', route)
+        self.patch('evolis.gateway.multica.subprocess.run', route)
 
     def patch(self, target, f):
         p = patch(target, side_effect=f)

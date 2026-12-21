@@ -1,20 +1,22 @@
 """Explicit, non-secret conversion of legacy Profile configuration."""
-import json
 import os
 from collections.abc import Callable, Mapping
 from io import StringIO
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Any
+from typing import Any, cast
 
-from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 from ruamel.yaml import YAML, YAMLError
 
 from evolis.contracts import config as contract
 
+from . import workflow_config
+from .profile_document import parse_yaml, split_projects
 from .project_context import PROJECTS, PROJECTS_YAML
+from .snapshot import ProfileSnapshot, load_snapshot
 
-__all__ = ['MigrationError', 'legacy_dotenv_names', 'migrate_config']
+__all__ = ['MigrationError', 'legacy_dotenv_names', 'migrate_config', 'migration_report', 'policy_sources']
 
 # Never inspect the names/values of arbitrary credential settings for output.
 _LEGACY_FIELDS = {
@@ -51,28 +53,40 @@ def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            raise MigrationError('Duplicate key in legacy project registry.')
+            raise MigrationError('Duplicate setting in legacy .env.')
         result[key] = value
     return result
 
 
-def _read_env(env_file: Path) -> dict[str, str]:
-    # Explicit import only. No interpolation from ambient secrets.
-    if env_file.is_symlink():
-        raise MigrationError('Legacy .env must not be a symbolic link.')
+def _present(path: Path) -> bool:
     try:
-        with env_file.open(encoding='utf-8-sig') as stream:
-            entries = dotenv_values(stream=stream, interpolate=False)
+        path.lstat()
     except FileNotFoundError:
+        return False
+    if path.is_symlink() or not path.is_file():
+        raise MigrationError('Expected a regular, non-symlink configuration file.')
+    return True
+
+
+def _read_env(env_file: Path) -> dict[str, str]:
+    # No interpolation or process environment, even for an explicit --env-file.
+    if not _present(env_file):
         return {}
-    return {name: value for name, value in entries.items() if name in _LEGACY_FIELDS and value is not None}
+    with env_file.open(encoding='utf-8-sig') as stream:
+        pairs: list[tuple[str, str]] = []
+        for entry in parse_stream(stream):
+            if entry.error:
+                raise MigrationError('Invalid legacy .env syntax.')
+            if entry.key in _LEGACY_FIELDS and entry.value is not None:
+                pairs.append((entry.key, entry.value))
+        return _unique(pairs)
 
 
-def _values(env: Mapping[str, str]) -> dict[str, Any]:
+def _values(env: Mapping[str, str], settings: dict[str, object]) -> dict[str, Any]:
     if not env:
         return {}
     resolve: Callable[..., contract.EvolisConfig] = _member(contract, 'resolve_config')
-    effective = resolve(env=env).model_dump()
+    effective = resolve(yaml=settings, env=env).model_dump()
     result: dict[str, Any] = {}
     for name, path in _LEGACY_FIELDS.items():
         if name not in env:
@@ -86,7 +100,7 @@ def _values(env: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _yaml(data: dict[str, Any]) -> str:
-    writer = YAML(typ='safe', pure=True)
+    writer = YAML(typ='rt', pure=True)
     writer.default_flow_style = False
     output = StringIO()
     dump: Callable[[dict[str, Any], StringIO], None] = _member(writer, 'dump')
@@ -94,8 +108,103 @@ def _yaml(data: dict[str, Any]) -> str:
     return output.getvalue()
 
 
-def _create(path: Path, text: str) -> None:
-    # Publish complete bytes without replacing an existing file or symlink.
+# These sources have independent readers and permissions. They cannot safely
+# be folded into a workflow override (e.g. a repository fallback is not a pin).
+_EXTERNAL = ('repositories.json', 'multica.json', 'multica-roles.json', 'integrations/multica.json',
+             'preview.json', *(f'{name}.json' for name in workflow_config.WORKFLOWS))
+
+
+def _check_paths(root: Path) -> None:
+    directories = (root, root / 'evolis', root / workflow_config.DIRECTORY)
+    if not root.is_dir() or any(path.is_symlink() for path in directories):
+        raise MigrationError('Invalid or redirected Profile configuration directory.')
+    for path in (PROJECTS, PROJECTS_YAML, Path('evolis/repositories.json')):
+        _present(root / path)
+    if (root / PROJECTS).exists() and (root / PROJECTS_YAML).exists():
+        raise MigrationError('Refusing to replace projects.yaml: choose one legacy project registry.')
+
+
+def _policies(snapshot: ProfileSnapshot) -> tuple[dict[str, str], dict[str, object]]:
+    sources: dict[str, str] = {}
+    additions: dict[str, object] = {}
+    if snapshot.project_source:
+        sources['projects'] = snapshot.project_source.as_posix()
+        if snapshot.project_source == PROJECTS:
+            additions = snapshot.projects.model_dump(by_alias=True, exclude_unset=True)
+    workflows: dict[str, object] = {}
+    for name in workflow_config.WORKFLOWS:
+        key = f'workflow_configs.{name}'
+        if snapshot.inline_override(name) is not None:
+            sources[key] = contract.DAEMON_CONFIG
+        elif (value := workflow_config.legacy_override(snapshot.root, name)) is not None:
+            workflows[name] = value
+            sources[key] = (workflow_config.DIRECTORY / f'{name}.json').as_posix()
+    if workflows:
+        additions['workflow_configs'] = workflows
+    return sources, additions
+
+
+def _inventory(root: Path, sources: dict[str, str]) -> dict[str, object]:
+    legacy = sorted(path for path in sources.values() if path.endswith('.json'))
+    return {
+        'policy_sources': sources,
+        'legacy_json': legacy,
+        'separate_sources': [f'evolis/{name}' for name in _EXTERNAL if (root / 'evolis' / name).is_file()],
+        'warnings': ['Legacy JSON fallback is deprecated. Run evolis config migrate --dry-run.'] if legacy else [],
+    }
+
+
+def policy_sources(snapshot: ProfileSnapshot) -> dict[str, object]:
+    """Show only fixed paths, never project, provider or workflow values."""
+    try:
+        sources, _ = _policies(snapshot)
+        return _inventory(snapshot.root, sources)
+    except (OSError, ValueError, TypeError, RecursionError, OverflowError):
+        raise MigrationError('Invalid or unreadable workflow configuration.') from None
+
+
+def _editable(original: bytes | None) -> dict[str, object]:
+    if original is None:
+        return {}
+    # Only round-trip already validated YAML. Preserve operator comments when adding fields.
+    text = original.decode('utf-8')
+    safe = parse_yaml(text)
+    load: Callable[[str], dict[str, object]] = _member(YAML(typ='rt', pure=True), 'load')
+    document = load(text)
+    if not isinstance(safe, dict) or document != safe:
+        raise MigrationError('Cannot safely edit evolis.yaml.')
+    return document
+
+
+def _merge(document: dict[str, object], additions: dict[str, object]) -> None:
+    for key, value in additions.items():
+        if key in ('workflow_configs', 'dashboard', 'daemon') and key in document:
+            existing = cast(dict[str, object], document[key])
+            for field, item in cast(dict[str, object], value).items():
+                existing[field] = item
+        else:
+            document[key] = value
+
+
+def _render(document: dict[str, object]) -> str:
+    text = _yaml(document)
+    parsed = parse_yaml(text)
+    if not isinstance(parsed, dict) or parsed != document:
+        raise MigrationError('Cannot preserve settings in evolis.yaml.')
+    candidate = cast(dict[str, object], parsed)
+    workflow_config.inline_overrides(candidate)
+    registry = split_projects(candidate)
+    if registry:
+        contract.ProjectsConfig.model_validate(registry)
+    contract.EvolisConfig.model_validate(candidate)
+    return text
+
+
+def _original(path: Path) -> bytes | None:
+    return path.read_bytes() if _present(path) else None
+
+
+def _publish_profile_yaml(path: Path, text: str, original: bytes | None) -> None:
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
         try:
@@ -103,59 +212,66 @@ def _create(path: Path, text: str) -> None:
             stream.flush()
             os.fsync(stream.fileno())
             stream.close()
-            os.link(temp, path)
+            if original is None:
+                os.link(temp, path)  # Never clobber a concurrent first writer.
+            elif _original(path) != original:
+                raise MigrationError('evolis.yaml changed during migration; preview again.')
+            else:
+                os.replace(temp, path)
         finally:
             temp.unlink(missing_ok=True)
 
 
-def _project_plan(root: Path) -> tuple[Path, Path, Path, str] | None:
-    old = root / PROJECTS
-    new = root / PROJECTS_YAML
-    if old.is_symlink() or not old.is_file() and old.exists():
-        raise MigrationError('Legacy projects.json must be a regular file.')
-    if not old.is_file():
-        return None
-    backup = old.with_suffix('.json.bak')
-    if os.path.lexists(new) or os.path.lexists(backup):
-        raise MigrationError('Refusing to replace projects.yaml or the existing projects.json backup.')
-    registry = json.loads(old.read_text(encoding='utf-8-sig'), object_pairs_hook=_unique)
-    model = contract.ProjectsConfig.model_validate(registry)
-    return old, new, backup, _yaml(model.model_dump(by_alias=True, exclude_unset=True))
+def _plan(snapshot: ProfileSnapshot, env_file: Path, document: dict[str, object]
+          ) -> tuple[dict[str, str], dict[str, str]]:
+    sources, additions = _policies(snapshot)
+    changes = {key: path for key, path in sources.items() if path.endswith('.json')}
+    settings = document.copy()
+    split_projects(settings)
+    settings.pop('workflow_configs', None)
+    env = _read_env(env_file)
+    missing = {k: v for k, v in env.items() if snapshot.sources[_LEGACY_FIELDS[k]] == 'default'}
+    for key in missing:
+        changes[_LEGACY_FIELDS[key]] = key
+    _merge(document, _values(missing, settings))
+    _merge(document, additions)
+    return sources, changes
 
 
-def _publish_projects(plan: tuple[Path, Path, Path, str]) -> None:
-    old, new, backup, text = plan
-    os.link(old, backup)
-    created = False
+def migration_report(root: Path, *, env_file: Path | None = None, dry_run: bool = False) -> dict[str, object]:
+    """Validate the complete plan first; the only publication is the Profile YAML."""
     try:
-        _create(new, text)
-        created = True
-        # During the transition the reader rejects ambiguity and retains its
-        # current snapshot; do not briefly present an empty project registry.
-        old.unlink()
-    except OSError:
-        if created:
-            new.unlink()
-        backup.unlink()
-        raise
-
-
-def migrate_config(root: Path, *, env_file: Path | None = None) -> Mapping[str, str]:
-    """Copy allowlisted settings and convert JSON. Leave .env and all credentials intact."""
-    try:
-        config = root / 'evolis.yaml'
-        # Existing YAML is authoritative; never merge older values into it.
-        values = {} if os.path.lexists(config) else _values(_read_env(env_file or root / '.env'))
-        plan = _project_plan(root)
-        results: dict[str, str] = {}
-        if values:
-            _create(config, _yaml(values))
-            results['config'] = 'created evolis.yaml'
-        if plan is not None:
-            _publish_projects(plan)
-            results['projects'] = 'created evolis/projects.yaml; retained projects.json.bak'
-        return results
+        _check_paths(root)
+        config = root / contract.DAEMON_CONFIG
+        original = _original(config)
+        if env_file is not None and not _present(env_file):
+            raise MigrationError('Explicit --env-file does not exist.')
+        snapshot = load_snapshot(root, env={})
+        document = _editable(original)
+        preserved = sorted(key for key, source in snapshot.sources.items() if source == 'yaml')
+        sources, changes = _plan(snapshot, env_file or root / '.env', document)
+        action = 'create' if original is None else 'update'
+        # A preview describes current readers; a successful write switches them to YAML.
+        active = {k: config.name if not dry_run and k in changes else v for k, v in sources.items()}
+        report = {
+            **_inventory(root, active), 'target': config.name, 'dry_run': dry_run,
+            'action': action if changes else 'unchanged', 'planned': changes,
+            'migrated': {} if dry_run else changes, 'credentials': 'unchanged',
+            'preserved_settings': preserved, 'legacy_files': 'unchanged',
+            'rollback': 'Remove migrated policy sections to use JSON again. Dotenv requires explicit import.',
+        }
+        if changes:
+            text = _render(document)
+            if not dry_run:
+                _publish_profile_yaml(config, text, original)
+        return report
     except MigrationError:
         raise
-    except (OSError, ValueError, TypeError, YAMLError, RecursionError):
-        raise MigrationError('Migration stopped: invalid legacy settings or unable to publish Profile files.') from None
+    except (OSError, ValueError, TypeError, YAMLError, RecursionError, OverflowError):
+        raise MigrationError('Migration stopped: invalid settings or unable to publish evolis.yaml.') from None
+
+
+def migrate_config(root: Path, *, env_file: Path | None = None, dry_run: bool = False) -> Mapping[str, str]:
+    """Return the changed fields and their non-secret sources (planned fields for dry runs)."""
+    report = migration_report(root, env_file=env_file, dry_run=dry_run)
+    return cast(dict[str, str], report['planned'])
