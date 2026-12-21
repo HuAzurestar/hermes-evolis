@@ -147,13 +147,14 @@ def list_runs(views, params):
     runs = [item for item in runs if status is None or status == _status(item)]
 
     def order(item):
-        active_first = sort == 'active_first' and item.activity == 'active'
-        at = item.updated_at if sort == 'updated_desc' or active_first else item.created_at
-        return sort == 'active_first' and item.activity == 'active', at is not None, at
+        priority = item.activity == 'active' or (item.activity == 'awaiting_human' and item.answerable)
+        at = item.created_at if sort == 'created_desc' else item.updated_at
+        return sort == 'active_first' and priority, at is not None, at
 
+    if sort in ('active_first', 'waiting_asc'):
+        runs = [_with_wait_start(views, item) for item in runs]
     runs.sort(key=attrgetter('run_id'))
     if sort == 'waiting_asc':
-        runs = [_with_wait_start(views, item) for item in runs]
         runs.sort(key=lambda item: (not item.answerable, item.waiting_since is None, item.waiting_since))
     else:
         runs.sort(key=order, reverse=True)
@@ -244,15 +245,15 @@ _LITE_FILTER = """WITH filtered AS (
 _LITE_WINDOW = """, matched AS (
     SELECT *, CASE
         WHEN :sort='active_first' AND activity='active' THEN 1
-        WHEN :sort='waiting_asc' AND NOT :preview AND answerable
+        WHEN (:sort='waiting_asc' OR (:sort='active_first' AND activity='awaiting_human'))
+             AND NOT :preview AND answerable
              AND (answer_deadline IS NULL OR answer_deadline>:now) THEN 1 ELSE 0 END AS sort_rank
     FROM filtered
 ), ordered AS (
     SELECT *, CASE WHEN :sort='waiting_asc' THEN
              CASE WHEN sort_rank=1 THEN COALESCE(waiting_since, '~') ELSE '~' END END AS asc_at,
            CASE WHEN :sort!='waiting_asc' THEN COALESCE(CASE
-             WHEN :sort='updated_desc' OR (:sort='active_first' AND sort_rank=1)
-             THEN updated_at ELSE created_at END, '') END AS desc_at
+             WHEN :sort='created_desc' THEN created_at ELSE updated_at END, '') END AS desc_at
     FROM matched
 ), cursor AS (
     SELECT sort_rank, asc_at, desc_at FROM ordered WHERE run_id=:anchor
