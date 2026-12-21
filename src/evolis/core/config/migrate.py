@@ -204,7 +204,7 @@ def _original(path: Path) -> bytes | None:
     return path.read_bytes() if _present(path) else None
 
 
-def _publish(path: Path, text: str, original: bytes | None) -> None:
+def _publish_profile_yaml(path: Path, text: str, original: bytes | None) -> None:
     with NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, delete=False) as stream:
         temp = Path(stream.name)
         try:
@@ -263,7 +263,7 @@ def migration_report(root: Path, *, env_file: Path | None = None, dry_run: bool 
         if changes:
             text = _render(document)
             if not dry_run:
-                _publish(config, text, original)
+                _publish_profile_yaml(config, text, original)
         return report
     except MigrationError:
         raise
