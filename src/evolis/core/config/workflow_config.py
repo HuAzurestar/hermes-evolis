@@ -161,6 +161,17 @@ def _inline(root: Path, workflow: str) -> dict[str, object] | None:
         raise WorkspaceError('Invalid evolis.yaml workflow configuration.') from None
 
 
+def legacy_override(root: Path, workflow: str) -> dict[str, object] | None:
+    """Read an actual legacy row for migration, without manufacturing a default."""
+    path = _path(root, workflow)
+    if path.exists() and not path.is_file():
+        raise WorkspaceError('Expected a regular workflow configuration file.')
+    data = cast(dict[str, object] | None, _read(path))
+    if data is None:
+        return None
+    return cast(dict[str, object], validate_override(data, workflow))
+
+
 def load_override(root, workflow):
     """Read the optional Profile file, not overrides supplied by a task."""
     path = _path(root, workflow)
