@@ -20,7 +20,7 @@ class MulticaTrackerTests(unittest.TestCase):
         self.tracker: TrackerPort = MulticaTracker(self.command, {}, self.workspace)
         self.calls = []
         self.responses = {}
-        transport = patch('evolis.connectors.multica.multica_integration.subprocess.run', side_effect=self.cli)
+        transport = patch('evolis.gateway.multica.subprocess.run', side_effect=self.cli)
         transport.start()
         self.addCleanup(transport.stop)
 

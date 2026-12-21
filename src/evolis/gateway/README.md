@@ -75,3 +75,35 @@ transaction across stores. Missing historical records cannot be backfilled by
 GET. It does not contact a provider, probe session health, respond to an
 approval, repair a database or reissue a wake. Approval responses not recorded
 by the host remain unknown. Use the existing owner for recovery.
+
+## Multica CLI handoff
+
+| Caller | Boundary | Retained responsibility |
+| --- | --- | --- |
+| `multica_intake` / tracker | `profile_command` → `gateway.multica.read_json` | Validate connection, workspace, issue and thread. Standalone project discovery has no Run outbox and stays read-only. |
+| Review / role delegation | `_multica_cli` → `Delivery.execute` | Reserve the existing Run write key **first**. The connector verifies the exact body, target, reviewer, execution and verdict. |
+| `MulticaRuntimeObserver` | `gateway.multica_observer.observe` → `exchange` | AwaitEngine supplies the remaining deadline; the observer interprets status and heartbeat. |
+
+`Endpoint` carries the trusted Profile and route generation through argv expansion.
+The gateway owns CLI launch and transport observations, not permission to send.
+Each Profile uses `evolis/gateway/multica.sqlite3`, a separate outbox available
+also to the relocated plugin. Run reservation and gateway intent are ordered,
+not one atomic transaction. A crash between them leaves the Run reservation
+in force: recover by reading the original target, never by clearing the key.
+
+Before invoking a write, the outbox commits `SUBMIT_INTENT` and an
+`OUTCOME_UNKNOWN` state under a unique request digest. On restart a duplicate
+write is refused. Subsequent full comment reads on the same route match the
+exact issue and unique root body, plus receipt ID when known. A child GET
+must match the staged request; a status read must match the owner and target.
+A Run binding carries its owner on the local workspace value, including for
+calls without a working directory. The subprocess only receives plain strings.
+For unbound commands the fallback recognizes flat and nested worktree paths.
+Paper review status writes and GETs share the committed parent review round;
+only a committed review revision advances that slot. A child retirement also
+requires explicit null parent and stage on readback.
+Ambiguity or missing evidence stays unknown. A read can race a late response;
+`RECONCILED` cannot regress. A transport receipt is not an execution or PASS.
+The existing Gateway list/detail GETs read this journal without opening a
+writer, contacting Multica or displaying arguments, bodies or stderr.
+This slice adds no HTTPS driver, daemon takeover or shared installation.

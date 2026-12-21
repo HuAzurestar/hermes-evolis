@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from evolis.contracts.dashboard_gateway import GatewayDetail, GatewayOperation, GatewayPage
+from evolis.gateway.history_multica import multica
 from evolis.gateway.history_runs import project_runs
 from evolis.gateway.history_sources import Sources, indexed, journals, ledger
 
@@ -19,6 +20,9 @@ def _read(root: Path, profile: str, hours: int, endpoint: str | None) -> Sources
                   now.isoformat(timespec='microseconds'))
     if endpoint in (None, 'gateway'):
         ledger(src)
+    if endpoint in (None, 'multica'):
+        with src.isolate():
+            multica(src)
     if endpoint != 'gateway':
         for reader in (indexed, journals, project_runs):
             with src.isolate():

@@ -22,8 +22,8 @@ class ReadRecoveryTests(unittest.TestCase):
         for effects, expected in (([eof, tls, okay], None), ([eof, tls, eof], 'transient_network_error'),
                                   ([auth], 'cli_exit')):
             with (self.subTest(expected=expected),
-                  patch.object(multica_integration.subprocess, 'run', side_effect=effects) as run,
-                  patch.object(multica_integration.time, 'sleep') as sleep):
+                  patch('evolis.gateway.multica.subprocess.run', side_effect=effects) as run,
+                  patch('evolis.gateway.multica.time.sleep') as sleep):
                 if expected:
                     with self.assertRaises(multica_integration.MulticaReadFailure) as failure:
                         multica_integration._read_json(command)
