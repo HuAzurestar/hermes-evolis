@@ -115,9 +115,9 @@ class ReleasePromotionTests(unittest.TestCase):
               patch.object(promotion, 'test_candidate') as test,
               patch('evolis.builtin_pipeline._release_ci', return_value={'id': 5, 'status': 'completed', 'conclusion': 'success'}),
               patch.object(promotion, 'check_ci_tree') as ci_tree):
-            with self.assertRaisesRegex(WorkspaceError, 'full suite'):
-                stage(promotion.VERIFY, {'pr_number': number})
+            self.assertRaisesRegex(WorkspaceError, 'full suite', stage, promotion.VERIFY, {'pr_number': number})
             tested = stage(promotion.VERIFY, {})
+            self.assertEqual(tested['test_command'], list(promotion.TEST_COMMAND))
             test.assert_called_once_with(self.work, head)
             record(promotion.VERIFY, {**tested, 'tree_sha': '0' * 40}, False)
             with self.assertRaisesRegex(WorkspaceError, 'full suite'):
