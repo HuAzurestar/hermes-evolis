@@ -21,7 +21,7 @@
 ["src/evolis/_plugin/__init__.py", "E501", "Line too long (158 > 120)", "", 1]
 ["src/evolis/_plugin/__init__.py", "E501", "Line too long (185 > 120)", "", 1]
 ["src/evolis/_plugin/__init__.py", "I001", "Import block is un-sorted or un-formatted", "", 3]
-["src/evolis/_plugin/__init__.py", "PLC0415", "`import` should be at the top-level of a file", "", 42]
+["src/evolis/_plugin/__init__.py", "PLC0415", "`import` should be at the top-level of a file", "", 38]
 ["src/evolis/_plugin/__init__.py", "PLR0911", "Too many return statements (7 > 6)", "", 1]
 ["src/evolis/_plugin/__init__.py", "PLR0911", "Too many return statements (8 > 6)", "", 1]
 ["src/evolis/_plugin/__init__.py", "PLR0911", "Too many return statements (9 > 6)", "", 1]

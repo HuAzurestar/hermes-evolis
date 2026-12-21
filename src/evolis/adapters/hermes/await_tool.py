@@ -213,6 +213,25 @@ class AwaitTool:
             return self._update(operation, 'unknown', stop_revision)
         return self._update(operation, 'finished', stop_revision, receipt=receipt)
 
+    def recover_child(self, snapshot, read_result):
+        """Resume a Q observation, never launch from a recovered reservation."""
+        control = snapshot['control']
+        wait = control.get('await') or {}
+        handle, binding = wait.get('handle'), control.get('binding') or {}
+        if not handle or not binding.get('session_key') or control.get('session_ended'):
+            return
+        operation = _operation(snapshot, wait['operation_id'])
+        if (not operation or not operation.get('origin_turn_id')
+                or binding['session_id'] != operation.get('session_id')
+                or not self._authorized(snapshot, operation, operation.get('stop_revision'))):
+            return
+        try:
+            result = read_result(binding, handle)
+        except (OSError, RuntimeError, ValueError, KeyError):
+            return  # No attached original host, or no confirmed result yet.
+        if _record(result, 'ready') is True and (receipt := _terminal_receipt(result, handle)):
+            self._update(operation, 'finished', operation.get('stop_revision'), receipt=receipt, audit_only=True)
+
     def _watch_terminal(self, operation, handle, stop_revision):
         # Only the launch path starts a watcher. The native wait blocks on the
         # child, not on a polling loop. Keep the original parent context because

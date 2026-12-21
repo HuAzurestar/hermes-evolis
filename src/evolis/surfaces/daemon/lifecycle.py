@@ -122,8 +122,8 @@ _MAX_VERSION = 64
 
 
 class _WorkerDispatch(ProductionDispatch):
-    def __init__(self) -> None:
-        super().__init__()
+    def __init__(self, profile_root: Path) -> None:
+        super().__init__(profile_root)
         source = Path(__file__).resolve().parents[3]
         self.version = None
         with suppress(OSError, ValueError):
@@ -358,13 +358,16 @@ async def _serve(profile_root: Path, owner: int) -> None:
         loop.add_signal_handler(signum, stop.set)
     dashboard = None
     prepack = asyncio.create_task(prepack_loop(profile_root))
+    dispatch = _WorkerDispatch(profile_root)
     try:
-        async with daemon_runtime(socket_path(profile_root), dispatch=_WorkerDispatch()):
+        dispatch.start()
+        async with daemon_runtime(socket_path(profile_root), dispatch=dispatch):
             os.pwrite(owner, _READY, 0)
             while not stop.is_set() and os.pread(owner, 1, 0) != _STOP:
                 dashboard = _dashboard_tick(profile_root, owner, dashboard)
                 await asyncio.sleep(_INTERVAL)
     finally:
+        await asyncio.to_thread(dispatch.close)
         prepack.cancel()
         with suppress(asyncio.CancelledError):
             await prepack
