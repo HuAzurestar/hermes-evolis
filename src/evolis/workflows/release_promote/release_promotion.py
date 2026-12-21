@@ -10,6 +10,8 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ...gateway import promotion_test_process  # noqa: TID252 - relocatable Hermes payload
+from . import promotion_diagnostics, promotion_suite
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
 from .release_policy import PolicyError, release_plan
@@ -173,68 +175,37 @@ def validate_head(cwd, plan):
     gh._require(not tag_commit(cwd, plan['version']), 'Candidate fixed tag is already occupied.')
     return head, _git(cwd, 'rev-parse', head + '^{tree}')
 
-TEST_COMMAND = ('uv', 'run', '--no-project', '--with', '.', 'python', '-m', 'unittest', 'discover', '-s', 'tests')
+TEST_COMMAND = promotion_test_process.COMMAND
 DEBUG_TEST_COMMAND = (*TEST_COMMAND, '-v')
 _LOG = logging.getLogger(__name__)
-_TEST_LINE = r'(test_[A-Za-z0-9_]{1,80}) \((test_[A-Za-z0-9_]{1,80}\.[A-Za-z0-9_.]{1,120})\)'
 
-def _test_failure_summary(exc):
-    summary = f'Full promotion test suite failed (exit {exc.returncode}).'
-    failures = []
-    last = None
-    for line in (exc.stderr or b'')[-65536:].decode(errors='replace').splitlines():
-        failure = re.fullmatch(r'(?:FAIL|ERROR): ' + _TEST_LINE, line)
-        progress = re.match(_TEST_LINE + r' \.\.\.(?: |$)', line)
-        match = failure or progress
-        if match is None:
-            loader = re.fullmatch(r'ERROR: (test_[A-Za-z0-9_]{1,80}) \(unittest\.loader\._FailedTest\)', line)
-            hook = re.fullmatch(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \((test_[A-Za-z0-9_.]{1,120})\)', line)
-            label = ('import ' + loader[1] if loader else
-                     f'{hook[1]} {hook[2]}' if hook else None)
-            if label and len(failures) < 5 and label not in failures:
-                failures.append(label)
-            continue
-        method, test_id = match.groups()
-        if not test_id.endswith('.' + method):
-            test_id += '.' + method
-        if progress:
-            last = test_id
-        elif len(failures) < 5 and test_id not in failures:
-            failures.append(test_id)
-    if failures:
-        summary += ' Failing tests: ' + ', '.join(failures) + '.'
-    if last:
-        summary += ' Last test reported: ' + last + '.'
-    if not failures and not last:
-        stderr = (exc.stderr or b'')[-65536:].lower()
-        if b'tls handshake' in stderr:
-            summary += ' Diagnostic category: TLS handshake.'
-        elif any(marker in stderr for marker in
-                 (b'failed to build', b'no solution found', b'failed to download', b'failed to fetch')):
-            summary += ' Diagnostic category: dependency preparation.'
-    return summary
+def _test_failure_summary(exc, rows=()):
+    return promotion_diagnostics.failure_summary(exc, list(rows), promotion_test_process.TIMEOUT)
 
 def test_candidate(cwd, head, *, debug=False):
     """Test committed content in an isolated directory, not ignored local files."""
     with TemporaryDirectory(prefix='evolis-promote-test-') as directory:
+        checkout = Path(directory) / 'candidate'
+        checkout.mkdir()
         if debug:
             _LOG.info('promotion.verify stage=checkout')
-        _git(directory, 'init', '--quiet')
-        _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
-        _git(directory, 'checkout', '--quiet', '--detach', head)
+        _git(checkout, 'init', '--quiet')
+        _git(checkout, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
+        _git(checkout, 'checkout', '--quiet', '--detach', head)
         started = time.monotonic()
         if debug:
             _LOG.info('promotion.verify stage=run_unittest')
         env = {key: value for key, value in generic_child_env().items() if key.upper() != 'PYTHONPATH'}
+        command = DEBUG_TEST_COMMAND if debug else TEST_COMMAND
         try:
-            subprocess.run(DEBUG_TEST_COMMAND if debug else TEST_COMMAND,
-                           cwd=directory, check=True, capture_output=True, timeout=600, env=env)
-        except subprocess.CalledProcessError as exc:
-            summary = _test_failure_summary(exc)
+            groups = promotion_suite.shards(checkout / 'tests')
+            promotion_test_process.run_suite(checkout, Path(promotion_suite.__file__), groups, command, env)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            summary = _test_failure_summary(exc, promotion_test_process.shard_diagnostics(Path(directory)))
             _LOG.warning('promotion.verify stage=unittest_finished elapsed=%.2fs %s',
                          time.monotonic() - started, summary)
             raise WorkspaceError(summary) from exc
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except OSError as exc:
             raise WorkspaceError('Could not complete the full promotion test suite.') from exc
         if debug:
             _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
