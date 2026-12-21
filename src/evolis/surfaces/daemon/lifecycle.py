@@ -3,15 +3,28 @@
 import asyncio
 import fcntl
 import os
+import re
 import signal
 import stat
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic, sleep
+from typing import Literal
 
-from evolis.contracts.rpc import ProtocolError
+from evolis.adapters.hermes.updates import package_version
+from evolis.contracts.rpc import (
+    PROTOCOL_VERSION,
+    CallContext,
+    ProtocolError,
+    RPCRequest,
+    ToolProxyParams,
+    ToolProxyRequest,
+    ToolProxyResult,
+    WireModel,
+)
 from evolis.core.config.environment import process_environment
 
 from .client import LocalRPCClient
@@ -21,7 +34,8 @@ from .runtime import daemon_runtime
 from .train_worker import prepack_loop
 
 __all__ = [
-    'DaemonError', 'daemon_status', 'run_worker', 'socket_path', 'start_daemon', 'start_dashboard', 'stop_daemon',
+    'DaemonError', 'DaemonSample', 'daemon_sample', 'daemon_status',
+    'run_worker', 'socket_path', 'start_daemon', 'start_dashboard', 'stop_daemon',
 ]
 
 _WAIT = 8.0
@@ -67,8 +81,8 @@ def _check_directory(directory: Path) -> None:
 
 
 @contextmanager
-def _open_lock(path: Path, *, create: bool = False) -> Iterator[int]:
-    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+def _open_lock(path: Path, *, create: bool = False, read_only: bool = False) -> Iterator[int]:
+    flags = (os.O_RDONLY if read_only else os.O_RDWR) | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
     try:
         info = os.fstat(fd)
@@ -97,15 +111,106 @@ def _probe(path: Path) -> bool:
     return True
 
 
-def _status(path: Path) -> str:
+# Opt in to identity on the existing read-only status call. Ordinary MCP
+# callers keep their exact v1 result; old workers just return readiness.
+_SYSTEM_STATUS = ToolProxyParams(
+    name='evolis_daemon_status', arguments={},
+    context=CallContext(session_id='dashboard', turn_id='system', call_id='daemon-identity-v1'),
+)
+_MAX_PID = 2**31 - 1
+_MAX_VERSION = 64
+
+
+class _WorkerDispatch(ProductionDispatch):
+    def __init__(self) -> None:
+        super().__init__()
+        source = Path(__file__).resolve().parents[3]
+        self.version = None
+        with suppress(OSError, ValueError):
+            self.version = _worker_version(package_version(source if source.name == 'src' else None))
+
+    async def __call__(self, request: RPCRequest) -> WireModel:
+        result = await super().__call__(request)
+        if (isinstance(request, ToolProxyRequest) and request.params == _SYSTEM_STATUS
+                and isinstance(result, ToolProxyResult) and isinstance(result.output, dict)):
+            return ToolProxyResult(output={**result.output, 'pid': os.getpid(), 'version': self.version})
+        return result
+
+
+@dataclass(frozen=True)
+class DaemonSample:
+    state: Literal['running', 'stopped', 'unavailable']
+    pid: int | None = None
+    version: str | None = None
+
+
+def _worker_version(value: object) -> str | None:
+    if not isinstance(value, str) or len(value) > _MAX_VERSION:
+        return None
+    # Do not reflect arbitrary local build labels or peer diagnostics.
+    pattern = r'[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:\.(?:post|dev)[0-9]{14}\+g[0-9a-f]{3})?'
+    return value if re.fullmatch(pattern, value) else None
+
+
+def _identity(path: Path) -> DaemonSample:
+    # The client authenticates the peer and negotiates RPC before the status
+    # request, under one deadline. Never signal a cached or reported PID.
+    reply = LocalRPCClient(path, timeout=0.25).call_tool(_SYSTEM_STATUS).output
+    if not isinstance(reply, dict) or reply.get('status') != 'ready':
+        return DaemonSample('unavailable')
+    protocol = reply.get('rpc_version')
+    if type(protocol) is not int or protocol != PROTOCOL_VERSION:
+        return DaemonSample('unavailable')
+    if 'pid' not in reply and 'version' not in reply:
+        return DaemonSample('running')
+    pid = reply.get('pid')
+    if type(pid) is not int or not 0 < pid <= _MAX_PID:
+        return DaemonSample('unavailable')
+    return DaemonSample('running', pid, _worker_version(reply.get('version')))
+
+
+def _owned_sample(path: Path, owner: int, *, details: bool) -> DaemonSample:
+    if os.pread(owner, 1, 0) != _READY:
+        return DaemonSample('unavailable')
+    if not details:
+        return DaemonSample('running' if _probe(path) else 'unavailable')
     try:
-        with _open_lock(path.parent / 'owner.lock') as owner:
+        endpoint = path.lstat()
+        sample = _identity(path)
+        if (os.path.samestat(endpoint, path.lstat())
+                and os.path.samestat(os.fstat(owner), (path.parent / 'owner.lock').lstat())
+                and _locked_elsewhere(owner) and os.pread(owner, 1, 0) == _READY):
+            return sample
+    except FileNotFoundError:
+        pass  # The owner or socket disappeared during the observation.
+    return DaemonSample('unavailable')
+
+
+def _observe(path: Path, *, details: bool) -> DaemonSample:
+    try:
+        with _open_lock(path.parent / 'owner.lock', read_only=details) as owner:
             if _locked_elsewhere(owner):
-                return 'running' if os.pread(owner, 1, 0) == _READY and _probe(path) else 'unavailable'
+                return _owned_sample(path, owner, details=details)
     except FileNotFoundError:
         pass
     # Do not adopt, replace, or remove an unowned or stale socket (including symlinks).
-    return 'unavailable' if os.path.lexists(path) else 'stopped'
+    return DaemonSample('unavailable' if os.path.lexists(path) else 'stopped')
+
+
+def _status(path: Path) -> str:
+    return _observe(path, details=False).state
+
+
+def daemon_sample(profile_root: Path) -> DaemonSample:
+    """Observe only the selected Profile, without creating or repairing state."""
+    try:
+        path = socket_path(profile_root)
+        _check_directory(path.parent)
+        return _observe(path, details=True)
+    except FileNotFoundError:
+        return DaemonSample('stopped')
+    except (DaemonError, OSError, ProtocolError, ValueError):
+        return DaemonSample('unavailable')
 
 
 def daemon_status(profile_root: Path) -> str:
@@ -254,7 +359,7 @@ async def _serve(profile_root: Path, owner: int) -> None:
     dashboard = None
     prepack = asyncio.create_task(prepack_loop(profile_root))
     try:
-        async with daemon_runtime(socket_path(profile_root), dispatch=ProductionDispatch()):
+        async with daemon_runtime(socket_path(profile_root), dispatch=_WorkerDispatch()):
             os.pwrite(owner, _READY, 0)
             while not stop.is_set() and os.pread(owner, 1, 0) != _STOP:
                 dashboard = _dashboard_tick(profile_root, owner, dashboard)
