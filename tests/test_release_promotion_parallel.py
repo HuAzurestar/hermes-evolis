@@ -68,6 +68,34 @@ else:
         self.assertEqual(len(self.execute(None)), 1)
         self.assertIn('Ran 7 tests', (self.root / 'shard-0.log').read_text())
 
+    def test_loader_diagnostics_accept_legacy_and_qualified_names(self):
+        for name in ('test_b', 'broken_pkg', 'nested.broken_pkg'):
+            for suffix in ('', '.' + name):
+                with self.subTest(name=name, suffix=suffix):
+                    stderr = f'ERROR: {name} (unittest.loader._FailedTest{suffix})'.encode()
+                    error = subprocess.CalledProcessError(1, [], stderr=stderr)
+                    message = promotion._test_failure_summary(error)
+                    self.assertIn(f'Failing tests: import {name}.', message)
+                    self.assertNotIn('_FailedTest', message)
+
+    def test_non_test_package_load_error_blocks_and_names_package(self):
+        package = self.tests / 'broken_pkg'
+        package.mkdir()
+        (package / '__init__.py').write_text('raise ImportError("private-value")', encoding='utf-8')
+        with self.assertRaises(subprocess.CalledProcessError) as caught:
+            self.execute(1)
+        message = promotion._test_failure_summary(caught.exception, process.shard_diagnostics(self.root))
+        self.assertIn('Failing tests: import broken_pkg.', message)
+        self.assertNotIn('private-value', message)
+
+    def test_worker_progress_and_completion_survive_changed_directory(self):
+        self.module('test_a.py', "import os\nos.chdir('tests')")
+        self.module('test_b.py', 'pass')
+        self.execute(1)
+        self.assertIn('test_b.Probe', (self.root / 'shard-0.cases').read_text())
+        self.assertTrue((self.root / 'shard-0.done').is_file())
+        self.assertFalse((self.checkout / 'shard-0.cases').exists())
+
     def test_multiple_errors_and_load_failure_in_shard_order(self):
         self.module('test_a.py', "self.fail('private-trace' * 10000)")
         (self.tests / 'test_b.py').write_text('raise ImportError("private-import")')

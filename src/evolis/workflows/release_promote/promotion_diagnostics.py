@@ -7,7 +7,8 @@ __all__ = ['failure_summary']
 _CASE = r'(test\w{0,80}) \(([A-Za-z_]\w{0,80}\.[\w.]{1,160})\)'
 _FAILURE = re.compile(r'(?:FAIL|ERROR): ' + _CASE, re.ASCII)
 _PROGRESS = re.compile(_CASE + r'(?: \.\.\.(?: |$)|$)', re.ASCII)
-_IMPORT = re.compile(r'ERROR: ([\w.]{1,160}) \(unittest\.loader\._FailedTest\)', re.ASCII)
+# Python 3.11+ repeats the module name as the synthetic test method.
+_IMPORT = re.compile(r'ERROR: ([\w.]{1,160}) \(unittest\.loader\._FailedTest(?:\.\1)?\)', re.ASCII)
 _HOOK = re.compile(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \(([\w.]{1,160})\)', re.ASCII)
 _LIMIT = 5
 

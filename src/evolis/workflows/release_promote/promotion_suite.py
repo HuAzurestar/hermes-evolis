@@ -22,12 +22,13 @@ class _ShardLoader(unittest.TestLoader):
     def __init__(self, entries: list[str]):
         super().__init__()
         self.entries = set(entries)
+        self.root = Path('tests').absolute()
 
     def _find_test_path(self, full_path, pattern, *args, **kwargs):
         # Filter before imports, including package initializers. The optional namespace
         # argument differs across Python versions; delegate all discovery semantics.
         path = Path(full_path)
-        if path.parent == Path('tests').absolute() and path.name not in self.entries:
+        if path.parent == self.root and path.name not in self.entries:
             return None, False
         find = getattr(super(), '_find_test_path', None)
         if find is None:
@@ -36,14 +37,16 @@ class _ShardLoader(unittest.TestLoader):
 
 
 class _Progress(unittest.TextTestResult):
+    cases: Path
+
     def startTest(self, test):
         super().startTest(test)
         # Preserve progress independently of arbitrary stderr and long tracebacks.
         self.record(f'{test} ...')
 
-    @staticmethod
-    def record(line: str) -> None:
-        with Path(f'../shard-{int(sys.argv[1])}.cases').open('a', encoding='utf-8') as stream:
+    @classmethod
+    def record(cls, line: str) -> None:
+        with cls.cases.open('a', encoding='utf-8') as stream:
             stream.write(line[:512] + '\n')
 
 
@@ -54,7 +57,11 @@ class _Runner(unittest.TextTestRunner):
 
 def _main() -> bool:
     index = int(sys.argv[1])
-    groups = json.loads(Path('../shards.json').read_text(encoding='utf-8'))
+    # Pin the worker journal before discovery: imports and tests may change cwd or argv.
+    root = Path.cwd().parent
+    _Progress.cases = root / f'shard-{index}.cases'
+    done = root / f'shard-{index}.done'
+    groups = json.loads((root / 'shards.json').read_text(encoding='utf-8'))
     loader = _ShardLoader(groups[index])
     suite = loader.discover('tests')
     runner = _Runner(verbosity=2 if '-v' in sys.argv else 1)
@@ -65,7 +72,7 @@ def _main() -> bool:
         _Progress.record(f'FAIL: {case}')
     if not result.wasSuccessful() or loader.errors or not any(groups):
         return False
-    Path(f'../shard-{index}.done').touch()
+    done.touch()
     return True
 
 
