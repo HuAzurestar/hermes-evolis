@@ -12,14 +12,15 @@ from typing import Any
 
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
+from ...train import assembly  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import PolicyError, release_plan
 from . import landing_gate, promotion_review, train_binding, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
+PACK = assembly
 WORKFLOW = 'evolis-release-promote'
-PREPARE = 'evolis_prepare_promote'
-VERIFY = 'evolis_verify_promote'
+PREPARE, VERIFY = 'evolis_prepare_promote', 'evolis_verify_promote'
 REVIEW = 'evolis_review_promote'
 LAND = 'evolis_land_promote'
 STAGES = {PREPARE: 'prepare-promote', VERIFY: 'verify-promote', REVIEW: 'review', LAND: 'land-promote'}
@@ -492,6 +493,7 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     found = gh._gh(cwd, f'{path}?{query}')
     gh._require(isinstance(found, list) and len(found) <= 1, 'Promotion source has ambiguous PR history.')
     if found:
+        train_binding.reconcile_publish(snapshot, facts, draft=True)
         gh._require(not revised or _reserved(snapshot, VERIFY, 'draft:' + head),
                     'The revised Draft was not created by this Run’s publishing route.')
         number = found[0].get('number')
@@ -499,8 +501,8 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
         return number
     if pending := approval(snapshot, 'publish', facts):
         return pending
-    remote = gh._remote(cwd, f'refs/heads/{branch}')
-    ref = f'refs/heads/{branch}'
+    remote = gh._remote(cwd, ref := f'refs/heads/{branch}')
+    train_binding.reconcile_publish(snapshot, facts, remote=remote)
     gh._require(not revised or remote is None or _reserved(snapshot, VERIFY, 'push:' + head),
                 'The revised source ref already exists outside this Run’s publishing route.')
     if revised:
@@ -510,7 +512,6 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     if remote is None:
         gh._require(approval(snapshot, 'publish', facts) is None, 'Draft authorization expired before pushing.')
         authorize(reserve=True, write_key='push:' + head)
-        # An empty lease admits creation only, and never rewrites an existing ref.
         _git(cwd, 'push', f'--force-with-lease={ref}:', 'origin', f'{head}:{ref}')
     gh._require(gh._remote(cwd, ref) == head and validate_head(cwd, facts) == (head, facts['tree_sha']),
                 'Promotion refs no longer match the authorized candidate.')
@@ -714,10 +715,7 @@ def _verify_stage(stage, args, repository):
         gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
                     'Commit a new candidate on top of the superseded head before testing.')
     if not args or debugging:
-        if debugging:
-            test_candidate(cwd, head, debug=True)
-        else:
-            test_candidate(cwd, head)
+        test_candidate(cwd, head, **({'debug': True} if debugging else {}))
         gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
         return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
                 'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
@@ -729,9 +727,11 @@ def _verify_stage(stage, args, repository):
         if isinstance(resolution, dict):
             return resolution
         number = resolution
+    else:
+        train_binding.reconcile_publish(snapshot, tested, draft=True)
     pr = pr_facts(cwd, plan, head, number)
     gh._require(pr.get('state') == 'open' and pr.get('merged') is False
-                and (not revisions or pr.get('draft') is True), 'Expected an open promotion PR (Draft for a revision).')
+                and train_binding.draft_matches(plan, revisions, pr), 'Expected an open, eligible promotion PR.')
     gh._require(gh._remote(cwd, f"refs/heads/{plan['branch']}") == head, 'Remote source ref is not the tested head.')
     return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
             'pr_url': f'https://github.com/{repository}/pull/{number}',

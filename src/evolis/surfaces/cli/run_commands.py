@@ -110,7 +110,7 @@ def execution_command(args, on_missing):
         runs = import_module("evolis.core.run_store")
 
         if action == 'cancel':
-            cancel = import_module("evolis.core.run_cancel")
+            cancel = import_module("evolis.train.cancellation")
             result = cancel.cancel_run(args.profile_root, args.run_id, reason=args.reason,
                                        prune_worktree=args.prune_worktree)
         elif action == 'takeover':

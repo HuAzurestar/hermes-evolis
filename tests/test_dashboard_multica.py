@@ -539,11 +539,11 @@ class IntegrationBrowserTests(IntegrationFixture):
             return {'id': ISSUE, 'identifier': 'QA-42', 'status': 'todo', 'project_id': PROJECT,
                     'workspace_id': WORKSPACE}
 
-        with patch('evolis.connectors.multica.multica_tracker.read_json', side_effect=read_issue):
-            workflow, repository, (repo_dir, _), binding = development_entry.development_selection(
-                self.root, issue_url='QA-42')
-        self.assertEqual((workflow, repository, repo_dir, binding['issue_id']),
-                         ('custom-development', 'qa/first', first, ISSUE))
+        with patch.object(multica_integration, '_read_json_once', side_effect=read_issue) as transport:
+            selection = development_entry.development_selection(self.root, issue_url='QA-42')
+        self.assertEqual(transport.call_count, 2)  # Issue and project resources, never a real CLI.
+        workflow, slug, (path, _), binding = selection
+        self.assertEqual((workflow, slug, path, binding['issue_id']), ('custom-development', 'qa/first', first, ISSUE))
 
         article = self.page.get_by_role('article', name='仓库 qa/first')
         self.expect(article.get_by_label('允许此仓库请求合并')).to_be_checked()

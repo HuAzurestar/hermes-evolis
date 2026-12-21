@@ -7,15 +7,14 @@ from ...connectors.git.workspace import WorkspaceError  # noqa: TID252 - relocat
 from ...connectors.github import github_delivery as gh  # noqa: TID252 - relocatable Hermes payload
 from ...connectors.github.merge_train import GitHubTrainVcs  # noqa: TID252 - relocatable Hermes payload
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
-from . import train_landing
+from . import train_binding, train_landing
 from .release_policy import REPO
-from .train_binding import guard_train_claim
 
 __all__ = ['complete_landing', 'promotion_authorizers', 'rollback_draft']
 
 
 def promotion_authorizers(root, snapshot, prepared, authorize):
-    plan, guarded = guard_train_claim(root, snapshot, prepared, authorize)
+    plan, guarded = train_binding.guard_train_claim(root, snapshot, prepared, authorize)
     return plan, guarded, authorize
 
 

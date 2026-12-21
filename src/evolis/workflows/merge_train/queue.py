@@ -8,12 +8,17 @@ from typing import Literal
 from .planning import Car, risk
 from .topology import Topology
 
-__all__ = ['BatchBoundary', 'ExternalLanding', 'QueuePlan', 'RunNode', 'external_prerequisites', 'plan_queue']
+__all__ = [
+    'ACTIONS_PACK_LIMIT', 'BatchBoundary', 'ExternalLanding', 'QueuePlan', 'RunNode',
+    'external_prerequisites', 'plan_queue',
+]
 
 Status = Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
 WORKFLOW = 'evolis-release-promote'
 DEFAULT_PACK_SIZE = 4
 MAX_PACK_SIZE = 16
+# Keep the stored policy range independent of pack-ci.yml's formal merge-count check.
+ACTIONS_PACK_LIMIT = 3
 
 
 @dataclass(frozen=True)
@@ -37,6 +42,8 @@ class RunNode:
     workflow_id: str = WORKFLOW
     placeholder: bool = False
     external_landing: ExternalLanding | None = None
+    promotion_run_id: str | None = None
+    landing_sha: str | None = None
 
     def pinned_car(self) -> Car:
         if self.car is None:
@@ -64,6 +71,9 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
     index = {node.run_id: node for node in nodes}
     if len(index) != len(nodes) or '' in index:
         raise ValueError('Each train node needs a unique Run ID')
+    consumed = {(n.car.head, n.car.fixed_tag) for n in nodes if n.car and n.status == 'landed'}
+    if any(n.car and (n.car.head, n.car.fixed_tag) in consumed and n.status in {'pending', 'completed'} for n in nodes):
+        raise ValueError('Fixed train source was already consumed')
     active_branches = [n.car.branch for n in nodes if n.car is not None and n.status in {'pending', 'completed'}]
     if len(set(active_branches)) != len(active_branches):
         raise ValueError('Each active train node needs a unique source branch')
@@ -177,5 +187,5 @@ def plan_queue(nodes: Iterable[RunNode], *, target: str = 'develop',
     if type(max_pack_size) is not int or not 1 <= max_pack_size <= MAX_PACK_SIZE:
         raise ValueError(f'Train pack size must be an integer from 1 to {MAX_PACK_SIZE}')
     ready, blocked = _admit(_topological(_index(tuple(nodes), target)))
-    batches, boundaries = _batches(ready, max_pack_size, target)
+    batches, boundaries = _batches(ready, min(max_pack_size, ACTIONS_PACK_LIMIT), target)
     return QueuePlan(tuple(node.run_id for node in ready), batches, blocked, boundaries)

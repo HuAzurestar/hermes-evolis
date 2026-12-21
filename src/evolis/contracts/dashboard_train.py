@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
+from .train_board import NativeDispatchReceipt, board_operations
 
 __all__ = ['AddDependency', 'AddRun', 'AttachRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain',
            'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'PlanRun', 'RemoveRun', 'ReplaceRun',
@@ -174,6 +175,7 @@ class PackTrain(RevisionInput):
 
 
 class PackReceipt(WireModel):
+    preparation: Literal['assembled_pending_verification'] | None = None
     target: TrainTarget
     revision: Count
     pack_id: RunId
@@ -213,6 +215,8 @@ class RollbackReceipt(ReleaseReceipt):
 
 
 class DispatchReceipt(WireModel):
+    preparation: Literal['assembled_pending_verification'] | None = None
+    dispatch_receipt: NativeDispatchReceipt | None
     target: TrainTarget
     revision: Count
     pack_id: RunId
@@ -225,6 +229,7 @@ class DispatchReceipt(WireModel):
 
 
 def train_operations(operation, parameter):
+    board_operations(operation, parameter)
     target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
     for path, name, description, view in (
         ('graph', 'getTrainGraph', 'Read the Run DAG, lifecycle and downstream start candidates.', TrainGraph),

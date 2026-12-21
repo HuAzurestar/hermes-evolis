@@ -11,7 +11,8 @@ from pathlib import Path
 from ...core.config import git_child_env  # noqa: TID252 - relocatable Hermes payload
 from .workspace import run_local_git_bytes
 
-__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version', 'landing_history',
+__all__ = ['Assembly', 'MergeTrainGitError', 'assemble', 'changed_ranges', 'finalize_version',
+           'inspect_commit', 'landing_history',
            'landing_in_history', 'package_version', 'revert', 'TestedLanding', 'verify_landing_tree']
 
 
@@ -469,6 +470,13 @@ def package_version(path: Path, sha: str) -> str:
     data = tree._read('show', f'{tree.commit(sha)}:pyproject.toml').encode('utf-8')
     start, end = _project_version_span(data)
     return data[start:end].split(b'"')[1].decode('ascii')
+
+
+def inspect_commit(path: Path, sha: str) -> tuple[str, str, tuple[str, ...]]:
+    """Require a clean detached cursor and inspect raw ancestry, not shallow traversal."""
+    tree = _Worktree(path)
+    tip = tree.clean_head()
+    return tip, tree._read('rev-parse', tree.commit(sha) + '^{tree}'), tree.parents(sha)
 
 
 def finalize_version(path: Path, version: str) -> str:

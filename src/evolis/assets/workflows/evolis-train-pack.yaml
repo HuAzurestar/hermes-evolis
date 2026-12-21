@@ -1,0 +1,8 @@
+schema: evolis.workflow/v1
+id: evolis-train-pack
+tasks:
+  - {id: pack-intake, uses: train-pack-intake, rely: []}
+  - {id: pack-assemble, uses: train-pack-assemble, rely: [pack-intake]}
+  - {id: pack-gate, uses: train-pack-gate, rely: [pack-assemble]}
+  - {id: pack-triage, uses: train-pack-triage, rely: [pack-gate]}
+  - {id: pack-handoff, uses: train-pack-handoff, rely: [pack-triage]}

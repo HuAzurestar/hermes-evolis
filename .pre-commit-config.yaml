@@ -22,7 +22,7 @@ repos:
         always_run: true
       - id: evolis-storage-sql
         name: Evolis storage SQL (no exemptions)
-        entry: python -m ruff check --select S608 --ignore-noqa src/evolis/storage
+        entry: python -m ruff check --select S608 --ignore-noqa src/evolis/storage src/evolis/train/store.py
         language: system
         pass_filenames: false
         always_run: true

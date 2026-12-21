@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from evolis.connectors.git.merge_train import Assembly, assemble
+from evolis.connectors.git.merge_train import Assembly, assemble, inspect_commit
 from evolis.ports import PRIMARY_REPO_KEY, NodeExecutor, VcsPort
 
 from .gates import Candidate, GateUnavailable, verify
@@ -14,7 +14,7 @@ from .journal import TrainJournal
 from .planning import Car, batches, dependent_branches, isolate
 from .topology import Topology
 
-__all__ = ['PreparedBatch', 'StaleTrainBase', 'Train']
+__all__ = ['PreparedBatch', 'StaleTrainBase', 'Train', 'SingleAssembly']
 
 
 class StaleTrainBase(ValueError):
@@ -32,12 +32,13 @@ class PreparedBatch:
 
 
 class Train:
-    def __init__(self, vcs: VcsPort, gate: NodeExecutor, journal: TrainJournal,
-                 finalize: Callable[[Path, str, str], str]) -> None:
+    def __init__(self, vcs: VcsPort, gate: NodeExecutor | None, journal: TrainJournal,
+                 finalize: Callable[[Path, str, str], str], *, expected_base: str | None = None) -> None:
         self.vcs = vcs
         self.gate = gate
         self.journal = journal
         self.finalize = finalize
+        self.expected_base = expected_base
 
     def plan(self, target: str, cars: Sequence[Car]) -> tuple[tuple[Car, ...], ...]:
         Topology.validate(target, cars)
@@ -54,6 +55,8 @@ class Train:
             if result.conflicts or result.head_sha == base:
                 return result, None
             head = self.finalize(tree.path, target, base)
+            if isinstance(self, SingleAssembly):
+                self.check_tree(tree.path, result.head_sha, (base, cars[0].head), head)
             return result, Candidate(target, base, head)
         finally:
             self.vcs.remove_worktree(tree, repo_key=PRIMARY_REPO_KEY)
@@ -77,6 +80,8 @@ class Train:
 
     def _prepare(self, target: str, ordered: tuple[Car, ...]) -> PreparedBatch:
         base = self.vcs.resolve_ref(f'refs/heads/{target}', repo_key=PRIMARY_REPO_KEY)
+        if self.expected_base is not None and base != self.expected_base:
+            raise StaleTrainBase('Train base moved after the landing check')
         self._check_sources(ordered)
         self.journal.begin({'target': target, 'base': base, 'sources': [
             {'branch': car.branch, 'head': car.head, 'tag': car.fixed_tag} for car in ordered
@@ -120,6 +125,8 @@ class Train:
             record['status'] = 'already_integrated'
             return True, None
         record['status'] = 'gate_unavailable'
+        if self.gate is None:
+            raise GateUnavailable('Missing verification gate')
         passed = verify(self.gate, self.journal.run_id, 'pre_merge', candidate, evidence=record)
         record['status'] = 'passed' if passed else 'failed'
         return passed, candidate
@@ -164,3 +171,25 @@ def _failure_reason(bad: Car, evidence: list[dict[str, object]]) -> str:
                     return 'Isolated merge conflict: ' + ', '.join(safe)
             return 'Isolated merge conflict (paths in train evidence)'
     return 'Isolated local gate failure (details in train evidence)'
+
+
+class SingleAssembly(Train):
+    """No gate invocation, failure isolation or automatic ejection for develop singles."""
+
+    @staticmethod
+    def check_tree(path, merge, expected, head):
+        tip, _, parents = inspect_commit(path, merge)
+        if tip != head or parents != expected or (head != merge and inspect_commit(path, head)[2] != (merge,)):
+            raise ValueError('Unexpected single assembly ancestry')
+
+    def _verify_batch(self, target, base, cars, evidence):
+        if target != 'develop' or len(cars) != 1 or self.gate is not None or not self.expected_base:
+            raise ValueError('Expected one develop source for promotion verification')
+        result, candidate = self._build(target, base, cars)
+        if not candidate:
+            reason = 'merge_conflict' if result.conflicts else 'already_integrated'
+            evidence.append({'status': reason, 'sources': [cars[0].head]})
+            return PreparedBatch(None, cars, (), blocked=True, blocked_reason=reason)
+        evidence.append({'status': 'assembled_pending_verification', 'sources': [cars[0].head],
+                         'head': candidate.head, 'merge': result.head_sha})
+        return PreparedBatch(candidate, cars, ())

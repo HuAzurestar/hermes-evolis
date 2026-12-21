@@ -11,6 +11,7 @@ import test_dashboard_api_runtime as runtime
 import test_merge_train_flow as fixture
 import test_merge_train_pack_gate as package
 import test_merge_train_surfaces as surfaces
+from train_single_fixture import install, prepared
 
 from evolis.connectors.git.merge_train import landing_history
 from evolis.core.run_store import publish_json
@@ -38,12 +39,13 @@ _LINES = [f'unique line {i}' for i in range(60)]
 _PROJECT = '[project]\nname = "fixture"\nversion = "0.3.41"\nrequires-python = ">=3.10"\n\ndependencies = []'
 
 
-class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
+class ReconciliationFixture(surfaces.discovery.DashboardHTTPCase):
     browser_site = runtime.CombinedDashboardTests.browser_site
     cli = surfaces.TrainSurfaceTests.cli
 
     def setUp(self):
         super().setUp()
+        install(self.root)
         self.repo = self.root / 'reconciliation-fixture'
         self.repo.mkdir()
         _git(self.repo, 'init', '-b', 'develop')
@@ -95,9 +97,12 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
         manifest = {'pack_id': _PACK, 'queue_revision': 1, 'target': 'develop', 'base_sha': base,
                     'head_sha': base, 'tree_sha': tree, 'version': '0.3.42', 'ejected': [],
                     'sources': [{'run_id': _RUN, 'head_sha': self.source, 'branch': _BRANCH, 'tag': _TAG}]}
+        manifest = prepared(self.root, manifest)
         self.index.record_pack(_PACK, manifest)
         return manifest
 
+
+class ReconciliationTests(ReconciliationFixture):
     def test_cli_http_gate_and_reconcile_exact_squash(self):
         _git(self.repo, 'merge', '--squash', _BRANCH)
         _git(self.repo, 'commit', '-m', 'Independent squash')
@@ -137,7 +142,7 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
             rows = conn.execute("SELECT details_json FROM audit_events WHERE event_type='merge_train.queue_changed'")
             return [row['proof'] for (text,) in rows if (row := json.loads(text))['operation'] == 'external_landing']
 
-    def test_real_gate_ejects_only_bad_car_and_reserves_tested_remainder_once(self):
+    def test_historical_gate_ejection_cannot_start_a_new_dispatch_but_bound_owner_can_resume(self):
         (self.repo / 'tests').mkdir()
         _commit(self.repo, 'backend.py', package._BACKEND)
         _commit(self.repo, 'tests/test_gate.py', package._TEST % "not Path('bad').exists()")
@@ -162,13 +167,22 @@ class ReconciliationTests(surfaces.discovery.DashboardHTTPCase):
         vcs = 'evolis.connectors.github.merge_train.GitHubTrainVcs'
         with (patch(vcs + '.fixed_tags', return_value=frozenset(_git(self.repo, 'tag').splitlines())),
               patch(vcs + '._remote', side_effect=AssertionError('unexpected network access'))):
-            code, pack = self.cli('pack', '--revision', '3', _RUN, bad, good)
-            self.assertEqual((code, pack.get('status')), (0, 'prepared'), pack)
-            self.assertEqual((pack['accepted'], pack['ejected'], pack['revision']), ([_RUN, good], [bad], 4))
+            self.assertEqual(self.cli('pack', '--revision', '3', _RUN, bad, good),
+                             (1, {'error': 'native_pack_required'}))
+            self.assertEqual(self.fleet.read().revision, 3)
+            transport = fixture.pack_service.GitHubTrainVcs(self.repo, self.root / 'worktrees', REPO)
+            old = fixture.historical_pack(self.root, self.fleet, self.repo, transport, (_RUN, bad, good))
+            pack = self.index.pack(old.pack_id)
+            assert pack is not None
+            self.assertEqual((old.preparation.accepted, pack['ejected'], pack['queue_revision']),
+                             ((_RUN, good), [bad], 4))
             self.assertEqual(self.fleet.read().plan.ready, (_RUN, good))
             pack_id = pack['pack_id']
             self.assertEqual(runtime.post_json(url, {'revision': 3, 'pack_id': pack_id}, headers)[0], 409)
+            self.assertEqual(runtime.post_json(url, {'revision': 4, 'pack_id': pack_id}, headers)[0], 409)
             self.assertIsNone(self.index.current('develop'))
+            self.index.dispatch('develop', 4, pack)
+            self.index.bind('develop', pack_id, _PROMOTION)
             status, receipt = runtime.post_json(url, {'revision': 4, 'pack_id': pack_id}, headers)
             self.assertEqual(status, 200, receipt)
             self.assertEqual(self.cli('dispatch', pack_id, '--revision', '4'), (0, receipt))
@@ -344,9 +358,9 @@ else:
         head = self.resolve_ref('HEAD')
         tree = _git(self.repo, 'rev-parse', head + '^{tree}')
         _git(self.repo, 'switch', 'develop')
-        self.index.record_pack(pack_id, {'pack_id': pack_id, 'queue_revision': self.fleet.read().revision,
-                                         'target': 'develop', 'base_sha': base, 'head_sha': head, 'tree_sha': tree,
-                                         'version': version, 'ejected': [], 'sources': [source]})
+        row = dict(pack_id=pack_id, queue_revision=self.fleet.read().revision, target='develop', base_sha=base,
+                   head_sha=head, tree_sha=tree, version=version, ejected=[], sources=[source])
+        self.index.record_pack(pack_id, prepared(self.root, row))
         return head
 
     def test_second_batch_dispatches_after_disjoint_shared_file_change(self):
