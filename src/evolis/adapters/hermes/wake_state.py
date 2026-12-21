@@ -20,7 +20,8 @@ try:
 except ImportError:
     fcntl = None
 
-__all__ = ['LEASE_SECONDS', 'WAKE_MAX_SECONDS', 'WAKE_RETRY_SECONDS', 'WakeLease', 'WakeState', 'wake_request_scope']
+__all__ = ['LEASE_SECONDS', 'WAKE_MAX_SECONDS', 'WAKE_RETRY_SECONDS', 'WakeLease', 'WakeState',
+           'deliver_to_host', 'wake_request_scope']
 
 LOG = logging.getLogger(__name__)
 LEASE_SECONDS = 8
@@ -28,6 +29,13 @@ _MAX_TIMESTAMP = 253402300799  # Last representable UTC second.
 _PROCESS_WAKE_ID = uuid4().hex
 WAKE_RETRY_SECONDS = 120
 WAKE_MAX_SECONDS = 3600
+
+
+def deliver_to_host(ctx, text: str, route: str) -> bool:
+    """Last-hop transport; callers must already hold the wake reservation."""
+    if not route or not text or ctx._gateway_injection_allowed() is not True:
+        return False
+    return ctx.inject_message(text, session_key=route) is True
 
 
 class WakeLease:

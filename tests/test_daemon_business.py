@@ -20,7 +20,7 @@ import evolis._plugin as plugin
 from evolis.adapters.hermes.await_tool import AwaitTool
 from evolis.adapters.hermes.lifecycle_payload import FILES, payload_bytes
 from evolis.adapters.hermes.trajectory_hermes import HOOKS
-from evolis.adapters.hermes.wake_state import WakeLease
+from evolis.adapters.hermes.wake_state import WakeLease, deliver_to_host
 from evolis.contracts.rpc import CallContext, Context, ProtocolError, ToolProxyParams
 from evolis.core.run_events import read_observations
 from evolis.core.run_store import RunStore
@@ -147,7 +147,7 @@ class DaemonBusinessTests(unittest.TestCase):
         self.host = _Host()
         self.link = NativeHost(self.root, self.host, (
             lambda sid, _root: (sid, 'route'), lambda: {'turn_id': self.turn, 'call_id': self.call_id},
-            lambda _history: None, plugin._restore_request), HermesShim, HostPeer)
+            lambda _history: None, plugin._restore_request, deliver_to_host), HermesShim, HostPeer)
         self.link.register(managed=False)
 
     def call(self, name, *, original=None, **args):

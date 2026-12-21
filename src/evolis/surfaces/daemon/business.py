@@ -10,6 +10,7 @@ from typing import Any
 from evolis._plugin import GUIDE_PREFIX, register
 from evolis._plugin.routing import native_request
 from evolis.adapters.hermes.trajectory_hermes import HOOKS, HermesTrajectory
+from evolis.adapters.hermes.wake_state import deliver_to_host
 from evolis.contracts.rpc import HostParams, ProtocolError, ToolSpec
 from evolis.core.session_binding import Caller
 from evolis.core.trajectory.trajectory_business import claim_tags
@@ -126,7 +127,7 @@ class Business:
         return receipt
 
     def inject_tui_message(self, *, session_key, content, plugin_id):
-        return plugin_id == self.plugin_id and self.inject_message(content, session_key=session_key)
+        return plugin_id == self.plugin_id and deliver_to_host(self, content, session_key)
 
     def start(self) -> bool:
         # A pre-cutover installed plugin can write without participating in

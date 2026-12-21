@@ -9,10 +9,12 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING or sys.platform == 'darwin':
     if TYPE_CHECKING or __package__ == 'evolis._plugin':
         from evolis.adapters.hermes.shim import HermesShim
+        from evolis.adapters.hermes.wake_state import deliver_to_host
         from evolis.gateway.host_channel import HostPeer
         from evolis.gateway.native_host import NativeHost
     else:
         from .adapters.hermes.shim import HermesShim
+        from .adapters.hermes.wake_state import deliver_to_host
         from .gateway.host_channel import HostPeer
         from .gateway.native_host import NativeHost
 
@@ -63,6 +65,6 @@ def bind_host(ctx, caller, ids, viewer, restore) -> bool:
     managed = Path(__file__).resolve().parent == root / 'plugins' / 'evolis'
     if not managed and not (root / 'evolis' / 'daemon' / 'rpc.sock').exists():
         return False
-    link = NativeHost(root, ctx, (caller, ids, viewer, restore), HermesShim, HostPeer)
+    link = NativeHost(root, ctx, (caller, ids, viewer, restore, deliver_to_host), HermesShim, HostPeer)
     link.register(managed=managed)
     return True

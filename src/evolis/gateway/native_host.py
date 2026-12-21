@@ -76,7 +76,7 @@ def _facts(name: str, data: dict) -> dict:
 class NativeHost:
     def __init__(self, root, ctx, ports, shim_factory, peer_factory):
         self.root, self.ctx, self.shim_factory = root, ctx, shim_factory
-        self.caller, self.ids, self.viewer, self.restore = ports
+        self.caller, self.ids, self.viewer, self.restore, self.deliver = ports
         self.peer = peer_factory(root, self.callback, self.allowed)
         self.parents: dict = {}
         self.lock = Lock()
@@ -90,7 +90,7 @@ class NativeHost:
 
     def callback(self, method: str, params: dict) -> object:
         if method == 'inject':
-            return self.allowed() and self.ctx.inject_message(params['message'], session_key=params['route']) is True
+            return self.allowed() and self.deliver(self.ctx, params['message'], params['route'])
         sid = params['session_id']
         with self.lock:
             context = self.parents[sid].copy()
