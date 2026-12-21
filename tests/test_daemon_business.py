@@ -8,6 +8,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
@@ -242,6 +243,22 @@ class DaemonBusinessTests(unittest.TestCase):
         equal(finished.get('status'), 'finished')
         equal(self.host.lifecycle.launches, 0)
         equal(self.store.read(run)['task_states']['A'], 'R')
+
+    def test_invalid_configuration_is_diagnostic_only_until_repaired(self):
+        config = self.root / 'evolis.yaml'
+        config.write_text('dashboard: [broken]\n', encoding='utf-8')
+        equal(start_daemon(self.root), 'running')
+        context = Context(session_id='main', turn_id='test')
+        equal([t.name for t in self.client.list_tools(context).tools], ['evolis_daemon_status'])
+        pid = daemon_sample(self.root).pid
+        config.unlink()
+        deadline = monotonic() + 10
+        while len(self.client.list_tools(context).tools) == 1:
+            if monotonic() >= deadline:
+                self.fail('Worker did not recover after valid configuration was restored')
+            sleep(.1)
+        self.create()
+        equal(daemon_sample(self.root).pid, pid)
 
     def test_old_owner_prevents_business_and_parallel_sends(self):
         with WakeLease(self.root).tick(resident=True) as held:

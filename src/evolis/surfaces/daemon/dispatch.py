@@ -2,7 +2,7 @@
 
 import asyncio
 from pathlib import Path
-from threading import Lock
+from threading import Event, Lock, Thread
 
 from evolis.contracts.rpc import (
     PROTOCOL_VERSION,
@@ -23,6 +23,7 @@ from evolis.contracts.rpc import (
     ToolSpec,
     WireModel,
 )
+from evolis.core.config.snapshot import ConfigError
 from evolis.gateway.daemon_history import DaemonHistory
 from evolis.gateway.daemon_receipts import IngressFence
 
@@ -68,17 +69,48 @@ class ProductionDispatch:
     """One registry and worker per Profile; rootless listeners are diagnostic only."""
 
     def __init__(self, root: Path | None = None):
-        self.business = Business(root) if root else None
+        self.root = root
+        self.business: Business | None = None
+        self.stop = Event()
+        self.retry: Thread | None = None
         self.history = DaemonHistory(root) if root else None
         self.fence = IngressFence(root) if root else None
         self.lock = Lock()
         self.closed = False
 
     def start(self) -> None:
-        if self.business and self.history:
-            self.history.start(self.business.start())
+        if self.history and not self.activate():
+            # Keep diagnostics online during a failed first config load. Do
+            # not take the lease or register tools against default settings.
+            self.history.start(False)
+            self.retry = Thread(target=self.recover_config, daemon=True, name='evolis-config-retry')
+            self.retry.start()
+
+    def activate(self) -> bool:
+        if not self.root or not self.history:
+            return False
+        try:
+            business = Business(self.root)
+        except ConfigError:
+            return False
+        try:
+            self.history.start(business.start())
+        except BaseException:
+            business.close()
+            raise
+        self.business = business
+        return True
+
+    def recover_config(self) -> None:
+        while not self.stop.wait(2):
+            with self.lock:
+                if self.stop.is_set() or self.activate():
+                    return
 
     def close(self) -> None:
+        self.stop.set()
+        if self.retry:
+            self.retry.join()
         with self.lock:
             self.closed = True
             if self.business:
