@@ -46,6 +46,7 @@ def add_parser(commands, profile_options):
     for action in (show, migrate):
         profile_options(action)
         action.set_defaults(profile_parser=action)
+    migrate.add_argument('--dry-run', action='store_true', help='Validate and preview without writing files')
     migrate.add_argument('--env-file', type=Path, help='Explicit legacy .env path (default: Profile .env)')
 
 
@@ -63,7 +64,8 @@ def _show(args, root):
     secrets = {name: {'present': bool(environment_value(name))} for name in (
         'EVOLIS_SECRET_MASTER_KEY', 'MULTICA_TOKEN', 'EVOLIS_DASHBOARD_OPERATOR_PROXY_TOKEN',
     )}
-    return {'settings': fields, 'secrets': secrets}
+    migration = import_module('evolis.core.config.migrate')
+    return {'settings': fields, 'secrets': secrets, **migration.policy_sources(snapshot)}
 
 
 def run(args, root):
@@ -74,7 +76,7 @@ def run(args, root):
         if args.config_action == 'show':
             result = _show(args, root)
         else:
-            result = {'migrated': migration.migrate_config(root, env_file=args.env_file), 'credentials': 'unchanged'}
+            result = migration.migration_report(root, env_file=args.env_file, dry_run=args.dry_run)
     except migration.MigrationError as exc:
         sys.stderr.write(f'evolis config: {exc}\n')
         return 1
