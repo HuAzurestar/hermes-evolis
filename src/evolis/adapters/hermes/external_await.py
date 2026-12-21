@@ -180,6 +180,7 @@ class ExternalAwait:
         self.wake_state, self.lease = WakeState(binding.profile_root, clock=self.clock), WakeLease(binding.profile_root)
         self._scope_instance, self.wake_handlers = uuid4().hex, {}
         self._release_engine = self._journal = None
+        self.recover_child = lambda _snapshot: None
 
 
     def register_wake_handler(self, name, handler):
@@ -350,6 +351,9 @@ class ExternalAwait:
         """Resume original waits after reload/restart. This path never dispatches a review."""
         if self.stopped.is_set() or not self.available():
             return
+        if self.lease.refresh:
+            self._sweep_locked()
+            return
         owner = self.lease.owner
         self.wake_state.participate(owner)
         with self.lease.tick(handoff=self.wake_state.handoff) as held:
@@ -368,6 +372,7 @@ class ExternalAwait:
             if terminal_state(snapshot) == 'cancelled':
                 continue
             try:
+                self.recover_child(snapshot)
                 self._reconcile(snapshot)
                 self._wake(self.store.read(snapshot['run_id']))
             except (OSError, RunConflictError, ControlDenied, ValueError, KeyError) as exc:

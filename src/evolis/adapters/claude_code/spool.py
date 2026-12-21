@@ -10,13 +10,18 @@ from pathlib import Path
 from evolis.contracts.rpc import (
     HookDecision,
     HookEventRequest,
-    PassDecision,
     ProtocolError,
     decode_request,
     encode_frame,
 )
 
 __all__ = ['ObservationSpool']
+
+
+def _public_observation(event: HookEventRequest) -> bool:
+    params = event.params
+    return (params.observe_only and params.run_id is None
+            and params.capability is None and params.route is None)
 
 
 class ObservationSpool:
@@ -40,7 +45,7 @@ class ObservationSpool:
             yield database
 
     def save(self, event: HookEventRequest) -> None:
-        if not event.params.observe_only:
+        if not _public_observation(event):
             raise ValueError('Only observations may be spooled.')
         with self._database() as database:
             database.execute('INSERT OR IGNORE INTO observations (frame) VALUES (?)', (encode_frame(event),))
@@ -56,7 +61,8 @@ class ObservationSpool:
                 event = decode_request(row[1])
             except ProtocolError:
                 event = None
-            if (isinstance(event, HookEventRequest) and event.params.observe_only
-                    and not isinstance(send(event), PassDecision)):
-                return
+            # Claim once and commit before network I/O. A lost reply cannot
+            # safely distinguish a dropped request from a completed operation.
             database.execute('DELETE FROM observations WHERE id = ?', (row[0],))
+        if isinstance(event, HookEventRequest) and _public_observation(event):
+            send(event)
