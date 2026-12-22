@@ -2,8 +2,9 @@
 
 import sys
 from importlib import import_module
+from pathlib import Path
 
-__all__ = ['add_daemon_parsers', 'daemon_command']
+__all__ = ['add_daemon_parsers', 'daemon_command', 'ready_endpoint']
 
 
 def add_daemon_parsers(commands, profile_options) -> None:
@@ -22,6 +23,35 @@ def add_daemon_parsers(commands, profile_options) -> None:
     mcp.set_defaults(profile_parser=mcp)
 
 
+def ready_endpoint(profile: Path, lifecycle) -> Path:
+    """Serialize cold starts through the lifecycle owner, never by retrying an RPC."""
+    try:
+        if sys.platform == 'darwin':
+            lifecycle.start_daemon(profile)
+        return lifecycle.socket_path(profile)
+    except (lifecycle.DaemonError, OSError):
+        rpc = import_module('evolis.contracts.rpc')
+        raise rpc.ProtocolError(-32003) from None
+
+
+class _ProfileTools:
+    """Prepare only validated operations, including after a long-lived MCP session goes idle."""
+
+    def __init__(self, profile: Path, lifecycle, client):
+        self.profile = profile
+        self.lifecycle = lifecycle
+        self.client = client
+
+    def _ready(self):
+        return self.client.LocalRPCClient(ready_endpoint(self.profile, self.lifecycle))
+
+    def list_tools(self, context):
+        return self._ready().list_tools(context)
+
+    def call_tool(self, params):
+        return self._ready().call_tool(params)
+
+
 def daemon_command(args, *, profile_root, on_missing) -> int:
     if sys.platform not in {'linux', 'darwin'}:
         sys.stderr.write('Evolis daemon and MCP require Linux or macOS.\n')
@@ -35,9 +65,9 @@ def daemon_command(args, *, profile_root, on_missing) -> int:
         return on_missing(exc)
 
     try:
-        profile = profile_root(args, args.profile_parser)
+        profile = profile_root(args, args.profile_parser).resolve()
         if args.command == 'mcp':
-            rpc = client.LocalRPCClient(lifecycle.socket_path(profile))
+            rpc = _ProfileTools(profile, lifecycle, client)
             proxy.serve_stdio(rpc, sys.stdin.buffer, sys.stdout.buffer)
             return 0
         actions = {'start': lifecycle.start_daemon, 'stop': lifecycle.stop_daemon, 'status': lifecycle.daemon_status}
