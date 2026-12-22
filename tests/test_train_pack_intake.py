@@ -1,8 +1,13 @@
 """Real task dispatch and operator HTTP; only upstream Git delivery checks are fixtures."""
 
 import json
+import os
+import shutil
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
+from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -35,6 +40,24 @@ class PackFixture(board.discovery.DashboardHTTPCase):
     intent = board.BoardTest.intent
     change = board.BoardTest.change
 
+    def _use_toolchain_git(self):
+        # A single dispatch performs hundreds of real Git reads. Resolve Apple's
+        # launcher once per fixture without changing the HTTP deadline or other tools.
+        if sys.platform != 'darwin' or shutil.which('git') != '/usr/bin/git':
+            return
+        try:
+            output = subprocess.check_output(['/usr/bin/xcrun', '--find', 'git'], text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return
+        git = Path(output.strip())
+        if not git.is_absolute() or git.name != 'git' or not git.is_file() or not os.access(git, os.X_OK):
+            return
+        tools = Path(self.enter_tempdir())
+        (tools / 'git').symlink_to(git)
+        path = patch.dict('os.environ', PATH=os.pathsep.join([str(tools), *os.get_exec_path()]))
+        path.start()
+        self.addCleanup(path.stop)
+
     def fixture(self, issue, number, *, pending=False):
         key = f'{number:032x}'
         suffix = f'20261209000000-{number:03x}'
@@ -66,6 +89,7 @@ class PackFixture(board.discovery.DashboardHTTPCase):
 
     def setUp(self):
         super().setUp()
+        self._use_toolchain_git()
         for workflow in (board.HEAT, PROMOTE):
             board.AssetManager(self.root).mutate('install', workflow)
         self.site = self.browser_site(self.root, True)
