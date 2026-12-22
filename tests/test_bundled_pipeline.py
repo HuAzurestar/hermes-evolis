@@ -68,7 +68,7 @@ class PipelineTests(fixtures.BundledDevelopmentTests):
             run = subprocess.run
             def execute(argv, *args, **kwargs):
                 return fixture if argv[0] == 'multica' else run(argv, *args, **kwargs)
-            with patch('evolis.multica_intake.subprocess.run', side_effect=execute):
+            with patch('evolis.gateway.multica.subprocess.run', side_effect=execute):
                 with self.assertRaises(WorkspaceError):
                     self.binding.run(self.caller, {'issue_url': link.replace('multica.example.test', 'other.test')}, CAPABILITIES)
                 result = self.binding.run(self.caller, {'issue_url': link}, CAPABILITIES)

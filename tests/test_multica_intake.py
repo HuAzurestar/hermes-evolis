@@ -65,7 +65,7 @@ class MulticaIntakeTests(unittest.TestCase):
             payload = json.dumps(response)
             return subprocess.CompletedProcess(command, 0, stdout=payload if 'encoding' in kwargs else payload.encode())
 
-        transport = patch('evolis.multica_intake.subprocess.run', side_effect=route)
+        transport = patch('evolis.gateway.multica.subprocess.run', side_effect=route)
         transport.start()
         self.addCleanup(transport.stop)
         self.call = self.host.call
@@ -131,7 +131,7 @@ class MulticaIntakeTests(unittest.TestCase):
                         raise exc
                     return original_run(command, *args, **kwargs)
 
-                with patch('evolis.multica_intake.subprocess.run', side_effect=invoke):
+                with patch('evolis.gateway.multica.subprocess.run', side_effect=invoke):
                     reply = self.bind()
                 current = self.store.read(rid)
                 operation = self.call('evolis_list', instance='workflow_run', operation_id=reply['call_id'])
@@ -477,7 +477,7 @@ class NamedRouteFactsTests(unittest.TestCase):
         self.failures = {}
         self.calls = []
         for fixture in (patch.dict(os.environ, {}, clear=True),
-                        patch('evolis.multica_integration.subprocess.run', side_effect=self.cli)):
+                        patch('evolis.gateway.multica.subprocess.run', side_effect=self.cli)):
             fixture.start()
             self.addCleanup(fixture.stop)
 

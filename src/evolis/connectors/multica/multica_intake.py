@@ -1,14 +1,14 @@
 """Verify Multica issue identities for Run intake and standalone reads."""
 
+import copy
 import json
 from pathlib import Path
 import re
-import subprocess
+from ...gateway.multica import Endpoint  # noqa: TID252 - relocatable Hermes payload
 
-from .multica_integration import (
-    MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path, _command, _legacy_command, _load, _named,
-    _policy_allows, _read_json, _repo, _rows, _url, _uuid, _workspaces, command_for_bound,
-)
+from .multica_integration import (MulticaReadFailure, _SLUG, _active, _bound_fingerprint, _cli_path,
+    profile_command, _legacy_command, _load, _named, _policy_allows, _read_json, _repo, _rows, _url,
+    _uuid, _workspaces, command_for_bound, attach_run)
 from .multica_tracker import ISSUE_IDENTIFIER as _ISSUE_IDENTIFIER
 from .multica_tracker import MulticaTracker, read_issue_row as _issue
 from ..git.workspace import WorkspaceError, _git
@@ -64,7 +64,7 @@ def _settings(root):
     if 'server_url' in cfg:
         _url(cfg['server_url'])
         command += ['--server-url', cfg['server_url'].rstrip('/')]
-    return cfg['scopes'], command
+    return cfg['scopes'], [Endpoint(command[0], root), *command[1:]]
 
 
 def _identity_from_link(root, link):
@@ -115,13 +115,13 @@ def _git_scopes(cwd, scopes):
 
 
 def binding(snapshot):
-    # The first accepted bind is immutable and lives alongside the successful
-    # Task call in one committed Run revision, not in an editable singleton.
     for decision in snapshot['decisions']:
         if (decision.get('kind') == 'task_tool_finished' and decision.get('tool_name') == BIND
                 and decision.get('status') == 'ok' and not decision.get('late_after_stop')
                 and not decision.get('late_after_takeover') and 'multica_binding' in decision):
-            return decision['multica_binding']
+            bound = copy.copy(decision['multica_binding'])
+            attach_run(snapshot, bound)
+            return bound
     return None
 
 
@@ -183,7 +183,7 @@ def search_issues(root, query):
         if name is None:
             raise WorkspaceError('Configure a default Multica connection or ask the user for the full issue link.')
         connection = _named(cfg, name)
-        command, env = _command(connection, cfg)
+        command, env = profile_command(root, connection, cfg)
         fingerprint = _bound_fingerprint(cfg, name)
         targets = [(w['id'], w['slug'], connection['server_url'], command, env, name, fingerprint, None)
                    for w in _workspaces(connection, command, env)]
@@ -267,7 +267,7 @@ def resolve_issue(profile_root, identity, *, cwd=None, repository=None, bound=No
         if 'connection' in args:
             raise WorkspaceError('The named Multica connection is not configured.')
         return _fetch(root, cwd, args, details=details, include_title=include_title)
-    row, workspace, name, command, env = _configured_issue(_active(cfg), identity)
+    row, workspace, name, command, env = _configured_issue(root, _active(cfg), identity)
     connection, wid = cfg['connections'][name], workspace['id']
     if repository is None:
         defaults = connection.get('defaults', {}).get(wid, {})
@@ -295,7 +295,7 @@ def _routing_facts(row, command, env, *, include_project_resources=True):
                                     and len(description) <= _ROUTING_DESCRIPTION_LIMIT else '')}
 
 
-def _configured_issue(cfg, identity, *, link_connection=None):
+def _configured_issue(root, cfg, identity, *, link_connection=None):
     """Verify issue identity using only the configured connection and workspace scope."""
     workspace_slug = None
     if identity.keys() == {'issue_url'}:
@@ -321,7 +321,7 @@ def _configured_issue(cfg, identity, *, link_connection=None):
     connection = _named(cfg, name)
     if 'workspace_id' in args and not _policy_allows(connection, args['workspace_id']):
         raise WorkspaceError('The Multica workspace is outside the configured scope.')
-    command, env = _command(connection, cfg)
+    command, env = profile_command(root, connection, cfg)
     workspaces = _workspaces(connection, command, env)
     if workspace_slug is not None:
         workspaces = [w for w in workspaces if w['slug'] == workspace_slug]
@@ -418,7 +418,7 @@ def read_issue(profile_root, issue_ref, *, connection=None, workspace_id=None, a
             identity['connection'] = connection
         _inputs(identity)
     cfg = _active(_load(profile_root))
-    row, workspace, name, command, env = _configured_issue(cfg, identity, link_connection=connection)
+    row, workspace, name, command, env = _configured_issue(profile_root, cfg, identity, link_connection=connection)
     server = cfg['connections'][name]['server_url']
     if not _ISSUE_IDENTIFIER.fullmatch(row['identifier']):
         raise MulticaReadFailure('invalid_response')

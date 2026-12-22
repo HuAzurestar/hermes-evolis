@@ -39,7 +39,7 @@ class MulticaIntegrationTests(unittest.TestCase):
         self.memberships = {L: [A, B], R: [A]}
         self.issues = {(L, A): 'TEST-1', (L, B): 'SECOND-1', (R, A): 'TEST-1'}
         self.errors = {}
-        p = patch.object(self.api.subprocess, 'run', side_effect=self.cli)
+        p = patch('evolis.gateway.multica.subprocess.run', side_effect=self.cli)
         p.start()
         self.addCleanup(p.stop)
         p = patch.dict(os.environ, {'EVOLIS_TEST_TOKEN': TOKEN, 'MULTICA_TOKEN': 'ambient-token',
