@@ -97,7 +97,7 @@ export function liveBoard(graph: Graph, plan: Plan | null): Board {
       status,
       tone,
       identity: n.workflow_id,
-      detail: "服务端节点状态。实际发车位、晋级 Run 和落地回执未接入。",
+      detail: "服务端节点状态。请在「执行核对」查看来源与回执缺口。",
     });
   });
   // Use backend group membership verbatim. No sorting, eligibility or dispatch decisions.
@@ -121,9 +121,9 @@ export function liveBoard(graph: Graph, plan: Plan | null): Board {
       row,
       sources,
       title: `批次 ${index + 1} · ${sources.length} 项候选`,
-      status: batch.can_prepack ? "可预合 · 仅预演" : "预合受阻",
+      status: batch.can_prepack ? "可预合 · 仅预演" : "预合受阻 · 仅预演",
       tone: batch.can_prepack ? "idle" : "wait",
-      detail: `服务端分批 · ${sources.map(short).join(" + ")}。归并与集成热测共用一个节点，实际 Pack Run 未接入。`,
+      detail: `服务端分批 · ${sources.map(short).join(" + ")}。归并与集成热测共用一个节点，不代表已合包。`,
     });
     for (const id of sources) {
       edges.push(

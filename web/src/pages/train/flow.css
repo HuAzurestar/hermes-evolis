@@ -1,0 +1,49 @@
+.tw-board .tw-flow {
+  width: 208px;
+  height: 120px;
+  top: 0;
+  padding: 0.75rem;
+  background: var(--dashboard-panel);
+}
+.tw-board select {
+  max-width: 100%;
+  min-width: 0;
+  display: block;
+  width: 100%;
+  color: var(--dashboard-ink);
+  background: var(--dashboard-canvas);
+  padding: 0.5rem;
+}
+.tw-board .tw-toolbar {
+  flex-wrap: wrap;
+}
+.tw-board .tw-toolbar select {
+  width: auto;
+  max-width: min(100%, 18rem);
+}
+.tw-board .train-confirm {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--dashboard-canvas);
+  padding: 1rem;
+  max-height: 55dvh;
+  overflow: auto;
+}
+.tw-board .train-confirm code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tw-board .workbench-context {
+  display: grid;
+  gap: 1rem;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+.tw-board .train-batch li {
+  border-top: 1px solid var(--dashboard-line);
+  padding-block: 0.5rem;
+}
+.tw-board button[aria-pressed="true"] {
+  border-color: var(--dashboard-action);
+}
