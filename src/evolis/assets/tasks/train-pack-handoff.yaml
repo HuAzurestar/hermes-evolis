@@ -1,0 +1,11 @@
+title: 写入并回读本地合包交接清单
+guide: |
+  只以成功 pack-triage 的 triage_call_id 调用 train_pack_manifest_write，随后用同一参数调用
+  train_pack_readback。响应不确定时先回读，不换来源、不换键。只有本次认领的 readback 回执
+  call_id 可用于成功 Checkout。来源、基线、工作树、认领或审批变化即停；后车不能越过前车交接。
+  仅向操作员报告 pack_id、manifest_digest 和验证范围。清单不是发车、晋级或发布授权。
+tools: [{ref: train_pack_manifest_write}, {ref: train_pack_readback}]
+acceptance: [{method: evolis.train_pack_readback}]
+checkout:
+  success:
+    metadata: {call_id: string}

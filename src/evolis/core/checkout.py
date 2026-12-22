@@ -472,9 +472,9 @@ def _with_self_test_registry(acceptance: Mapping[str, Verifier], registry: Workf
 def _builtin_registry() -> WorkflowRegistry:
     registry = WorkflowRegistry()
     contextual: dict[str, Verifier] = {
-        **builtin.ACCEPTANCE, **pipeline.ACCEPTANCE, **EXPERIMENT_ACCEPTANCE,
-        **DELIVERY_ACCEPTANCE, **development.ACCEPTANCE,
-        MULTICA_INTAKE_RECEIPT: verify_intake_receipt,
+        **builtin.ACCEPTANCE, **pipeline.ACCEPTANCE, **EXPERIMENT_ACCEPTANCE, **DELIVERY_ACCEPTANCE,
+        **development.ACCEPTANCE, MULTICA_INTAKE_RECEIPT: verify_intake_receipt,
+        **{key: pipeline.StageVerifier(tool) for key, tool in promotion.PACK.methods().items()},
         'evolis.math_paper_plan': pipeline.StageVerifier(MATH_PAPER_PLAN),
         'evolis.math_paper_landing': pipeline.StageVerifier(MATH_PAPER_LAND),
     }
@@ -489,6 +489,7 @@ def _builtin_registry() -> WorkflowRegistry:
     self_test = cast('Callable[[Row, Row], list[str]]', builtin.verify_self_test)
     for workflow in pipeline.WORKFLOWS:
         registry.register(workflow, WorkflowHooks(revise_policy=_revise_development, self_test=self_test))
+    registry.register(promotion.PACK.intake.WORKFLOW, WorkflowHooks(success_gate=promotion.PACK.success_gate))
     registry.register(promotion.WORKFLOW, WorkflowHooks(revise_policy=_revise_promotion))
     registry.register(math_workflow.paper.WORKFLOW,
                       WorkflowHooks(revise_policy=_revise_paper, success_gate=_paper_success_gate))

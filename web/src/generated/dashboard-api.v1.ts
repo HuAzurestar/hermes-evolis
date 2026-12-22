@@ -757,6 +757,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/assembly": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Compare first batches without reordering or authorizing dispatch. */
+        get: operations["getTrainAssembly"];
+        put?: never;
+        /** @description Record exact preview only; never dispatch. */
+        post: operations["previewTrainAssembly"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/assembly-tail": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read the local next batch owner. */
+        get: operations["getTrainAssemblyTail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/assembly/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read a selection, never approval. */
+        get: operations["getTrainSelection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/train/config": {
         parameters: {
             query?: never;
@@ -769,6 +821,24 @@ export interface paths {
         put?: never;
         /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
         post: operations["setTrainConfig"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/dag": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Workflow intents, bindings and hard dependencies. */
+        get: operations["getTrainDag"];
+        put?: never;
+        /** @description Edit intents or select one car before a retired tail. Never dispatch. */
+        post: operations["editTrainDag"];
         delete?: never;
         options?: never;
         head?: never;
@@ -821,6 +891,23 @@ export interface paths {
         put?: never;
         /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
         post: operations["editTrainGraph"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read local operation. */
+        get: operations["getTrainOperation"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1064,6 +1151,191 @@ export interface components {
              */
             kind: "approval";
         };
+        /** AssemblyBatch */
+        AssemblyBatch: {
+            /** Blocked By */
+            blocked_by: ("slot_busy" | "paused" | "native_workflow_required")[];
+            /** Cars */
+            cars: components["schemas"]["AssemblyCar"][];
+            /**
+             * Dispatchable
+             * @constant
+             */
+            dispatchable: false;
+            /** Members */
+            members: components["schemas"]["BatchMember"][];
+            /** Plan Id */
+            plan_id: string;
+            /** Split Reason */
+            split_reason: string | null;
+        };
+        /** AssemblyCar */
+        AssemblyCar: {
+            /** Fixed Tag */
+            fixed_tag: string;
+            /** Generation */
+            generation: number;
+            /** Head Sha */
+            head_sha: string;
+            /** No Pack */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+        };
+        /** AssemblyPreview */
+        AssemblyPreview: {
+            /**
+             * Action
+             * @constant
+             */
+            action: "preview";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Target Epoch */
+            expected_target_epoch: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Ordered Nodes */
+            ordered_nodes: components["schemas"]["BoardPin"][];
+            /** Plan Id */
+            plan_id: string;
+        };
+        /**
+         * AssemblySelection
+         * @description Historical selection only. A matching local revision is not live authorization.
+         */
+        AssemblySelection: {
+            /** Base Sha */
+            base_sha: string;
+            /** Cars */
+            cars: components["schemas"]["AssemblyCar"][];
+            /** Current Revision */
+            current_revision: number;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
+            /**
+             * Dispatchable
+             * @constant
+             */
+            dispatchable: false;
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Plan Id */
+            plan_id: string;
+            /** Queue Revision */
+            queue_revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.selection.v1";
+            /** Selection Revision */
+            selection_revision: number;
+            /** Stale */
+            stale: boolean;
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+        };
+        /**
+         * AssemblyTail
+         * @description Local front and next-batch owner in one snapshot. Not live Git or approval evidence.
+         */
+        AssemblyTail: {
+            dispatch_slot: components["schemas"]["DispatchSlot"] | null;
+            /**
+             * Dispatchable
+             * @constant
+             */
+            dispatchable: false;
+            /** Paused */
+            paused: boolean;
+            /** Queue Revision */
+            queue_revision: number;
+            reservation: components["schemas"]["TailReservation"] | null;
+            /** Reservation Revision */
+            reservation_revision: number;
+            /** Revision */
+            revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.assembly-tail.v1";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Target Epoch */
+            target_epoch: number;
+        };
+        /** AssemblyView */
+        AssemblyView: {
+            /** Batches */
+            batches: components["schemas"]["AssemblyBatch"][];
+            /** Blocked */
+            blocked: string[];
+            /** Deferred Source Run Ids */
+            deferred_source_run_ids: string[];
+            dispatch_slot: components["schemas"]["DispatchSlot"] | null;
+            first_batch_comparison: components["schemas"]["FirstBatchComparison"];
+            /** Paused */
+            paused: boolean;
+            /**
+             * Preview Only
+             * @constant
+             */
+            preview_only: true;
+            /** Previous Tail Operation Id */
+            previous_tail_operation_id: string | null;
+            /** Queue Revision */
+            queue_revision: number;
+            /** Revision */
+            revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.assembly.v1";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Target Epoch */
+            target_epoch: number;
+            /** Unlinked Source Run Ids */
+            unlinked_source_run_ids: string[];
+            /** Waiting */
+            waiting: components["schemas"]["AssemblyWait"][];
+        };
+        /** AssemblyWait */
+        AssemblyWait: {
+            /** Blocked By */
+            blocked_by: string[];
+            /** Generation */
+            generation: number;
+            /** Node Id */
+            node_id: string;
+            /**
+             * Reason
+             * @enum {string}
+             */
+            reason: "waiting_for_landing" | "awaiting_pin" | "already_bound" | "paused" | "unavailable";
+            /** Source Run Id */
+            source_run_id: string | null;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
+        };
         /** AssetChange */
         AssetChange: {
             /** Bundled */
@@ -1142,12 +1414,56 @@ export interface components {
             /** Run Id */
             run_id: string;
         };
+        /** BatchMember */
+        BatchMember: {
+            /** Definition Digest */
+            definition_digest: string;
+            /** Fixed Tag */
+            fixed_tag: string;
+            /** Generation */
+            generation: number;
+            /** Head Sha */
+            head_sha: string;
+            /** Issue Id */
+            issue_id: string;
+            /** No Pack */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            /** Project Id */
+            project_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
+        };
         /** BenchmarkPreview */
         BenchmarkPreview: {
             /** Artifact */
             artifact: {
                 [key: string]: unknown;
             };
+        };
+        /** BindDelivery */
+        BindDelivery: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "bind";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
+            /** Run Id */
+            run_id: string;
         };
         /** BlobPreview */
         BlobPreview: {
@@ -1192,6 +1508,56 @@ export interface components {
             run_id: string;
             /** Wait For */
             wait_for: string[];
+        };
+        /** BoardEdge */
+        BoardEdge: {
+            /** Predecessor */
+            predecessor: string;
+            /** Successor */
+            successor: string;
+        };
+        /** BoardNode */
+        BoardNode: {
+            /** After */
+            after: string[];
+            /** Definition Digest */
+            definition_digest: string;
+            eligibility: components["schemas"]["NodeEligibility"];
+            /** Generation */
+            generation: number;
+            /** Issue Id */
+            issue_id: string;
+            /** Landing Receipt */
+            landing_receipt: string | null;
+            /**
+             * Lifecycle
+             * @enum {string}
+             */
+            lifecycle: "declared" | "bound" | "ready" | "reserved" | "landed" | "unavailable";
+            /** No Pack */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            /** Priority */
+            priority: number;
+            /** Project Id */
+            project_id: string;
+            /** Run Id */
+            run_id: string | null;
+            /** Source Run Id */
+            source_run_id: string | null;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
+        };
+        /** BoardPin */
+        BoardPin: {
+            /** Generation */
+            generation: number;
+            /** Node Id */
+            node_id: string;
         };
         /** CancelRunRequest */
         CancelRunRequest: {
@@ -1283,6 +1649,31 @@ export interface components {
             /** Version */
             version: string | null;
         };
+        /** DagView */
+        DagView: {
+            /** Edges */
+            edges: components["schemas"]["BoardEdge"][];
+            /** Nodes */
+            nodes: components["schemas"]["BoardNode"][];
+            /** Paused */
+            paused: boolean;
+            /** Queue Revision */
+            queue_revision: number;
+            /** Revision */
+            revision: number;
+            /**
+             * Schema Id
+             * @constant
+             */
+            schema_id: "train.dag.v1";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Target Epoch */
+            target_epoch: number;
+        };
         /** DailyBucket */
         DailyBucket: {
             /**
@@ -1326,6 +1717,39 @@ export interface components {
              */
             until: string;
         };
+        /** DeclareWorkflow */
+        DeclareWorkflow: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "declare";
+            /** After */
+            after: string[];
+            /** Expected Revision */
+            expected_revision: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Issue Id */
+            issue_id: string;
+            /**
+             * No Pack
+             * @default false
+             */
+            no_pack: boolean;
+            /**
+             * Priority
+             * @default 0
+             */
+            priority: number;
+            /** Project Id */
+            project_id: string;
+            /**
+             * Workflow Id
+             * @enum {string}
+             */
+            workflow_id: "evolis-development" | "evolis-release-promote";
+        };
         /** DefinitionDetail */
         DefinitionDetail: {
             /** Nodes */
@@ -1346,10 +1770,16 @@ export interface components {
         DispatchReceipt: {
             /** Base Sha */
             base_sha: string;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /** Head Sha */
             head_sha: string;
             /** Pack Id */
             pack_id: string;
+            /**
+             * Preparation
+             * @default null
+             */
+            preparation: "assembled_pending_verification" | null;
             /** Revision */
             revision: number;
             /** Run Ids */
@@ -1368,6 +1798,30 @@ export interface components {
             tree_sha: string;
             /** Version */
             version: string;
+        };
+        /** DispatchSlot */
+        DispatchSlot: {
+            /** Approval Ref */
+            approval_ref: string | null;
+            /** Await State */
+            await_state: string | null;
+            /** Base Sha */
+            base_sha: string | null;
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
+            /** Integration Test */
+            integration_test: string | null;
+            /** Manifest Digest */
+            manifest_digest: string | null;
+            /** Pack Run Id */
+            pack_run_id: string | null;
+            /** Phase */
+            phase: string;
+            /** Promotion Run Id */
+            promotion_run_id: string | null;
+            /** Source Run Ids */
+            source_run_ids: string[];
+            /** Train Id */
+            train_id: string;
         };
         /** DispatchTrain */
         DispatchTrain: {
@@ -1475,6 +1929,25 @@ export interface components {
              * @default null
              */
             task: string | null;
+        };
+        /**
+         * FirstBatchComparison
+         * @description Compare ordered heads only. A match is not permission to reserve or dispatch.
+         */
+        FirstBatchComparison: {
+            /** Preview Source Run Ids */
+            preview_source_run_ids: string[];
+            /** Queue Source Run Ids */
+            queue_source_run_ids: string[] | null;
+            /** Reason */
+            reason: ("paused" | "tail_reserved" | "unverified_front" | "unlinked_source" | "waiting_for_landing" | "ineligible_source" | "missing_batch" | "different_order" | "different_no_pack" | "different_members") | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "aligned" | "empty" | "conflict" | "unavailable";
+            /** Suggested Action */
+            suggested_action: ("inspect_pause" | "inspect_tail" | "refresh_front" | "review_bindings" | "wait_for_landing" | "review_dependencies" | "review_priorities" | "review_no_pack" | "review_batch_rules") | null;
         };
         /** FrictionCount */
         FrictionCount: {
@@ -1852,6 +2325,54 @@ export interface components {
             /** Workspaces */
             workspaces: components["schemas"]["_MulticaWorkspace"][];
         };
+        /**
+         * NativeDispatchReceipt
+         * @description Committed native dispatch state. Never an approval, preview or claim credential.
+         */
+        NativeDispatchReceipt: {
+            /** Base Sha */
+            base_sha: string;
+            /** Head Sha */
+            head_sha: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Merge Sha */
+            merge_sha: string | null;
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Id */
+            pack_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Promotion Run Id */
+            promotion_run_id: string | null;
+            /** Queue Revision */
+            queue_revision: number;
+            /** Reason */
+            reason: ("awaiting_promotion_binding" | "awaiting_promotion_outcome" | "post_smoke_failed") | null;
+            /** Rollback Merge Sha */
+            rollback_merge_sha: string | null;
+            /** Selection Digest */
+            selection_digest: string;
+            /** Smoke Status */
+            smoke_status: ("passed" | "failed") | null;
+            /** Source Run Ids */
+            source_run_ids: string[];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "reserved" | "promotion_bound" | "completed" | "released" | "post_smoke_failed" | "rollback_reconciled";
+            /**
+             * Target
+             * @constant
+             */
+            target: "develop";
+            /** Tree Sha */
+            tree_sha: string;
+            /** Version */
+            version: string;
+        };
         /** NewRelease */
         NewRelease: {
             /**
@@ -1861,6 +2382,17 @@ export interface components {
             channel: "stable" | "preview";
             /** Version */
             version: string;
+        };
+        /** NodeEligibility */
+        NodeEligibility: {
+            /** Actions */
+            actions: ("bind" | "remove" | "set_policy" | "set_deps")[];
+            /** Blocked By */
+            blocked_by: string[];
+            /** Eligible */
+            eligible: boolean;
+            /** Reason */
+            reason: ("waiting_for_landing" | "awaiting_pin" | "already_bound" | "paused" | "landed" | "unavailable") | null;
         };
         /** PackReceipt */
         PackReceipt: {
@@ -1876,6 +2408,11 @@ export interface components {
             head_sha: string | null;
             /** Pack Id */
             pack_id: string;
+            /**
+             * Preparation
+             * @default null
+             */
+            preparation: "assembled_pending_verification" | null;
             /** Requested */
             requested: string[];
             /** Revision */
@@ -2135,6 +2672,27 @@ export interface components {
             tag: string | null;
             /** Version */
             version: string;
+        };
+        /** RemoveIntent */
+        RemoveIntent: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "remove";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: "remove-unstarted";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
         };
         /** RemoveRun */
         RemoveRun: {
@@ -2751,6 +3309,73 @@ export interface components {
              */
             state: "pending" | "scheduled" | "backoff" | "rejected" | "consumed";
         };
+        /** SelectFirst */
+        SelectFirst: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "select_first";
+            /**
+             * Confirm
+             * @constant
+             */
+            confirm: "select-single-before-tail";
+            /** Expected Queue Revision */
+            expected_queue_revision: number;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Expected Target Epoch */
+            expected_target_epoch: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
+            /** Previous Tail Operation Id */
+            previous_tail_operation_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+        };
+        /** SetDependencies */
+        SetDependencies: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "set_deps";
+            /** After */
+            after: string[];
+            /** Expected Revision */
+            expected_revision: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
+        };
+        /** SetPolicy */
+        SetPolicy: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "set_policy";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Generation */
+            generation: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** No Pack */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            /** Priority */
+            priority: number;
+        };
         /** SubprocessStatus */
         SubprocessStatus: {
             /**
@@ -2811,6 +3436,21 @@ export interface components {
             subprocesses: components["schemas"]["SubprocessStatus"][];
             /** Version */
             version: string;
+        };
+        /** TailReservation */
+        TailReservation: {
+            /** Base Sha */
+            base_sha: string;
+            /** Cars */
+            cars: components["schemas"]["AssemblyCar"][];
+            /** Operation Id */
+            operation_id: string;
+            /** Pack Run Id */
+            pack_run_id: string;
+            /** Plan Id */
+            plan_id: string;
+            /** Selection Revision */
+            selection_revision: number;
         };
         /** TaskEvidence */
         TaskEvidence: {
@@ -2952,6 +3592,25 @@ export interface components {
              * @constant
              */
             workflow_id: "evolis-release-promote";
+        };
+        /** TrainOperation */
+        TrainOperation: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "declare" | "set_deps" | "set_policy" | "bind" | "remove" | "preview" | "select_first";
+            /** Committed Revision */
+            committed_revision: number;
+            /** Operation Id */
+            operation_id: string;
+            /** Resource Ref */
+            resource_ref: string;
+            /**
+             * Status
+             * @constant
+             */
+            status: "succeeded";
         };
         /** TrainPlan */
         TrainPlan: {
@@ -8211,6 +8870,389 @@ export interface operations {
             };
         };
     };
+    getTrainAssembly: {
+        parameters: {
+            query?: {
+                /** @description Only develop is available. */
+                target?: "develop";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssemblyView"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    previewTrainAssembly: {
+        parameters: {
+            query?: {
+                /** @description Only develop is available. */
+                target?: "develop";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssemblyPreview"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainOperation"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainAssemblyTail: {
+        parameters: {
+            query?: {
+                /** @description Only develop is available. */
+                target?: "develop";
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssemblyTail"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainSelection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Committed local operation. */
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssemblySelection"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     getTrainConfig: {
         parameters: {
             query?: {
@@ -8323,6 +9365,212 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TrainConfig"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainDag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DagView"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    editTrainDag: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeclareWorkflow"] | components["schemas"]["SetDependencies"] | components["schemas"]["SetPolicy"] | components["schemas"]["BindDelivery"] | components["schemas"]["RemoveIntent"] | components["schemas"]["SelectFirst"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainOperation"];
                 };
             };
             /** @description Invalid input, query or cursor. */
@@ -8858,6 +10106,91 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    getTrainOperation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+                /** @description Committed local operation. */
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrainOperation"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };

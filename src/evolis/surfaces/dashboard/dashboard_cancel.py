@@ -27,7 +27,7 @@ def cancel_form(snapshot, token):
 
 
 def submit_cancel(profile_root, run_id, fields):
-    from ...core.run_cancel import cancel_run
+    from ...train.cancellation import cancel_run
 
     if (set(fields) - {'run_id', 'revision', 'reason', 'prune_worktree', 'confirm'}
             or any(len(values) != 1 for values in fields.values())

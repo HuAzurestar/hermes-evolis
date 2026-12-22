@@ -18,9 +18,9 @@ from ...core.run_store import RunStore  # noqa: TID252 - relocatable Hermes payl
 from ...ports import PRIMARY_REPO_KEY  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote import release_promotion  # noqa: TID252 - relocatable Hermes payload
 from ..release_promote.release_policy import REPO  # noqa: TID252 - relocatable Hermes payload
+from . import sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .queue import ExternalLanding, RunNode
-from .sources import source_repository
 
 __all__ = ['check_source_landing', 'reconcile_car']
 
@@ -128,7 +128,7 @@ def _plan(root: Path, snapshot: QueueSnapshot, node: RunNode, identity: dict) ->
     car = node.pinned_car()
     result = {**identity, 'revision': snapshot.revision}
     try:
-        repo = source_repository(root, (run_id,))
+        repo = sources.source_repository(root, (run_id,))
         vcs = GitHubTrainVcs(repo, root / 'evolis' / 'train' / 'packs' / 'worktrees', REPO)
         base = vcs.resolve_ref('refs/heads/develop', repo_key=PRIMARY_REPO_KEY)
     except (OSError, ValueError, KeyError):

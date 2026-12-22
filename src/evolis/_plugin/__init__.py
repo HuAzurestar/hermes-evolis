@@ -13,7 +13,7 @@ from threading import Lock, Thread
 
 from .ask import Ask, PROPERTIES as ASK_PROPERTIES
 from .guide import SYSTEM_GUIDE
-from .host_signals import HostRecovery
+from .host_signals import HostRecovery, bind_pack
 from .routing import activate, bind_host, bind_scope, host_root, main_process, native_request, normalize_questions
 from .host_signals import TurnToolProgress, edit_fingerprint, execution_failure, native_async_active, notify_stalled
 from .host_signals import start_background_services, wake_host_id
@@ -232,8 +232,7 @@ def _register_run_tools(ctx):
 
     root = host_root(ctx)
     service = SessionBinding(root)
-    checkout = Checkout(service, BUILTIN_ACCEPTANCE)
-    clarify = Clarify(service)
+    checkout, clarify = Checkout(service, BUILTIN_ACCEPTANCE), Clarify(service)
     inject = getattr(ctx, 'inject_message', None)
     continuation = Continuation(service, inject)
     tool_progress, tool_failures = TurnToolProgress(), TurnToolProgress()
@@ -263,6 +262,7 @@ def _register_run_tools(ctx):
     external = WakeSupervisor(service, inject, external_available,
                               transport_scope=lambda: _wake_transport_scope(getattr(ctx, '_manager', None))
                ).register_wake_handler('clarify', lambda s, d: external.retry_clarify(clarify_wake, s, d))
+    bind_pack(ctx, external)
     clarify_wake = WakeRetry(service, pending=pending_clarify_wake, deliver=inject,
                              available=lambda: (not external.stopped.is_set() and callable(inject)
                                                 and external_available()),

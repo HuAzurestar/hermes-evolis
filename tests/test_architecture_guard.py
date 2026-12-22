@@ -20,7 +20,7 @@ def contract(edges: tuple[str, ...] = ()) -> str:
     return (
         '[importlinter]\nroot_package = evolis\n'
         '[importlinter:contract:five-layers]\nname = Test layers\ntype = layers\ncontainers = evolis\n'
-        'layers =\n    surfaces\n    adapters : _plugin\n    workflows\n    connectors\n'
+        'layers =\n    surfaces\n    adapters : _plugin\n    workflows : train\n    connectors\n'
         '    core : ports : contracts : storage : assets\n'
         'unmatched_ignore_imports_alerting = error\n'
         'ignore_imports =\n' + ''.join(f'    {edge}\n' for edge in edges)
@@ -206,6 +206,22 @@ class ArchitectureGuardTest(unittest.TestCase):
         self.assertEqual(len(notes), 2)
         with self.assertRaises(ValueError):
             guard.check_base(self.root, 'does-not-exist', baseline, guard.linter_settings(contract()))
+
+    def test_train_layer_extension_is_one_way_and_preserves_exception_ratchet(self) -> None:
+        guard.git(self.root, 'init', '-q')
+        old = contract().replace('workflows : train', 'workflows')
+        self.write(guard.LINTER, old)
+        ref = self.snapshot()
+        baseline = guard.scan(self.root).baseline()
+        with self.assertRaises(ValueError):
+            guard.linter_settings(old)
+        self.assertFalse(guard.check_base(self.root, ref, baseline, guard.linter_settings(contract()))[0])
+        edge = 'evolis.core.example -> evolis.train.graph'
+        errors, _ = guard.check_base(self.root, ref, baseline, guard.linter_settings(contract((edge,))))
+        self.assertTrue(any('new exception' in message for message in errors))
+        self.source('core/example.py', 'from ..train import graph\n')
+        self.source('train/graph.py', '')
+        self.assertIn(edge, guard.scan(self.root).linter_edges)
 
     def test_base_ref_disallows_forged_baseline_and_linter_edge(self) -> None:
         guard.git(self.root, 'init', '-q')

@@ -19,8 +19,8 @@ from ...core.session_binding import ControlDenied, require_current_turn, require
 from . import development_await as dev_ci
 from .external_await_observation import current_release, local_wake_outcome, observe_receipts
 from .external_wake_cli import wake_guard
-from .promotion_await import (PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target, reconcile_outbox,
-                              release_delivery_id, release_engine, release_readback)
+from .promotion_await import (DURABLE, PROMOTION_LAND, PROMOTION_RELEASE, promotion_landing_target,
+                              reconcile_outbox, release_delivery_id, release_engine, release_readback, trigger)
 from .role_wake_guidance import MATH_ROLES, role_readback, role_wake_guidance as _role_guidance
 from .wake_state import WAKE_MAX_SECONDS, WAKE_RETRY_SECONDS, WakeLease, WakeState, wake_request_scope
 
@@ -62,13 +62,11 @@ class RoleObservation:
     summary: str
     event_id: str = ''
 
-
 def external_action(finish):
     if finish['kind'] == 'await_operation':
         return 'child_result'
     observer = OBSERVERS.get(finish.get('provider'))
     return observer.action if observer else None
-
 
 def _math_target(root, snapshot, task, claim, call_id):
     from ...workflows.development.builtin_pipeline import _current_receipt
@@ -83,13 +81,13 @@ def _math_target(root, snapshot, task, claim, call_id):
         raise ControlDenied('Math role Await requires a verified dispatch receipt.')
     return {**result, 'dispatch_call_id': call_id}
 
-
 def _math_observe(root, snapshot, target):
     from ...workflows.math_paper.math_workflow import observe_role_await
     return observe_role_await(root, snapshot, target)
 
-
 OBSERVERS = {
+    **{p: Observer(t, trigger.target, lambda *_: None, (r,), action='external_release', identity='source_id')
+       for t, (_, p, r) in trigger.ROUTES.items()},
     'multica-review': Observer(REVIEW_AWAIT, review_wait_target, observe_review,
                               ('evolis_multica_review_read', 'evolis_development_collaborate', 'evolis_review_promote')),
     'math-role': Observer(MATH_ROLE_AWAIT, _math_target, _math_observe, tuple(MATH_ROLES.values()),
@@ -147,7 +145,6 @@ def external_candidate(snapshot, task):
 def _valid_role_event_id(value):
     return isinstance(value, str) and 0 < len(value) <= 1024
 
-
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
     if config_store is None:
@@ -156,8 +153,10 @@ def resume_profile_session(root, session_id, message, *, config_store=None):
     return resume_local_session(root, session_id, message, enabled=pinned.settings.allow_local_cli_wake,
                                 legacy_override=pinned.sources['allow_local_cli_wake'] == 'env')
 
-
 class ExternalAwait:
+    pack_dispatch: object | None = None
+    pack_baseline: object | None = None
+    pack_subset: object | None = None
     def __init__(self, binding, deliver, available, *, observe=observe_review, observers=None,
                  resume=None, clock=None, transport_scope=None, role_heartbeat_seconds=None):
         self.binding, self.store, self.deliver, self.available = binding, binding.store, deliver, available
@@ -175,13 +174,11 @@ class ExternalAwait:
             except ValueError:
                 role_heartbeat_seconds = ROLE_HEARTBEAT_SECONDS
         self.role_heartbeat_seconds = role_heartbeat_seconds
-        self.transport_scope = transport_scope
-        self.stopped = Event()
+        self.transport_scope, self.stopped = transport_scope, Event()
         self.wake_state, self.lease = WakeState(binding.profile_root, clock=self.clock), WakeLease(binding.profile_root)
         self._scope_instance, self.wake_handlers = uuid4().hex, {}
         self._release_engine = self._journal = None
         self.recover_child = lambda _snapshot: None
-
 
     def register_wake_handler(self, name, handler):
         """Register a trusted in-process handler before supervise; never load from a request."""
@@ -215,7 +212,8 @@ class ExternalAwait:
         op: dict = dict(kind='external_operation_started', operation_id=uuid4().hex, task_name=task_name,
                   binding_id=binding['binding_id'], claim_id=claim, session_id=binding['session_id'],
                   stop_revision=control.get('stop_revision'), origin_turn_id=turn_id,
-                  status='waiting', provider=provider, target=target, started_at=self.clock())
+                  status='waiting', provider=provider, target=target,
+                  started_at=trigger.start_time(provider, target, self.clock))
         returned = self._returned(run, op, observer.identity)
         if returned and not (rearm and _owns(run, returned[-1], 'R')
                              and returned[-1]['target'] == target
@@ -246,6 +244,9 @@ class ExternalAwait:
                 'task_state': 'Q', 'status': 'waiting', 'review_run_id': target['review_run_id']}
 
     def promotion_dispatch_wait(self, snapshot, caller, receipt, turn_id):
+        if route := trigger.ROUTES.get(receipt.get('tool_name')):
+            target = trigger.target(snapshot, receipt)
+            return self._wait(snapshot, caller, route[0], turn_id, route[1], target) if target else None
         if receipt.get('tool_name') == PROMOTION_LAND:
             return self.promotion_landing_wait(snapshot, caller, receipt, turn_id)
         if (receipt.get('status') != 'ok' or not turn_id or not caller.session_key or not self.available()
@@ -394,12 +395,12 @@ class ExternalAwait:
             return
         disconnected = control.get('session_ended') and not detached_local(control)
         observer = self.observers.get(op.get('provider'))
-        if not observer or disconnected and op.get('provider') not in (PROMOTION_RELEASE, dev_ci.PROVIDER):
+        if not observer or disconnected and op.get('provider') not in (*DURABLE, dev_ci.PROVIDER):
             return
         if op.get('provider') == dev_ci.PROVIDER:
             dev_ci.reconcile(self, snapshot, op, disconnected)
             return
-        result = self._read_release(snapshot, op) if op.get('provider') == PROMOTION_RELEASE else observer.observe(
+        result = self._read_release(snapshot, op) if op.get('provider') in DURABLE else observer.observe(
             self.binding.profile_root, snapshot, op['target'])
         if disconnected or result is None or self.stopped.is_set() or not self.available():
             return
@@ -409,9 +410,8 @@ class ExternalAwait:
             if observed is None:
                 return
             result, event = observed
-        # CAS against the exact revision that authorized the provider read.
-        # The result, unchanged claim, R and durable wake ID publish together.
-        fid = release_delivery_id(op) if op.get('provider') == PROMOTION_RELEASE else uuid4().hex
+        # CAS publishes the result, unchanged claim, R and wake ID at the provider read revision.
+        fid = release_delivery_id(op) if op.get('provider') in DURABLE else uuid4().hex
         finish = dict(op, kind='external_operation_finished', status='finished', result=result, delivery_id=fid,
                       stop_revision=control.get('stop_revision'))
         if event is not None:
@@ -419,7 +419,7 @@ class ExternalAwait:
         control.pop('await')
         self.store.commit(snapshot['run_id'], expected_revision=snapshot['revision'],
                           task_states={op['task_name']: 'R'}, decision=finish, control=control)
-        if op.get('provider') == PROMOTION_RELEASE and self._release_engine is not None:
+        if op.get('provider') in DURABLE and self._release_engine is not None:
             # The Run ledger now owns delivery; never enqueue a second injector from the engine.
             self._release_engine.store.acknowledge_wake(op['operation_id'])
 
@@ -443,7 +443,7 @@ class ExternalAwait:
                                                 candidate['claim_id'], finish['target']['request_call_id'])
             if initial_target != finish['target']:
                 return
-        did, release = finish['delivery_id'], finish.get('provider') in (PROMOTION_RELEASE, dev_ci.PROVIDER)
+        did, release = finish['delivery_id'], finish.get('provider') in (*DURABLE, dev_ci.PROVIDER)
         offer = {'candidate': candidate, 'delivery_id': did}
         received = {'delivery_consumed', 'delivery_accepted'} if release else {'delivery_consumed'}
         events = run_events.read_observations(self.store, snapshot)

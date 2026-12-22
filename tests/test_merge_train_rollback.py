@@ -1,3 +1,5 @@
+import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import TestCase
@@ -7,6 +9,15 @@ from evolis.workflows.release_promote import train_rollback
 
 
 class RollbackTest(TestCase):
+    def test_train_owner_guard_loads_first_in_a_fresh_interpreter(self):
+        script = (
+            'from evolis.workflows.release_promote.train_binding import guard_train_claim; '
+            'from evolis.workflows.release_promote.train_rollback import promotion_authorizers; '
+            'assert callable(guard_train_claim) and callable(promotion_authorizers)'
+        )
+        result = subprocess.run([sys.executable, '-B', '-c', script], capture_output=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr.decode())
+
     def test_rollback_opens_one_draft_then_reads_back_without_authority(self):
         pack = 'c' * 32
         facts = {'train': {'pack_id': pack}, 'fixed_tag': '0.3.32', 'merge_sha': 'a' * 40}

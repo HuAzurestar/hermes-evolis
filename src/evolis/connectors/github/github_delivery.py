@@ -19,24 +19,20 @@ from ...gateway.multica import (  # noqa: TID252 - relocatable Hermes payload
 from ...core.config import environment
 from ..multica.multica_intake import _git_scopes, _repo, _settings as multica_settings, _uuid, binding
 from ..git import workspace as git_workspace
+from .pack_dispatch import PackDispatch
 
-WorkspaceError = git_workspace.WorkspaceError
-_git = git_workspace.run_git
+WorkspaceError, _git = git_workspace.WorkspaceError, git_workspace.run_git
 
-PREPARE = 'evolis_github_prepare'
-CANDIDATE = 'evolis_github_candidate'
-PUSH = 'evolis_github_push'
-DRAFT = 'evolis_github_draft'
+PREPARE, CANDIDATE = 'evolis_github_prepare', 'evolis_github_candidate'
+PUSH, DRAFT = 'evolis_github_push', 'evolis_github_draft'
 REQUEST = 'evolis_multica_review_request'
-REVIEW = 'evolis_multica_review_read'
-REVIEW_AWAIT = 'evolis_multica_review_await'
+REVIEW, REVIEW_AWAIT = 'evolis_multica_review_read', 'evolis_multica_review_await'
 UPLOAD_WORKFLOW = 'multica-github-upload'
 REVIEW_ACTIVE = frozenset(('queued', 'dispatched', 'running', 'waiting_local_directory'))
 REVIEW_TERMINAL = frozenset(('completed', 'failed', 'cancelled', 'canceled', 'interrupted', 'timed_out', 'timeout', 'terminated'))
 REVIEW_UNCONFIRMED = 'review_run_unconfirmed'
 REVIEW_AMBIGUOUS = 'review_run_ambiguous'
-LANDED = 'evolis_github_verify_merge'
-CLEANUP = 'evolis_github_cleanup'
+LANDED, CLEANUP = 'evolis_github_verify_merge', 'evolis_github_cleanup'
 STAGES = {'prepare': PREPARE, 'develop': CANDIDATE, 'publish': DRAFT, 'review': REVIEW, 'merge': LANDED, 'cleanup': CLEANUP}
 TOOLS = frozenset((*STAGES.values(), PUSH, REQUEST))
 _OID = re.compile('[0-9a-f]{40}')  # GitHub's supported repository object format.
@@ -213,6 +209,10 @@ def _gh(cwd, path, *, body=None):
                      *([] if body is None else ['--input', '-'])], 'GitHub API', cwd,
                     data=None if body is None else json.dumps(body, ensure_ascii=True))
     return remote_read(request) if body is None else request()
+
+
+def pack_dispatch(cwd, grant, reconcile):
+    return PackDispatch(lambda path, **kw: _gh(cwd, path, **kw), grant, reconcile)
 
 
 def _ready_for_review(cwd, node_id):

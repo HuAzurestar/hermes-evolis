@@ -10,16 +10,19 @@ import subprocess
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from ...gateway import promotion_test_process  # noqa: TID252 - relocatable Hermes payload
+from . import promotion_diagnostics, promotion_suite
 from ...connectors.github import github_delivery as gh
 from ...core.config.environment import generic_child_env
+from ...train import assembly  # noqa: TID252 - relocatable Hermes payload
 from .release_policy import PolicyError, release_plan
 from . import landing_gate, promotion_review, train_binding, train_rollback
 from ...connectors.git.workspace import EVOLIS_REPO, GitCommandFailure, WorkspaceError, _git, github_origin
 from .merge_recovery import merge_time, merge_with_readback
 
+PACK = assembly
 WORKFLOW = 'evolis-release-promote'
-PREPARE = 'evolis_prepare_promote'
-VERIFY = 'evolis_verify_promote'
+PREPARE, VERIFY = 'evolis_prepare_promote', 'evolis_verify_promote'
 REVIEW = 'evolis_review_promote'
 LAND = 'evolis_land_promote'
 STAGES = {PREPARE: 'prepare-promote', VERIFY: 'verify-promote', REVIEW: 'review', LAND: 'land-promote'}
@@ -173,68 +176,37 @@ def validate_head(cwd, plan):
     gh._require(not tag_commit(cwd, plan['version']), 'Candidate fixed tag is already occupied.')
     return head, _git(cwd, 'rev-parse', head + '^{tree}')
 
-TEST_COMMAND = ('uv', 'run', '--no-project', '--with', '.', 'python', '-m', 'unittest', 'discover', '-s', 'tests')
+TEST_COMMAND = promotion_test_process.COMMAND
 DEBUG_TEST_COMMAND = (*TEST_COMMAND, '-v')
 _LOG = logging.getLogger(__name__)
-_TEST_LINE = r'(test_[A-Za-z0-9_]{1,80}) \((test_[A-Za-z0-9_]{1,80}\.[A-Za-z0-9_.]{1,120})\)'
 
-def _test_failure_summary(exc):
-    summary = f'Full promotion test suite failed (exit {exc.returncode}).'
-    failures = []
-    last = None
-    for line in (exc.stderr or b'')[-65536:].decode(errors='replace').splitlines():
-        failure = re.fullmatch(r'(?:FAIL|ERROR): ' + _TEST_LINE, line)
-        progress = re.match(_TEST_LINE + r' \.\.\.(?: |$)', line)
-        match = failure or progress
-        if match is None:
-            loader = re.fullmatch(r'ERROR: (test_[A-Za-z0-9_]{1,80}) \(unittest\.loader\._FailedTest\)', line)
-            hook = re.fullmatch(r'ERROR: ((?:setUp|tearDown)(?:Class|Module)) \((test_[A-Za-z0-9_.]{1,120})\)', line)
-            label = ('import ' + loader[1] if loader else
-                     f'{hook[1]} {hook[2]}' if hook else None)
-            if label and len(failures) < 5 and label not in failures:
-                failures.append(label)
-            continue
-        method, test_id = match.groups()
-        if not test_id.endswith('.' + method):
-            test_id += '.' + method
-        if progress:
-            last = test_id
-        elif len(failures) < 5 and test_id not in failures:
-            failures.append(test_id)
-    if failures:
-        summary += ' Failing tests: ' + ', '.join(failures) + '.'
-    if last:
-        summary += ' Last test reported: ' + last + '.'
-    if not failures and not last:
-        stderr = (exc.stderr or b'')[-65536:].lower()
-        if b'tls handshake' in stderr:
-            summary += ' Diagnostic category: TLS handshake.'
-        elif any(marker in stderr for marker in
-                 (b'failed to build', b'no solution found', b'failed to download', b'failed to fetch')):
-            summary += ' Diagnostic category: dependency preparation.'
-    return summary
+def _test_failure_summary(exc, rows=()):
+    return promotion_diagnostics.failure_summary(exc, list(rows), promotion_test_process.TIMEOUT)
 
 def test_candidate(cwd, head, *, debug=False):
     """Test committed content in an isolated directory, not ignored local files."""
     with TemporaryDirectory(prefix='evolis-promote-test-') as directory:
+        checkout = Path(directory) / 'candidate'
+        checkout.mkdir()
         if debug:
             _LOG.info('promotion.verify stage=checkout')
-        _git(directory, 'init', '--quiet')
-        _git(directory, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
-        _git(directory, 'checkout', '--quiet', '--detach', head)
+        _git(checkout, 'init', '--quiet')
+        _git(checkout, 'fetch', '--quiet', '--no-tags', str(Path(cwd).resolve()), head)
+        _git(checkout, 'checkout', '--quiet', '--detach', head)
         started = time.monotonic()
         if debug:
             _LOG.info('promotion.verify stage=run_unittest')
         env = {key: value for key, value in generic_child_env().items() if key.upper() != 'PYTHONPATH'}
+        command = DEBUG_TEST_COMMAND if debug else TEST_COMMAND
         try:
-            subprocess.run(DEBUG_TEST_COMMAND if debug else TEST_COMMAND,
-                           cwd=directory, check=True, capture_output=True, timeout=600, env=env)
-        except subprocess.CalledProcessError as exc:
-            summary = _test_failure_summary(exc)
+            groups = promotion_suite.shards(checkout / 'tests')
+            promotion_test_process.run_suite(checkout, Path(promotion_suite.__file__), groups, command, env)
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+            summary = _test_failure_summary(exc, promotion_test_process.shard_diagnostics(Path(directory)))
             _LOG.warning('promotion.verify stage=unittest_finished elapsed=%.2fs %s',
                          time.monotonic() - started, summary)
             raise WorkspaceError(summary) from exc
-        except (OSError, subprocess.TimeoutExpired) as exc:
+        except OSError as exc:
             raise WorkspaceError('Could not complete the full promotion test suite.') from exc
         if debug:
             _LOG.info('promotion.verify stage=unittest_finished exit=0 elapsed=%.2fs', time.monotonic() - started)
@@ -492,6 +464,7 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     found = gh._gh(cwd, f'{path}?{query}')
     gh._require(isinstance(found, list) and len(found) <= 1, 'Promotion source has ambiguous PR history.')
     if found:
+        train_binding.reconcile_publish(snapshot, facts, draft=True)
         gh._require(not revised or _reserved(snapshot, VERIFY, 'draft:' + head),
                     'The revised Draft was not created by this Run’s publishing route.')
         number = found[0].get('number')
@@ -499,8 +472,8 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
         return number
     if pending := approval(snapshot, 'publish', facts):
         return pending
-    remote = gh._remote(cwd, f'refs/heads/{branch}')
-    ref = f'refs/heads/{branch}'
+    remote = gh._remote(cwd, ref := f'refs/heads/{branch}')
+    train_binding.reconcile_publish(snapshot, facts, remote=remote)
     gh._require(not revised or remote is None or _reserved(snapshot, VERIFY, 'push:' + head),
                 'The revised source ref already exists outside this Run’s publishing route.')
     if revised:
@@ -510,7 +483,6 @@ def publish_draft(snapshot, cwd, facts, authorize, *, revised=False):
     if remote is None:
         gh._require(approval(snapshot, 'publish', facts) is None, 'Draft authorization expired before pushing.')
         authorize(reserve=True, write_key='push:' + head)
-        # An empty lease admits creation only, and never rewrites an existing ref.
         _git(cwd, 'push', f'--force-with-lease={ref}:', 'origin', f'{head}:{ref}')
     gh._require(gh._remote(cwd, ref) == head and validate_head(cwd, facts) == (head, facts['tree_sha']),
                 'Promotion refs no longer match the authorized candidate.')
@@ -714,10 +686,7 @@ def _verify_stage(stage, args, repository):
         gh._require(head != plan['start_sha'] and ancestor(cwd, plan['start_sha'], head),
                     'Commit a new candidate on top of the superseded head before testing.')
     if not args or debugging:
-        if debugging:
-            test_candidate(cwd, head, debug=True)
-        else:
-            test_candidate(cwd, head)
+        test_candidate(cwd, head, **({'debug': True} if debugging else {}))
         gh._require(validate_head(cwd, plan) == (head, tree), 'Candidate changed during tests.')
         return {**plan, 'ready': False, 'state': 'local_tests_passed', 'head_sha': head, 'tree_sha': tree,
                 'test_command': list(DEBUG_TEST_COMMAND if debugging else TEST_COMMAND)}
@@ -729,9 +698,11 @@ def _verify_stage(stage, args, repository):
         if isinstance(resolution, dict):
             return resolution
         number = resolution
+    else:
+        train_binding.reconcile_publish(snapshot, tested, draft=True)
     pr = pr_facts(cwd, plan, head, number)
     gh._require(pr.get('state') == 'open' and pr.get('merged') is False
-                and (not revisions or pr.get('draft') is True), 'Expected an open promotion PR (Draft for a revision).')
+                and train_binding.draft_matches(plan, revisions, pr), 'Expected an open, eligible promotion PR.')
     gh._require(gh._remote(cwd, f"refs/heads/{plan['branch']}") == head, 'Remote source ref is not the tested head.')
     return {**tested, 'ready': True, 'state': 'pr_verified', 'pr_number': number,
             'pr_url': f'https://github.com/{repository}/pull/{number}',

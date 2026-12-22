@@ -320,7 +320,7 @@
     "src/evolis/workflows/development/builtin_pipeline.py": 667,
     "src/evolis/workflows/math_paper/math_role_dispatch.py": 644,
     "src/evolis/workflows/math_paper/math_workflow.py": 524,
-    "src/evolis/workflows/release_promote/release_promotion.py": 806,
+    "src/evolis/workflows/release_promote/release_promotion.py": 777,
     "tests/test_bundled_pipeline.py": 638,
     "tests/test_dashboard_multica.py": 601,
     "tests/test_external_await_roles.py": 522,
@@ -593,7 +593,6 @@
     "src/evolis/workflows/merge_train/local_pack_gate.py | _run | call | asyncio.create_subprocess_exec.wait | 478a8e24e6fb4b6594e3d4d2f6a815ffa5487ee99ec2aea872bdf9f34fc32bb6 #2",
     "src/evolis/workflows/merge_train/local_pack_gate.py | _run | call | os.killpg | 72750a35f64fadd9831ee5e4279d89690e581cb112eff87b079cd292573ce4dc #1",
     "src/evolis/workflows/release_promote/release_promotion.py | <module> | import | subprocess | 9d97d469cf8d66465563e1e22c6dab3b6107819aba2d9956c7080016c1ab9c1b #1",
-    "src/evolis/workflows/release_promote/release_promotion.py | check_ci_tree.read_log | call | subprocess.run | 2064caa09f70a4e1cf85f40fbbabdeb8c137e0597cb6cb68b44a9c2765626919 #1",
-    "src/evolis/workflows/release_promote/release_promotion.py | test_candidate | call | subprocess.run | d85e480d86a541daa316c006af30ed1afe8b4005814cba9a56afdaa97812f7d8 #1"
+    "src/evolis/workflows/release_promote/release_promotion.py | check_ci_tree.read_log | call | subprocess.run | 2064caa09f70a4e1cf85f40fbbabdeb8c137e0597cb6cb68b44a9c2765626919 #1"
   ]
 }

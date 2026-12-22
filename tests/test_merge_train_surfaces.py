@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import test_dashboard_api_runtime as runtime
 import test_dashboard_discovery as discovery
+from train_single_fixture import install, prepared
 
 from evolis.contracts.dashboard_train import TrainGraph, TrainPlan
 from evolis.storage.database import Database
@@ -138,11 +139,13 @@ class TrainSurfaceTests(discovery.DashboardHTTPCase):
         manifest = {'pack_id': pack_id, 'queue_revision': 1, 'target': 'develop', 'base_sha': 'b' * 40,
                     'head_sha': 'c' * 40, 'tree_sha': 'd' * 40, 'version': '0.3.33', 'ejected': [],
                     'sources': [{'run_id': run_id, 'head_sha': car.head, 'branch': car.branch, 'tag': car.fixed_tag}]}
-        index.record_pack(pack_id, manifest)
+        install(self.root)
+        index.record_pack(pack_id, prepared(self.root, manifest))
         with patch('evolis.workflows.merge_train.dispatch.check_dispatch_live') as live:
             status, receipt = runtime.post_json(url, {'revision': 1, 'pack_id': pack_id}, headers)
             assert status == 200 and receipt['head_sha'] == manifest['head_sha']
             assert receipt['status'] == 'pending_promotion'
+            assert receipt['preparation'] == 'assembled_pending_verification'
             assert self.cli('dispatch', '--revision', '1', pack_id) == (0, receipt)
             assert runtime.post_json(url, {'revision': 1, 'pack_id': 'c' * 32}, headers)[0] == 409
             live.assert_called_once()
