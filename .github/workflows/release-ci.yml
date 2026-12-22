@@ -13,7 +13,8 @@ jobs:
   integration:
     name: release-integration
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Leave five minutes for scheduling and readback within the 30-minute Ready wait.
+    timeout-minutes: 25
     steps:
       # Bind validation to the event's base/head; a retargeted PR can have an older merge ref.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -79,7 +80,7 @@ jobs:
           EVOLIS_QUALITY_BASE_REF: ${{ github.event.pull_request.base.sha }}
         run: python scripts/quality_guard.py
       - name: Check storage for interpolated SQL (no exemptions)
-        run: python -m ruff check --select S608 --ignore-noqa src/evolis/storage
+        run: python -m ruff check --select S608 --ignore-noqa src/evolis/storage src/evolis/train/store.py
       - name: Run unit tests against the installed package
         env:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.

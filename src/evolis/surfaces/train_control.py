@@ -19,14 +19,16 @@ from evolis.core.run_store import RunStore
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
-from evolis.workflows.merge_train.dispatch import release_cancelled, reserve_dispatch
+from evolis.train import single
+from evolis.train.receipts import dispatch_receipt
+from evolis.workflows.merge_train.dispatch import register_source, release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.projections import assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode
 from evolis.workflows.merge_train.reconciliation import reconcile_car
 from evolis.workflows.merge_train.recovery import reconcile_rollback
-from evolis.workflows.merge_train.sources import read_source_state, register_source
+from evolis.workflows.merge_train.sources import read_source_state
 
 __all__ = ['TrainControl']
 
@@ -78,6 +80,7 @@ class TrainControl:
         candidate = outcome.result.candidate
         status = 'blocked' if outcome.result.blocked else ('prepared' if candidate else 'no_candidate')
         return {'target': self.target, 'revision': outcome.revision, 'pack_id': pack.pack_id,
+                'preparation': single.PENDING if candidate and pack.workflow_digest else None,
                 'requested': list(outcome.requested), 'accepted': list(outcome.accepted),
                 'ejected': list(outcome.ejected), 'status': status,
                 'blocked_reason': outcome.result.blocked_reason,
@@ -88,6 +91,8 @@ class TrainControl:
         reserved = reserve_dispatch(self.root, self.fleet, request.revision, request.pack_id)
         return {**{key: reserved[key] for key in ('target', 'pack_id', 'base_sha', 'head_sha', 'tree_sha', 'version')},
                 'revision': reserved['queue_revision'], 'status': reserved['phase'],
+                'preparation': reserved.get('single', {}).get('stage'),
+                'dispatch_receipt': dispatch_receipt(reserved),
                 'run_ids': [source['run_id'] for source in reserved['sources']]}
 
     def reconcile(self, run_id: str, revision: int, plan_id: str | None) -> dict:

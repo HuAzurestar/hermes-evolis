@@ -39,12 +39,23 @@ def add_train_parser(commands, scope):
     train = commands.add_parser('train', help='Manage the manual release train')
     actions = train.add_subparsers(required=True)
     _graph(actions, scope)
+    for name in ('dag', 'assembly', 'operations'):
+        group = actions.add_parser(name, help='Read the local train ' + name).add_subparsers(required=True)
+        command = _leaf(group, 'show', 'Read committed local state', scope)
+        command.set_defaults(train_operation=name)
+        if name == 'assembly':
+            _leaf(group, 'tail', 'Read the next batch owner without dispatching', scope)
+            selection = _leaf(group, 'selection', 'Read a historical native selection, not approval', scope)
+            selection.set_defaults(train_operation='selection')
+            selection.add_argument('operation_id')
+        if name == 'operations':
+            command.add_argument('operation_id')
     _leaf(actions, 'queue', 'Show ready and blocked Runs', scope)
     plan = _leaf(actions, 'plan', 'Preview the batch plan without writing', scope)
     plan.add_argument('--dry-run', action='store_true')
-    pack = _leaf(actions, 'pack', 'Prepare and test an exact batch without publishing', scope, write=True)
+    pack = _leaf(actions, 'pack', 'Prepare one car; multiple cars require native packing', scope, write=True)
     pack.add_argument('run_ids', nargs='+', help='Run IDs in the order printed by train plan')
-    dispatch = _leaf(actions, 'dispatch', 'Reserve a tested pack for native promotion', scope, write=True)
+    dispatch = _leaf(actions, 'dispatch', 'Reserve a prepared pack for native promotion', scope, write=True)
     dispatch.add_argument('pack_id')
     reconcile = _leaf(actions, 'reconcile', 'Review or apply exact external landing evidence for one car',
                       scope, write=True)

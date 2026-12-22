@@ -32,6 +32,20 @@ def _outstanding_work(decisions):
     return bool(calls or waits)
 
 
+def quiescent_cancellation(control: dict[str, object], decisions: list[dict[str, object]]) -> int | None:
+    """Match the permanent stop receipt and prove outstanding tool calls have returned."""
+    revision = control.get('stop_revision')
+    cancellation = control.get('cancelled')
+    if (not cancellation or control.get('execution_allowed') is not False or control.get('binding')
+            or control.get('claims') or type(revision) is not int
+            or not 0 < revision <= len(decisions) or _outstanding_work(decisions)):
+        return None
+    row = decisions[revision - 1]
+    if row.get('kind') != 'run_cancel' or {k: v for k, v in row.items() if k != 'kind'} != cancellation:
+        return None
+    return revision
+
+
 def _configured_pairs(profile: Path) -> set[tuple[Path, Path]]:
     registry = repository_registry(profile, include_local=True)
     if registry is not None:

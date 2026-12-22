@@ -15,14 +15,21 @@ from typing import TYPE_CHECKING, Protocol
 if TYPE_CHECKING or __package__ == 'evolis._plugin':
     from evolis.core.config.environment import wake_host_id as _configured_wake_host_id
     from evolis.gateway.approval_hooks import observe_approval_requests
+    from evolis.train import staging
 else:
     from .core.config.environment import wake_host_id as _configured_wake_host_id
     from .gateway.approval_hooks import observe_approval_requests
+    from .train import staging
 
 if __package__ == 'evolis._plugin':
     from ..trajectory_business import structured_error
 else:
     from .trajectory_business import structured_error  # type: ignore[import-not-found]  # installed beside this module
+
+
+def bind_pack(ctx: object, wake: object) -> None:
+    """Only the trusted in-process host can provide ports; never read tool args or plugin config."""
+    staging.install(wake, getattr(ctx, 'evolis_pack_hosts', None))
 
 
 class _ConfigPoller(Protocol):

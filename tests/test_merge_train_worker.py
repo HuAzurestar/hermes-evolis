@@ -54,7 +54,7 @@ class TrainWorkerTest(IsolatedAsyncioTestCase):
             assert snapshot.plan.ready == ('parent', 'child')
             assert snapshot.state.nodes[0].pinned_car() == parent
 
-    async def test_prepares_tail_once_without_reserving_head(self):
+    async def test_rebuilds_one_released_single_without_starting_tail(self):
         started = Future()
         release = Event()
         finished = Event()
@@ -66,6 +66,15 @@ class TrainWorkerTest(IsolatedAsyncioTestCase):
                 car = Car('release-' + stamp, str(index + 1) * 40, fixed_tag='0.3.32.' + stamp.replace('-', '.'))
                 fleet.add(index, RunNode(str(index), car, status='completed', no_pack=index == 0))
 
+            index_store = DispatchIndex(fleet.storage.database)
+            pack_id = 'd' * 32
+            index_store.record_pack(pack_id, {'target': 'develop', 'queue_revision': 3, 'pack_id': pack_id,
+                                              'base_sha': 'a' * 40, 'sources': [{'run_id': '0'}]})
+            manifest = index_store.pack(pack_id)
+            assert manifest is not None
+            index_store.dispatch('develop', 3, manifest)
+            index_store.release_unbound('develop', pack_id, 3)
+
             def pack(_root, _fleet, revision, batch, *, background):
                 started.set_result((revision, batch, background))
                 try:
@@ -73,14 +82,18 @@ class TrainWorkerTest(IsolatedAsyncioTestCase):
                 finally:
                     finished.set()
 
-            with patch.object(train_worker, 'pack_local', side_effect=pack) as run:
+            with (patch.object(train_worker, 'live_train_base', return_value='f' * 40),
+                  patch.object(train_worker, 'check_batch', return_value='f' * 40) as checked,
+                  patch.object(train_worker, 'pack_local', side_effect=pack) as run):
                 worker = asyncio.create_task(train_worker.prepack_loop(root))
                 try:
                     observed = await asyncio.wait_for(asyncio.wrap_future(started), 3)
-                    assert observed == (3, ('1', '2'), True)
+                    assert observed == (4, ('0',), True)
                     view = await asyncio.wait_for(asyncio.to_thread(fleet.read), 2)
-                    assert view.plan.batches[0] == ('0',) and view.revision == 3
+                    assert view.plan.batches[0] == ('0',) and view.revision == 4
                     assert not finished.is_set()
+                    checked.assert_called_once()
+                    self.assertSequenceEqual(tuple(n.run_id for n in checked.call_args.args[1]), ('0',))
                     run.assert_called_once()
                 finally:
                     worker.cancel()

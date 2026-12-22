@@ -33,7 +33,7 @@ CLI_FORWARD = 'if __name__ == "__main__":\n    raise SystemExit(_implementation.
 LAYERS = (
     ('core', 'ports', 'contracts', 'storage', 'assets'),
     ('connectors',),
-    ('workflows',),
+    ('workflows', 'train'),
     ('adapters', '_plugin'),
     ('surfaces',),
 )
@@ -406,7 +406,9 @@ def check_base(
     if old is None:
         notes.append(f'{LINTER} absent at {ref}; bootstrap (no prior import-linter exceptions)')
     else:
-        old_opts, old_edges = linter_settings(old)
+        # Only the trusted pre-train L3 spelling may be upgraded. The current
+        # contract must independently include train, with no new exceptions.
+        old_opts, old_edges = linter_settings(old.replace('\n    workflows\n', '\n    workflows : train\n'))
         opts, edges = config
         if opts != old_opts:
             errors.append(f'{LINTER}: import-linter contract settings changed vs {ref}')
