@@ -169,7 +169,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
     parser.add_argument('--version', action='version', version=version)
     commands = parser.add_subparsers(dest="command", required=True)
     start, management = management_parsers(commands)
-    add_hook_parser(commands)
+    add_hook_parser(commands, _profile_options)
     add_daemon_parsers(commands, _profile_options)
     add_up_parser(commands)
     train_commands.add_train_parser(commands, _profile_options)
@@ -189,7 +189,7 @@ def main(argv: list[str] | None = None, *, source_dir: Path | None = None) -> in
 
     if args.command in ('storage', 'config'):
         return _configuration_command(args, legacy_runs, parser, source_dir, argv)
-    standalone = {'up': _up_command, 'update': _update_command, 'hook': hook_command, 'train': _train_command,
+    standalone = {'up': _up_command, 'update': _update_command, 'hook': _daemon_stdio_command, 'train': _train_command,
                   'daemon': _daemon_stdio_command, 'mcp': _daemon_stdio_command}
     if args.command in standalone:
         return standalone[args.command](args, parser, source_dir, argv)
@@ -216,6 +216,8 @@ def _train_command(args, parser, source_dir, argv):
 
 
 def _daemon_stdio_command(args, parser, source_dir, argv):
+    if args.command == 'hook':
+        return hook_command(args, profile_root=_profile_root)
     return daemon_command(args, profile_root=_profile_root, on_missing=_missing_handler(parser, source_dir, argv))
 
 

@@ -137,7 +137,7 @@ class HermesAssembly(unittest.TestCase):
 @unittest.skipUnless(sys.platform in {'linux', 'darwin'}, 'Unix daemon')
 class DaemonAssembly(unittest.TestCase):
     def test_unauthenticated_rpc_cannot_dispatch_workflow_tools(self):
-        # The production RPC surface is health-only. Never expand it to match Hermes.
+        # Catalog parity is not an execution grant. Reject every unbound write.
         process = daemon.DaemonProcessTests()
         self.addCleanup(process.doCleanups)
         process.setUp()
@@ -147,5 +147,6 @@ class DaemonAssembly(unittest.TestCase):
             daemon._initialize(), daemon._message('notifications/initialized'), daemon._message('tools/list', 1),
             *(daemon._message('tools/call', i, name=name, arguments={}) for i, name in enumerate(names, 2)),
         )
-        self.assertEqual([s['name'] for s in catalog['result']['tools']], ['evolis_daemon_status'])
+        self.assertCountEqual([s['name'] for s in catalog['result']['tools']],
+                              ['evolis_daemon_status', *daemon._REGISTERED])
         self.assertEqual([(r['id'], r['error']['code']) for r in denials], [(2, -32004), (3, -32004), (4, -32004)])

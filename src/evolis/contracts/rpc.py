@@ -10,7 +10,8 @@ from pydantic import (BaseModel, BeforeValidator, ConfigDict, Field, JsonValue, 
 __all__ = [
     'ERRORS', 'MAX_FRAME_BYTES', 'PROTOCOL_VERSION', 'CallContext', 'Context', 'Error',
     'ErrorCode', 'ErrorResponse', 'HandshakeParams', 'HandshakeRequest', 'HandshakeResult',
-    'HookDecision', 'HookEvent', 'HookEventRequest', 'Identifier', 'InterceptDecision',
+    'HookDecision', 'HookEvent', 'HookEventRequest', 'HostForwardRequest', 'HostParams',
+    'Identifier', 'InterceptDecision',
     'PassDecision', 'PromptDecision', 'ProtocolError', 'RPCRequest', 'RPCResult', 'Request',
     'RequestId', 'ResumeDecision', 'RunId', 'SuccessResponse', 'ToolHook', 'ToolListRequest',
     'ToolListResult', 'ToolName', 'ToolProxyParams', 'ToolProxyRequest', 'ToolProxyResult',
@@ -44,6 +45,8 @@ class Context(WireModel):
     session_id: Identifier
     turn_id: Identifier
     run_id: RunId | None = None
+    capability: Identifier | None = Field(default=None, repr=False)
+    route: Identifier | None = Field(default=None, repr=False)
 
 
 class CallContext(Context):
@@ -115,6 +118,20 @@ class ToolProxyResult(WireModel):
     output: JsonValue = Field(repr=False)
 
 
+class HostParams(WireModel):
+    """Private native-host ingress; public MCP and v1 context never carry this grant."""
+
+    capability: Identifier = Field(repr=False)
+    kind: Literal['hook', 'tool', 'guide', 'clarify', 'catalog']
+    name: ToolName
+    session_id: Identifier
+    route: Identifier
+    turn_id: Identifier | None = None
+    call_id: Identifier | None = None
+    submission: Identifier | None = None
+    facts: dict[str, JsonValue] = Field(default_factory=dict, repr=False)
+
+
 class Request(WireModel):
     jsonrpc: Literal['2.0']
     id: RequestId
@@ -140,8 +157,15 @@ class ToolProxyRequest(Request):
     params: ToolProxyParams
 
 
-RPCRequest: TypeAlias = Annotated[Union[HandshakeRequest, HookEventRequest, ToolListRequest, ToolProxyRequest],
-                                  Field(discriminator='method')]
+class HostForwardRequest(Request):
+    method: Literal['host.forward']
+    params: HostParams
+
+
+RPCRequest: TypeAlias = Annotated[
+    Union[HandshakeRequest, HookEventRequest, ToolListRequest, ToolProxyRequest, HostForwardRequest],
+    Field(discriminator='method'),
+]
 REQUEST = TypeAdapter(RPCRequest)
 
 
@@ -197,6 +221,7 @@ RESULT = {
     'hook.event': TypeAdapter(HookDecision),
     'tool.list': TypeAdapter(ToolListResult),
     'tool.proxy': TypeAdapter(ToolProxyResult),
+    'host.forward': TypeAdapter(ToolProxyResult),
 }
 
 

@@ -3,6 +3,7 @@
 import os
 import socket
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from time import monotonic
 
@@ -26,7 +27,9 @@ from evolis.contracts.rpc import (
     encode_frame,
 )
 
-__all__ = ['DAEMON_UNAVAILABLE', 'send_event']
+__all__ = ['DAEMON_UNAVAILABLE', 'PeerUID', 'send_event']
+
+PeerUID = Callable[[socket.socket], int]
 
 DAEMON_UNAVAILABLE = -32003
 _SOCKET_MODE = 0o600
@@ -54,7 +57,22 @@ def _exchange(client: socket.socket, request: RPCRequest, deadline: float) -> RP
     raise ProtocolError(DAEMON_UNAVAILABLE)
 
 
-def send_event(path: Path, event: HookEventRequest, *, timeout: float = 0.25) -> HookDecision:
+def _decision(client: socket.socket, event: HookEventRequest, deadline: float) -> HookDecision:
+    # From the first send attempt a disconnect has an unknown outcome. Do not
+    # expose it as a pre-delivery outage eligible for the observation spool.
+    try:
+        decision = _exchange(client, event, deadline)
+    except OSError:
+        raise ProtocolError(-32603) from None
+    if isinstance(decision, ErrorResponse):
+        raise ProtocolError(decision.error.code)
+    if not isinstance(decision, (PassDecision, InterceptDecision, ResumeDecision, PromptDecision)):
+        raise ProtocolError(-32603)
+    return decision
+
+
+def send_event(path: Path, event: HookEventRequest, *, timeout: float = 0.25,
+               peer_uid: PeerUID | None = None) -> HookDecision:
     deadline = monotonic() + timeout
     if not hasattr(socket, 'AF_UNIX') or not hasattr(os, 'getuid'):
         raise ProtocolError(DAEMON_UNAVAILABLE)
@@ -67,14 +85,11 @@ def send_event(path: Path, event: HookEventRequest, *, timeout: float = 0.25) ->
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
         client.settimeout(_remaining(deadline))
         client.connect(str(path))
+        if peer_uid is not None and peer_uid(client) != os.getuid():
+            raise ProtocolError(-32004)
         handshake = HandshakeRequest(jsonrpc='2.0', id=0, method='handshake',
                                      params=HandshakeParams(versions=[PROTOCOL_VERSION]))
         result = _exchange(client, handshake, deadline)
         if not isinstance(result, HandshakeResult):
             raise ProtocolError(DAEMON_UNAVAILABLE)
-        decision = _exchange(client, event, deadline)
-        if isinstance(decision, ErrorResponse):
-            raise ProtocolError(decision.error.code)
-        if not isinstance(decision, (PassDecision, InterceptDecision, ResumeDecision, PromptDecision)):
-            raise ProtocolError(-32603)
-        return decision
+        return _decision(client, event, deadline)

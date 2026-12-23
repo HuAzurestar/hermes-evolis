@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, it, expect, vi } from "vitest";
 import { example, projects, snapshots } from "./scenarios.js";
 import { liveBoard, type Graph, type Plan } from "./projection.js";
+import { Outcomes } from "./Outcomes.js";
+import { previewGraph } from "./client.js";
 import { Desk } from "./Desk.js";
 import { Lanes } from "./Lanes.js";
 import { Simulation } from "./Simulation.js";
@@ -34,7 +36,12 @@ const graph: Graph = {
     branch: null,
     head_sha: null,
     fixed_tag: null,
-    status: "pending",
+    status:
+      n.lifecycle === "landed"
+        ? "landed"
+        : n.source_run_id
+          ? "completed"
+          : "pending",
   })),
 };
 const plan: Plan = {
@@ -62,6 +69,67 @@ const plan: Plan = {
 const doc = (view: React.ReactNode) =>
   new DOMParser().parseFromString(renderToStaticMarkup(view), "text/html");
 describe("Train workspace", () => {
+  it("keys source pins by exact ID and keeps node landing separate from receipts", () => {
+    const pins = graph.nodes
+      .map((n) => ({
+        ...n,
+        fixed_tag: `heat-${n.run_id}`,
+        head_sha: n.run_id.padEnd(40, "0"),
+      }))
+      .reverse();
+    const page = doc(
+      <Outcomes
+        graph={{ ...graph, nodes: pins }}
+        selected={nodes[1]}
+        root="/prefix/p/test"
+        select={vi.fn()}
+      />,
+    );
+    expect(page.querySelector("a")?.getAttribute("href")).toBe(
+      `/prefix/p/test/runs/${b}`,
+    );
+    expect(page.body.textContent).toContain(`heat-${b}`);
+    expect(page.body.textContent).not.toContain(`heat-${c}`);
+    expect(page.querySelector(".tw-receipts")?.textContent).toContain(
+      "队列状态 · 已落地",
+    );
+    expect(page.querySelector(".tw-receipts")?.textContent).not.toContain(
+      "heat-",
+    );
+    expect(page.querySelectorAll("a")).toHaveLength(1);
+    expect(page.querySelector(".tw-receipts")?.textContent).toMatch(
+      /实际合包无法核实.*实际晋级无法核实/,
+    );
+  });
+  it("rejects missing, duplicate or contradictory graph bindings", async () => {
+    const [first, landed, ...rest] = graph.nodes;
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ ...graph, nodes: [...graph.nodes].reverse() }),
+      );
+    vi.stubGlobal("fetch", get);
+    try {
+      expect(await previewGraph("test")).not.toBeNull();
+      for (const bad of [
+        { nodes: [first, ...rest] },
+        { nodes: [first, first, ...rest] },
+        { nodes: [first, { ...landed, status: "completed" }, ...rest] },
+        { nodes: [{ ...first, head_sha: "not-a-sha" }, landed, ...rest] },
+        {
+          dag: {
+            ...graph.dag,
+            nodes: [{ ...nodes[0], source_run_id: b }, ...nodes.slice(1)],
+          },
+        },
+      ]) {
+        get.mockResolvedValueOnce(Response.json({ ...graph, ...bad }));
+        expect(await previewGraph("test")).toBeNull();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("keeps batch membership out of D's hard prerequisites", () => {
     const board = liveBoard(graph, plan);
     expect(board.edges.filter((e) => e.to === d).map((e) => e.from)).toEqual([
