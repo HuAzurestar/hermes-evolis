@@ -8,7 +8,7 @@ type Input<K extends "editTrainGraph" | "setTrainPause" | "setTrainConfig"> =
 export type Edit =
   | Extract<
       Input<"editTrainGraph">,
-      { action: "dep" | "add" | "plan" | "attach" }
+      { action: "dep" | "add" | "plan" | "attach" | "remove" | "replace" }
     >
   | Input<"setTrainPause">
   | (Input<"setTrainConfig"> & { action: "config" });
@@ -17,6 +17,24 @@ const target = "develop";
 export function matches(edit: Edit, view: Graph | Config) {
   if (edit.action === "config")
     return "max_pack_size" in view && view.max_pack_size === edit.max_pack_size;
+  if (edit.action === "remove")
+    return (
+      "dag" in view &&
+      !view.dag.nodes.some(
+        (n) => n.run_id === edit.run_id || n.after.includes(edit.run_id),
+      )
+    );
+  if (edit.action === "replace")
+    return (
+      "dag" in view &&
+      view.dag.nodes.some(
+        (n) => n.run_id === edit.run_id && n.lifecycle === "replaced",
+      ) &&
+      view.dag.nodes.some(
+        (n) =>
+          n.run_id === edit.replacement && n.source_run_id === edit.replacement,
+      )
+    );
   if (edit.action === "attach")
     return (
       "dag" in view &&
