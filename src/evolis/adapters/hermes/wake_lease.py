@@ -80,6 +80,8 @@ def lease_status(profile: Path, lease_seconds: float) -> dict:
                   handoff=state.get('handoff') is True,
                   running_plugin_version=_version(state.get('running_plugin_version')),
                   installed_plugin_version=_installed(profile / 'plugins' / PLUGIN_ID))
-    if status['live'] and not status['handoff'] and (warning := version_warning(status)):
+    if state.get('daemon') is True:
+        status['owner_kind'] = 'daemon'
+    elif status['live'] and not status['handoff'] and (warning := version_warning(status)):
         status.update(warning=warning, action='Verify the plugin installation and restart the host Gateway.')
     return status

@@ -20,7 +20,8 @@ try:
 except ImportError:
     fcntl = None
 
-__all__ = ['LEASE_SECONDS', 'WAKE_MAX_SECONDS', 'WAKE_RETRY_SECONDS', 'WakeLease', 'WakeState', 'wake_request_scope']
+__all__ = ['LEASE_SECONDS', 'WAKE_MAX_SECONDS', 'WAKE_RETRY_SECONDS', 'WakeLease', 'WakeState',
+           'deliver_to_host', 'wake_request_scope']
 
 LOG = logging.getLogger(__name__)
 LEASE_SECONDS = 8
@@ -28,6 +29,13 @@ _MAX_TIMESTAMP = 253402300799  # Last representable UTC second.
 _PROCESS_WAKE_ID = uuid4().hex
 WAKE_RETRY_SECONDS = 120
 WAKE_MAX_SECONDS = 3600
+
+
+def deliver_to_host(ctx, text: str, route: str) -> bool:
+    """Last-hop transport; callers must already hold the wake reservation."""
+    if not route or not text or ctx._gateway_injection_allowed() is not True:
+        return False
+    return ctx.inject_message(text, session_key=route) is True
 
 
 class WakeLease:
@@ -40,13 +48,14 @@ class WakeLease:
     def __init__(self, root):
         self.path = Path(root) / 'evolis' / 'wake.lease'
         self._last_mismatch = None
+        self.refresh = None
 
     @property
     def owner(self):
         return f'{os.getpid()}:{_PROCESS_WAKE_ID}'
 
     @contextmanager
-    def tick(self, *, handoff=None):
+    def tick(self, *, handoff=None, resident=False):
         # Hermes production supervisors currently run on POSIX. On an
         # unsupported host, fail closed instead of running without exclusion.
         if fcntl is None:
@@ -65,11 +74,11 @@ class WakeLease:
                 live = 0 <= monotonic() - state['heartbeat'] < LEASE_SECONDS
             except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
                 state, live = {}, False
-            if live and state.get('owner') != self.owner:
+            if live and state.get('owner') != self.owner and not (resident and state.get('daemon') is True):
                 yield False
                 return
 
-            versions = heartbeat_versions(self.path.parent.parent)
+            versions = {'daemon': True} if resident else heartbeat_versions(self.path.parent.parent)
             mismatch = version_warning(versions) == 'plugin_version_mismatch'
             if mismatch and versions != self._last_mismatch:
                 LOG.warning('plugin_version_mismatch: running=%s installed=%s; restart the host Gateway',
@@ -87,11 +96,18 @@ class WakeLease:
             heartbeat(self.owner, os.getpid())
             if not live:
                 LOG.info('Profile wake lease acquired (pid=%s)', os.getpid())
+            if resident:
+                self.refresh = lambda: heartbeat(self.owner, os.getpid())
             try:
                 yield True
             finally:
-                peer = handoff() if handoff else None
-                heartbeat(*(peer or (self.owner, os.getpid())))
+                if resident:
+                    self.refresh = None
+                    lease.seek(0)
+                    lease.truncate()
+                else:
+                    peer = handoff() if handoff else None
+                    heartbeat(*(peer or (self.owner, os.getpid())))
 
 
 class WakeState:

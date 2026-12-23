@@ -68,7 +68,6 @@ def external_action(finish):
     observer = OBSERVERS.get(finish.get('provider'))
     return observer.action if observer else None
 
-
 def _math_target(root, snapshot, task, claim, call_id):
     from ...workflows.development.builtin_pipeline import _current_receipt
     from ...connectors.multica.multica_intake import _uuid
@@ -82,11 +81,9 @@ def _math_target(root, snapshot, task, claim, call_id):
         raise ControlDenied('Math role Await requires a verified dispatch receipt.')
     return {**result, 'dispatch_call_id': call_id}
 
-
 def _math_observe(root, snapshot, target):
     from ...workflows.math_paper.math_workflow import observe_role_await
     return observe_role_await(root, snapshot, target)
-
 
 OBSERVERS = {
     **{p: Observer(t, trigger.target, lambda *_: None, (r,), action='external_release', identity='source_id')
@@ -148,7 +145,6 @@ def external_candidate(snapshot, task):
 def _valid_role_event_id(value):
     return isinstance(value, str) and 0 < len(value) <= 1024
 
-
 def resume_profile_session(root, session_id, message, *, config_store=None):
     from .external_wake_cli import resume_local_session
     if config_store is None:
@@ -182,7 +178,7 @@ class ExternalAwait:
         self.wake_state, self.lease = WakeState(binding.profile_root, clock=self.clock), WakeLease(binding.profile_root)
         self._scope_instance, self.wake_handlers = uuid4().hex, {}
         self._release_engine = self._journal = None
-
+        self.recover_child = lambda _snapshot: None
 
     def register_wake_handler(self, name, handler):
         """Register a trusted in-process handler before supervise; never load from a request."""
@@ -356,6 +352,9 @@ class ExternalAwait:
         """Resume original waits after reload/restart. This path never dispatches a review."""
         if self.stopped.is_set() or not self.available():
             return
+        if self.lease.refresh:
+            self._sweep_locked()
+            return
         owner = self.lease.owner
         self.wake_state.participate(owner)
         with self.lease.tick(handoff=self.wake_state.handoff) as held:
@@ -374,6 +373,7 @@ class ExternalAwait:
             if terminal_state(snapshot) == 'cancelled':
                 continue
             try:
+                self.recover_child(snapshot)
                 self._reconcile(snapshot)
                 self._wake(self.store.read(snapshot['run_id']))
             except (OSError, RunConflictError, ControlDenied, ValueError, KeyError) as exc:
