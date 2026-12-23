@@ -80,7 +80,7 @@ def _index(nodes: tuple[RunNode, ...], target: str) -> dict[str, RunNode]:
     for node in nodes:
         if node.workflow_id != WORKFLOW:
             raise ValueError('Train runs must bind evolis-release-promote')
-        if set(node.after) - index.keys() or len(set(node.after)) != len(node.after):
+        if any(parent not in index for parent in node.after) or len(set(node.after)) != len(node.after):
             raise ValueError('Invalid Run dependency')
         _validate_car(target, node)
     return index

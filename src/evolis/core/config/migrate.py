@@ -10,6 +10,7 @@ from dotenv.parser import parse_stream
 from ruamel.yaml import YAML, YAMLError
 
 from evolis.contracts import config as contract
+from evolis.gateway.train_wake import notify_train
 
 from . import workflow_config
 from .profile_document import parse_yaml, split_projects
@@ -264,6 +265,7 @@ def migration_report(root: Path, *, env_file: Path | None = None, dry_run: bool 
             text = _render(document)
             if not dry_run:
                 _publish_profile_yaml(config, text, original)
+                notify_train(root / 'evolis')
         return report
     except MigrationError:
         raise

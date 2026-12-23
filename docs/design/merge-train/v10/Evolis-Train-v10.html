@@ -1,0 +1,572 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Evolis · 自动发车交互演示</title>
+<style>
+*{box-sizing:border-box}body{background:#080f1d;margin:0;color:#ecf3ff;font:15px/1.5 system-ui,"PingFang SC",sans-serif;overflow:hidden}#stage{width:1320px;height:800px;position:absolute;transform-origin:top left;background:#101a2b;overflow:visible}
+header,footer,.row,nav{display:flex;align-items:center;gap:12px}header{height:65px;background:#182539;padding:0 27px;border-bottom:1px solid #32435c}b{font-weight:620}strong{font-size:21px;letter-spacing:-.5px}em{font-style:normal;color:#8bbefb}small,.muted{color:#9fb2ca;font-size:13px}button,select{cursor:pointer;color:#cedef4;background:#1a2a40;border:1px solid #40536d;border-radius:7px;padding:8px 14px;font:inherit;transition:background .18s}button:hover,button:focus-visible,.on{background:#28466a;border-color:#87bafb;color:white}button:disabled{opacity:.45;cursor:default}.fill{flex:1}.primary{background:#8ac5ff;color:#091e35;border-color:#8ac5ff;font-weight:bold}.green{color:#5ce2be}.gold{color:#ffc573}.blue{color:#8ec6ff}.tag{font:13px ui-monospace,monospace;padding:6px 10px;border-radius:6px;background:#253750}.logo{width:29px;height:29px;background:repeating-linear-gradient(0deg,#8acaff 0 6px,transparent 6px 11px);transform:skew(-16deg)}
+main{padding:19px 26px}.panel{border:1px solid #34465f;background:#182539;border-radius:12px;overflow:hidden}.head{height:60px;padding:0 18px;border-bottom:1px solid #34465f}.trains{display:grid;grid-template-columns:1fr 1fr 245px;gap:14px;margin-bottom:17px}.train{text-align:left;height:94px;padding:10px 18px;border-radius:11px}.train strong{font-size:18px}.bar{height:4px;background:#354964;border-radius:4px;margin-top:10px;overflow:hidden}.bar i{display:block;height:100%;background:#60dfbd;transition:width .5s}.layout{display:grid;grid-template-columns:918px 1fr;gap:16px;height:481px}.board{height:420px;background:radial-gradient(#253956 1px,transparent 1px) 0 0/16px 16px,#111e32;padding:0 16px}.grid{display:grid;grid-template-columns:1.3fr 1fr 1.1fr 1fr;gap:23px;align-items:center}.labels{height:50px;color:#b5c9e3;font-size:14px}.lane{height:82px;text-align:left;padding:10px 12px;position:relative;background:#1a2b43;border-left:3px solid currentColor}.lane:not(:last-child):after{content:"→";position:absolute;right:-22px;top:27px;color:#7492b6}.lane b,.lane small{display:block;white-space:nowrap}.lane small{margin-top:6px}.track{height:90px}.idle{color:#8396af;border:1px dashed #445672;background:#142136}.live{background:linear-gradient(100deg,#1c3450 20%,#294e71 50%,#1c3450 80%);background-size:220%;animation:shine 2.5s infinite linear}@keyframes shine{to{background-position:-220%}}.pad{padding:16px 18px}.notice{margin-top:12px;padding:13px;border-radius:8px;background:#101d30;border:1px solid #324963}.wide{width:100%;margin-top:10px}.list{width:100%;text-align:left;margin:4px 0;padding:10px 16px}.line{padding:6px 0;border-bottom:1px solid #2e415a;font-size:14px}.line:last-child{border:none}.log{margin:10px 0 0;padding-top:10px;border-top:1px solid #35485f;font-size:13px}.log div{margin:5px 0;color:#b3c9e3}.log div:first-of-type{color:#71dbbd}
+footer{position:absolute;bottom:0;width:100%;height:105px;padding:13px 26px;background:#0b1424;border-top:1px solid #354962}footer button{padding:8px 12px}input{width:100%;accent-color:#7cbaff;cursor:pointer;margin:12px 0 0}.title{font-size:17px;line-height:30px}#pointer{position:absolute;z-index:8;pointer-events:none;transition:transform .75s cubic-bezier(.32,.1,.2,1);filter:drop-shadow(0 3px 4px #0009)}#pointer i{position:absolute;width:54px;height:54px;top:-25px;left:-25px;border:4px solid #9bdeff;border-radius:50%;opacity:0}.ping{animation:pulse .65s ease-out}@keyframes pulse{from{opacity:1;transform:scale(.2)}to{opacity:0;transform:scale(1.4)}}.paused *{animation-play-state:paused!important}#brand{margin-right:25px}
+
+#pointer{left:0;top:0}#pointer svg{display:block;transform:translate(-3px,-2px)}
+header{gap:15px;font-size:14px}header button{border-color:transparent;background:transparent}#brand{margin-right:6px}
+main{position:relative}.layout{height:591px;display:block}.layout.split{display:grid;grid-template-columns:1fr 330px}.layout>section{height:591px}.head{height:74px}.head button{font-size:14px}.head .switch{font-size:19px;font-weight:620;padding-left:10px;background:transparent;border-color:transparent}.switch:hover{border-color:#6386ab}.head .views{gap:0;padding:3px;background:#101c2d;border-radius:9px}.views button{border-color:transparent;background:transparent}.views .on{background:#304966}.views button:hover{background:#26405d}
+.board{height:516px;padding:0 22px}.labels{height:64px}.track{height:108px}.lane{height:92px;padding:12px 16px;font-size:16px}.lane small{margin-top:10px}.lane:not(:last-child):after{top:32px}.lane.activeTarget,button.activeTarget{background:#365a82;outline:2px solid #a2daff}.split .lane{padding:10px;font-size:15px}
+.menu{position:absolute;top:85px;left:42px;width:420px;z-index:3;padding:14px;box-shadow:0 18px 38px #030a16cc;border-color:#6887ae}.menu button{width:100%;margin-top:10px}.menu .train{height:100px}.menu .train strong{font-size:16px}.menu .train small{font-size:12px}
+aside .head{height:64px}aside .pad{padding:18px}.pad .list{margin-top:12px;padding:16px}.split .pad .list{padding:13px}.head .status{font-size:13px}button:disabled{cursor:default}
+
+.form{width:730px;margin:42px auto;padding:28px;border:1px solid #405573;background:#132036;border-radius:14px}.form input,.search{display:block;background:#101b2c;color:white;border:1px solid #55708e;border-radius:8px;font:inherit;padding:12px;margin:12px 0 23px;cursor:text;accent-color:auto}.form p{margin:18px 0 9px}.work{display:grid;grid-template-columns:1.55fr 1fr;gap:22px;padding:24px}.work .notice{padding:20px;margin:0}.work button{margin:6px 0;font-size:14px}.work p{margin:12px 0 5px}.work .list{padding:14px}.runrow{display:grid;grid-template-columns:125px 1.85fr 95px 85px 70px 145px 68px 56px 88px 70px;align-items:center;width:100%;font-size:14px;padding:13px 17px;text-align:left;gap:5px;border-radius:0;border:0;border-bottom:1px solid #334761}.runrow span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.runrow:nth-child(even){background:#142136}.runrow:hover{background:#233e60}.runrow small{font-size:12px}.runbar{padding:12px 17px;background:#142033}.runbar button{font-size:13px}.rundetail{max-width:800px;margin:25px auto}.rundetail .wide{max-width:280px;display:block}.rundetail .notice{padding:22px}.rundetail .log{display:none}.menu{width:455px}.switch{max-width:245px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.flow .lane:after{display:none}.flow .lane{padding:9px 12px}.flow .lane small{font-size:13px}.flow .lane b{font-size:15px}.flow .labels{height:58px}.shade{position:absolute;inset:0 0 105px;background:#040b17b8;z-index:5;display:grid;place-items:center}.modal{width:1040px;box-shadow:0 16px 60px #0008}.modal .head{height:61px}.picker{display:grid;grid-template-columns:58% 42%;height:447px}.picker section{padding:20px 24px}.picker section+section{background:#122036;border-left:1px solid #34465f}.search{margin:13px 0 6px;padding:10px}.sub{height:44px}.sub button{padding:0 11px;font-size:19px}.entry{width:100%;margin:5px 0;text-align:left;padding:9px 12px}.chosen{height:186px;margin:9px 0}.chosen button{padding:6px 12px;font-size:14px}.foot{border-top:1px solid #34465f;padding:13px 24px}.dag{padding:10px 22px}.map{position:absolute;margin-top:12px;width:902px;height:438px;background:radial-gradient(#273952 1px,transparent 1px) 0 0/16px 16px,#101d31;border:1px solid #334962;border-radius:10px}.map>.row{background:#1c2c43;padding:9px 28px;justify-content:space-between;color:#9dbce0;font-size:14px}.node{position:absolute;width:205px;height:74px;text-align:left}.side{margin:12px 0 0 920px;padding:17px;height:438px;border-left:1px solid #334962}.side p{margin:15px 0 0}.side h3{margin:12px 0}.side button{font-size:14px}.runSplit{display:grid;height:590px;grid-template-columns:minmax(0,1fr) 385px}.runSplit>div:first-child{overflow:auto}.runSplit .runrow{min-width:1060px}.runSplit .head{gap:5px}.runSplit .head button{padding:8px;font-size:13px}.rundetail{margin:0;border-left:1px solid #394f6c;background:#121e31;padding:18px;overflow:auto}.rundetail h2{font-size:20px}.rundetail .notice{padding:15px}.rundetail p{line-height:1.8}.runrow.on{background:#28466a;box-shadow:inset 3px 0 #81c3ff}
+</style>
+<div id="stage"><style>
+#top{position:absolute;top:-58px;left:0;width:100%;height:58px;display:flex;align-items:center;padding:0 22px;gap:10px;background:#081221}#top button{padding:5px 13px;font-size:14px}#top b{margin-right:22px}#arch{position:absolute;inset:0;background:#0e192b;z-index:20;padding:24px 30px}#arch[hidden]{display:none}#arch h1{font-size:27px;margin:3px 0 13px}#arch .splitter{display:grid;grid-template-columns:193px 1fr 345px;gap:18px;height:525px}#steps button{display:flex;width:100%;margin-bottom:8px;gap:10px;padding:11px 10px;text-align:left;border-color:transparent;background:transparent}#steps .on{background:#213e60;border-color:#5e99d5}#steps button:hover{background:#22354e}#diagram{background:radial-gradient(#293a54 1px,transparent 1px) 0 0/19px 19px,#101e30;position:relative}#diagram svg{width:100%;height:466px}#diagram .legend{position:absolute;bottom:14px;left:23px;font-size:13px;color:#a7bed8}#packet{padding:19px;background:#142137}#packet h3{font-size:19px;margin:8px 0}#packet pre{font:14px/1.66 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;color:#9bd0ff;background:#091627;border-radius:9px;padding:13px}#packet p{font-size:15px;line-height:1.72;color:#c2d4eb}#packet button{margin:4px 6px 0 0;font-size:14px;padding:7px 10px}#subtitles{margin:17px 0 15px;border-left:3px solid #66d9bf;padding:5px 16px;min-height:65px;font-size:18px;line-height:1.7}#arch .row input{margin:0}.travel{stroke-dasharray:7 12;animation:travel 1.15s linear infinite}@keyframes travel{to{stroke-dashoffset:-38}}#arch.still .travel{animation-play-state:paused}#top{z-index:45}#voice.on{border-color:#5ce2be;color:#5ce2be}.blink{animation:appear .4s ease-out}@keyframes appear{from{opacity:.3;transform:translateY(5px)}}#guide{position:absolute;inset:0;background:#0e192b;z-index:33;padding:24px 60px;overflow:auto}#guide article{margin:auto;max-width:1000px;padding-bottom:40px}#guide h2{color:#8ec6ff;font-size:21px}#guide p{line-height:1.8}#guide pre{white-space:pre-wrap;color:#72e1c3;background:#14253b;padding:14px;border-radius:8px}#guide a{color:#a8d4ff}
+#stage{overflow:visible}#pointer{max-width:40px}#arch{overflow:hidden}</style>
+<div id="top"><b>EVOLIS　<span class="blue">/　合并列车</span></b><button id="uiTab" class="on">01　操作演示</button><button id="archTab">02　查询架构</button><button id="sysTab">03　执行与存储</button><span class="fill"></span><small id="voiceState">中文字幕 · 点击开启朗读</small><button id="voice">◖))　中文旁白</button><button id="docs">接口说明</button></div>
+<style>
+#systems{position:absolute;inset:0;z-index:29;background:#0e192b;padding:25px 35px}
+#systems>.row:first-child button{flex:1;font-weight:600}.subject{height:85px}.subject strong{font-size:25px}.deepchart{padding:19px 23px;background:#121f32;height:460px}.deepchart svg{margin-top:8px}.deepchart pre{width:450px;white-space:pre-wrap;background:#081524;border:1px solid #324864;color:#91cafa;padding:21px;border-radius:10px;font:15px/1.8 ui-monospace,monospace}.deepchart h2{margin:5px 0;font-size:21px}.deepchart p{font-size:17px;line-height:1.7;margin:6px 24px 10px 0}.deepchart svg+.row{height:175px}.deepbar{margin:22px 0}.deepnote{border-top:1px solid #364961;padding:12px 0}#systems .on{box-shadow:inset 0 -2px #84c3ff}
+</style><style>
+#systems{padding:17px 28px}#systems .subject{height:66px}#systems .subject strong{font-size:23px}
+#systems .deepchart{height:524px;display:grid;grid-template-columns:912px 1fr;padding:0}.netArea{background:radial-gradient(#2a405a 1px,transparent 1px) 0 0/17px 17px,#0e1a2c}.netArea .legend{font-size:14px;text-align:center;background:#16253a;padding:11px}#net{display:block;width:100%;height:477px;margin:0}.netNode{cursor:pointer}.netNode:hover rect,.netNode:focus rect{stroke:white;stroke-width:2px}.inspector{padding:22px 20px;border-left:1px solid #354762;overflow:auto}.inspector h2{font-size:20px;margin:16px 0 12px}.inspector p{font-size:16px;line-height:1.72;margin:10px 0}.inspector pre{width:auto;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;padding:14px}.ref{font-size:13px;color:#a9bed9;overflow-wrap:anywhere;margin-top:5px}.inspector button{font-size:14px;margin:4px 5px 3px 0}.inspector div{margin:6px 0 12px}.rail{margin-top:14px;gap:8px}.rail button{flex:1}.deepbar{margin:13px 0}#systems .rail .on{background:#154344;border-color:#5edcc2;box-shadow:none}
+</style><div id="systems" hidden></div><div id="arch" hidden>
+<div class="row"><h1 class="fill" id="headline"></h1><span class="tag green">方案模拟　/　无真实网络请求</span></div>
+<div class="splitter"><div id="steps"></div><div class="panel" id="diagram"></div><div class="panel" id="packet"></div></div>
+<div id="subtitles"></div><div class="row"><button id="prevS">上一步</button><button id="runS" class="primary"></button><button id="nextS">下一步</button><input class="fill" id="slider" type="range" min="0" aria-label="架构步骤"><span id="scount"></span><button id="replayS">↺ 重播</button></div>
+</div>
+<div id="guide" hidden></div>
+<div id="app"></div>
+<footer><button id="play" class="primary"></button><button id="reset">↺ 重播</button><div class="fill" style="padding:0 14px"><div class="row"><b id="part" class="blue"></b><small class="fill" id="counter"></small><small>点击界面即可接管 · 空格暂停</small></div><div id="caption" class="title"></div><input type="range" min="0" value="0" id="seek" aria-label="演示进度"></div><select id="speed" aria-label="倍速"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select><button id="take">手动体验</button></footer>
+<div id="pointer"><i></i><svg width="31" height="39" viewBox="0 0 31 39"><path d="M3 2L27 22L16 23L11 34Z" fill="white" stroke="#091426" stroke-width="2"/></svg></div></div>
+<script>
+const $=id=>document.getElementById(id),stage=$('stage'),pointer=$('pointer'),app=$('app')
+let scale
+function fit(){scale=Math.min(innerWidth/1320,innerHeight/858);stage.style.cssText='transform:scale('+scale+');left:'+(innerWidth-1320*scale)/2+'px;top:'+((innerHeight-858*scale)/2+58*scale)+'px'}
+onresize=fit;fit()
+const jobs=['网关配置持久化','管理控制台','连接恢复','运行轨迹','Agent 自动路由','跨项目通知','异常诊断'],source=['Multica · DEMO-21','GitHub PR · #38','GitHub Issue · #42','Evolis Run · D104','Multica · DEMO-32','GitHub PR · #55','Git Tag · hot.73']
+const phase=['开发中','热测 1 / 3','热测 2 / 3','热测 3 / 3','待调度','自动合包','集成热测','预留发车位','等待审批','自动归并','落地冒烟','已落地','等待发车位']
+let trains,t,view,focus,picks,idx=0,manual=false,paused=false,timer,mark
+let groupDetail=false;let title='',projects=[],repo='',profile='',branch='',filter='All',kind='',selected=null,created=false;let menu=false,detailOpen=false;function init(){modal=only=false;dep=-1;query='';page=0;groupDetail=false;title=repo=profile=branch=kind="";projects=[];selected=null;created=false;filter="All";menu=detailOpen=false;trains=[{name:'Gateway 一期',ids:[0,1,2,3],auto:true,groups:[[0],[1],[2],[3]],p:[1,1,0,0],blocks:[0,2],log:['调度已启动 · develop']},{name:'未命名',ids:[],auto:false,p:[],groups:[],blocks:[],log:[]}];t=0;view='board';focus=0;picks=[]}
+const T=()=>trains[t],batch=(i,x=T())=>x.groups.findIndex(g=>g.includes(i)),step=(i,x=T())=>x.p[batch(i,x)],members=(x,k)=>x.groups[k]||[],done=x=>x.ids.filter(i=>step(i,x)==11).length
+function blockers(x){return [...x.blocks,...x.p.flatMap((p,k)=>p==8?[10+k]:[])]}
+function log(x,s){x.log.unshift(s)}
+function tick(){for(let x of trains){if(!x.auto)continue
+let ready=x.groups.map((g,k)=>x.p[k]===4?k:-1).filter(k=>k>=0)
+if(!x.solo)while(ready.length>=2){
+let k=ready.shift(),j=ready.shift()
+x.groups[k].push(...x.groups[j]);x.groups.splice(j,1);x.p.splice(j,1);ready=ready.map(r=>r-1)
+log(x,x.groups[k].map(hot).join(' + ')+' 合为一包')}
+for(let k=0;k<x.p.length;k++){let p=x.p[k];if(p===11||p===8||x.blocks.some(i=>batch(i,x)===k))continue
+let next=p+1
+if(p===6||p===12||p===4&&x.groups[k].length===1)next=trains.some(y=>y.p.some(q=>q>=7&&q<=10))?12:7
+if(next===p)continue
+if(p===4)x.groups[k].serial=(x.serial=(x.serial||0)+1)
+x.p[k]=next;log(x,(x.groups[k].length===1?num(x.groups[k][0]):'PK-'+(x===trains[0]?700+x.groups[k].serial:800+x.groups[k].serial))+' · '+phase[next])}
+if(done(x)===x.ids.length)x.auto=false}}
+const btn=(id,txt,cls='',disabled=false)=>'<button data-a="'+id+'" class="'+cls+'" '+(disabled?'disabled':'')+'>'+txt+'</button>'
+const num=(i)=>'D10'+(i+1),pr=k=>'P'+(t?8:7)+'0'+(T().groups[k]?.serial||k+1),hot=i=>'Hot-'+(70+i),pkg=k=>members(T(),k).length===1?hot(members(T(),k)[0]):'PK-'+(t?8:7)+'0'+(T().groups[k]?.serial||k+1)
+function state(x){return !x.ids.length?'草稿':done(x)===x.ids.length?'已完成':!x.auto?'不发车':blockers(x).length?'等待处理':'发车中'}
+function info(i){let x=T(),p=step(i),k=batch(i);if(!x.auto&&p===0)return '待启动';return x.blocks.includes(i)?i===0?'缺少测试环境':'需确认重试':phase[p]}
+function runCount(x){if(!x.auto)return 0;return x.p.reduce((a,p,k)=>a+(p<4?members(x,k).filter(i=>!x.blocks.includes(i)).length:p===12||p===4||p===8||p===11?0:1),0)}
+function train(x,j){return btn('t'+j,'<div class="row"><strong class="fill">'+x.name+'</strong><b class="'+(blockers(x).length?'gold':x.auto?'green':'blue')+'">● '+state(x)+'</b></div><div class="row"><small class="fill">'+(j?projects.join(' + '):'Evolis')+' · '+(x.auto?'自动发车已开启':'自动发车关闭')+'</small><small>'+runCount(x)+' 执行中　'+done(x)+' / '+x.ids.length+' 落地</small></div><div class="bar"><i style="width:'+100*done(x)/(x.ids.length||1)+'%"></i></div>','train '+(j===t?'on':''))}
+function flow(x){
+let packed=true,cols=packed?4:3,headers=packed?['工单','独立热测','归并与集成热测','发车']:['工单','独立热测','发车']
+let nodes='',paths='',gap=packed?3.7:4.5,w=(100-gap*(cols-1))/cols,pos=c=>c*(w+gap)
+function box(i,c,y,label,sub,style,id='r'+i){
+nodes+='<button data-a="'+id+'" class="lane '+style+(detailOpen&&focus===i?' on':'')+'" style="position:absolute;left:'+pos(c)+'%;width:'+w+'%;top:'+(y-40)+'px;height:80px"><b>'+label+'</b><small>'+sub+'</small></button>'}
+function line(c,y,d,z,active){let a=pos(c)+w,b=pos(d),m=(a+b)/2;paths+='<path d="M'+a+' '+y+' C'+m+' '+y+' '+m+' '+z+' '+b+' '+z+'" fill="none" vector-effect="non-scaling-stroke" stroke="'+(active?'#64d3ba':'#496684')+'" stroke-width="2" '+(active?'':'stroke-dasharray="5 4"')+'/>'}
+let row=0
+x.groups.forEach((g,k)=>{let p=x.p[k],many=g.length>1,y=50+row*100+(g.length-1)*50
+g.forEach(i=>{let r=50+row++*100,b=x.blocks.includes(i)
+box(i,0,r,jobs[i],source[i],b?'gold':p?'green':x.auto?'blue live':'idle')
+box(i,1,r,b?info(i):p===0?x.auto?'开发中':'未启动':p<4?phase[p]:'✓ '+hot(i),num(i)+' · '+(b?'Blocked':p>=4?'三轮通过':['等待开发','单元','接口','回归'][p]),b?'gold':p>=4?'green':p&&x.auto?'blue live':'idle')
+line(0,r,1,r,p>0);line(1,r,many?2:cols-1,y,p>=4)})
+if(many){box(g[0],2,y,pkg(k),p===5?'自动合包':p===6?'集成热测中':'✓ 集成热测通过',p<7?'blue live':'green','pack'+k);line(2,y,3,y,p>=7)}
+box(g[0],cols-1,y,p<4?'待热测':p===4?'待调度':p===5||p===6?'待集成通过':phase[p],p>=8&&p<=11?pr(k)+' · '+pkg(k):many?pkg(k)+' → develop':p>=4?hot(g[0])+' → develop':'develop',p===8||p===12?'gold':p===11?'green':p>=7?'blue live':'idle','ship'+k)
+})
+return '<div class="board flow"><div class="labels row" style="gap:'+gap+'%">'+headers.map((v,j)=>'<b style="width:'+w+'%">0'+(j+1)+'　'+v+'</b>').join('')+'</div><div style="position:relative;height:400px"><svg viewBox="0 0 100 400" width="100%" height="400" preserveAspectRatio="none">'+paths+'</svg>'+nodes+'</div><small>实线表示已通过的路径　·　虚线表示计划路径　·　'+(x.solo?'单发模式':'同目标且同轮就绪时，最多两项合包')+'</small></div>'
+}
+function escapeText(v){return v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;')}
+function createPage(){return '<div class="form"><small>Train　/　新建</small><h2>新建列车</h2>列车名称<input data-a="name" id="trainName" maxlength="22" placeholder="输入名称，例如 API 升级" value="'+escapeText(title)+'"><p>关联项目　<small>可多选，来自演示项目目录</small></p><div class="row">'+['Evolis','RESDE'].map((v,j)=>btn(j?'res':'ev',(projects.includes(v)?'✓　':'')+v,projects.includes(v)?'on':'')).join('')+'</div><p class="muted">新列车默认停发。创建后可在组装台添加工作项，设置执行目标。</p><div class="row"><span class="fill"></span>'+btn('board','取消')+btn('create','创建空列车','primary',!title.trim()||!projects.length)+'</div></div>'}
+let modal=false,query='',page=0,dep=-1,only=false,backup
+const types={issue:'Multica Issue',pr:'GitHub PR',tag:'Git Tag'}
+const catalog={}
+for(let [n,key] of Object.keys(types).entries()){
+let start=4+n;catalog[key]=[start]
+for(let j=1;j<34;j++){
+catalog[key].push(jobs.length)
+jobs.push(['会话恢复','权限同步','事件回放','批量导入','日志导出','连接检查','消息订阅','通知模板','请求重试','任务归档','指标采集'][j%11]+' · '+(Math.floor(j/11)+1))
+source.push(['Multica · DEMO-'+(32+j),'GitHub PR · #'+(55+j),'Git Tag · hot.'+(73+j)][n])
+}}
+function results(){
+let rows=catalog[kind].filter(i=>(jobs[i]+' '+source[i]).toLowerCase().includes(query.toLowerCase().trim()))
+let last=Math.max(0,Math.ceil(rows.length/5)-1);page=Math.min(page,last)
+return '<div class="row sub"><small class="fill">'+(kind==='issue'?'Multica / DEMO':'GitHub / demo/gateway')+'　·　'+rows.length+' 条</small>'+btn('prev','‹','',!page)+'<small>'+(page+1)+' / '+(last+1)+'</small>'+btn('next','›','',page>=last)+'</div>'+rows.slice(page*5,page*5+5).map(i=>btn('pick'+i,'<b class="blue">'+(picks.includes(i)?'☑':'□')+'</b><span class="fill">'+jobs[i]+'</span><small>'+source[i]+'</small>','entry row '+(picks.includes(i)?'on':''),!picks.includes(i)&&picks.length>=4)).join('')+(!rows.length?'<p>没有匹配项，请更换关键词。</p>':'')
+}
+function assembly(){let lock=t===0||T().started
+return '<div class="shade"><section class="panel modal"><div class="row head"><strong class="fill">'+(lock?'当前批次':'组装列车')+'　/　'+T().name+'</strong><small>'+(lock?'运行版本只读':'离线样例 · 草稿')+'</small>'+btn('cancel','关闭 ×')+'</div>'+(lock?'<div class="pad">evolis　/　demo/gateway　/　develop'+T().groups.map((g,k)=>'<div class="notice">'+g.map(j=>jobs[j]).join(' + ')+'　·　'+phase[T().p[k]]+'</div>').join('')+'</div>':
+'<div class="picker"><section><div class="row">'+Object.keys(types).map(k=>btn('src'+k,types[k],k===kind?'on':'')).join('')+'</div><input class="search" id="find" data-a="find" placeholder="搜索标题、工单编号、PR 或标签" value="'+escapeText(query)+'"><div id="results">'+results()+'</div></section><section><div class="row"><b class="fill">已选工作项</b><em>'+picks.length+' / 4</em></div><div class="chosen">'+(picks.map(i=>btn('pick'+i,'<span class="fill">'+jobs[i]+'</span><small>'+source[i].split(' · ')[1]+'　×</small>','row entry')).join('')||'<small>从左侧勾选，可跨来源保留选择。</small>')+'</div><b>发布目标</b>　<small>保存草稿时可留空</small>'+[['exec','Profile',profile,'evolis'],['repo','仓库',repo,'demo/gateway'],['branch','分支',branch,'develop']].map(([a,l,v,d])=>btn(a,'<small class="fill">'+l+'</small>'+(v?'✓ '+v+'　×':'选择 '+d),'row entry '+(v?'on':''),a==='repo'&&!profile||a==='branch'&&!repo)).join('')+'</section></div><div class="row foot"><small class="fill">关联项目　'+projects.join(' / ')+'　·　启动前需补全发布目标</small>'+btn('cancel','取消')+btn('save','保存并停发','primary',!picks.length)+'</div>')+'</section></div>'}
+function dag(x){
+if(t)return '<div class="pad"><h3>当前工作项彼此独立</h3><small>没有配置前置依赖。合包关系在四泳道中查看。</small>'+x.ids.map(i=>btn('r'+i,jobs[i]+'　·　'+info(i),'wide')).join('')+'</div>'
+const items=[...jobs.slice(0,4),'配置协议','统一鉴权','联合验收','追踪报表'],edges=[[4,0],[4,1],[5,1],[0,6],[1,6],[2,7],[3,7]],coords=[[347,14],[347,110],[347,206],[347,302],[26,25],[26,135],[670,62],[670,254]]
+let prior=edges.filter(([a,b])=>b===dep).map(e=>e[0]),next=edges.filter(([a])=>a===dep).map(e=>e[1]),near=[dep,...prior,...next]
+let stateOf=i=>i<4?info(i):i<6?'已落地':edges.filter(e=>e[1]===i).every(e=>step(e[0])===11)?'前置已满足':'等待前置落地'
+return '<div class="dag"><div class="row"><small class="fill">实线箭头　前置 → 后续　　·　　仅中列属于本次发车</small>'+btn('policy',x.solo?'恢复合包':'改为单发','',!x.p.some(q=>q<=4))+btn('focusDep',only?'显示全部':'聚焦关系','',dep<0)+'</div><div class="map"><div class="row"><b>历史前置</b><b>本期工作项</b><b>后续计划</b></div><div style="position:relative"><svg width="900" height="400"><defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#78baff"/></marker></defs>'+edges.map(([a,b])=>{let [l,y]=coords[a],[r,z]=coords[b];l+=205;y+=37;z+=37;return '<path d="M'+l+' '+y+' C'+(l+61)+' '+y+' '+(r-61)+' '+z+' '+(r-4)+' '+z+'" fill="none" stroke="#78baff" stroke-width="2" marker-end="url(#arr)" opacity="'+(dep<0||a===dep||b===dep?1:only?0:.14)+'"/>'}).join('')+'</svg>'+coords.map(([l,y],i)=>only&&!near.includes(i)?'':'<button data-a="dep'+i+'" class="node '+(dep===i?'on':'')+'" style="left:'+l+'px;top:'+y+'px;opacity:'+(dep<0||near.includes(i)?1:.4)+'"><b>'+items[i]+'</b><br><small class="'+(i<4&&x.blocks.includes(i)?'gold':i===4||i===5?'green':'blue')+'">'+(i<4?num(i)+' · ':'')+stateOf(i)+'</small></button>').join('')+'</div></div><div class="side"><small>节点详情</small><h3>'+(dep<0?'点击节点查看关系':items[dep])+'</h3>'+(dep<0?'箭头指向依赖它的工作项。合包不会增加前置依赖。':'<em>'+stateOf(dep)+'</em><p>前置条件</p>'+ (prior.map(i=>btn('dep'+i,items[i]+' · '+stateOf(i),'wide')).join('')||'<small>无前置</small>')+'<p>影响下游</p>'+(next.map(i=>btn('dep'+i,items[i],'wide')).join('')||'<small>无下游</small>')+(dep<4?btn('locate','在四泳道定位 →','wide primary'):''))+'</div></div>'}
+function records(){
+let rows=[{id:'R912',title:'索引重建与检查',status:'Active',task:'verify',issue:'DEMO-88',pr:'—',project:'resde'},{id:'R899',title:'配置迁移验证',status:'Completed',task:'—',issue:'DEMO-77',pr:'#41',project:'evolis'}]
+trains.forEach((x,j)=>{if(j&&!x.started)return
+x.ids.forEach(i=>{let p=step(i,x);rows.push({id:num(i),i,train:j,title:jobs[i],status:x.blocks.includes(i)?'Blocked':p>=4?'Completed':'Active',task:p>=4?'—':p?'hot-test':'develop',issue:source[i].startsWith('Multica')?source[i].split(' · ')[1]:'—',pr:source[i].startsWith('GitHub PR')?source[i].split(' · ')[1]:'—',project:'evolis'})})
+x.p.forEach((p,k)=>{if(p>=8&&p<=11)rows.unshift({id:'P'+(j?8:7)+'0'+x.groups[k].serial,i:members(x,k)[0],train:j,prom:true,title:'晋级 develop · '+(members(x,k).length===1?hot(members(x,k)[0]):(j?'PK-80':'PK-70')+x.groups[k].serial),status:p===8?'Blocked':p===11?'Completed':'Active',task:p===11?'—':p===10?'smoke':'land-promote',issue:'—',pr:'#'+(88+k+j*2),project:'evolis'})})})
+return rows}
+function runList(){let all=records(),rows=all.filter(r=>filter==='All'||(filter==='Active'?r.status==='Active':filter==='Completed'?r.status==='Completed':filter==='Inactive'?r.status!=='Active':r.status==='Blocked'))
+return '<div class="row head"><strong>Runs</strong>'+['All','Active','Inactive','Completed','Pending approvals & input'].map(v=>btn('filter'+v,v,v===filter?'on':'')).join('')+'<span class="fill"></span><small>Profile　evolis</small></div><div class="row runbar"><b class="gold">Blocked '+all.filter(r=>r.status==='Blocked').length+'</b><small>All projects　　 All workflows</small><span class="fill"></span><small>'+rows.length+' shown · '+all.length+' loaded　 /　模拟数据</small></div><div style="overflow:auto;max-height:455px"><div class="runrow blue">Status ↑<span>Title</span><span>Issue</span><span>Project</span><span>WF</span><span>Task</span><span>PR</span><span>Sess</span><span>Updated</span><span>ID</span></div>'+rows.sort((a,b)=>['Blocked','Active','Completed'].indexOf(a.status)-['Blocked','Active','Completed'].indexOf(b.status)).map((r,n)=>btn('run_'+r.id,'<b class="'+(r.status==='Blocked'?'gold':r.status==='Active'?'blue':'green')+'">'+(r.status==='Completed'?'Succeeded':r.status)+'</b>'+[r.title,r.issue,r.project,r.prom?'promo':'dev',r.task,r.pr,'—','12:0'+(9-n),r.id].map(v=>'<span>'+v+'</span>').join(''),'runrow'+(view==='runDetail'&&r.id===selected.id?' on':''))).join('')+(!rows.length?'<p class="pad">当前筛选下没有记录。</p>':'')+'</div>'}
+function runPageDetail(detail){let r=records().find(z=>z.id===selected.id);let x=T(),q=step(focus)
+return '<div class="rundetail">'+'<div class="row"><b class="fill">'+r.status+'</b>'+btn('dismiss','Close ×')+'</div>'+'<h2>'+r.title+'　<small>'+r.id+'</small></h2><p class="blue">'+r.issue+'　·　evolis-'+(r.prom?'release-promote':'development')+'　·　Project '+r.project+'　·　'+r.task+'　·　PR '+r.pr+'</p><div class="notice"><b>'+r.status+'</b><p>'+(r.train==null?'独立执行记录 · 未关联列车':r.prom?phase[q]:q>=4?'开发完成，热测通过':info(focus))+'</p>'+(r.status==='Blocked'?r.prom?btn('approve','批准本批晋级','primary'):btn('resolve',focus===0?'使用 staging 环境':'切换备用环境并重试','primary'):'')+'</div>'+(r.train!=null?'<p>关联列车　'+btn('related',x.name+'　→')+'</p>':'')+'</div>'}
+
+function render(){let x=T(),bs=blockers(x),total=trains.reduce((a,y)=>a+blockers(y).length,0),i=focus,k=batch(i),p=step(i),draft=view==='draft',runs=view==='runs',block=view==='blocks'
+let middle=flow(x)
+if(block)middle='<div class="pad">'+trains.map((y,j)=>blockers(y).map(v=>btn('b'+j+'_'+v,'<div class="row"><b class="gold">Blocked</b><small>'+y.name+'</small><b class="fill">'+(v>=10?'批次 0'+(v-9)+' 请求晋级 develop':jobs[v]+' · '+(v?'热测超时':'选择测试环境'))+'</b>查看并处理　›</div>','list')).join('')).join('')+(!total?'<div class="green">✓ 当前没有待处理事项</div>':'')+'</div>'
+if(!x.ids.length&&(view==='board'||view==='dag'))middle='<div class="form"><strong>空列车 · 尚未组装</strong><p>关联项目　'+projects.join(' / ')+'</p><p>未设置执行目标，尚无工作项。点击上方「组装列车」选择来源。</p></div>';if(view==='assembly')middle='<div class="pad"><strong>当前组装方案</strong>'+x.p.map((q,l)=>'<div class="notice"><em>'+(q>=5?pkg(l):'独立工作项')+'　·　'+phase[q]+'</em><p>'+members(x,l).map(j=>jobs[j]+'　'+source[j]).join('　＋　')+'</p></div>').join('')+'<p class="muted">执行 Profile　evolis　　　目标分支　develop</p></div>'
+if(view==='dag'&&x.ids.length)middle=dag(x)
+let detail=draft?'<strong>发车组装台</strong><div class="notice">二期 · 草稿<br><br>'+ (picks.map(j=>'✓ '+jobs[j]).join('<br>')||'从左侧勾选工作项')+'</div><p class="gold">○ 不发车</p><small>组装和启动分开操作。保存草稿不会消耗发布资源。</small>':`<div class="row"><strong class="fill">${jobs[i]}</strong><em>${num(i)}</em></div><small>${source[i]}　·　${p>=5?pkg(k):'独立工作项'}</small>
+<div class="notice"><b class="${x.blocks.includes(i)||p===8?'gold':'green'}">${info(i)}</b>
+<div class="line">${x.blocks.includes(i)?i===0?'请选择本次热测使用的环境。':'连接超时，备用环境已就绪。':p===8?pr(k)+' · '+pkg(k)+' → develop':p===11?'✓ 已合并 · 冒烟通过 · v0.4.'+(1+k+t*2):!x.auto?'调度已停，新批次不会发车。':p<4?'热测顺序　单元 → 接口 → 回归':p===4?'本轮按就绪情况判断是否合包':p===12?'验证已通过，等待 develop 发车位释放':pkg(k)+' · '+members(x,k).map(jobsIndex=>jobs[jobsIndex]).join(' + ')}</div>
+${x.blocks.includes(i)?btn('resolve',i===0?'使用 staging 环境':'切换备用环境并重试','wide primary'):p===8?btn('approve','批准本批晋级','wide primary'):''}
+</div>${btn('linked','在 Runs 中查看开发记录 →','wide',t===1&&!x.started)}
+<div class="log"><b>调度记录 · 最新在前</b>${x.log.slice(0,3).map(l=>'<div>›　'+l+'</div>').join('')}</div>`
+if(groupDetail&&members(x,k).length>1)detail='<strong>'+pkg(k)+'</strong><p class="blue">'+members(x,k).map(hot).join(' + ')+' → develop</p>'+members(x,k).map(j=>btn('r'+j,num(j)+'　'+jobs[j],'wide')).join('')+detail.slice(detail.indexOf('<div class="notice">')).replace(btn('linked','在 Runs 中查看开发记录 →','wide'),'')
+let newPage=view==='create',runPage=runs||view==='runDetail',special=newPage||runPage
+if(newPage)middle=createPage()
+if(draft)middle=assembly()
+if(runs)middle=runList()
+if(view==='runDetail')middle='<div class="runSplit"><div>'+runList()+'</div>'+runPageDetail(detail)+'</div>'
+let open=detailOpen&&!draft&&!block&&!special
+let nav=btn('switch',x.name+'　⌄','switch')+'<div class="status"><b class="'+(bs.length?'gold':'green')+'">'+state(x)+'</b><br><small>'+runCount(x)+' 执行中 · '+done(x)+'/'+x.ids.length+' 落地</small></div>'
+app.innerHTML=`<header><div class="logo"></div><strong id="brand">Evolis</strong><small>Profile</small><span class="tag">evolis</span><small>Theme　System</small>${btn('runs','Runs',runPage?'on':'')}${btn('board','Train',!runPage&&!block?'on':'')}<small>Insights</small>${btn('blocks','Approvals & input　'+total,block?'on':total?'gold':'')}<small>Gateway　　 System　　 Projects</small><span class="fill"></span><span class="tag green">● 离线模拟</span></header>
+<main><div class="layout ${open?'split':''}"><section class="panel"><div class="row head" style="display:${special?'none':'flex'}">${block?'<strong>全部待处理</strong>':nav}<span class="fill"></span>${!runs&&!block?'<div class="row views">'+btn('board','四泳道',view==='board'?'on':'')+btn('dag','依赖 DAG',view==='dag'?'on':'')+'</div>'+btn('draft',t===1&&!x.started?'＋ 组装列车':'查看组装','blue'):''}<span class="fill"></span>${!draft&&!block&&x.ids.length?btn('local','阻塞 '+bs.length,bs.length?'gold':'',!bs.length)+btn('toggle',done(x)===x.ids.length?'已完成':t&&!branch?'补全目标':x.auto?'暂停发车':'开启自动发车',x.auto?'':'primary',done(x)===x.ids.length):draft||block?btn('board','返回列车'):''}</div>${middle}</section>
+${open?'<aside class="panel"><div class="row head"><b class="fill">执行详情</b>'+btn('close','收起 ×')+'</div><div class="pad">'+detail+'</div></aside>':''}</div>
+${menu?'<div class="panel menu"><small>切换列车　/　按项目和阶段查看</small>'+trains.slice(0,created?2:1).map(train).join('')+(!created?btn('newtrain','＋　新建列车','blue') :'<small>演示限新增一条列车</small>')+'</div>':''}</main>${modal?assembly():''}`}
+function act(a){let x=T();if(a==='tick'){tick();return}
+groupDetail=/^(pack|ship)/.test(a);if(a==='policy'){x.solo=!x.solo;return}if(/^pack|^ship/.test(a)){focus=members(x,+a.slice(4))[0];detailOpen=true;return}if(a==='newtrain'){menu=false;view='create';detailOpen=false;return}
+if(a==='name'){title='Agent 增强 · 二期';return}
+if(a==='ev'||a==='res'){let v=a==='ev'?'Evolis':'RESDE';projects=projects.includes(v)?projects.filter(z=>z!==v):[...projects,v];return}
+if(a==='create'){created=true;t=1;T().name=escapeText(title.trim());view='board';focus=4;detailOpen=false;return}
+if(a==='dismiss'){view='runs';return}
+if(a==='dag'){dep=-1;only=false}
+if(a==='locate'){view='board';focus=dep;detailOpen=true;return}
+if(a==='focusDep'){only=!only;return}
+if(a.startsWith('dep')){dep=+a.slice(3);return}
+if(a==='draft'||(a==='toggle'&&t&&!branch)){modal=true;menu=false;backup=[profile,repo,branch,picks.slice()];kind='issue';query='';page=0;return}
+if(a==='cancel'){modal=false;[profile,repo,branch,picks]=backup;return}
+if(a==='exec'){profile=profile?'':'evolis';repo=branch='';return}
+if(a==='repo'){repo=repo?'':'demo/gateway';branch='';return}
+if(a==='branch'){branch=branch?'':'develop';return}
+if(a==='next'){page++;return}
+if(a==='prev'){page--;return}
+if(a==='find'){query='DEMO-32';page=0;return}
+if(a.startsWith('src')){kind=a.slice(3);query='';page=0;return}
+if(a.startsWith('filter')){filter=a.slice(6);return}
+if(a==='runs'){filter='All';view='runs';menu=detailOpen=false;return}
+if(a==='linked'){selected=records().find(r=>r.train===t&&r.i===focus&&!r.prom);view='runDetail';detailOpen=false;return}
+if(a.startsWith('run_')){selected=records().find(r=>r.id===a.slice(4));view='runDetail';if(selected.train!=null){t=selected.train;focus=selected.i}return}
+if(a==='related'){view='board';detailOpen=true;return}
+if(a==='board'&&!x.ids.length&&created){view='board';menu=detailOpen=false;return}
+if(a==='switch'){menu=!menu;return}
+if(a!=='tick')menu=false
+if(a==='close'){detailOpen=false;return}
+if(a!=='tick'&&a!=='toggle')detailOpen=/^r[0-9]|^b[0-9]|^local$|^promo/.test(a)
+if(a.startsWith('promo')){focus=members(x,+a.slice(-1))[0];return}
+
+
+if(a==='tick')tick()
+else if(a==='draft'||a==='t0'||a==='t1'){t=a==='t0'?0:1;view='board';focus=T().ids[0]??4}
+else if(a.startsWith('pick')){let j=+a.slice(4);picks=picks.includes(j)?picks.filter(i=>i!==j):picks.concat(j)}
+else if(a==='save'){modal=false;x.ids=picks.slice();x.groups=x.ids.map(i=>[i]);x.p=x.ids.map(()=>0);focus=x.ids[0];view='board';log(x,'已保存 · 未启用自动发车')}
+else if(/^r\d/.test(a)){focus=+a.slice(1);if(view==='dag')view='board'}
+else if(a==='toggle'){if(!x.ids.length)return;x.auto=!x.auto;if(t===1)x.started=true;log(x,x.auto?'已开启自动发车':'已暂停发车')}
+else if(a==='local'||/^b\d/.test(a)){let v=blockers(x)[0];if(a!=='local'){t=+a[1];x=T();v=+a.slice(3)}if(v!=null)focus=v>=10?members(x,v-10)[0]:v;view='board'}
+else if(a==='resolve'){x.blocks=x.blocks.filter(i=>i!==focus);if(focus===2)x.p[batch(2)]=1;log(x,num(focus)+(focus===0?' · staging 已绑定':' · 备用环境重试中'))}
+else if(a==='approve'){let k=batch(focus);if(x.p[k]===8){x.p[k]=9;log(x,pr(k)+' · 已批准，自动归并')}}
+else {view=a}
+}
+const script=[
+['','一期有两个阻塞项。先手动组装另一条列车，保留到二期再发。'],
+['switch','点击当前列车名称，按需展开列表。'],
+['newtrain','新建只负责建立一条空列车。名称由使用者填写。'],
+['name','本次演示输入「Agent 增强 · 二期」，可以换成你自己的名称。'],
+['ev','手动关联 Evolis 项目。'],
+['res','再关联 RESDE，两个项目共享这一条列车。'],
+['create','新建完成，工作项仍为空，也没有发布目标。'],
+['draft','在当前画布上打开组装面板。发布目标可以留到启动前再补。'],
+['exec','选择有权执行发布的 Profile。'],
+['repo','选择模拟仓库 demo/gateway。'],
+['branch','选择该仓库的 develop 分支。'],
+['srcissue','浏览模拟 Multica 工作区 DEMO 中的工单。'],
+['next','翻页浏览更多工单，每页仅显示五条。'],
+['find','搜索 DEMO-32，可直接定位一条工单。'],
+['pick4','从 Multica 工单加入 Agent 自动路由。'],
+['srcpr','切换到所选仓库的 PR 列表。'],
+['pick5','再加入 GitHub PR，两类来源保留各自的标识。'],
+['save','保存为「不发车」。即使一期持续推进，二期也不会启动。'],
+['switch','从标题切换列车，查看一期进展。'],
+['t0','回到一期，两个批次可并行开发，按依赖依次落地。'],
+['dag','查看依赖 DAG，左侧是已落地前置，右侧是后续计划。'],
+['dep1','管理控制台依赖配置协议和统一鉴权，两个前置均已落地。'],
+['focusDep','聚焦直接依赖，查看本项影响的联合验收。'],
+['focusDep','恢复全部节点。'],
+['dep2','D103 无前置，可独立推进。下游追踪报表还要等待 D104。'],
+['dep7','从追踪报表反查两个前置，箭头指向等待它们的工作。'],
+['board','返回固定四泳道。单发路径穿过第 03 列，合包时才生成节点。'],
+['runs','从 Runs 进入，查看具体开发任务和待处理问题。'],
+['run_D101','D101 缺少热测环境，右侧给出可执行选项，列表仍保留。'],
+['resolve','选择 staging，Run 恢复。Train 中的阻塞数也同步减少。'],
+['related','从关联列车返回四泳道，第一批开始热测。'],
+['tick','单元通过，自动进入接口热测。'],
+['local','在 Train 中定位剩余阻塞，连接恢复的热测超时。'],
+['resolve','切换到备用环境重试，第二批恢复运行。'],
+['tick','两批并行热测。第一批跑回归，第二批检查接口。'],
+['tick','Hot-70 和 Hot-71 同轮就绪，另两项继续回归。'],
+['tick','Hot-70 和 Hot-71 汇入唯一的 PK-701 节点。'],
+['tick','PK-701 集成热测时，Hot-72 和 Hot-73 并行合成 PK-702。'],
+['tick','PK-701 预留发车位，PK-702 同时进行集成热测。'],
+['tick','P701 等待审批。PK-702 已验证通过，只等发车位。'],
+['blocks','从全局待处理列表集中查看阻塞。'],
+['b0_10','打开第一批，核对晋级 Run 和目标分支。'],
+['approve','批准一次，系统继续自动归并到 develop。'],
+['tick','归并完成，开始落地冒烟验证。'],
+['tick','PK-701 落地释放发车位，PK-702 自动预留，无需再次合包。'],
+['pack1','查看第二批 PK-702，两个工作项共享同一合包结果。'],
+['close','收起详情，恢复完整的四泳道画布。'],
+
+
+['tick','晋级 Run P702 已创建，审批可以直接从 Runs 完成。'],
+['runs','切换到 Runs，找到本次晋级记录。'],
+['run_P702','在右侧查看 P702，核对本次晋级的审批操作。'],
+['approve','在 Runs 批准第二批，结果同步到 Train。'],
+['related','回到 Train，第二批正在自动归并。'],
+['tick','执行最后一轮落地冒烟。'],
+['tick','一期 4 项全部落地。二期仍为不发车，未产生晋级 Run。'],
+['switch','在切换列表中对比两期的落地进度。'],
+['t1','二期一直保持停发。点击「开启自动发车」即可亲自体验。']]
+const seek=$('seek');seek.max=script.length-1
+function draw(){render();$('part').textContent=manual?'手动体验':idx<20?'01　手动组装':idx<27?'02　依赖 DAG':idx<35?'03　解除阻塞':idx<44?'04　自动发车':'05　连续发布';$('caption').textContent=manual?'自动调度每 2 秒推进一次。选择阻塞项处理，或切换列车控制发车。':script[idx][1];$('counter').textContent=manual?'离线模拟':(idx+1)+' / '+script.length;seek.value=idx;$('play').textContent=paused?'▶ 继续':'Ⅱ 暂停';$('take').textContent=manual?'回到演示':'手动体验';stage.classList.toggle('paused',paused);pointer.hidden=manual||idx===script.length-1;seek.disabled=manual}
+function move(el){let r=el.getBoundingClientRect(),s=stage.getBoundingClientRect();pointer.style.transform='translate('+((r.left+r.width*.5-s.left)/scale)+'px,'+((r.top+r.height*.5-s.top)/scale)+'px)'}
+function schedule(skipRead=false){clearTimeout(timer);stopAudio();if(paused||page2||deep||!$('guide').hidden)return
+if(withVoice&&!manual&&!skipRead){speakNow(script[idx][1],()=>schedule(true));return}
+if(manual&&(view==='create'||modal))return;if(manual){timer=setTimeout(()=>{tick();draw();schedule()},2100/+$('speed').value);return}
+if(idx===script.length-1){paused=true;draw();return}
+let speed=+$('speed').value,a=script[idx+1][0];timer=setTimeout(()=>{let el=app.querySelector('[data-a="'+a+'"]');if(a!=='tick'&&!el)throw Error(a);if(el)move(el);else move(app.querySelector('.labels')||app.querySelector('.head:not([style*="none"])')||app.querySelector('header'))
+timer=setTimeout(()=>{if(el){pointer.style.transition='none';move(el);void pointer.offsetWidth;pointer.style.transition='';pointer.style.transitionDuration=.75/speed+'s';el.classList.add('activeTarget');let i=pointer.firstElementChild;i.className='';void i.offsetWidth;i.className='ping'}timer=setTimeout(()=>{act(a);idx++;draw();schedule()},el?330/speed:0)},850/speed)},(a==='tick'?1350:1800)/speed)}
+function jump(n){manual=false;init();idx=n;for(let j=1;j<=idx;j++)act(script[j][0]);draw();move(app.querySelector('.head:not([style*="none"])')||app.querySelector('header'));schedule()}
+function hand(){manual=true;paused=false;draw();schedule()}
+app.oninput=e=>{if(e.target.id==='find'){query=e.target.value;page=0;$('results').innerHTML=results();return}if(e.target.id==='trainName'){title=e.target.value;app.querySelector('[data-a=create]').disabled=!title.trim()||!projects.length}}
+app.onclick=e=>{stopAudio();if(e.target.id==='find'){clearTimeout(timer);manual=true;pointer.hidden=true;$('take').textContent='回到演示';seek.disabled=true;$('caption').textContent='按标题或编号筛选，跨页保留已选项。';return}if(e.target.id==='trainName'){clearTimeout(timer);manual=true;paused=false;pointer.hidden=true;$('take').textContent='回到演示';$('caption').textContent='填写名称，选择关联项目，然后创建空列车。';seek.disabled=true;return}let el=e.target.closest('button');if(!el){if(menu){menu=false;hand()}return}act(el.dataset.a);hand()}
+$('play').onclick=()=>{if(!manual&&idx===script.length-1){paused=false;jump(0);return}paused=!paused;draw();schedule()}
+$('reset').onclick=()=>{paused=false;jump(0)}
+$('take').onclick=()=>manual?jump(idx):hand()
+seek.oninput=()=>jump(+seek.value)
+$('speed').onchange=()=>{pointer.style.transitionDuration=.75/+$('speed').value+'s';schedule()}
+onkeydown=e=>{if(!$('guide').hidden){if(e.code==='Escape')showDocs();return}if(deep){if(e.target.dataset?.node&&e.code==='Enter'){e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return}if(e.code==='Space'){inspect='';e.preventDefault();rolling=!rolling;showDeep()}if(e.code==='ArrowLeft')advance(-1);if(e.code==='ArrowRight')advance(1);return}if(page2){if(e.code==='Space'){e.preventDefault();$('runS').click()}if(e.code==='ArrowLeft')go(scene-1);if(e.code==='ArrowRight')go(scene+1);return}if(e.code==='Escape'){if(modal)act('cancel');else if(view==='runDetail')act('dismiss');menu=detailOpen=false;hand()}if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;if(e.code==='Space'){e.preventDefault();$('play').click()}}
+const cards=[
+['输入查询','从组装面板发起一次查询','选择 Multica 工单，输入“网关”。界面先等用户输完，再把查询交给网关。这里是普通的业务请求，不需要启动智能体。','01','01','查询意图','POST /catalog/query\nresource_type: multica.issue\nscope: DEMO / Evolis\nq: 网关\nfilter: open\nsort: updated_at desc\nlimit: 30','输入停顿约 250 毫秒后提交。连续输入时取消旧请求，较晚到达的旧响应也不能覆盖最新查询。'],
+['能力判断','先问来源支持什么，再决定怎么查','网关检查身份、工作区和项目范围，再选择连接器。来源支持搜索就调用原生搜索。只能列举时，逐页读取，并说明筛选范围。','012','12','能力协商','GET /catalog/capabilities\n\nlist      支持\nsearch    原生关键词\nsort      按来源能力\nfuzzy     未声明\ncursor    按来源能力','查询权限来自当前用户与连接范围的交集。搜索不支持分页时，明确提示结果上限。不能将本页排序描述为全局排序。'],
+['热数据预览','同一个关键词，先看到最近用过的工单','远程查询已经发出。若当前身份仍有权查看，本地可以先显示最近用过的候选。示例中，三分钟前的记录显示工单仍在进行中。','01234','23 14 41 10','预览 · 待核实','DEMO-32   网关自动路由\n状态       进行中\n读取时间   3 分钟前\norigin     hot\nverified   false','只缓存最近访问的最小摘要。内存优先，容量与时效均受限。清空缓存后仍可直接查询，远程请求不会被缓存命中取消。'],
+['来源回包','原生搜索返回后，旧候选退出结果','来源返回的未关闭工单里，已经没有这张工单了。界面撤下旧候选。单独按编号回查，才知道它已经关闭。','01234','32 21 10 14','来源结果 · 已更新','query: 网关 / open\nitems: [DEMO-48, DEMO-61]\n\nGET DEMO-32 → closed\norigin: source\npartial: false','原生结果接管当前列表。搜索缺席不能推断删除。若已勾选，保留引用并标记变化，交给用户处理。来源搜索也可能有索引延迟。'],
+['保存草稿','只保存明确勾选的来源引用','现在选择另一张有效工单。列车草稿保存来源类型、连接、工作区和稳定编号。发布目标可以稍后补充。清空缓存不会删除草稿。','016','01 16','保存选择','PUT /train/{id}/draft\nrevision: 7\nrefs: [\n  multica.issue / DEMO / uuid48\n  github.pr / demo/api / 55\n]\nauto_dispatch: false','选择保存在 Train 业务存储中。标题只作显示，跨页选择用稳定引用去重。没有提交权限或版本冲突时不覆盖其他人的修改。'],
+['发车复核','按稳定 ID 回源，发现提交已改变','发车前，服务端绕过热缓存，按标识回查工单和拉取请求。这里提交已经从 A 变成 B，旧的验证结果失效，列车停下等待重新验证。','12367','61 12 23 32 21 16','复核失败 · 暂停','POST /catalog/resolve\nmode: authoritative\n\nPR #55\nexpected    SHA-A\nobserved    SHA-B\nresult      changed','批量核验权限、工作项、PR 提交、标签指向、Run 回执、审批与目标分支。只校验本批必需项。执行时再用期望版本约束写入。'],
+['异常与恢复','网络失败时保留草稿，恢复后重新核验','网络超时不能证明工单仍然有效。草稿会保留，发车暂停。恢复联网后，重新验证新提交和审批，全部满足才允许继续。','12367','61 12 23','场景切换','timeout → unverified\ndraft   → preserved\ndispatch → blocked','下方可以切换失败与恢复场景。权限被撤销时隐藏旧摘要，清理相应缓存。重试读取不会重复发车。'],
+['可选索引','SQLite 与 FTS5 可以后置','建议先直查，必要时才加内存预览。热数据增多后，再考虑用本地数据库保存少量摘要。全文搜索扩展只加速本地候选匹配，不能判断云端状态。','145','14 45 54 41','FTS5 · 全文搜索','SQLite  可选落盘\nFTS5    可选全文索引\n\n“自动发车” → 可用三元组\n“网关” → 改用短词匹配','FTS5 是 SQLite 的全文搜索扩展。Trigram 以连续三个字符建立索引。两字查询在少量热摘要中直接匹配，或使用来源搜索。无须全量同步。'],
+['边界与指标','删除热缓存，整个流程仍可工作','最后，关闭热缓存再试一次。原生查询、保存草稿和发车前复核都应照常工作。验收时，重点检查过期数据、越权结果和重复发车。','012367','01 12 23 32 21 16 67','验收 · 关闭缓存','热缓存        OFF\n按需原生查询  ON\n发车前复核    ON\n全量镜像      OFF\n强制 Hook     OFF','建议按来源记录首屏时间、原生响应 P95、请求次数和限流率。测试断网、权限撤销、过期响应和标签漂移，未核实的批次不得放行。']]
+const nodes=[[28,38,'Train UI','搜索 · 勾选'],[255,38,'Gateway API','授权 · 查询路由'],[255,182,'Connector','来源能力适配'],[255,339,'原始数据源','Multica / GitHub'],[486,38,'热缓存','内存 · 可清空'],[486,182,'SQLite / FTS5','可选 · 后置'],[28,182,'Train 服务','草稿 · 批次'],[28,339,'发布执行','审批 · 版本校验']]
+const links={'01':'M200 79H255','12':'M341 120V182','23':'M341 264V339','14':'M427 79H486','45':'M572 120V182','16':'M297 120V149H114V182','67':'M114 264V339'}
+let page2=false,scene=0,running=false,clockId,withVoice=false,token=0,scenario=0,reading=false
+function diagram(c){
+let used=c[4].split(' '),active=c[3],ok=scene===6&&scenario===2
+let svg='<svg viewBox="0 0 686 462">'
+for(let [k,d] of Object.entries(links)){
+let rev=k[1]+k[0],on=used.includes(k)||used.includes(rev),clr=['14','45'].includes(k)?'#ffbf66':k==='67'?'#5ce2be':'#8dc4ff'
+svg+='<path d="'+d+'" fill="none" stroke="#34485f" stroke-width="2"/>'
+if(on)svg+='<path class="travel" d="'+d+'" fill="none" stroke="'+clr+'" stroke-width="3" style="animation-direction:'+(used.includes(k)?'normal':'reverse')+'"/>'
+for(let dir of [k,rev])if(used.includes(dir))svg+='<circle r="5" fill="'+clr+'"><animateMotion path="'+d+'" dur="1.7s" repeatCount="indefinite" keyPoints="'+(dir===k?'0;1':'1;0')+'" keyTimes="0;1" calcMode="linear"/></circle>'
+}
+nodes.forEach(([x,y,a,b],n)=>{let color=n==7&&!ok&&scene!==8?'#ff966e':n==4||n==5?'#ffbf66':n==3||n===7?'#5ce2be':'#8dc4ff'
+if(n===7&&scene>=5&&scene<7)b=ok?'✓ 新版本已核验':'暂停 · 不放行'
+if(n===3&&scene===6)b=['请求超时','访问被撤销','在线 · SHA-B'][scenario]
+svg+='<g transform="translate('+x+' '+y+')" opacity="'+(active.includes(n)?1:.42)+'"><rect width="172" height="82" rx="12" stroke="'+color+'" fill="#182e46"/><text x="86" y="34" fill="'+color+'" text-anchor="middle" font-size="18" font-weight="600">'+a+'</text><text x="86" y="60" fill="#c8daee" text-anchor="middle" font-size="14">'+b+'</text></g>'})
+$('diagram').innerHTML=svg+'</svg><div class="legend"><em>●　查询与响应</em>　　 <span class="gold">●　可选预览</span>　　 <span class="green">●　核验通过后执行</span></div>'
+}
+function stopAudio(){token++;clearTimeout(clockId);if(window.speechSynthesis&&speechSynthesis.speaking)speechSynthesis.cancel()}
+function speakNow(words,done){
+let id=++token,finished=false
+function end(fail){if(id!==token||finished)return;finished=true;clearTimeout(clockId);reading=false;if(fail){$('voiceState').textContent='中文语音不可用 · 使用字幕';withVoice=false;$('voice').classList.remove('on');clockId=setTimeout(done,Math.max(4500,words.length*175));return}done()}
+if(!withVoice){reading=false;clockId=setTimeout(done,Math.max(6000,words.length*190));return}
+reading=true
+try{let u=new SpeechSynthesisUtterance(words.replaceAll('→','到').replaceAll('FTS5','F T S 五'));u.lang='zh-CN';let v=speechSynthesis.getVoices().find(v=>v.localService&&/^zh[-_]CN/i.test(v.lang));if(v)u.voice=v;u.onend=()=>end(false);u.onerror=()=>end(true);clockId=setTimeout(()=>end(true),words.length*450+5000);speechSynthesis.speak(u)}catch{end(true)}}
+function paintArch(){
+stopAudio()
+let c=cards[scene].slice()
+if(scene===6&&scenario===1){c[6]='403 → permission_denied\n清除可见摘要\n禁止发布';c[2]='权限已被撤销。界面应立即隐藏对应资源，清理热缓存，暂停涉及它的发布。'}
+if(scene===6&&scenario===2){c[6]='SHA-B → 测试通过\n审批范围匹配 · 目标未改变\n重新核验 → 允许执行';c[4]='61 12 23 32 21 16 67';c[2]='网络恢复，新提交完成测试，审批范围和目标分支都已重新核验。现在才可以执行这一次发车。'}
+$('steps').innerHTML=cards.map(([l],i)=>'<button data-step="'+i+'" class="'+(scene===i?'on':'')+'"><em>0'+(i+1)+'</em>'+l+'</button>').join('')
+$('headline').textContent=c[1];$('subtitles').textContent=c[2];diagram(c)
+$('packet').innerHTML='<small>示例　/　拟议协议</small><h3>'+c[5]+'</h3><pre>'+c[6]+'</pre><p>'+c[7]+'</p>'+(scene===6?['超时','撤权','恢复'].map((l,i)=>'<button data-case="'+i+'" class="'+(i===scenario?'on':'')+'">'+l+'</button>').join(''):'')
+$('slider').max=cards.length-1;$('slider').value=scene;$('scount').textContent=(scene+1)+' / '+cards.length
+$('prevS').disabled=scene===0;$('nextS').disabled=scene===cards.length-1
+$('runS').textContent=running?'Ⅱ 暂停':'▶ 播放'
+$('arch').classList.toggle('still',!running)
+if(!running)$('diagram').querySelector('svg').pauseAnimations()
+if(running)speakNow(c[2],()=>{if(!running||!page2)return;if(scene===cards.length-1)running=false;else scene++;paintArch()})
+}
+function switchTab(second){deep=rolling=false;$('systems').hidden=true;$('sysTab').classList.remove('on');
+$('guide').hidden=true;stopAudio();clearTimeout(timer);page2=second
+$('arch').hidden=!second;$('archTab').classList.toggle('on',second);$('uiTab').classList.toggle('on',!second)
+if(second){running=true;paintArch()}else{running=false;paused=false;draw();schedule()}
+}
+$('archTab').onclick=()=>switchTab(true);$('uiTab').onclick=()=>switchTab(false)
+$('voice').onclick=()=>{stopAudio();withVoice=!withVoice;$('voice').classList.toggle('on',withVoice);$('voiceState').textContent=withVoice?'中文朗读 · 跟随步骤':'中文字幕 · 点击开启朗读';if(!$('guide').hidden)return;if(deep){inspect='';rolling=true;showDeep();return}if(page2){running=true;paintArch()}else{if(manual||idx===script.length-1){manual=false;paused=false;jump(0)}else{paused=false;draw();schedule()}}}
+function go(n){scene=Math.max(0,Math.min(cards.length-1,n));scenario=0;running=true;paintArch()}
+$('steps').onclick=e=>{let el=e.target.closest('[data-step]');if(el)go(+el.dataset.step)}
+$('packet').onclick=e=>{if(e.target.dataset.case!==undefined){scenario=+e.target.dataset.case;running=true;paintArch()}}
+$('runS').onclick=()=>{running=!running;paintArch()};$('slider').oninput=e=>go(+e.target.value)
+$('prevS').onclick=()=>go(scene-1);$('nextS').onclick=()=>go(scene+1);$('replayS').onclick=()=>go(0)
+let resumeDoc=false
+function showDocs(){if(deep){if($('guide').hidden){resumeDoc=rolling;rolling=false;showDeep();$('guide').hidden=false;$('guide').scrollTop=0}else{$('guide').hidden=true;rolling=resumeDoc;showDeep()}return}
+if(!$('guide').hidden){$('guide').hidden=true;if(page2){running=resumeDoc;paintArch()}else if(resumeDoc){paused=false;draw();schedule()}return}
+resumeDoc=page2?running:!paused;clearTimeout(timer);stopAudio();running=false
+$('guide').hidden=false;$('guide').scrollTop=0
+}
+$('guide').innerHTML='<article><div class="row"><h1 class="fill">接口与数据边界</h1><button id="backDoc">返回演示 ×</button></div><p>这是演进方案。第一页用离线样例模拟列表和发布，第二页模拟来源查询，第三页说明执行与存储。所有页面均不访问生产服务。以下接口名为建议，非已上线的路由。</p><h2>01　由谁决定数据是否有效</h2><p>外部资源以来源服务为准。Git Tag 按仓库与完整引用核实提交，PR 按仓库与编号核实最新 head。Evolis Run 查询所属 Profile 的权威服务。Train 自己保存草稿、成员引用、依赖、审批绑定和落地回执。删除预览缓存不改变这些记录。</p><h2>02　公共读取协议</h2><pre>GET  /catalog/capabilities   可查询范围、搜索模式、排序与分页能力\nPOST /catalog/query          浏览、过滤、关键词查询、按页读取\nPOST /catalog/resolve        按稳定引用批量回源，逐项返回结果\nPUT  /train/{id}/draft       保存成员与可选发布目标，检查 revision</pre><p>调用者传入 resource_type、scope、q、filter、sort、limit、cursor。网关根据当前身份收窄范围，按连接器能力执行。查询返回 items、next_cursor、has_more、partial、origin、observed_at 和 request_id。游标绑定身份、范围和查询条件。未提供精确计数时不虚构总数。跨页选择使用来源类型、连接、工作区或仓库、外部稳定 ID。</p><h2>03　连接器如何选路</h2><p>Multica 复用原生工单搜索与列表接口，精确选择后按 ID 读取。当前候选搜索最多向调用方返回四项，需要额外的列表分页能力。GitHub PR 和 Issue 按仓库调用允许的原生查询。Tag 仅有列表能力时，标明已加载范围。未支持的排序和容错搜索应明确提示。服务端不得根据客户端提供的任意地址发起请求。</p><h2>04　预览缓存的生命周期</h2><p>建议先用内存，按用户、连接、授权范围和资源类型分区。可从每个会话最多 200 条摘要、5 分钟有效期起测。只保存必要字段，过期淘汰，撤权立即失效。无法确定访问权限时不显示敏感摘要。明确标记最近使用及读取时间，远程失败时提示查询不完整。无需部署 Hook，也无需扫描所有云端记录。</p><p>SQLite 仅在需要跨重启保留热点时考虑。FTS5 是 SQLite 的全文检索扩展。三元组匹配对两个字的中文词有限制，少量热数据可以直接匹配。<a href="https://www.sqlite.org/fts5.html#the_trigram_tokenizer" target="_blank" rel="noopener">SQLite FTS5 文档 ↗</a></p><h2>05　执行前复核与故障策略</h2><p>回源结果按引用区分 verified、changed、not_found、forbidden、timeout。搜索命中不能替代精确读取。缺失或不确定时暂停受影响的批次。提交、标签或基线漂移时重新计算、验证和检查审批。发车使用幂等操作 ID 与预期版本，写入超时先查询回执。无条件写入保护时，明确保留竞态风险。</p><h2>06　性能与验收</h2><p>建议初值为 250 毫秒输入防抖、每页 30 条，并受来源上限约束。合并相同在途查询，丢弃过期响应。分别统计预览耗时、真实首屏 P95、请求次数、限流和复核失败率。网络性能要按来源实测。清空缓存重跑、撤权、旧响应晚到、超时、标签变更和重复提交都要覆盖。</p></article>'
+$('docs').onclick=showDocs;$('backDoc').onclick=showDocs
+
+let deep=false,chapter=0,frame=0,mode=0,rolling=false
+const lessons=[
+['来源与热缓存','搜索工单时，谁负责提供最终结果？',['有热缓存','关闭缓存','权限撤销'],[
+['输入网关','组装面板|查询 API|资源目录|候选列表',0,'拟议','统一读取入口','q = 网关 · scope = DEMO\nlimit = 30 · request_id = Q18','组装面板提交搜索词和范围。网关按用户身份、连接及项目权限校验请求。只有本次查询的最新响应可以刷新列表。'],
+['预览候选','资源目录|热缓存端口|最近使用|候选列表',1,'拟议','缓存只保存最小摘要','Q18 · preview = true\nDEMO-32　进行中 · 3 分钟前','缓存可以卸载。启用时，按用户、连接和授权范围隔离，只显示带时间的近期摘要。后台的原生查询仍要发出。'],
+['回源查询','Gateway|Connector|Multica / GitHub|原生响应',2,'拟议','来源控制搜索结果','原生搜索 → open 工单\nQ18 · DEMO-48 / DEMO-61','连接器按来源能力发起原生查询。没有搜索接口时只在已加载页内过滤，并标明范围。来源凭证留在服务端，调用方不能任意扩大范围。'],
+['更新列表','原生响应|权限复核|列表替换|可选回填',3,'拟议','结果替换与精确复核','DEMO-32 → 单独读取 → 已关闭\nDEMO-48 → 可选','原生结果替换预览。搜索缺席不能说明工单已删除。单独按编号回查才能说明原因。缓存写入失败也不影响真实结果。']]],
+['UI、CLI 与 Core','两种入口在哪里汇合？',['Dashboard','CLI'],[
+['入口','Train UI|HTTP 路由|TrainBoard|DAG 视图',0,'已有','Dashboard 请求','GET …/train/dag\n目标分支 develop','浏览器请求列车依赖图。现有服务端路由根据当前配置定位列车看板。浏览器不接触数据库，也不持有外部连接的凭证。'],
+['本地读取','TrainBoard|Fleet / 存储|队列快照|依赖图',1,'已有','读取不启动工作流','target = develop\nrevision = 42 · 示例','看板读取本地队列和相关证据，生成节点与依赖关系。读取依赖图不会启动工作流，也无需先调用外部网关。'],
+['控制命令','操作入口|TrainControl|版本比较|队列写入',2,'已有','避免覆盖其他操作','暂停列车 · expected = 42\n当前 = 43 → 拒绝旧操作','暂停等控制命令进入列车控制服务。提交携带读到的队列版本。若其他人已更新队列，就要重新读取，不能覆盖新状态。'],
+['执行与返回','工作流启动|Evolis Core|RunStore|UI / CLI 回读',3,'拟议','把控制动作接到执行流程','operation_id → run_id\n查询返回状态、证据和阻塞原因','完整自动化还需由调度器在满足条件时请求工作流启动。核心负责运行状态，列车用操作编号绑定实例。界面和命令行再读取同一份结果。']]],
+['连接器与宿主','读取外部资源和唤醒执行会话走哪条路？',['Hermes','Claude Code','资源读取'],[
+['能力选择','AwaitEngine|GatewayClient|HermesWake|宿主会话',0,'已有','Hermes 会话续接','Profile · Run · session\noperation_id = wake-18','需要恢复等待中的执行时，先定位运行实例和会话。网关客户端校验本次操作的归属，已有的唤醒路径可以投递消息或恢复会话。'],
+['投递','操作账本|GatewayClient|Hermes 宿主|投递结果',2,'已有','投递与任务完成分开','ADMITTED / REJECTED\nOUTCOME_UNKNOWN','网关记录投递状态。宿主接收消息只代表投递得到确认。结果未知时先核对原操作，不能当成任务成功，也不能直接重复执行。'],
+['回传','宿主执行|绑定回调|工作流核心|Run 状态',3,'拟议','显示最新可信状态','Run + session + operation_id\n同一事件只应用一次','列车通过运行实例读取宿主进展。回调先检查会话归属和事件顺序。会话结束、外部等待、人工审批和执行完成需要分别展示。']]],
+['审批与发布','从 PK-701 到落地，哪些条件会拦住发车？',['正常发布','基线变化','审批拒绝','回执超时'],[
+['固定版本','热测产物|PK-701|集成测试|合包清单',1,'已有','把通过验证的内容固定下来','Hot-70 + Hot-71 → PK-701\nbase A · head B · tree T · v0.4.1','合包清单记录来源和固定提交。集成测试通过只生成合包证据，随后还要预留发车位置、绑定正式晋级实例并检查审批。'],
+['预留与绑定','发车预留|不可重复操作|晋级 P701|审批范围',2,'拟议','一次预留对应一次晋级','develop · revision 43\nPK-701 → P701 · op-701','自动调度器查找或创建唯一晋级实例。将目标仓库、分支、版本、合包摘要和实际提交绑定到审批请求。队列变化时先重新计算。'],
+['审批','晋级 P701|人工审批|审批记录|待复核',1,'拟议','限定批准的内容','审批人 / 时间 / scope digest\n已批准 PK-701 · 仅本次有效','发往开发分支时保留规定审批。用户从列车或运行详情作答，落到同一个审批请求。宿主工具许可不能替代发布审批。'],
+['执行复核','审批范围|回源检查|版本比对|条件合入',2,'拟议','提交前再次核实','base A = A · head B = B\ntree T · v0.4.1 · 允许执行','执行前核对目标基线、源提交、标签、版本和授权范围。尽量使用带预期提交的写入。来源不能保证原子条件时，出现竞争就停止该次写入并对账。'],
+['回执','目标分支|合入回执|冒烟验证|推进下一包',3,'拟议','成功证据齐全才推进','merge_sha = M · smoke = pass\nPK-701 已落地 → PK-702','回执记录合入提交，冒烟验证通过后才更新落地状态并释放发车位。后续包可以提前集成测试，发布前仍需按新基线复核。']]],
+['持久化与恢复','关掉缓存、重启服务之后，还能找回什么？',['正常重启','清空缓存','执行中断'],[
+['队列','TrainControl|SQLite 事务|train_queue|队列版本',2,'已有','Profile 下的列车队列','evolis/storage.sqlite3\ntrain_queue · target / revision / state_json','当前列车队列使用配置目录下的数据库，按目标分支保存版本和状态。发车记录和审计另有持久化路径。它们必须独立于可清空的热缓存。'],
+['运行快照','Evolis Core|RunStore|run.json|Run 详情',2,'已有','运行实例的读取依据','evolis/runs/{run_id}/run.json\n临时文件 → 原子替换','核心运行存储以已提交的运行快照为读取依据。界面根据运行编号查看任务、状态与会话。不能把资源搜索摘要当作最新的执行状态。'],
+['列车关系','列车草稿|稳定引用|关系与计划|工作项列表',1,'拟议','新增业务记录','train_id · draft_revision\n成员 / 依赖 / 项目与 Profile 关联','建议在业务数据库保存独立列车、工作项引用、依赖、草稿版本与执行目标。跨配置共享时明确唯一写入方，其他入口按权限读取。'],
+['执行记录','操作意图|审批与绑定|执行回执|审计时间线',2,'拟议','可以根据证据恢复','op-701 → PK-701 → P701\n审批引用 · 验证摘要 · 合入提交','写入前先持久化操作意图，之后分别记录审批、绑定、回执和验证结果。外部调用与本地事务不能一起提交，重启时按操作编号核对。'],
+['重启核对','加载未结项|查询原操作|核对证据|恢复看板',3,'拟议','回读已完成结果','op-701 已确认 → 不重复发车\n看板显示来源、时间与落地提交','重启后先恢复队列和未完成操作，再核对真实来源。已有回执直接复用，缺少证据则保留待核对状态。用户可以从看板追溯每个结论。']]]]
+function variant(){
+let r=lessons[chapter][3][frame].slice(),key=chapter+'-'+mode+'-'+frame
+function change(path,h,p,txt,tag='拟议'){r[1]=path;r[3]=tag;r[4]=h;r[5]=p;r[6]=txt}
+if(key==='0-1-1')change('查询请求|跳过缓存|原生查询|等待响应','缓存关闭','cache = off · 不返回预览','清空或卸载热缓存后，查询直接等待原生响应。页面显示加载状态，授权和搜索行为保持一致。')
+if(key==='0-1-3')change('原生响应|权限复核|列表替换|完成','无缓存也能工作','结果来自原生接口','页面直接接收来源结果，不需要重建任何本地索引。')
+if(chapter===0&&mode===2&&frame>0)change('当前身份|授权失效|清除摘要|禁止访问','撤权优先于缓存','403 · 隐藏旧标题和统计','当前授权已失效，停止展示对应缓存和结果计数。已保存的引用仍需重新取得权限，不能绕过授权用于发布。')
+if(key==='1-1-0')change('evolis train|CLI 参数校验|TrainBoard|DAG 视图','命令行本地调用','train_execute.py → board.dag()','命令行解析参数后直接使用相同的列车看板服务，无需浏览器，也无需绕经网页接口。','已有')
+if(chapter===2&&mode===1){
+let v=[['Claude Code|适配器|能力检查|会话标识','先确认可用能力','MCP · Hooks · resume\napproval_events','适配器声明了工具调用、事件和显式恢复能力。工具传输需要实际配置。不能据此推定已能自动接管所有列车任务。'],['宿主 Hook|本地 RPC|守护进程|事件处理','可选的宿主事件','已验证观察事件 → 有界暂存\n控制决定不可伪造','启用宿主钩子后，适配器将事件通过本地通信发送给守护进程。只有合规的观察事件可以暂存，这与云端资源索引同步无关。'],['原会话 ID|显式 resume|执行结果|Run 核对','恢复与发布权限分离','同会话恢复 · 单独核验发布权限','恢复原会话需要有效的会话标识。列车仍应根据核心回执判断是否完成。宿主审批不能充当正式发布许可。']][frame];change(...v,frame===2?'拟议':'已有')}
+if(chapter===2&&mode===2){let v=[['读取请求|Multica|工单身份|候选引用','Multica Connector','workspace + issue_id','工单连接器使用已配置的连接和工作区，读取工单身份和候选。浏览工单本身无需创建宿主会话。'],['固定引用|Git / GitHub|提交与检查|核验结果','Git 与 GitHub','repository + ref + SHA','版本标签由仓库引用解析，拉取请求和检查结果由相应接口读取。已有交付和验证能力不等于已有通用列表接口。'],['能力协商|按需读取|不足提示|UI 结果','缺失能力显式返回','unsupported / partial / stale','连接器只声明实际可用能力。无法全局搜索就显示已加载范围，缺少关键验证能力就停止发车。']][frame];change(...v,frame===2?'拟议':'已有')}
+if(chapter===3&&mode===1&&frame===3)change('','自动重算','develop A → C','基线推进使旧包失效。保留队列和来源，重新检查已落地项，在新基线上重建候选。无需暂停整条列车。')
+if(chapter===3&&mode===1&&frame===4)change('','按新证据续发','PK-701 · 新尝试 · base C','重新验证后再申请发车。旧审批绑定的内容有变化时重新审批。连续竞争时保留队首优先权并协调写入窗口。')
+if(chapter===3&&mode===2&&frame>=2)change('审批请求|人工拒绝|记录决定|停止晋级','拒绝后不自动重试','decision = rejected · 未发布','审批拒绝时结束这次发布尝试。记录决定并核对实际发布状态，确认未发布后再处理预留。')
+if(key==='3-3-4'||key==='4-2-4')change('操作已提交|结果未知|查询远端|待核对','禁止盲目重试','op-701 · outcome_unknown\n查询目标提交、PR 和晋级回执','服务没有拿到明确回执。先查询原操作和目标提交，证据不足时暂停并交给人核对。不会重复合并。')
+if(key==='4-1-4')change('缓存为空|恢复业务记录|回源核验|看板可用','缓存可清空','热摘要 0 条 · 草稿与回执保留','清空缓存只会失去预览。保存的列车、队列、运行快照和发布回执都应保留，下一次查询直接回源。')
+if(chapter===5&&mode===1)change('',aim[frame][0],'operation_id → run_id',aim[frame][1])
+if(chapter===6&&mode===1&&frame===3)change('','有条件恢复原会话','cli_resume · session_id','本地恢复要求显式启用，并连接已有的 Hermes Gateway。服务未运行时不会自动启动它。恢复后仍要核对消费回执。','已有')
+if(chapter===6&&mode===2&&frame>=3)change('','已答，待接管','无可用恢复通道','保存原答复。提示恢复运行环境或显式接管。不要因通道缺失重建审批或自动启动另一个会话。')
+if(chapter===6&&mode===3&&frame>=1)change('','原交互已失效','过期或版本不匹配','拒绝失效答复，重新读取当前问题。这里没有新的唤醒请求。','已有')
+if(chapter===2)change('',...host9[mode][frame],mode===2?'拟议':'已有')
+if(chapter===6&&mode===3)change('',...expire9[frame],'已有')
+if(chapter===3&&mode===1&&frame===3)change('','基线就是目标分支的提交','develop · A → C（示例）','本包测试时 develop 指向 A。另一笔合入后它指向 C。旧包不能直接发布。只有 main 变化而 develop 未变，不会单独触发本项检查。','已有')
+if(chapter===3&&mode===1&&frame===4)change('','在 C 上重建，保留队首','旧包失效 → 新尝试 → 复核','建议保留队列与来源，合并连续更新，重新构建和验证。授权范围改变要重新审批。持续竞争时协调统一写入窗口，不暂停整条列车。')
+if(chapter===7)change('',...gw10[mode][frame])
+return r}
+const refs=['connectors/multica/multica_intake.py · gateway/github.py','surfaces/dashboard_api/train_routes.py · surfaces/cli/train_execute.py','gateway/hermes.py · adapters/claude_code/adapter.py · hooks.py','train/handoff.py · train/promotion.py · storage/train_dispatch.py','storage/database.py · storage/migrations · core/run_store.py']
+/* Each topic owns its topology. Steps and scenarios only select edges. */
+const maps=[
+[
+'A 0 0 组装面板 搜索与选择|B 1 0 Gateway 身份与权限|C 2 0 资源目录 查询分派|D 3 0 热缓存 可清空|E 3 1 SQLite 可选落盘|F 2 1 Connector 来源能力|G 1 2 Multica 工单|H 2 2 GitHub PR与Issue|I 3 2 Git 标签与提交|J 2 3 原生响应 请求编号|K 0 3 结果列表 替换旧候选|L 0 1 近期预览 待核实|M 1 1 禁止访问 清除摘要',
+'AB BC CD DE CF FG FH FI GJ HJ IJ JK KA:0 DL:1 BM:! LK',
+['AB BC','CD DL LK CF FG','CF FG GJ','GJ JK'],
+{1:['AB BC','CF FG','FG GJ','GJ JK'],2:['AB','BM','BM','BM']}],
+[
+'A 0 0 Train_UI 浏览器|B 0 1 CLI 本地命令|C 1 0 HTTP 路由与校验|D 1 1 参数解析 命令与范围|E 2 0 TrainBoard 读取看板|F 2 1 TrainControl 队列变更|G 3 0 依赖图 返回视图|H 3 1 Fleet 版本比较|I 3 2 队列快照 按目标保存|J 2 2 调度器 满足启动条件|K 1 2 Evolis_Core 工作流|L 1 3 RunStore 运行快照|M 0 3 状态查询 回到界面|N 2 3 版本冲突 重读再提交',
+'AC BD CE DE CF DF EG HE FH HI IH:2 HN:! IJ JK KL LM MA:3',
+['AC CE','IH HE EG','AC CF FH HN','IJ JK KL LM'],
+{1:['BD DE','IH HE EG','BD DF FH HN','IJ JK KL LM']}],
+[
+'A 0 0 AwaitEngine 唤醒请求|B 1 0 GatewayClient 操作归属|C 2 0 HermesWake 投递或恢复|D 3 0 Hermes 宿主会话|E 1 1 操作账本 记录投递|F 3 1 回调校验 关联会话|G 2 1 Evolis_Core 核对任务|H 0 2 Claude_Code 宿主会话|I 1 2 宿主适配器 Hooks与MCP|J 2 2 本地_RPC 接收事件|K 3 2 Run_状态 详情回读|L 0 3 资源请求 查询范围|M 1 3 Connector 按来源选择|N 2 3 Multica 工单|O 3 3 Git与GitHub 提交与检查',
+'AB BC CD BE EG DF FG GK HI IJ JG IH:2 LM MN MO:4',
+[['AB BC CD','BE BC CD DF','DF FG GK'],['HI IJ','HI IJ JG','IH JG GK'],['LM MN','LM MO','LM MN MO']][0],
+{1:['HI IJ','HI IJ JG','IH JG GK'],2:['LM MN','LM MO','LM MN MO']}],
+[
+'A 0 0 Hot-70 D101·热测产物|B 0 1 Hot-71 D102·热测产物|C 1 0.5 PK-701 合包与集成测试|D 2 0.5 发车预留 绑定唯一操作|E 3 0.5 P701 晋级工作流|F 3 1.7 人工审批 锁定发布范围|G 2 1.7 版本复核 基线·提交·标签|H 1 1.7 Git_/_GitHub 读取最新版本|I 2 2.9 develop 条件合入|J 1 2.9 落地回执 合入与冒烟|K 0 2.9 PK-702 释放后接续|L 3 2.9 停止本次发布 拒绝或冲突|M 0 1.7 待核对 查询真实结果',
+'AC BC CD DE EF FG HG GI IJ JK FL:! GL:! JM:! MH CG GC',
+['AC BC CD','CD DE EF','EF FG','CG FG HG GI','GI IJ JK'],
+{1:['AC BC','DE','EF','HG GC','GC CD DE EF'],2:['AC BC','DE','EF FL','FL','FL'],3:['AC BC','DE','EF FG','FG HG GI','IJ JM MH']}],
+[
+'A 0 0 TrainControl 操作请求|B 1 0 SQLite 本地事务|C 2 0 train_queue 队列与版本|D 3 0 列车看板 状态与回执|E 0 1 列车草稿 成员与依赖|F 1 1 业务关系 稳定引用|G 2 1 操作记录 审批与回执|H 3 1 重启核对 未完成操作|I 0 2 Evolis_Core 执行状态|J 1 2 RunStore 原子替换|K 2 2 run.json 已提交快照|L 3 2 权威来源 查询实际状态|M 0 3 热缓存 随时清空|N 1 3 UI_预览 最近访问|O 3 3 待核对 保留操作编号',
+'AB BC CD EF FB FG BG GH HD IJ JK KG LH MN LO:! KH',
+['AB BC CD','IJ JK KG','EF FB BC','FG BG GH','GH KH LH HD'],
+{1:['AB BC','IJ JK','EF FB','BG GH','GH KH LH HD'],2:['AB BC','IJ JK','EF FB','BG GH','GH LH LO']}]
+]
+let inspect=''
+function part8(a){return a.map(([l,p,d,t])=>[l,'',0,t||'已有',l,p,d])}
+lessons.push(['自动调度','调度器重启后，哪些状态还在？',['当前 0.3.66','目标流程'],part8([
+['定时读取','asyncio · prepack_loop','守护进程启动后台协程，每轮结束等待五秒。服务停机时循环停止，数据库内的队列保留。'],
+['核对成果','pending → completed','逐个检查已登记来源，跳过占位和暂缓项。产物完成后按版本写回，发生竞争则重读。'],
+['计算计划','state_json → Fleet → plan','节点、依赖和版本保存在数据库。内存中的计划从队列计算，计划出现候选不代表已经执行。'],
+['刷新单车','last_dispatch · develop','只有特定的已预留单车仍在队首，且基线变化或预留已释放时，才走这条后台刷新路径。原生多车包被跳过。'],
+['进程重启','last 和 Event 不持久化','内存去重状态随进程消失。启动时可以重读队列和发车记录。还不能据此推断自动恢复全部多车发布。']])],
+['会话恢复','三天后答复，谁来继续执行？',['Hermes 在线','进程已退','无恢复能力','交互过期'],part8([
+['等待','Run ≠ Session ≠ 进程','进程可以退出，运行快照与会话记录可能仍在。唤醒调度器租约不能证明某个聊天进程仍然活跃。'],
+['检查答复','revision · claim_id · interaction_id','先核对当前问题、版本、认领和有效期。只有仍然有效的交互才保存答复。'],
+['登记唤醒','run.json → wake.sqlite3','先提交运行快照。有待唤醒请求时再登记投递。两次写入分开，需要用已提交的答复核对遗漏。'],
+['选择路由','WakeLease · delivery_id','唤醒调度器检查当前请求与可用性，适配器尝试向绑定会话投递。接收不等于消费。'],
+['消费与进度','accepted → consumed → 任务事件','看到原会话的消费证据后，再核实任务是否推进。没有进度时不要重复提交审批。']])])
+const aim=[
+['事件与扫描','事件触发并定时对账。服务重启后先扫描未完成操作。'],
+['记录意图','在短事务里核对队列版本，记录唯一操作。按实际仓库和目标分支控制正式写入权。'],
+['动态计划','无依赖项可并行热测、合包。预合包不占正式发车位。'],
+['调度执行','根据操作编号先查原有执行，再决定是否启动工作流。核心管理任务，宿主适配器负责会话。'],
+['回执推进','核实真实合入提交和冒烟结果，再释放发车位。新基线变化时自动重算后续包。']]
+refs.push('surfaces/daemon/train_worker.py · workflows/merge_train/fleet.py','surfaces/dashboard_api/actions.py · adapters/hermes/clarify_wake.py')
+maps.push([
+'A 0 0 守护进程 内存协程|B 1 0 队列存储 SQLite|C 2 0 Fleet 内存快照|D 3 0 批次计划 重新计算|E 0 1 来源核验 开发产物|F 1 1 版本检查 并发保护|G 2 1 发车记录 预留与操作|H 3 1 单车刷新 当前受限路径|I 3 2 自动调度 拟议触发|J 2 2 工作流 核心与宿主|K 1 2 真实回执 提交与验证|L 0 2 重启核对 未完成操作',
+'AB BC CD AE EF FB FG DG DH GH GI IJ JK KF LK LA KG',
+['AB BC','AE EF FB','BC CD','DG GH DH','LA AB FG'],{1:['LA AB LK','EF FG','BC CD','DG GI IJ','JK KF FB']}],
+['A 0 0 用户答复 Dashboard|B 1 0 交互校验 版本与有效期|C 2 0 RunStore 答复持久化|D 3 0 唤醒登记 wake.sqlite3|E 0 1 过期提示 重新读取|F 1 1 任务进度 运行证据|G 2 1 消费回执 delivery_id|H 3 1 唤醒调度 租约与当前性|I 3 2 宿主适配 能力与身份|J 2 2 原会话 上下文仍在|K 1 2 进程恢复 按能力启用|L 0 2 待接管 保留原答复|M 3 3 活跃进程 原生投递|N 1 3 本地恢复 显式授权|O 0 3 无可用路由 不假定执行',
+'AB BC CD BE:! DH HI IM MJ JG GF IN NK KJ NO:! OL:! CF',
+['CF','AB BC','CD DH','HI IM MJ','JG GF'],{1:['CF','AB BC','CD DH','HI IN NK KJ','JG GF'],2:['CF','AB BC','CD DH','HI IN NO OL','OL'],3:['CF','AB BE','BE','BE','BE']}])
+
+lessons[2][1]='宿主怎么接入？谁能改变 Run？'
+lessons[2][2]=['Hermes 恢复','Claude Code','资源查询','在线唤醒']
+lessons[2][3].forEach((r,i)=>r[0]=['入口与身份','握手与路由','回执与权限'][i])
+maps[2]=[
+'A 0 0 唤醒请求 delivery_id|B 1 0 GatewayBridge 本地恢复适配|C 2 0 Hermes_Gateway 已有服务·WebSocket|D 3 0 Hermes_会话 原Session|E 1 1 GatewayClient 操作归属|F 2 1 HermesWake 原生投递|G 3 1 Evolis_Core 消费与进度|H 0 2 Claude_Code 宿主事件|I 1 2 CC_Hooks 可选适配|J 2 2 Evolis_Daemon Unix套接字·RPC|K 3 2 授权检查 能力与绑定|L 0 3 资源查询 目录请求|M 1 3 Connector 原生查询|N 2 3 Multica_/_GitHub 来源数据|O 3 3 观察历史 无授权不推进',
+'AB BC CD DG AE EF FD HI IJ JK KG KO LM MN',
+['AB','BC CD','CD DG'],{1:['HI','IJ JK','KO'],2:['LM','LM MN','MN'],3:['AE','EF FD','DG']}]
+refs[2]='adapters/hermes/gateway_bridge.py · adapters/claude_code/rpc_client.py · surfaces/daemon/dispatch.py'
+const host9=[
+[['本地恢复需显式启用','cli_resume → GatewayBridge','本地恢复路径先查配置、原会话和归属。即使记录显示 CLI 恢复，当前实现也会连接已经运行的本地 Hermes Gateway，不会替你拉起网关进程。'],
+['握手与会话核验','WebSocket · hermes-gateway-v1\nsession.resume','使用附加票据建立连接。恢复时核对原会话编号、已存会话编号、授权代次和订阅。网关离线、正在退出或身份变化，都不能假设已经恢复。'],
+['投递后还要看消费','prompt.submit → prompt.receipt\n另查 delivery_consumed','唤醒通道只投递接续令牌。网关接纳回执不能证明任务已恢复。核心还要核对原会话消费和任务进度。']],
+[['CC 主动上报事件','UserPromptSubmit · PreToolUse\nPostToolUse · Stop','启用 Claude Code 钩子后，命令适配器翻译事件。会话编号只用来关联。这里没有借道 Hermes Gateway。'],
+['本机协议握手','Unix socket · JSON-RPC 2.0\nhandshake → hook.event','客户端检查套接字归属，守护进程检查调用者用户身份。握手完成才提交事件。能连接守护进程不等于有权控制运行实例。'],
+['普通 Hook 只记录历史','无 capability → pass\n有授权仍需核对绑定','没有授权能力的事件只供观察，不能推进任务或消费唤醒。显式恢复还需要独立配置恢复执行器，不能据此保证自动续跑。']],
+[['来源读取不依赖会话','workspace / repo','查询工单和拉取请求不需要唤醒宿主。网关目录层按调用身份收窄查询范围。'],['按能力查询','list / search / get','连接器访问各自的数据源。没有全局搜索时标明已加载范围。'],['回源复核','scope · resource ID','正式发布前按稳定引用核对真实版本。缓存摘要和宿主日志都不能充当发布授权。']],
+[['在线唤醒示例','ExternalAwait · operation_id','已登记的外部等待结束时，检查运行实例、会话和操作归属。这里展示的是在线投递路径。'],['原生投递','GatewayClient → HermesWake','在线路径可使用已绑定的宿主投递接口。它与需要连接本地网关的恢复路径分开处理。'],['检查任务推进','accepted / consumed / progress','接纳、消费和实际执行分别核实。若消息结果未知，先核对原投递，避免重复执行。']]]
+lessons[6][2][3]='发布审批过期'
+lessons[6][1]='三天后还能答复吗？'
+refs[6]='core/interaction.py · surfaces/dashboard_api/actions.py · workflows/release_promote/release_promotion.py'
+const expire9=[
+['先看交互类型','普通问题 ≠ 发布授权','普通提问没有统一的二十四小时期限。三天后仍是当前有效问题，就可以答复。发布授权有独立的时间窗口。'],
+['审批单过期','周一 10:00 发出\n周二 10:00 起旧单失效','本例是发布晋级的受保护审批。发出后二十四小时内可答。过期时旧审批不能提交，不会自动同意或拒绝。'],
+['恢复原任务','恢复任务（不审批）\nB → R · 无发布许可','如果当前审批支持恢复，先撤销过期请求，让任务回到可继续状态。原会话仍需可用或另行恢复。'],
+['重新请求授权','重新核对候选 → 新审批','通过受保护的任务工具重新发起。创建草稿合并请求和最终合入是不同的动作，各自检查自己的授权。'],
+['批准后也有窗口','10:20 批准 → 10:50 前使用\n候选范围须保持一致','批准后，在三十分钟内且范围一致时才可使用。逾期须重新请求。此限制约束授权检查，不要求整个工作流在三十分钟内完成。']]
+maps[6][0]+='|P 0 3 新审批 重新核对范围'
+maps[6][0]=maps[6][0].replace('O 0 3','O 0.88 3').replace('N 1 3','N 1.85 3')
+maps[6][1]+=' EP PA'
+maps[6][3][3]=['AB','BE','BE','EP','PA']
+
+lessons.push(['统一网关','同一网关，两类适配器',['资源查询','宿主事件','空闲调度'],part8([
+['入口','调用方 → Gateway','通过受控入口查询外部资源。界面和命令行仍可直接读取本地列车视图。','拟议'],
+['范围','身份 · 范围 · 能力','根据当前调用者、连接和目标范围确定可用能力。','拟议'],
+['分派','Connector / Host Adapter','按能力选择适配器。资源和会话各自有明确的操作协议。','拟议'],
+['回传','结果与回执','将标准结果返回调用方。只有有效业务变化才触发调度。','拟议'] ] )])
+const gw10=[
+[['按需搜索','UI / CLI → Gateway','组装面板输入关键词，停顿约三百毫秒再查询。相同在途请求合并，保留最后一次有效结果。'],
+['校验范围','scope · identity · query','网关校验调用者和授权范围。通用热缓存默认关闭，第一期直接查询原始来源。'],
+['Connector 访问资源','Multica / GitHub / Git','按来源能力使用原生查询、分页和精确读取。普通浏览不创建工作流，也不触发队列重算。'],
+['返回查询结果','列表 · 下一页 · 来源范围','只向授权调用者返回结果。用户确认编辑并提交后，队列版本变化才通知调度器。']],
+[['宿主事件接入','Hermes / Claude Code','每个宿主通过网关下的专用适配器接入。保留各自的传输协议，其他宿主按实际能力注册。'],
+['核对身份与绑定','Profile · session · epoch','接入层验证来源、权限、会话和绑定代次。无可信绑定的观察事件仅作观察，不能推进任务。'],
+['Host Adapter 管理会话','事件 · 唤醒 · 恢复 · 回执','适配器翻译宿主消息，网关管理接入、能力与投递。会话恢复能力必须显式声明，核心只接收已核验的业务事件。'],
+['有变化才通知','Run 状态提交 → 变化通知','核心确认任务变更并持久化后再通知调度器。心跳只续租，不应让整列车重算。']],
+[['安静时等待','事件 / 最近到期 / 低频兜底','空闲时等待业务变化或最近期限。兜底可先试六十到三百秒。只有没有独立外部时限的工作才可以退到这个间隔。'],
+['轻量检查','仅 revision 探针 0.145 ms','版本探针只是成本下界。实际需检查队列、来源、发车预留和到期时间。没有变化就继续休眠，不启动 Git 或重建快照。'],
+['局部重算','万节点每轮 CPU\n原实现 287.29 ms\n实验实现 11.01 ms','真实变化先合并去重，按受影响范围计算。实验把逐节点集合差运算改成字典查询，这个优化没有部署。'],
+['验收空闲成本','目标：单核 < 0.1%\n完整解析 / Git / 业务写入 = 0','常规空闲唤醒不做完整解析。对照关闭调度器的基线，持续记录空闲开销、唤醒延迟和漏事件恢复时间。']]]
+refs.push('设计草案 · 工作区附件与本机 0.3.66 隔离测试。详见接口说明第 13 节。')
+maps.push(['A 0 0 UI_/_CLI 资源查询|B 1 0 Gateway 身份与路由|C 2 0 授权范围 连接与能力|D 3 0 Evolis_Core 业务提交|E 0 1 查询结果 列表与分页|F 1 1 Connector 网关内·资源|G 2 1 Host_Adapter 网关内·宿主|H 3 1 变化通知 按目标合并|I 0 2 Multica 工单|J 1 2 GitHub_/_Git PR与标签|K 2 2 Hermes 网关桥接|L 3 2 Claude_Code 本地RPC|M 0 3 等待 事件与期限|N 1 3 版本检查 无变化返回|O 2 3 Fleet 局部重算|P 3 3 性能指标 事件与CPU','AB BC BF BG FI FJ FE EA KG LG GC CD DH HN NO MN NM OP',['AB','BC BF','BF FI FJ','FE EA'],{1:['KG LG','GC BC','BG GC CD','CD DH HN'],2:['MN','NM','HN NO','OP']}])
+
+function network(){
+const [raw,links,steps,branches]=maps[chapter]
+const all=raw.split('|').map(z=>{let [id,x,y,name,desc]=z.split(' ');return{id,x:111+227*x,y:60+116*y,name:name.replaceAll('_',' '),desc}})
+const at=id=>all.find(n=>n.id===id)
+const edges=links.split(' ').map(z=>z.split(':'))
+let active=(branches[mode]||steps)[frame].split(' ')
+if(inspect)active=edges.map(e=>e[0]).filter(k=>k.includes(inspect))
+let svg='<svg viewBox="0 0 903 475" id="net" aria-label="组件关系与数据方向"><defs>'
+let colors=['#4c647e','#67e1c1','#ff9c70','#7ebcff']
+colors.forEach((color,i)=>svg+='<marker id="tip'+i+'" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10Z" fill="'+color+'"/></marker>')
+svg+='</defs>'
+let paths=[]
+for(let [key,special] of edges){
+let a=at(key[0]),b=at(key[1]),dx=b.x-a.x,dy=b.y-a.y,off=Math.min(86/Math.abs(dx),34/Math.abs(dy))
+let path='M'+(a.x+off*dx)+' '+(a.y+off*dy)+'L'+(b.x-off*dx)+' '+(b.y-off*dy)
+if(special==='0')path='M25 408 H18 V60 H25'
+if(special==='1')path='M792 26 V10 H6 V176 H25'
+if(special==='2')path='M'+a.x+' '+(a.y+34)+' Q'+(a.x+55)+' '+(a.y+59)+' '+(b.x+30)+' '+(b.y-34)
+if(chapter===6&&key==='EP')path='M26 176 H16 V408 H26';if(chapter===6&&key==='PA')path='M26 408 H6 V60 H26';if(chapter===7&&key==='HN')path='M792 210 V232 H453 V408 H423'
+if(chapter===7&&key==='NM')path='M253 425 H196'
+if(chapter===7&&key==='MN')path='M196 395 H253'
+if(chapter===2&&key==='IH')path='M338 326 Q225 370 111 326'
+if(special==='3')path='M25 408 H10 V60 H25'
+if(special==='4')path='M338 442 V461 H792 V442'
+if(chapter===1&&key==='HN')path='M878 176 H892 V408 H651'
+if(chapter===3&&key==='GC')path='M548 224 Q510 125 423 118'
+if(chapter===3&&key==='FL')path='M878 257 H892 V396 H878'
+if(chapter===1&&key==='IH')path='M822 258 V210'
+if(chapter===1&&key==='HI')path='M762 210 V258'
+let lit=active.includes(key),ci=lit?(special==='!'?2:inspect?3:1):0
+paths.push([lit,'<path data-link="'+key+'" d="'+path+'" fill="none" stroke="'+colors[ci]+'" stroke-width="'+(lit?2.9:1.6)+'" '+(special==='!'?'stroke-dasharray="6 4"':'')+' marker-end="url(#tip'+ci+')"/>'+(lit&&rolling?'<circle r="4" fill="'+colors[ci]+'"><animateMotion dur="1.65s" path="'+path+'" repeatCount="indefinite"/></circle>':'')])
+}
+svg+=paths.map(p=>p[1]).join('')
+for(let o of all){
+let lit=active.some(k=>k.includes(o.id)),bad=edges.some(([k,s])=>s==='!'&&active.includes(k)&&k[1]===o.id),col=bad?colors[2]:inspect?colors[3]:colors[1]
+svg+='<g class="netNode" data-node="'+o.id+'" role="button" tabindex="0" aria-label="'+o.name+'" transform="translate('+o.x+' '+o.y+')"><rect x="-85" y="-33" width="170" height="66" rx="10" stroke="'+(lit?col:'#405874')+'" stroke-width="'+(inspect===o.id?3:1.5)+'" fill="'+(lit?(bad?'#412b26':inspect?'#203d60':'#123c40'):'#19283e')+'"/><text y="-4" text-anchor="middle" font-size="16" font-weight="600" fill="'+(lit?col:'#d2e0ef')+'">'+o.name+'</text><text y="18" text-anchor="middle" font-size="13" fill="#b4c8dd">'+o.desc+'</text></g>'
+}
+let neighbors=side=>edges.filter(([k])=>k[side]===inspect).map(([k])=>'<button data-node="'+k[1-side]+'">'+at(k[1-side]).name+' '+(side===0?'→':'↗')+'</button>').join('')||'<small>本图未展开</small>'
+let note=inspect?'<small class="blue">正在查看直接关系</small><h2>'+at(inspect).name+'</h2><p>'+at(inspect).desc+'</p><b>上游输入</b><div>'+neighbors(1)+'</div><b>下游去向</b><div>'+neighbors(0)+'</div><button data-do="return" class="primary">返回当前步骤</button>':''
+return [svg+'</svg>',note]
+}
+function showDeep(){
+stopAudio()
+let [title,q,options,steps]=lessons[chapter],[label,path,n,tag,h,proof,txt]=variant()
+let buttons=(items,sel,attr)=>items.map((a,i)=>'<button data-'+attr+'="'+i+'" class="'+(sel===i?'on':'')+'">'+a+'</button>').join('')
+let [svg,note]=network()
+if(chapter===7){svg=svg.replace('</defs>','</defs><rect x="235" y="13" width="435" height="211" rx="14" fill="#224977" fill-opacity=".25" stroke="#6899c9" stroke-dasharray="5 5"/>')}
+$('systems').innerHTML='<div class="row">'+buttons(lessons.map(e=>e[0]),chapter,'lesson')+'</div><div class="row subject"><strong class="fill">'+q+'</strong>'+buttons(options,mode,'mode')+'</div><div class="panel deepchart"><div class="netArea">'+svg+'<div class="legend"><span class="green">━━ 当前数据流</span>　　 <span style="color:#ffa575">┅┅ 异常分支</span>　　 <span class="blue">点击节点查看上下游</span></div></div><div class="inspector">'+(note||'<span class="tag '+(tag==='已有'?'green':'gold')+'">'+(tag==='已有'?'已核对代码':'设计提案')+' · 模拟数据</span><h2>'+h+'</h2><p>'+txt+'</p><pre>'+proof+'</pre><small>相关代码</small><div class="ref">'+refs[chapter]+'</div>')+'</div></div><div class="row rail">'+buttons(chapter===7&&mode===2?['空闲等待','变化检查','局部重算','验收目标']:chapter===6&&mode===3?['交互类型','24 小时','恢复任务','重新审批','30 分钟']:steps.map(e=>e[0]),frame,'frame')+'</div><div class="row deepbar"><button data-do="prev">← 上一步</button><button class="primary" data-do="play">'+(rolling?'Ⅱ 暂停':'▶ 播放')+'</button><button data-do="next">下一步 →</button><small class="fill">同一专题内节点固定　·　步骤切换仅改变高亮　·　专题末尾停留</small><button data-do="reset">↺ 重播本专题</button></div>'
+if(rolling)speakNow(txt,()=>{if(deep&&rolling)advance(1)})
+}
+function advance(d){inspect='';frame+=d;let end=lessons[chapter][3].length-1;if(frame<0||frame>end){frame=Math.max(0,Math.min(frame,end));rolling=false}showDeep()}
+function enterDeep(){if(!$("systems").dataset.opened){chapter=3;$("systems").dataset.opened="1"}inspect="";stopAudio();clearTimeout(timer);running=false;deep=true;page2=false;rolling=true;$('guide').hidden=true;$('arch').hidden=true;$('systems').hidden=false;$('sysTab').classList.add('on');$('uiTab').classList.remove('on');$('archTab').classList.remove('on');showDeep()}
+$('sysTab').onclick=enterDeep
+$('systems').onclick=e=>{let b=e.target.closest('button,[data-node]');if(!b)return;let a=b.dataset
+if(a.node){inspect=inspect===a.node?'':a.node;rolling=false;showDeep();return}
+inspect=''
+if(a.do==='return'){rolling=false;showDeep();return}
+if(a.do==='play'){rolling=!rolling;showDeep();return}
+rolling=true
+if(a.lesson!==undefined){chapter=+a.lesson;mode=frame=0}
+if(a.mode!==undefined){mode=+a.mode;frame=chapter===3?[0,3,2,4][mode]:chapter===4&&mode?4:chapter===0&&mode?1:0}
+if(a.frame!==undefined)frame=+a.frame
+if(a.do==='reset')frame=mode=0
+if(a.do==='next'||a.do==='prev'){advance(a.do==='next'?1:-1);return}
+showDeep()}
+$('guide').querySelector('h1').insertAdjacentHTML('afterend','')
+$('guide').querySelector('article').insertAdjacentHTML('beforeend','<h2>07　现有路径和拟议扩展</h2><p>代码中的产品名为 Evolis。当前安装包未确认 Chameleon 或 Everest 是单独的服务。本演示用 Train UI 表示用户界面，用 Evolis Core 表示工作流核心。第 02 页展示的是拟议的目录查询链路，并非所有调用都要经过 Gateway。第 03 页按场景标注已有与拟议。</p><pre>Dashboard → train_routes → TrainBoard / TrainControl\nCLI → train_execute → TrainBoard / TrainControl\n列车读写 → Fleet / 存储 → 视图或操作回执\n工作流执行 → Core / RunStore → 运行详情\n拟议查询 → Gateway 目录接口 → Connector → 来源服务</pre><p>TrainBoard 的本地读取与写入本身不启动工作流。Hermes 的 GatewayClient、HermesWake 和 Claude Code 的可选 Hooks、MCP 与显式恢复是不同的适配路径。未配置的能力返回不可用，不能假定宿主之间可以无条件接替。</p><h2>08　按 Profile 保存的现有数据</h2><pre>evolis/storage.sqlite3\n  train_queue    target、revision、state_json\n  run_state      含部分列车操作的内部状态记录\n  audit_events   审计事件\nevolis/runs/{run_id}/run.json\n  RunStore 读取的正式快照，原子替换</pre><p>SQLite 的 run_state 和 RunStore 的 JSON 快照各有职责，不可仅凭表名推定互为副本。队列变更用版本检查避免覆盖，页面读回新版本。实际审批人、合入提交和验证状态由可追溯的记录提供。</p><h2>09　建议增补的业务记录</h2><pre>列车概览 ← train_id、名称、阶段、自动开关、暂停原因\n组装面板 ← 草稿版本、来源引用、成员、项目与 Profile 多对多关系\n依赖图   ← 前置边、占位、Run 绑定、替换历史\n发车详情 ← 执行 Profile、仓库、分支、来源 SHA、基线、包摘要\n审批详情 ← 审批请求 ID、范围摘要、审批人、决定、时间\n运行详情 ← 宿主类型、会话引用、任务状态、最近可信时间\n审计记录 ← 操作 ID、重试与对账、合入提交、冒烟和回滚回执</pre><p>优先沿用现有操作和审批记录，缺少关联的部分补充稳定引用。由列车指定的管理 Profile 保存唯一业务记录，跨 Profile 只保存受权引用。对于同仓库同分支，多个执行方需要共享互斥和版本核验，不能保证时停止自动发布。只存必要的脱敏元数据，不复制访问令牌、会话正文或完整工具参数。缓存可以随时清理，审批和审计记录按业务规则保留。</p>')
+
+$('guide').querySelector('article').insertAdjacentHTML('beforeend','<h2>10　宿主接入契约（拟议）</h2><p>本机已有 Unix socket 同用户检查和 JSON-RPC 边界。新增宿主不直接写 RunStore。接入层负责校验身份、作用域、会话和能力，适配器负责厂商协议；核心只处理已校验的事件和任务变更。远程连接须另建认证通道。</p><pre>hello → 校验调用方、Profile、host、session 和 capabilities\nbind → 由服务端发放 binding_id 与 epoch，旧代次失效\nheartbeat → 只续当前实例租约，过期标未知，不能推断进程已死\nwake(delivery_id) → accepted → consumed → progress\nclose → 结束实例，保留会话引用和运行记录\nresume → 确认旧实例退出或隔离旧代次，重新授权和绑定</pre><p>进程退出不等于撤销任务。对于没有心跳接口的宿主依赖可信事件和状态探测，不伪造在线信号。不支持自动恢复时保留答复，显示已答待接管。凭证不落入审计正文。避免旧进程恢复后与新进程同时推进同一任务。</p><h2>11　自动发布的进度保证（拟议）</h2><p>基线是实际目标分支的固定提交。开发分支正常推进时丢弃过期计划并合并重复变更事件，保留排队资格。预合包用来及早发现冲突，前车落地后复核真实提交与验证证据。冲突只隔离受影响成员。持续抢写时，协调所有写入方使用统一合并队列或受控写入窗口，单机锁无法约束绕过队列的合并。若无法协调，明确提示目标竞争，不承诺最终落地。</p>')
+$('guide').querySelector('article').insertAdjacentHTML('beforeend','<h2>12　发布审批的两个时钟</h2><p>release_promotion.py 中，publish 和 merge 分别按候选范围校验。审批请求从发出起 24 小时内有效，获批后按批准时刻另算 30 分钟使用期。例：周一 10:00 发出，周二 09:55 批准，若范围一直匹配，使用检查截止周二 10:25 前。原请求截止点本身不会再截短已获批准的使用窗口。发布审批、宿主工具授权、普通问答、唤醒租约是四种不同机制。</p><p>develop 基线为该目标分支核验时的提交。已有逻辑拒绝过期包。多车自动重算与协调写入为设计提案。仅刷新页面、会话重连或再次点击旧审批都不能延长授权。</p>')
+$('guide').querySelector('article').insertAdjacentHTML('beforeend','<h2>13　空闲成本实测与目标架构</h2><p>统一网关是目标设计。外部资源走 Connector，宿主通信走 Host Adapter。网关统一管理授权、路由、能力和审计。核心保留任务状态转换与最终业务校验。本地看板读写沿用已有路径。普通检索不唤醒 Agent。自动发车和 Agent 调度后续单独讨论。</p><pre>占位节点   现有每轮 CPU 均值   P95     仅查询队列版本均值\n0             0.308 ms    0.342 ms    0.146 ms\n100           0.428 ms    0.456 ms    0.145 ms\n1,000         3.839 ms    3.870 ms    0.144 ms\n10,000      287.291 ms  292.898 ms    0.145 ms</pre><p>本机 0.3.66，临时 SQLite，独立占位节点，无依赖、无 Git、无真实 Run，预热 5 次后测 100 次，使用进程 CPU 时间测量 _refresh 和 _job，不含异步调度、睡眠和真实宿主开销。仅查询版本是下界，不能单独用于跳过检查。</p><p>一次万节点 plan_queue 剖析中，_index 自耗时约 255 / 265 毫秒。单独将依赖存在性检查改成逐个查字典，保留重复边校验，万节点同样本计划相同，平均每轮 11.014 毫秒。未修改安装或仓库。本结果不能代表生产平均 CPU。</p><p>按目标合并脏标记，用递增序号防止处理期间新事件丢失。队列、来源 Run、发车预留、执行结果、配置和到期任务要分别感知。只在有活动候选且需要确认时核对远端 HEAD。事件丢失通过低频对账恢复，重启先重建一次。建议以单核增量小于 0.1%、内存增量小于 10 MB、事件到调度开始 P95 小于 100 毫秒作为初始预算，尚未实测达标。</p>')
+jump(0);move(app.querySelector('.head:not([style*="none"])')||app.querySelector('header'))
+</script></html>
