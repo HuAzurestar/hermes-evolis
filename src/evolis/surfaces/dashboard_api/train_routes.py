@@ -36,6 +36,21 @@ from .access import APIError
 __all__ = ['register_train_routes']
 
 
+# Only stable, actionable codes may cross this boundary. Other conflicts
+# can include provider details, repository paths or internal identifiers.
+_PUBLIC_CONFLICTS = frozenset({
+    'ambiguous_source_binding', 'conflicting_train_plans', 'fresh_single_assembly_required',
+    'idempotency_conflict', 'invalid_transition', 'missing_or_duplicate_source',
+    'promotion_definition_changed', 'promotion_not_ready', 'source_mismatch', 'source_unavailable',
+    'stale_plan', 'stale_revision', 'stale_target', 'unverified_first_choice',
+})
+
+
+def _conflict(exc: QueueChanged) -> APIError:
+    code = str(exc)
+    return APIError(409, public_message=code if code in _PUBLIC_CONFLICTS else None)
+
+
 def _read(view):
     def run(views, _dashboard, params):
         return TrainControl(views.queries.root, params['target']).read(view)
@@ -53,7 +68,7 @@ def _write(action):
         except LandingBlocked as exc:
             raise APIError(409, public_message=str(exc)) from exc
         except QueueChanged as exc:
-            raise APIError(409) from exc
+            raise _conflict(exc) from exc
 
     return run
 
@@ -62,16 +77,22 @@ def _board(view):
     def run(views, _dashboard, params):
         if params.get('target', 'develop') != 'develop':
             raise APIError(400)
-        board = TrainBoard(views.queries.root)
-        if view == 'assembly-tail':
-            return board.tail()
-        if view == 'selection':
-            return board.selection(params['operation_id'])
-        if view == 'operation':
-            return board.operation(params['operation_id'])
-        return board.dag() if view == 'dag' else board.assembly()
+        try:
+            return _project_board(TrainBoard(views.queries.root), view, params)
+        except QueueChanged as exc:
+            raise _conflict(exc) from exc
 
     return run
+
+
+def _project_board(board, view, params):
+    if view == 'assembly-tail':
+        return board.tail()
+    if view == 'selection':
+        return board.selection(params['operation_id'])
+    if view == 'operation':
+        return board.operation(params['operation_id'])
+    return board.dag() if view == 'dag' else board.assembly()
 
 
 def _apply(views, _dashboard, params, data):
@@ -82,7 +103,7 @@ def _apply(views, _dashboard, params, data):
     try:
         return TrainBoard(views.queries.root).apply(data, actor='dashboard-operator')
     except QueueChanged as exc:
-        raise APIError(409) from exc
+        raise _conflict(exc) from exc
 
 
 def register_train_routes(router, prefix, read, write):

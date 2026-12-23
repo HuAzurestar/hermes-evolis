@@ -14,17 +14,51 @@ const target = "develop";
 function isId(id: unknown) {
   return typeof id === "string" && /^[a-f0-9]{32}$/.test(id);
 }
+// v1 uses the same exact key in nodes and dag.nodes. Never match on a
+// branch, a time, an array position or a shortened display ID.
+function pairedNodes(nodes: Graph["nodes"], dag: Node[]) {
+  const byId = new Map(nodes.map((n) => [n.run_id, n]));
+  if (byId.size !== nodes.length || nodes.length !== dag.length) return false;
+  for (const node of dag) {
+    const pin = byId.get(node.run_id);
+    if (
+      !pin ||
+      (pin.status === "landed") !== (node.lifecycle === "landed") ||
+      (node.source_run_id !== null && node.source_run_id !== node.run_id) ||
+      (node.lifecycle === "landed" && !node.source_run_id)
+    )
+      return false;
+    byId.delete(node.run_id);
+  }
+  return true;
+}
+function isObject(value: unknown) {
+  return value !== null && typeof value === "object";
+}
 function hasDag(graph: Partial<Graph>) {
   return (
     Array.isArray(graph.nodes) &&
     graph.nodes.every(
-      (n) => isId(n.run_id) && Array.isArray(n.after) && n.after.every(isId),
+      (n) =>
+        isObject(n) &&
+        isId(n.run_id) &&
+        Array.isArray(n.after) &&
+        n.after.every(isId) &&
+        ["pending", "completed", "landed", "ejected", "replaced"].includes(
+          n.status,
+        ) &&
+        (n.head_sha === null ||
+          (typeof n.head_sha === "string" &&
+            /^[a-f0-9]{40}$/.test(n.head_sha))) &&
+        (n.fixed_tag === null || typeof n.fixed_tag === "string") &&
+        (n.branch === null || typeof n.branch === "string"),
     ) &&
     Array.isArray(graph.dag?.startable) &&
     graph.dag.startable.every(isId) &&
     Array.isArray(graph.dag.nodes) &&
     graph.dag.nodes.every(
       (n) =>
+        isObject(n) &&
         isId(n.run_id) &&
         (n.source_run_id === null || isId(n.source_run_id)) &&
         typeof n.lifecycle === "string" &&
@@ -36,7 +70,8 @@ function hasDag(graph: Partial<Graph>) {
           n.admission_wait_for,
           n.unlanded_predecessors,
         ].every((list) => Array.isArray(list) && list.every(isId)),
-    )
+    ) &&
+    pairedNodes(graph.nodes, graph.dag.nodes)
   );
 }
 function hasAssembly(plan: Partial<Plan>) {

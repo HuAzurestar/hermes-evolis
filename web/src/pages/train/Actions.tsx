@@ -36,7 +36,11 @@ export function Actions({
       <section className="train-confirm">
         <h3>Confirm · develop / r{pending.revision}</h3>
         <p className="my-2">
-          {pending.action === "dep" ? (
+          {pending.action === "remove" ? (
+            `确认出队 ${pending.run_id}？不会取消 Run。`
+          ) : pending.action === "replace" ? (
+            `用 ${pending.replacement} 替换已隔离来源 ${pending.run_id}？`
+          ) : pending.action === "dep" ? (
             <>
               Add predecessor <code>{pending.after}</code> to{" "}
               <code>{pending.run_id}</code>?
@@ -88,7 +92,53 @@ export function Actions({
     );
   return (
     <fieldset disabled={disabled} className="min-w-0 space-y-3">
-      <legend className="mb-2 font-semibold">Operations</legend>
+      <legend className="mb-2 font-semibold">Operations · 队列控制</legend>
+      {!panel &&
+        node &&
+        node.status !== "landed" &&
+        node.status !== "replaced" && (
+          <>
+            <button
+              type="button"
+              disabled={nodes.some((n) => n.after.includes(node.run_id))}
+              onClick={() => {
+                review({ action: "remove", run_id: node.run_id, revision });
+              }}
+            >
+              出队
+            </button>
+            {node.status === "ejected" && (
+              <>
+                <label>
+                  替换来源 ID
+                  <input
+                    value={run}
+                    onChange={(e) => {
+                      setRun(e.target.value);
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  disabled={
+                    !/^[a-f0-9]{32}$/.test(run) ||
+                    nodes.some((n) => n.run_id === run)
+                  }
+                  onClick={() => {
+                    review({
+                      action: "replace",
+                      run_id: node.run_id,
+                      replacement: run,
+                      revision,
+                    });
+                  }}
+                >
+                  替换已隔离来源
+                </button>
+              </>
+            )}
+          </>
+        )}
       <div className="flex flex-wrap gap-1">
         {(
           [
