@@ -16,7 +16,8 @@ from typing import Any, cast
 from uuid import uuid4
 from .workflow import SCHEMA_V1, CapabilityRegistry, load_workflow
 from ..connectors.git.workspace import create_workspace, discard_workspace
-from ..storage.rollups import installed_version, notify_run_published  # noqa: TID252 - relocatable Hermes payload
+from ..storage.train_events import notify_run_published  # noqa: TID252 - relocatable Hermes payload
+from ..storage.rollups import installed_version  # noqa: TID252 - relocatable Hermes payload
 _SCHEMA = 'evolis.run/v1'
 _TASK_STATES = frozenset('CPRQBEFS')
 SUMMARY_LIMIT = 160
@@ -217,7 +218,7 @@ class RunStore:
             raise
         from .trajectory.trajectory_business import record_revision
         record_revision(self._profile, snapshot)
-        notify_run_published(self._profile)
+        notify_run_published(self._profile, run_id)
         return snapshot
     def read(self, run_id: str, *, include_updated_at=False) -> dict:
         """Read one committed revision; never load live YAML, providers, or temp files."""
@@ -512,8 +513,7 @@ class RunStore:
                 # Fail closed: never publish terminal state while run credentials remain usable.
                 from .secrets.env_secrets import cleanup_run_secrets
                 cleanup_run_secrets(self._profile, run_id)
-            # Run writer -> vault writer. Admission precedes any credential write;
-            # audit projections run after the authoritative files are published.
+            # Run writer -> vault writer; audit projections follow authoritative publication.
             with ExitStack() as transaction:
                 if publication is not None:
                     transaction.enter_context(publication(records[0]))
@@ -523,5 +523,5 @@ class RunStore:
                 view = (snapshot if index == len(records) else {**snapshot, 'revision': expected_revision + index,
                                                                  'task_states': previous_states})
                 record_revision(self._profile, view, record)
-            notify_run_published(self._profile)
+            notify_run_published(self._profile, run_id, records)
         return snapshot

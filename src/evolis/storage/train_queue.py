@@ -18,6 +18,7 @@ from .train_dispatch import (
     defer_admission,
     retire_tail,
 )
+from .train_events import train_transaction
 from .train_snapshot import inspect_version
 
 __all__ = ['QueueChanged', 'QueueStorage']
@@ -186,7 +187,7 @@ class QueueStorage:
     def record_start(self, entry, *, previous):
         if self.target != 'develop':
             raise QueueChanged('invalid_start_target')
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             view = _snapshot(conn, self.target)
             if entry['observation'] and previous and not previous['observation'] and any(
@@ -200,7 +201,7 @@ class QueueStorage:
 
     def publish(self, expected: int, nodes: list, record: dict, *, advance: str | None = None) -> dict:
         """Commit local DAG and operation together. No external action is implied."""
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             if previous := load_run(conn, record['run_id']):
                 if previous['digest'] != record['digest']:
@@ -227,7 +228,7 @@ class QueueStorage:
         """A single owner per committed preview, separate from the promotion slot."""
         if self.target != 'develop' or selection['target'] != self.target:
             raise QueueChanged('invalid_selection_target')
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             view = _snapshot(conn, self.target)
             front = view['dispatch']
@@ -254,7 +255,7 @@ class QueueStorage:
 
     def retire_cancelled_tail(self, expected, checkpoint, revision: int, unchanged) -> bool:
         """Recheck the exact owner under the writer lock. Never edit the front or admissions."""
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             current = _snapshot(conn, self.target)
             selection = current['tail_selection']
@@ -273,7 +274,7 @@ class QueueStorage:
     def isolate(self, selection, assembly, receipt, authorize):
         """Never rewrite a reserved front, deferred admission, or a different preview."""
         owner = selection['pack_run_id']
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             view = _snapshot(conn, self.target)
             front = view['dispatch']
@@ -301,7 +302,7 @@ class QueueStorage:
             commit_isolation(conn, receipt)
 
     def checkpoint(self, selection: dict, receipt: dict) -> None:
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             view = _snapshot(conn, self.target)
             saved = load_run(conn, 'train-selection:' + selection['operation_id'])
@@ -320,7 +321,7 @@ class QueueStorage:
             if not self.read(require_schema=True, handoff=(selection, assembly, manifest)):
                 raise QueueChanged('missing_handoff_store')
             return
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             self._handoff(conn, selection, assembly, manifest, authorize)
 
@@ -383,7 +384,7 @@ class QueueStorage:
 
     def write(self, expected: int, state: str, event: str, *, proof: dict[str, str | int] | None = None,
               check_eject=None) -> int:
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (self.target,)).fetchone()
             current = row[0] if row else 0
