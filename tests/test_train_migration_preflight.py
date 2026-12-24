@@ -12,6 +12,7 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from test_native_creation import ALLOCATION_SCHEMA
+from train_rehearsal_fixture import v3_database
 
 from evolis.storage.database import Database
 from evolis.train.graph import digest
@@ -37,7 +38,7 @@ class PreflightFixture(TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.snapshot = self.root / 'detached.db'
-        self.db = Database.for_profile(self.root)
+        self.db = v3_database(self.root)
         delivery = dict(run_id='1' * 32, head='a' * 40, tag='0.3.29.20261209000000.001')
         car = Car('release-20261209000000-001', delivery['head'], fixed_tag=delivery['tag'])
         proof = dict(landing_sha='c' * 40, promotion_run_id='e' * 32)

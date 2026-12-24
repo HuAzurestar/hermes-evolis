@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 
 from .database import Database
@@ -131,12 +132,12 @@ class QueueStorage:
         self.database = database
         self.target = target
 
-    def read(self, *, detail: bool = False, identity: str = '', require_schema: bool = False, handoff=None,
-             migration_version: int | None = None):
+    def read(self, *, detail: bool | Callable[[sqlite3.Connection], dict | None] = False,
+             identity: str = '', require_schema: bool = False, handoff=None, migration_version: int | None = None):
         """Read all requested components under one committed SQLite snapshot."""
         path = self.database.path
         if migration_version is None and not path.is_file():
-            return _empty() if detail else None
+            return _empty() if detail is True else None
         with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as conn:
             conn.execute('BEGIN')
             if migration_version is not None:
@@ -148,18 +149,23 @@ class QueueStorage:
             ).fetchone():
                 if identity or require_schema:
                     raise OSError('migration_required')
-                return _empty() if detail else None
-            if handoff is not None:
-                return self._handoff(conn, *handoff, authorize=None)
-            if identity:
-                record = load_run(conn, identity)
-                if detail:
-                    view = _snapshot(conn, self.target)
-                    return {'revision': view['revision'], 'record': record, 'tail_holder': view['tail_holder'],
-                            'dispatch': _selection_dispatch(conn, record, view['dispatch'])}
-                return record
-            view = _snapshot(conn, self.target)
-            return view if detail else view['queue']
+                return _empty() if detail is True else None
+            return self._read_record(conn, identity, detail, handoff)
+
+    def _read_record(self, conn, identity, detail: bool | Callable[[sqlite3.Connection], dict | None], handoff):
+        if handoff is not None:
+            return self._handoff(conn, *handoff, authorize=None)
+        if not isinstance(detail, bool):
+            return detail(conn)
+        if identity:
+            record = load_run(conn, identity)
+            if detail:
+                view = _snapshot(conn, self.target)
+                return {'revision': view['revision'], 'record': record, 'tail_holder': view['tail_holder'],
+                        'dispatch': _selection_dispatch(conn, record, view['dispatch'])}
+            return record
+        view = _snapshot(conn, self.target)
+        return view if detail else view['queue']
 
     def _advance(self, conn, view, record, payload):
         choice = record['choice']
@@ -386,22 +392,29 @@ class QueueStorage:
               check_eject=None) -> int:
         with train_transaction(self.database, self.target) as conn:
             conn.execute('BEGIN IMMEDIATE')
-            row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (self.target,)).fetchone()
-            current = row[0] if row else 0
-            if current != expected:
-                raise QueueChanged('Train queue changed; reload and confirm the new revision')
-            if self._reserved(conn, event, state, proof):
-                return current
-            if event in {'eject', 'background_eject'}:
-                self._guard_eject(conn, check_eject)
-            revision = current + 1
-            conn.execute(
-                'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '
-                'ON CONFLICT(target) DO UPDATE SET revision = excluded.revision, state_json = excluded.state_json',
-                (self.target, revision, state),
-            )
-            append_audit(conn, 'merge_train.queue_changed', actor='merge-train', details={
-                'operation': event, 'target': self.target, 'revision': revision,
-                **({'proof': proof} if proof is not None else {}),
-            })
+            return self.commit_queue(conn, expected, state, event, checks=(proof, check_eject))
+
+    def commit_queue(self, conn, expected, state, event, *, checks=(None, None)) -> int:
+        """Share one writer transaction with a fleet command and its receipt."""
+        proof, check_eject = checks
+        if not conn.in_transaction:
+            raise RuntimeError('queue_transaction_required')
+        row = conn.execute('SELECT revision FROM train_queue WHERE target = ?', (self.target,)).fetchone()
+        current = row[0] if row else 0
+        if current != expected:
+            raise QueueChanged('Train queue changed; reload and confirm the new revision')
+        if self._reserved(conn, event, state, proof):
+            return current
+        if event in {'eject', 'background_eject'}:
+            self._guard_eject(conn, check_eject)
+        revision = current + 1
+        conn.execute(
+            'INSERT INTO train_queue (target, revision, state_json) VALUES (?, ?, ?) '
+            'ON CONFLICT(target) DO UPDATE SET revision = excluded.revision, state_json = excluded.state_json',
+            (self.target, revision, state),
+        )
+        append_audit(conn, 'merge_train.queue_changed', actor='merge-train', details={
+            'operation': event, 'target': self.target, 'revision': revision,
+            **({'proof': proof} if proof is not None else {}),
+        })
         return revision
