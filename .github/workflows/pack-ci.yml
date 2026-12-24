@@ -115,4 +115,4 @@ jobs:
         env:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.
           NO_PROXY: localhost,127.0.0.1
-        run: python scripts/run_tests_parallel.py -s tests
+        run: python -m pytest -n auto --dist worksteal --durations=15 tests

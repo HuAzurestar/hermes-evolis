@@ -54,7 +54,7 @@ class RepositoryPackTests(fixture.PlanFixture):
                 self.fail('Bash conditionals must fail explicitly without relying on errexit')
         commands = '\n'.join(step.get('run', '') for step in steps)
         for required in ('scripts/architecture_guard.py', 'scripts/quality_guard.py', '--select S608 --ignore-noqa',
-                         'scripts/run_tests_parallel.py', 'pnpm check:dashboard',
+                         'python -m pytest', 'pnpm check:dashboard',
                          'pnpm --filter @evolis/pi-extension test'):
             if required not in commands:
                 self.fail(required)

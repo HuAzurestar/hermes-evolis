@@ -39,8 +39,7 @@
 python -m pip install -e ".[quality]"
 pre-commit install
 pre-commit run --all-files
-python scripts/run_tests_parallel.py -s tests
-python -m unittest discover -s tests -v
+python -m pytest -n auto --dist worksteal tests
 python -m unittest discover -s tests -p "test_workflow.py" -v
 ```
 

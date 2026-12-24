@@ -31,6 +31,8 @@ quality = [
     "pyright==1.1.402",
     "import-linter==2.3",
     "pre-commit==4.2.0",
+    "pytest==9.2.0",
+    "pytest-xdist==3.9.0",
     # Make keyring's Linux backend analyzable by Pyright on every host.
     "SecretStorage==3.5.0",
 ]
@@ -45,6 +47,9 @@ where = ["src"]
 "evolis.core.cost" = ["model_prices.yaml"]
 # Ship the checked-in Vite build so git-tag installs do not need Node.
 "evolis.surfaces.dashboard" = ["static/react/index.html", "static/react/assets/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
 
 [tool.ruff]
 target-version = "py310"
