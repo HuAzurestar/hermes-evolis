@@ -2,19 +2,20 @@
 
 import hashlib
 import json
+import shutil
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from evolis.storage.database import Database
+from evolis.storage.database import MIGRATIONS, Database
 from evolis.train.graph import digest
 from evolis.train.migration import MigrationSource, reconcile_snapshot
 from evolis.train.rehearsal import Rehearsal, prepare_rehearsal
 from evolis.train.store import preview_migration
 
-__all__ = ['Drill']
+__all__ = ['Drill', 'v3_database']
 
 _SCHEMA = """
 CREATE TABLE fence (target TEXT PRIMARY KEY, owner TEXT, epoch INTEGER NOT NULL, stamp TEXT);
@@ -32,6 +33,15 @@ CREATE TRIGGER no_old_delete BEFORE DELETE ON train_queue
  WHEN EXISTS (SELECT 1 FROM fence WHERE target = OLD.target AND owner IS NOT NULL)
  BEGIN SELECT RAISE(ABORT, 'old_writer_fenced'); END;
 """
+
+
+def v3_database(root: Path) -> Database:
+    """Pin historical preview and allocation drills to the actual pre-fleet schema."""
+    scripts = root / 'v3'
+    scripts.mkdir(parents=True, exist_ok=True)
+    for name in ('0001_foundation.sql', '0002_trajectory_v1.sql', '0003_train_queue.sql'):
+        shutil.copyfile(MIGRATIONS / name, scripts / name)
+    return Database(Database.for_profile(root).path, migrations=scripts)
 
 
 def _owner(db):
@@ -75,7 +85,7 @@ class Drill:
         root = Path(self.tmp.name)
         self.path = root / 'drill.db'
         payload = json.dumps({'nodes': [asdict(node) for node in nodes]})
-        with Database.for_profile(root).connect() as src, closing(sqlite3.connect(self.path)) as dest:
+        with v3_database(root).connect() as src, closing(sqlite3.connect(self.path)) as dest:
             src.execute('INSERT INTO train_queue VALUES (?, ?, ?)', ('develop', 1, payload))
             src.backup(dest)
             dest.execute('PRAGMA journal_mode = DELETE')

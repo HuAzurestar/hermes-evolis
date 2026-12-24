@@ -11,6 +11,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from train_rehearsal_fixture import v3_database
+
 from evolis.storage.database import Database
 from evolis.storage.state import save_run
 from evolis.train.graph import digest
@@ -53,7 +55,7 @@ class ReceiptTests(TestCase):
                            head_sha='b' * 40, base_sha='a' * 40)
 
     def fixture(self, *nodes, records=()) -> dict:
-        database = Database.for_profile(self.root)
+        database = v3_database(self.root)
         with database.connect() as conn, closing(sqlite3.connect(self.copy)) as dest:
             payload = json.dumps({'nodes': [asdict(n) for n in nodes]})
             conn.execute('INSERT INTO train_queue VALUES (?, ?, ?)', ('develop', 1, payload))

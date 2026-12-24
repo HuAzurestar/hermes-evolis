@@ -15,14 +15,18 @@ from evolis.contracts.dashboard_train import (
     ReplaceRun,
     TrainTarget,
 )
+from evolis.contracts.train_fleet import FleetCommand
 from evolis.core.run_store import RunStore
+from evolis.gateway.train_sources import resolve
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
+from evolis.storage.train_fleet import FleetStore
 from evolis.storage.train_queue import QueueStorage
 from evolis.train import single
 from evolis.train.receipts import dispatch_receipt
 from evolis.workflows.merge_train.dispatch import register_source, release_cancelled, reserve_dispatch
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
+from evolis.workflows.merge_train.fleet_control import apply_change
 from evolis.workflows.merge_train.pack_service import pack_local
 from evolis.workflows.merge_train.projections import assembly_view, dag_view
 from evolis.workflows.merge_train.queue import RunNode
@@ -38,6 +42,12 @@ class TrainControl:
         self.root = root
         self.target = target
         self.fleet = Fleet(QueueStorage(Database.for_profile(root), target))
+
+    def control_fleet(self, change: FleetCommand, *, actor: str) -> dict:
+        def verify(run_id: str, version: str) -> RunNode:
+            return resolve(self.root, run_id, version, register_source=register_source)
+
+        return apply_change(FleetStore(self.fleet.storage.database), change, actor, verify)
 
     def read(self, view: str) -> dict:
         return self._project(view, self.fleet.read())

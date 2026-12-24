@@ -269,7 +269,6 @@
     "src/evolis/core/trajectory/trajectory_stats.py",
     "src/evolis/core/workflow.py",
     "src/evolis/storage/blobs.py",
-    "src/evolis/storage/database.py",
     "src/evolis/storage/legacy.py",
     "src/evolis/storage/state.py",
     "src/evolis/surfaces/cli/bootstrap.py",
