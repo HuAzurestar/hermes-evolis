@@ -45,7 +45,7 @@ class FleetTest(unittest.TestCase):
             assert conn.execute('PRAGMA user_version').fetchone() == (2,)
         assert self.fleet.add(0, _car(1)).revision == 1
         with self.database.connect() as conn:
-            assert conn.execute('PRAGMA user_version').fetchone() == (3,)
+            assert conn.execute('PRAGMA user_version').fetchone() == (4,)
 
     def test_reopens_graph_and_replacement_keeps_dependents_blocked_until_completion(self):
         self.fleet.add(0, _car(1))

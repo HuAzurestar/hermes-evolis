@@ -35,10 +35,29 @@ def _graph(parent, scope):
             leaf.add_argument('replacement', help='Existing delivery Run ID')
 
 
+def _fleet(actions, scope):
+    group = actions.add_parser('fleet', help='Independent trains in this Profile').add_subparsers(required=True)
+    for name in ('show', 'sources', 'apply'):
+        leaf = group.add_parser(name)
+        scope(leaf)
+        leaf.add_argument('--output', choices=('text', 'json'), default='text')
+        leaf.set_defaults(train_operation='fleet', fleet_action=name, train_parser=leaf, target='develop')
+        if name == 'apply':
+            leaf.add_argument('command_json', help='A controlTrainFleet JSON body, including revision and key')
+        elif name == 'show':
+            for key in ('train-id', 'project', 'profile-id'):
+                leaf.add_argument('--' + key, default='')
+        else:
+            for key in ('project', 'issue', 'keyword', 'cursor'):
+                leaf.add_argument('--' + key, default='')
+            leaf.add_argument('--limit', type=int, default=25)
+
+
 def add_train_parser(commands, scope):
     train = commands.add_parser('train', help='Manage the manual release train')
     actions = train.add_subparsers(required=True)
     _graph(actions, scope)
+    _fleet(actions, scope)
     for name in ('dag', 'assembly', 'operations'):
         group = actions.add_parser(name, help='Read the local train ' + name).add_subparsers(required=True)
         command = _leaf(group, 'show', 'Read committed local state', scope)

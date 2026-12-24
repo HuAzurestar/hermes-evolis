@@ -61,6 +61,72 @@
         "title": "AddDependency",
         "type": "object"
       },
+      "AddFleetSource": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "add",
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "no_pack": {
+            "default": false,
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "priority": {
+            "default": 0,
+            "maximum": 100,
+            "minimum": -100,
+            "title": "Priority",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "run_id",
+          "version"
+        ],
+        "title": "AddFleetSource",
+        "type": "object"
+      },
       "AddRun": {
         "additionalProperties": false,
         "properties": {
@@ -1601,6 +1667,74 @@
         "title": "ConfigTrain",
         "type": "object"
       },
+      "CreateFleetTrain": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "create",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "profiles": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Profiles",
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Projects",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "develop",
+                  "main"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "action",
+          "name"
+        ],
+        "title": "CreateFleetTrain",
+        "type": "object"
+      },
       "DaemonStatus": {
         "additionalProperties": false,
         "properties": {
@@ -2172,6 +2306,82 @@
         "title": "DispatchTrain",
         "type": "object"
       },
+      "EditFleetTrain": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "edit",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "profiles": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Profiles",
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Projects",
+            "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "develop",
+                  "main"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "action",
+          "name",
+          "train_id",
+          "target",
+          "projects",
+          "profiles"
+        ],
+        "title": "EditFleetTrain",
+        "type": "object"
+      },
       "EjectTrain": {
         "additionalProperties": false,
         "properties": {
@@ -2546,6 +2756,323 @@
           "queue_source_run_ids"
         ],
         "title": "FirstBatchComparison",
+        "type": "object"
+      },
+      "FleetDependencies": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "dependencies",
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "run_id",
+          "after"
+        ],
+        "title": "FleetDependencies",
+        "type": "object"
+      },
+      "FleetEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "batches": {
+            "items": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Batches",
+            "type": "array"
+          },
+          "legacy": {
+            "title": "Legacy",
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/FleetNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "pause_reason": {
+            "title": "Pause Reason",
+            "type": "string"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "profiles": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "ready": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Ready",
+            "type": "array"
+          },
+          "reservation": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reservation"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "develop",
+                  "main"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "target_busy": {
+            "title": "Target Busy",
+            "type": "boolean"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "train_id",
+          "name",
+          "target",
+          "revision",
+          "legacy",
+          "projects",
+          "profiles",
+          "paused",
+          "pause_reason",
+          "reservation",
+          "target_busy",
+          "ready",
+          "batches",
+          "nodes"
+        ],
+        "title": "FleetEntry",
+        "type": "object"
+      },
+      "FleetNode": {
+        "additionalProperties": false,
+        "properties": {
+          "after": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "After",
+            "type": "array"
+          },
+          "blocked_by": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Blocked By",
+            "type": "array"
+          },
+          "fixed_tag": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fixed Tag"
+          },
+          "head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "priority": {
+            "title": "Priority",
+            "type": "integer"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "completed",
+              "landed",
+              "ejected",
+              "replaced"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "after",
+          "status",
+          "fixed_tag",
+          "head",
+          "no_pack",
+          "priority",
+          "blocked_by"
+        ],
+        "title": "FleetNode",
+        "type": "object"
+      },
+      "FleetReceipt": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "edit",
+              "pause",
+              "resume",
+              "add",
+              "dependencies",
+              "reserve",
+              "release"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "operation_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation_id",
+          "train_id",
+          "revision",
+          "action"
+        ],
+        "title": "FleetReceipt",
+        "type": "object"
+      },
+      "FleetView": {
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "const": "HuAzurestar/hermes-evolis",
+            "title": "Repository",
+            "type": "string"
+          },
+          "trains": {
+            "items": {
+              "$ref": "#/components/schemas/FleetEntry"
+            },
+            "title": "Trains",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repository",
+          "trains"
+        ],
+        "title": "FleetView",
         "type": "object"
       },
       "FrictionCount": {
@@ -3226,6 +3753,37 @@
           "status"
         ],
         "title": "HostApprovalResult",
+        "type": "object"
+      },
+      "HostObservation": {
+        "additionalProperties": false,
+        "description": "Committed observations, never a liveness probe or permission to resume.",
+        "properties": {
+          "binding": {
+            "enum": [
+              "unbound",
+              "bound",
+              "ended"
+            ],
+            "title": "Binding",
+            "type": "string"
+          },
+          "delivery": {
+            "enum": [
+              "unknown",
+              "accepted",
+              "consumed",
+              "rejected"
+            ],
+            "title": "Delivery",
+            "type": "string"
+          }
+        },
+        "required": [
+          "binding",
+          "delivery"
+        ],
+        "title": "HostObservation",
         "type": "object"
       },
       "Hotspot": {
@@ -4212,6 +4770,46 @@
         "title": "Pause",
         "type": "object"
       },
+      "PauseFleetTrain": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "pause",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "reason"
+        ],
+        "title": "PauseFleetTrain",
+        "type": "object"
+      },
       "PlanRun": {
         "additionalProperties": false,
         "properties": {
@@ -4688,6 +5286,45 @@
         "title": "ReleaseDispatch",
         "type": "object"
       },
+      "ReleaseFleetTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "release",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "reservation": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Reservation",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "reservation"
+        ],
+        "title": "ReleaseFleetTarget",
+        "type": "object"
+      },
       "ReleaseNotice": {
         "additionalProperties": false,
         "properties": {
@@ -4916,6 +5553,39 @@
         "title": "ReplaceRun",
         "type": "object"
       },
+      "ReserveFleetTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "reserve",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action"
+        ],
+        "title": "ReserveFleetTarget",
+        "type": "object"
+      },
       "RestartReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -4971,6 +5641,39 @@
           "action"
         ],
         "title": "Resume",
+        "type": "object"
+      },
+      "ResumeFleetTrain": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "resume",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action"
+        ],
+        "title": "ResumeFleetTrain",
         "type": "object"
       },
       "RollbackReceipt": {
@@ -6933,6 +7636,185 @@
           "no_pack"
         ],
         "title": "SetPolicy",
+        "type": "object"
+      },
+      "SourceCapabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "observe": {
+            "title": "Observe",
+            "type": "boolean"
+          },
+          "resume": {
+            "title": "Resume",
+            "type": "boolean"
+          },
+          "revalidate": {
+            "title": "Revalidate",
+            "type": "boolean"
+          },
+          "search_scope": {
+            "const": "profile",
+            "title": "Search Scope",
+            "type": "string"
+          },
+          "sort": {
+            "const": "run_id",
+            "title": "Sort",
+            "type": "string"
+          },
+          "wake": {
+            "title": "Wake",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "search_scope",
+          "sort",
+          "observe",
+          "wake",
+          "resume",
+          "revalidate"
+        ],
+        "title": "SourceCapabilities",
+        "type": "object"
+      },
+      "SourceItem": {
+        "additionalProperties": false,
+        "properties": {
+          "branch": {
+            "pattern": "^release-[0-9]{14}-[0-9a-f]{3}$",
+            "title": "Branch",
+            "type": "string"
+          },
+          "fixed_tag": {
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]{14}\\.[0-9a-f]{3}$",
+            "title": "Fixed Tag",
+            "type": "string"
+          },
+          "head": {
+            "pattern": "^[a-f0-9]{40}$",
+            "title": "Head",
+            "type": "string"
+          },
+          "host": {
+            "$ref": "#/components/schemas/HostObservation"
+          },
+          "identifier": {
+            "pattern": "^([A-Z0-9]{1,64}-[0-9]{1,20})?$",
+            "title": "Identifier",
+            "type": "string"
+          },
+          "issue_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Issue Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "run",
+            "title": "Kind",
+            "type": "string"
+          },
+          "project_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Project Id",
+            "type": "string"
+          },
+          "repository": {
+            "const": "HuAzurestar/hermes-evolis",
+            "title": "Repository",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 160,
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "workflow_id": {
+            "const": "evolis-development",
+            "title": "Workflow Id",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "run_id",
+          "revision",
+          "workflow_id",
+          "workspace_id",
+          "project_id",
+          "issue_id",
+          "identifier",
+          "title",
+          "repository",
+          "branch",
+          "fixed_tag",
+          "head",
+          "version",
+          "host"
+        ],
+        "title": "SourceItem",
+        "type": "object"
+      },
+      "SourcePage": {
+        "additionalProperties": false,
+        "properties": {
+          "capabilities": {
+            "$ref": "#/components/schemas/SourceCapabilities"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SourceItem"
+            },
+            "maxItems": 100,
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "source_version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Source Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "capabilities",
+          "source_version"
+        ],
+        "title": "SourcePage",
         "type": "object"
       },
       "SubprocessStatus": {
@@ -18545,6 +19427,394 @@
         ]
       }
     },
+    "/api/v1/profiles/{profile}/train/fleet": {
+      "get": {
+        "description": "Read trains, dependencies and plans without dispatch.",
+        "operationId": "getTrainFleet",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stable train ID.",
+            "in": "query",
+            "name": "train_id",
+            "required": false,
+            "schema": {
+              "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project membership filter.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Profile membership filter, never a storage selector.",
+            "in": "query",
+            "name": "profile_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetView"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      },
+      "post": {
+        "description": "Revisioned operator change. Does not start a Run or land a batch.",
+        "operationId": "controlTrainFleet",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "add": "#/components/schemas/AddFleetSource",
+                    "create": "#/components/schemas/CreateFleetTrain",
+                    "dependencies": "#/components/schemas/FleetDependencies",
+                    "edit": "#/components/schemas/EditFleetTrain",
+                    "pause": "#/components/schemas/PauseFleetTrain",
+                    "release": "#/components/schemas/ReleaseFleetTarget",
+                    "reserve": "#/components/schemas/ReserveFleetTarget",
+                    "resume": "#/components/schemas/ResumeFleetTrain"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateFleetTrain"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EditFleetTrain"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PauseFleetTrain"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ResumeFleetTrain"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AddFleetSource"
+                  },
+                  {
+                    "$ref": "#/components/schemas/FleetDependencies"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReserveFleetTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ReleaseFleetTarget"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
     "/api/v1/profiles/{profile}/train/graph": {
       "get": {
         "description": "Read the Run DAG, lifecycle and downstream start candidates.",
@@ -20192,6 +21462,185 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/sources": {
+      "get": {
+        "description": "Operator: search local hot-test candidate Runs, ordered by Run ID.",
+        "operationId": "getTrainSources",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project UUID.",
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Issue key or UUID.",
+            "in": "query",
+            "name": "issue",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Search the entire Profile before pagination.",
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Cursor for this search snapshot.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of candidates.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourcePage"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/updates": {
