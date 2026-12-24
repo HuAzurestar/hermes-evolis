@@ -6,6 +6,7 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
 from .train_board import NativeDispatchReceipt, board_operations
+from .train_fleet import fleet_operations
 
 __all__ = ['AddDependency', 'AddRun', 'AttachRun', 'ConfigTrain', 'DispatchReceipt', 'DispatchTrain', 'EjectTrain',
            'GraphEdit', 'PackReceipt', 'PackTrain', 'Pause', 'PauseTrain', 'PlanRun', 'RemoveRun', 'ReplaceRun',
@@ -230,6 +231,7 @@ class DispatchReceipt(WireModel):
 
 def train_operations(operation, parameter):
     board_operations(operation, parameter)
+    fleet_operations(operation, parameter)
     target = [parameter('target', TrainTarget, default='develop', description='Promotion target.')]
     for path, name, description, view in (
         ('graph', 'getTrainGraph', 'Read the Run DAG, lifecycle and downstream start candidates.', TrainGraph),

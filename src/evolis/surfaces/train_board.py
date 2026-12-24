@@ -23,7 +23,9 @@ from evolis.contracts.train_board import (
 )
 from evolis.core.run_store import RunStore
 from evolis.core.workflow import read_workflow_definition
+from evolis.gateway.train_sources import search
 from evolis.storage.database import Database
+from evolis.storage.train_fleet import FleetStore
 from evolis.storage.train_queue import QueueChanged, QueueStorage
 from evolis.train.graph import HEAT, assembly, digest, project, validate
 from evolis.train.overtake import select_first
@@ -31,6 +33,7 @@ from evolis.train.preview import compare_first
 from evolis.train.receipts import dispatch_receipt
 from evolis.train.start import StartJournal
 from evolis.workflows.merge_train.fleet import Fleet
+from evolis.workflows.merge_train.fleet_control import fleet_view
 from evolis.workflows.merge_train.queue import RunNode
 
 __all__ = ['TrainBoard']
@@ -58,6 +61,15 @@ def _check_preview(edit, plan):
 
 
 class TrainBoard:
+    @staticmethod
+    def fleet(root: Path, **filters) -> dict:
+        # No legacy DAG initialization, upgrade or implicit default on an empty Profile.
+        return fleet_view(FleetStore(Database.for_profile(root)), **filters)
+
+    @staticmethod
+    def search_sources(root: Path, **filters) -> dict:
+        return search(root, **filters).model_dump(mode='json')
+
     def __init__(self, root: Path):
         self.root = root
         self.storage = QueueStorage(Database.for_profile(root), 'develop')

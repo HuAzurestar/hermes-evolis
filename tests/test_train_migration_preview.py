@@ -10,6 +10,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+from train_rehearsal_fixture import v3_database
+
 from evolis.storage.database import Database
 from evolis.storage.state import save_run
 from evolis.storage.train_queue import QueueStorage
@@ -36,7 +38,7 @@ class PreviewTests(TestCase):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.db = Database.for_profile(self.root)
+        self.db = v3_database(self.root)
         self.fleet = Fleet(QueueStorage(self.db, 'develop'))
         self.copy = self.root / 'backup #1.db'
 

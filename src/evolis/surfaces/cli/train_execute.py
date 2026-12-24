@@ -5,7 +5,7 @@ import json
 import sqlite3
 import sys
 
-from pydantic import ValidationError
+from pydantic import RootModel, ValidationError
 
 from evolis.contracts.dashboard_train import (
     AddDependency,
@@ -23,6 +23,7 @@ from evolis.contracts.dashboard_train import (
     ReplaceRun,
     Resume,
 )
+from evolis.contracts.train_fleet import FleetCommand, FleetView
 from evolis.surfaces.train_board import TrainBoard
 from evolis.surfaces.train_control import TrainControl
 from evolis.workflows.merge_train.fleet import QueueChanged
@@ -44,6 +45,17 @@ def _board(control, args):
     if args.train_operation == 'operations':
         return board.operation(args.operation_id)
     return board.dag() if args.train_operation == 'dag' else board.assembly()
+
+
+def _fleet(control, args):
+    if args.fleet_action == 'apply':
+        request = RootModel[FleetCommand].model_validate_json(args.command_json).root
+        return control.control_fleet(request, actor='cli-operator')
+    if args.fleet_action == 'sources':
+        return TrainBoard.search_sources(control.root, project=args.project, issue=args.issue, keyword=args.keyword,
+                                         cursor=args.cursor, limit=args.limit)
+    view = TrainBoard.fleet(control.root, train_id=args.train_id, project=args.project, profile_id=args.profile_id)
+    return FleetView.model_validate(view).model_dump(mode='json')
 
 
 def _command(control, args: argparse.Namespace) -> dict:
@@ -87,7 +99,8 @@ def _configure_or_dispatch(control, args):
 def train_command(args: argparse.Namespace, profile_root) -> int:
     root = profile_root(args, args.train_parser)
     try:
-        result = _command(TrainControl(root, args.target), args)
+        control = TrainControl(root, args.target)
+        result = _fleet(control, args) if args.train_operation == 'fleet' else _command(control, args)
     except (ValidationError, QueueChanged, OSError, ValueError, sqlite3.Error) as error:
         if isinstance(error, ValidationError):
             message = 'Invalid train arguments'

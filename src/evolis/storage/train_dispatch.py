@@ -192,6 +192,14 @@ def _verify_selection(conn, manifest, stamp, epoch):
         raise QueueChanged('native_pack_superseded')
 
 
+def _check_fleet_lock(conn, target):
+    # Historical rehearsal databases precede fleet reservations.
+    if (conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='train_locks'").fetchone()
+            and conn.execute('SELECT 1 FROM train_locks WHERE repository = ? AND target = ?',
+                             ('HuAzurestar/hermes-evolis', target)).fetchone()):
+        raise QueueChanged('target_reserved')
+
+
 def _check_edit(conn, target, expected):
     board = load_run(conn, 'train-board:' + target)
     edit = board.get('last_edit', 0) if board else 0
@@ -253,6 +261,7 @@ class DispatchIndex:
         pack_checkout, unchanged = native
         with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
+            _check_fleet_lock(conn, target)
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if active is not None and active['phase'] not in {'completed', 'released'}:
