@@ -144,8 +144,7 @@ function useDashboardLocation() {
 export default function App() {
   const location = useDashboardLocation();
   const route = parseRoute(location.split("?", 1)[0]);
-  // From Runs, warm only the scoped read-only graph. Never prefetch mutations,
-  // planning, or information for an unselected Profile.
+  // Only warm the scoped read-only fleet, never operator sources or commands.
   const fromRuns = route?.page === "runs" ? route.profile : undefined;
   useEffect(() => {
     if (fromRuns && !document.hidden)

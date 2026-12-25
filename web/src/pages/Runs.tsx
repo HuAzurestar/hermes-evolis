@@ -116,12 +116,19 @@ export default function Runs({
       ),
   );
   if (sort) rows.sort((a, b) => compareRows(sort, a, b));
-  const current = (rows.find((row) => row.values.ID === selected) ?? rows.at(0))
-    ?.run;
+  const fromTrain =
+    !!selected &&
+    /^[a-f0-9]{32}$/.test(selected) &&
+    new URLSearchParams(window.location.search).has("train");
+  const current = (
+    rows.find((row) => row.values.ID === selected) ??
+    (fromTrain ? undefined : rows.at(0))
+  )?.run;
   function select(id: string) {
     setSelected(id);
     hide(false);
     const url = new URL(window.location.href);
+    url.searchParams.delete("train");
     url.searchParams.set("selected", id);
     window.history.replaceState(null, "", url);
   }
@@ -130,6 +137,12 @@ export default function Runs({
   return (
     <section className="space-y-2">
       <RunFilters root={root} search={search} />
+      {fromTrain && !current && (
+        <p role="status">
+          所选 Run 未在当前列表中，请加载更多或清除筛选。{" "}
+          <a href={href(selected)}>查看此 Run 的完整轨迹 →</a>
+        </p>
+      )}
       <div className="workbench run-desk" data-closed={hidden || !current}>
         <div className="min-w-0 space-y-2">
           <div
