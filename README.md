@@ -75,4 +75,6 @@ v0.3 提供统一交互内核与网页审批、Workflow Config、项目上下文
 
 ## 许可
 
-Evolis 采用非商业源码许可与单独商业授权的双许可模式。[PolyForm Noncommercial License 1.0.0](LICENSE)（`PolyForm-Noncommercial-1.0.0`）允许依条款为非商业目的及许可列举的个人用途使用、修改和分发。未经单独授权，不得将软件用于该许可证不允许的商业用途（包括商业盈利）。如需商业授权，请联系[仓库维护者](https://github.com/HuAzurestar)。完整的许可范围与条件以 [LICENSE](LICENSE) 为准；此许可不改变 Hermes Agent 或第三方组件各自的许可。
+Evolis 采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（SPDX 标识符：`LicenseRef-MITNC-1.0`）。除第 2 节定义的排除主体外，任何个人或实体均可依照许可条款自由使用、复制、修改、合并、发布、分发、再许可及销售本软件。
+
+排除主体包括 Anthropic, PBC 及其关联实体、代表它们行事的人员，以及这些实体自行运营或由他人代为运营的自动化系统和模型等。再分发、再许可和衍生作品仍须遵守第 2 节。完整的许可范围与条件以 [LICENSE](LICENSE) 为准。本许可不改变 Hermes Agent 或第三方组件各自的许可。
