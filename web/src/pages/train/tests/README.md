@@ -1,4 +1,19 @@
-# Train workbench checks (POLA-241)
+# Train v10 (POLA-274, slice 3)
+
+Run `pnpm -C web test` and `pnpm -C web build`. Use a disposable lab under the Run worktree, with `REPO` set to the checkout and `PYTHON` to an isolated candidate interpreter with Playwright. `TRAIN_CHROMIUM` may point at its matching Chromium executable.
+
+```sh
+mkdir -p home/.hermes tmp
+env -i PATH="$PATH" HOME="$PWD/home" HERMES_HOME="$PWD/home/.hermes" TMPDIR="$PWD/tmp" PYTHONPATH="$REPO/tests" TRAIN_CHROMIUM="$TRAIN_CHROMIUM" "$PYTHON" -B "$REPO/web/src/pages/train/tests/v10_browser.py" fresh-output
+```
+
+Compare `reference` (unaltered HTML, frames 37, 21, 1, 7) and `actual` for each scene in `trace.json`. The trace includes PNG hashes, panel bounds, HTTP paths, revisioned commands and SQLite-backed readbacks. This is a structural and visual comparison, not a pixel-equality claim. The three viewports use the production route under a loopback operator proxy. Only disposable fixture Runs and upstream pin registration are used; dispatch and protected writes are not tested.
+
+- The global shell stays responsive and respects the Dashboard theme; no playback, architecture tabs, voice or mock controls. At 960px the header wraps and graph nodes narrow. Large graphs scroll inside their own map. The panel stops growing at 1640px.
+- A new train opens the blank composer directly. The repository is fixed, a target is optional, and the connector lists only hot-test Runs. Projects are UUIDs and Profile bindings are membership metadata. Cursor pagination has no invented total. Saves use separate CAS writes, never dispatch.
+- The actual four-item diamond has one solo and a server-planned group, not the demo's two shipped packs. Only confirmed pins are shown; no synthetic progress or receipts. Nodes without a loaded workbench title fall back to their ID. The DAG shows actual dependencies and the inspector links to the global Runs list. If the selected Run is outside the loaded page, no unrelated detail is auto-selected.
+
+# Historical Train workbench checks (POLA-241, pre-v10 only)
 
 Run `pnpm --filter @evolis/dashboard test` for the projection, transport/readback,
 DAG and project/train fixture isolation checks. `Train.tsx` binds the live v1 read and operator write adapters. Without operator CSRF the desk is read-only. Simulation has neither a transport nor a query client.
