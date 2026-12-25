@@ -174,6 +174,17 @@ class HermesShim:
             except OSError:
                 raise ShimError('Evolis daemon connection interrupted; request was not retried.') from None
 
+    def forward(self, params: dict[str, Any]) -> Any:
+        """One native host call. Never cache a capability or retry an uncertain write."""
+        if params.get('kind') == 'tool':
+            context = {key: params[key] for key in ('session_id', 'route', 'turn_id', 'call_id', 'capability')}
+            body = self._request('tool.proxy', dict(context=context, name=params['name'], arguments=params['facts']))
+        else:
+            body = self._request('host.forward', params)
+        if body.keys() != {'output'}:
+            raise ShimError(_INVALID)
+        return body['output']
+
     def tools(self, *, session_id: str, turn_id: str) -> list[dict[str, Any]]:
         """Load a catalog for a new host tool snapshot; offline uses last good data."""
         path = self.local_dir / 'catalog.json'

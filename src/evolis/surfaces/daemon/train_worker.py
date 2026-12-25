@@ -3,9 +3,12 @@
 import asyncio
 import logging
 import sqlite3
+from contextlib import suppress
 from pathlib import Path
-from threading import Event, Thread
+from threading import Thread
+from time import time
 
+from evolis.gateway.train_wake import listen_train
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
@@ -19,24 +22,42 @@ from evolis.workflows.merge_train.dispatch import (
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 
+from .train_schedule import Schedule, approval_deadline
+
 __all__ = ['prepack_loop']
 
 _LOG = logging.getLogger(__name__)
-_INTERVAL = 5
+_RETRY = 15
+_Job = tuple[int, tuple[str, ...], str]
 
 
-def _pack(root: Path, fleet: Fleet, revision: int, batch: tuple[str, ...], done: Event) -> None:
-    try:
-        pack_local(root, fleet, revision, batch, background=True)
-    except (OSError, RuntimeError, ValueError, sqlite3.Error):
-        _LOG.warning('Speculative train pack could not finish (queue revision %s)', revision)
-    finally:
-        done.set()
+async def _pack(root: Path, fleet: Fleet, job: _Job) -> bool:
+    revision, batch, _ = job
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def run() -> None:
+        success = False
+        try:
+            pack_local(root, fleet, revision, batch, background=True)
+            success = True
+        except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            _LOG.warning('Speculative train pack could not finish (queue revision %s)', revision)
+        finally:
+            with suppress(RuntimeError):  # Daemon stopped during packing.
+                loop.call_soon_threadsafe(finish, success)
+
+    def finish(success: bool) -> None:
+        if not done.done():
+            done.set_result(success)
+
+    Thread(target=run, daemon=True, name='train-prepack').start()
+    return await done
 
 
-def _job(root: Path, fleet: Fleet, snapshot: QueueSnapshot) -> tuple[tuple[str, ...], str]:
+def _job(root: Path, fleet: Fleet, snapshot: QueueSnapshot, *, dispatch=None) -> tuple[tuple[str, ...], str]:
     if not snapshot.state.paused:
-        row = DispatchIndex(fleet.storage.database).last_dispatch('develop')
+        row = dispatch if dispatch is not None else DispatchIndex(fleet.storage.database).last_dispatch('develop')
         if row and row['phase'] in {'pending_promotion', 'released'} and not row.get('rollback'):
             if requires_native_pack(row):
                 return (), ''
@@ -69,29 +90,40 @@ def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
     return snapshot
 
 
+def _decide(root: Path, fleet: Fleet, last: _Job | None) -> tuple[_Job | None, set[str], float | None]:
+    view = _refresh(root, fleet)
+    row = {}
+    linked = {n.run_id for n in view.state.nodes if n.status == 'pending' and not n.placeholder}
+    if not view.state.paused:
+        row = DispatchIndex(fleet.storage.database).last_dispatch('develop') or {}
+        linked.update(row[k] for k in ('promotion_run_id', 'pack_run_id') if row.get(k))
+    batch, base = _job(root, fleet, view, dispatch=row)
+    deadline = approval_deadline(root, linked) if linked else None
+    if batch and (view.revision, batch, base) != last:
+        by_id = {node.run_id: node for node in view.state.nodes}
+        checked = check_batch(root, tuple(by_id[key] for key in batch))
+        if (not base or checked == base) and fleet.read().revision == view.revision:
+            return (view.revision, batch, base), linked, deadline
+    return None, linked, deadline
+
+
 async def prepack_loop(root: Path) -> None:
     fleet = Fleet(QueueStorage(Database.for_profile(root), 'develop'))
-    last: tuple[int, tuple[str, ...], str] | None = None
-    done = Event()
-    done.set()
-    while True:
-        if done.is_set():
+    last: _Job | None = None
+    schedule = Schedule()
+    with listen_train(fleet.storage.database.path.parent, schedule.receive):
+        while True:
             try:
-                view = await asyncio.to_thread(_refresh, root, fleet)
-                batch, base = await asyncio.to_thread(_job, root, fleet, view)
-                if batch and (view.revision, batch, base) != last:
-                    by_id = {node.run_id: node for node in view.state.nodes}
-                    checked = await asyncio.to_thread(check_batch, root, tuple(by_id[key] for key in batch))
-                    if (base and checked != base) or (await asyncio.to_thread(fleet.read)).revision != view.revision:
-                        batch = ()
+                job, schedule.watched, schedule.deadline = await asyncio.to_thread(_decide, root, fleet, last)
+                if job:
+                    if await _pack(root, fleet, job):
+                        last = job
+                    else:
+                        schedule.deadline = min(schedule.deadline or float('inf'), time() + _RETRY)
             except LandingBlocked:
                 _LOG.warning('Speculative batch held for source or target reconciliation')
             except (OSError, RuntimeError, ValueError, sqlite3.Error):
                 _LOG.warning('Could not read the speculative train queue')
-            else:
-                if batch and (view.revision, batch, base) != last:
-                    last = view.revision, batch, base
-                    done.clear()
-                    Thread(target=_pack, args=(root, fleet, view.revision, batch, done),
-                           daemon=True, name='train-prepack').start()
-        await asyncio.sleep(_INTERVAL)
+                schedule.deadline = time() + _RETRY
+            await asyncio.sleep(0)
+            await schedule.wait()

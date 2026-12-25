@@ -39,11 +39,11 @@
 python -m pip install -e ".[quality]"
 pre-commit install
 pre-commit run --all-files
-python -m unittest discover -s tests -v
-python -m unittest discover -s tests -p "test_workflow.py" -v
+python -m pytest -n auto --dist worksteal tests
+python -m pytest tests/test_workflow.py -v
 ```
 
-定向测试时，将 `test_workflow.py` 换成上表对应的测试文件名。
+全量测试由 pytest-xdist 自动分配并行进程。要像 CI 一样列出最慢的 15 项，在命令中加上 `--durations=15`。定向测试时，将 `test_workflow.py` 换成上表对应的测试文件名。
 
 ## 代码守卫
 

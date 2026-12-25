@@ -7,6 +7,7 @@ from typing import Any
 
 from .database import Database
 from .state import append_audit, load_run, save_run
+from .train_events import train_transaction
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
            'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
@@ -191,6 +192,14 @@ def _verify_selection(conn, manifest, stamp, epoch):
         raise QueueChanged('native_pack_superseded')
 
 
+def _check_fleet_lock(conn, target):
+    # Historical rehearsal databases precede fleet reservations.
+    if (conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='train_locks'").fetchone()
+            and conn.execute('SELECT 1 FROM train_locks WHERE repository = ? AND target = ?',
+                             ('HuAzurestar/hermes-evolis', target)).fetchone()):
+        raise QueueChanged('target_reserved')
+
+
 def _check_edit(conn, target, expected):
     board = load_run(conn, 'train-board:' + target)
     edit = board.get('last_edit', 0) if board else 0
@@ -227,7 +236,7 @@ class DispatchIndex:
             return load_run(conn, identity)
 
     def record_pack(self, pack_id: str, manifest: dict[str, Any], *, cache_key: str | None = None) -> None:
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, manifest.get('target')) as conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-pack:' + pack_id
             if load_run(conn, identity) is not None:
@@ -250,8 +259,9 @@ class DispatchIndex:
 
     def _dispatch(self, target, revision, manifest, native, board_edit):
         pack_checkout, unchanged = native
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
+            _check_fleet_lock(conn, target)
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if active is not None and active['phase'] not in {'completed', 'released'}:
@@ -287,7 +297,7 @@ class DispatchIndex:
 
     def release_pending(self, target: str, pack_id: str, revision: int, *, owner: str | None) -> dict[str, Any]:
         """Compare the exact owner, which the workflow must verify before calling."""
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
@@ -310,7 +320,7 @@ class DispatchIndex:
 
     def bind(self, target: str, pack_id: str, promotion_run_id: str, *, expected=None,
              recheck=None) -> dict[str, Any]:
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
@@ -341,7 +351,7 @@ class DispatchIndex:
         if smoke.get('status') not in {'passed', 'failed'} or smoke.get('fixed_tag') != active['version']:
             raise ValueError('Missing terminal smoke for the fixed train tag')
         phase = 'completed' if smoke['status'] == 'passed' else 'post_smoke_failed'
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             outcome_id = 'train-outcome:' + pack_id
             if previous := load_run(conn, outcome_id):
@@ -365,7 +375,7 @@ class DispatchIndex:
                 rollback: dict[str, str]) -> dict[str, Any]:
         target = active['target']
         identity = 'train-dispatch:' + target
-        with self.database.connect() as conn, conn:
+        with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             if active['phase'] != 'post_smoke_failed' or load_run(conn, identity) != active:
                 raise QueueChanged('Failed dispatch changed before rollback reconciliation')

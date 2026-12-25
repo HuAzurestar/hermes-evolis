@@ -80,6 +80,7 @@ from .read_integrations import get_configuration as get_integration_configuratio
 from .read_integrations import save_configuration as save_integration_configuration
 from .read_profiles import list_profiles
 from .read_projects import edit_project, get_project_editor, list_projects, resolve_project_resources
+from .read_system import SystemReading, read_system
 from .read_tasks import evidence_preview, get_task
 from .release_status import check_updates, get_updates, install_update
 from .stream import invalidation_stream
@@ -117,6 +118,11 @@ def _read_endpoint(path: str, handler: Callable, model: type[wire.WireModel] | N
 
 
 def _read_result(model, result):
+    if isinstance(result, SystemReading):
+        response = _json_result(model, result.panel)
+        if response.status_code == HTTPStatus.OK:
+            response.headers.update(result.headers())
+        return response
     for variant, media in _VARIANTS.get(model, ()):
         if isinstance(result, variant):
             response = _json_result(variant, result)
@@ -227,7 +233,7 @@ for _path, _operation, _handler, _model in (
      wire.TrajectoryEventPage),
     ('/insights', 'getInsights', lambda views, board, params: reads.insights(views, params, pricing=board.pricing),
      wire.HealthInsights),
-    ('/system', 'getSystem', lambda views, dashboard, _params: reads.system(views, dashboard), wire.SystemPanel),
+    ('/system', 'getSystem', lambda views, dashboard, _params: read_system(views, dashboard), wire.SystemPanel),
     ('/events', 'subscribeInvalidations', invalidation_stream, None),
 ):
     router.add_api_route(_PREFIX + _path, _read_endpoint(_PREFIX + _path, _handler, _model), methods=['GET'],

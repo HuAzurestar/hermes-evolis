@@ -85,7 +85,7 @@ jobs:
         env:
           # Use fixture loopback traffic directly even on runners configured with HTTP proxies.
           NO_PROXY: localhost,127.0.0.1
-        run: python -m unittest discover -s tests -v
+        run: python -m pytest -n auto --dist worksteal --durations=15 tests
 
       - name: Exercise the installed React Dashboard in Chromium
         env:

@@ -269,7 +269,6 @@
     "src/evolis/core/trajectory/trajectory_stats.py",
     "src/evolis/core/workflow.py",
     "src/evolis/storage/blobs.py",
-    "src/evolis/storage/database.py",
     "src/evolis/storage/legacy.py",
     "src/evolis/storage/state.py",
     "src/evolis/surfaces/cli/bootstrap.py",
@@ -307,7 +306,7 @@
     "src/evolis/workflows/release_promote/release_promotion.py"
   ],
   "oversized_files": {
-    "src/evolis/_plugin/__init__.py": 991,
+    "src/evolis/_plugin/__init__.py": 977,
     "src/evolis/adapters/hermes/lifecycle_legacy.py": 608,
     "src/evolis/connectors/git/workspace.py": 549,
     "src/evolis/connectors/github/github_delivery.py": 778,

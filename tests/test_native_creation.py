@@ -15,8 +15,10 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+from train_rehearsal_fixture import v3_database
+
 from evolis.storage import native_creation as ledger
-from evolis.storage.database import MIGRATIONS, Database
+from evolis.storage.database import Database
 from evolis.storage.train_queue import QueueStorage
 from evolis.train.store import SQLiteObservation, preview_migration
 from evolis.workflows.merge_train.fleet import Fleet
@@ -86,8 +88,9 @@ class AllocationTests(TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / 'private.sqlite3'
-        with Database(self.path).connect() as db:
+        private = v3_database(Path(tmp.name))
+        self.path = private.path
+        with private.connect() as db:
             _check(db.execute('PRAGMA journal_mode').fetchone() == ('wal',))
             _check(not db.execute("SELECT 1 FROM sqlite_master WHERE name='native_start_allocations'").fetchone())
             db.execute(ALLOCATION_SCHEMA)
@@ -298,17 +301,17 @@ def _require_fixture_schema(db):
 
 
 class MigrationTests(TestCase):
-    """Drive the real upgrader with a private script; the default writer remains v3-only."""
+    """Drive the real upgrader with a private script; the shipped v4 never installs allocations."""
 
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
-        self.old = Database(self.root / 'source.db')
+        self.old = v3_database(self.root)
         self.queue = QueueStorage(self.old, 'develop')
         Fleet(self.queue).add(0, RunNode('legacy', None, placeholder=True))
         self.scripts = self.root / 'scripts'
-        shutil.copytree(MIGRATIONS, self.scripts)
+        shutil.copytree(self.root / 'v3', self.scripts)
         self.script = self.scripts / '0004_fixture.sql'
         _check(not self.script.exists())
         self.script.write_text(ALLOCATION_SCHEMA + ';' + _GUARD, encoding='utf-8')
@@ -335,7 +338,10 @@ class MigrationTests(TestCase):
                 _check(_history(db) == self.before)
                 _check(not db.execute('SELECT * FROM native_start_allocations').fetchall())
         _check(self.archive.read_bytes() == raw and _preview(self.archive) == report)
-        _check(_open_version(Database(self.root / 'unrelated.db')) == _V3)
+        _denied(lambda: _open_version(Database(self.old.path)), 'Incompatible train fleet schema: 4')
+        with Database(self.root / 'unrelated.db').connect() as db:
+            _check(_version(db) == _V4 and not db.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name = 'native_start_allocations'").fetchone())
 
     def test_late_failure_rolls_back_schema_data_and_version(self):
         with self.script.open('w', encoding='utf-8') as script:
