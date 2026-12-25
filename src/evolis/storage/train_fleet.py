@@ -115,6 +115,32 @@ def _persist(conn, row, change):
     _slot(conn, row, change)
 
 
+def _recent(conn, rows: list[FleetRow], limit: int) -> dict[str, list[dict]]:
+    # A named train never owns legacy dispatch events just because its target is the same.
+    result: dict[str, list[dict]] = {row.train_id: [] for row in rows}
+    owners = {'train-dispatch:' + str(row.target): row.train_id for row in rows if row.legacy}
+    events = conn.execute(
+        "WITH history AS (SELECT event_id,created_at,event_type,details_json,run_id, "
+        "CASE WHEN event_type='merge_train.fleet_changed' THEN json_extract(details_json,'$.train_id') "
+        "ELSE run_id END AS owner FROM audit_events WHERE "
+        "(event_type='merge_train.fleet_changed' AND json_extract(details_json,'$.action') "
+        "IN ('reserve','release','pause','resume')) OR (event_type GLOB 'merge_train.*' "
+        "AND run_id IN ('train-dispatch:develop','train-dispatch:main'))), "
+        "ranked AS (SELECT *,row_number() OVER (PARTITION BY owner ORDER BY event_id DESC) AS pos FROM history) "
+        "SELECT event_id,created_at,event_type,details_json,owner FROM ranked WHERE pos<=? ORDER BY event_id DESC",
+        (limit,))
+    for key, timestamp, event, raw, owner in events:
+        train_id = owners.get(owner, owner)
+        if train_id not in result:
+            continue
+        fields = json.loads(raw)
+        action = fields.get('action', event.removeprefix('merge_train.'))
+        result[train_id].append(dict(event_id=key, created_at=timestamp, action=action,
+                                     pack_id=fields.get('pack_id'), operation_id=fields.get('operation_id'),
+                                     promotion_run_id=fields.get('promotion_run_id')))
+    return result
+
+
 class FleetStore:
     def __init__(self, database: Database):
         self.database = database
@@ -123,6 +149,15 @@ class FleetStore:
     def rows(self) -> list[FleetRow]:
         snapshot = self.reader.read(detail=lambda conn: {'trains': _rows(conn)})
         return snapshot['trains'] if snapshot else []
+
+    def overview(self, limit: int) -> tuple[list[FleetRow], dict[str, list[dict]]]:
+        """Load trains and bounded scheduling receipts in the same read transaction."""
+        def collect(conn):
+            rows = _rows(conn)
+            return {'trains': rows, 'recent': _recent(conn, rows, limit)}
+
+        data = self.reader.read(detail=collect)
+        return (data['trains'], data['recent']) if data else ([], {})
 
     def replay(self, key: str, digest: str):
         return self.reader.read(detail=lambda conn: _replay(conn, key, digest))
