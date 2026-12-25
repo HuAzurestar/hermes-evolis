@@ -1,7 +1,15 @@
 import { useState, useEffect, useRef } from "react";
 import { runId, type Entry, type Car } from "../../api/fleet.js";
-import { blocked, graph, groups, state } from "./layout.js";
+import {
+  blocked,
+  graph,
+  groups,
+  dispatchStatus,
+  receiptFor,
+  state,
+} from "./layout.js";
 import { useRunWorkset, worksetRows } from "../RunWorkset.js";
+import { Receipt } from "./Receipt.js";
 import { runIdentity } from "../RunHeading.js";
 
 type View = {
@@ -62,24 +70,29 @@ function Flow({ train, name, issue, pick, selected }: View) {
           mid = h / 2;
         const active = members.some((n) => n.run_id === selected?.run_id);
         const hot = members.every((n) => ready.has(n.run_id));
+        const receipt = receiptFor(train, first.run_id);
+        const landed = first.status === "landed";
+        const recorded = landed || (receipt && receipt.status !== "released");
         const ship =
-          first.status === "landed"
-            ? "已落地"
-            : members.some(blocked)
-              ? "等待处理"
-              : first.status !== "completed"
-                ? state(first)
-                : !train.target
-                  ? "待补全目标"
-                  : train.paused
-                    ? "不发车"
-                    : !hot
-                      ? "待调度"
-                      : train.target_busy
-                        ? "目标占用"
-                        : multi
-                          ? "待归并"
-                          : "待发车";
+          receipt && receipt.status !== "released"
+            ? dispatchStatus(receipt)
+            : first.status === "landed"
+              ? "已落地"
+              : members.some(blocked)
+                ? "等待处理"
+                : first.status !== "completed"
+                  ? state(first)
+                  : !train.target
+                    ? "待补全目标"
+                    : train.paused
+                      ? "不发车"
+                      : !hot
+                        ? "待调度"
+                        : train.target_busy
+                          ? "目标占用"
+                          : multi
+                            ? "待归并"
+                            : "待发车";
         function tile(
           n: Car,
           col: number,
@@ -129,7 +142,7 @@ function Flow({ train, name, issue, pick, selected }: View) {
                   </g>
                 );
               })}
-              {multi && <Wire a={2} b={3} y={mid} z={mid} solid={false} />}
+              {multi && <Wire a={2} b={3} y={mid} z={mid} solid={landed} />}
             </svg>
             {members.flatMap((n, i) => {
               const y = i * 100 + 50;
@@ -155,16 +168,18 @@ function Flow({ train, name, issue, pick, selected }: View) {
                 first,
                 2,
                 mid,
-                `计划合包 · ${members.length} 项`,
-                "待集成验证",
-                "plan",
+                `${recorded ? "合包" : "计划合包"} · ${members.length} 项`,
+                recorded
+                  ? (receipt?.pack_id ?? first.promotion_run_id ?? "")
+                  : "待集成验证",
+                recorded ? "pass" : "plan",
               )}
             {tile(
               first,
               3,
               mid,
               ship,
-              `${multi ? "计划批次" : first.no_pack ? "单发" : "独立项"} → ${train.target ?? "未设置"}`,
+              `${recorded ? (receipt?.version ?? "落地回执") : multi ? "计划批次" : first.no_pack ? "单发" : "独立项"} → ${train.target ?? "未设置"}`,
               first.status === "landed"
                 ? "pass"
                 : members.some(blocked)
@@ -328,6 +343,8 @@ export function Canvas({
   );
   const byId = new Map(train.nodes.map((n) => [n.run_id, n]));
   const selected = byId.get(id);
+  const receipt = receiptFor(train, id);
+
   const name = (key: string) =>
     labels.get(key)?.title || (runId.test(key) ? `Run ${key.slice(-8)}` : key);
   const issue = (key: string) =>
@@ -337,7 +354,13 @@ export function Canvas({
     select(n.run_id);
   }
   const view = { train, name, issue, pick, selected };
-  const batch = train.batches.find((b) => b.includes(id));
+  const batch =
+    !receipt &&
+    selected &&
+    selected.status !== "landed" &&
+    groups(train)
+      .find((g) => g.includes(selected))
+      ?.map((n) => n.run_id);
   function statusOf(key: string) {
     const item = byId.get(key);
     return item ? state(item) : "未找到";
@@ -400,6 +423,7 @@ export function Canvas({
                   <p className="pass">{selected.fixed_tag}</p>
                 )}
                 {selected.head && <small>{selected.head}</small>}
+                <Receipt train={train} selected={selected} root={root} />
                 {selected.blocked_by.length > 0 && (
                   <p className="warn">
                     等待前置：{selected.blocked_by.map(name).join("、")}

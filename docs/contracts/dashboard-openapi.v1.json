@@ -2821,6 +2821,17 @@
             "title": "Batches",
             "type": "array"
           },
+          "dispatch_receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NativeDispatchReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "legacy": {
             "title": "Legacy",
             "type": "boolean"
@@ -2972,6 +2983,18 @@
             ],
             "title": "Head"
           },
+          "landing_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Landing Sha"
+          },
           "no_pack": {
             "title": "No Pack",
             "type": "boolean"
@@ -2979,6 +3002,19 @@
           "priority": {
             "title": "Priority",
             "type": "integer"
+          },
+          "promotion_run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Promotion Run Id"
           },
           "run_id": {
             "minLength": 1,

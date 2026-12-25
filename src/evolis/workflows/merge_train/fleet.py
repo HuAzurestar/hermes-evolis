@@ -178,6 +178,10 @@ class Fleet:
         expected = tuple(row['run_id'] for row in dispatch['sources'])
         if (dispatch['target'] != self.storage.target or current.revision != dispatch['queue_revision']
                 or not expected or current.plan.ready[:len(expected)] != expected):
+            # The caller may have lost the commit response. Never reapply it to a successor.
+            index = DispatchIndex(self.storage.database)
+            if dispatch['target'] == self.storage.target and (saved := index.outcome(dispatch['pack_id'])):
+                return index.replay_outcome(saved, dispatch, smoke)
             raise QueueChanged('Train changed before the landed cars could be reconciled')
         state = current.state
         if smoke['status'] == 'passed':

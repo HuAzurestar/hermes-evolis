@@ -1,10 +1,46 @@
 import type { Entry, Car } from "../../api/fleet.js";
 
-// Batches describe a plan, never a reservation or a landed package.
+// A target lock alone is never proof that this train owns a dispatch.
+export function receiptFor(train: Entry, id: string) {
+  const r = train.dispatch_receipt;
+  return train.legacy &&
+    r?.target === train.target &&
+    r.source_run_ids.includes(id)
+    ? r
+    : undefined;
+}
+export function dispatchStatus(
+  receipt: NonNullable<Entry["dispatch_receipt"]>,
+) {
+  return {
+    reserved: "已预留",
+    promotion_bound: "已绑定晋级",
+    released: "已释放",
+    completed: "已落地",
+    post_smoke_failed: "冒烟失败",
+    rollback_reconciled: "已回滚",
+  }[receipt.status];
+}
+export function receiptLabel(train: Entry, node: Car) {
+  const receipt = receiptFor(train, node.run_id);
+  if (receipt) {
+    return `${dispatchStatus(receipt)} · ${receipt.version} · ${receipt.pack_id}`;
+  }
+  return node.status === "landed" && node.landing_sha
+    ? `已落地 · ${node.landing_sha}`
+    : "";
+}
+// Preserve historical groups after the scheduler removes landed cars from the plan.
 export function groups(train: Entry) {
   const left = new Map(train.nodes.map((n) => [n.run_id, n]));
   const result: Car[][] = [];
-  for (const ids of train.batches) {
+  const receipt = train.legacy ? train.dispatch_receipt : null;
+  const locked =
+    receipt && receipt.status !== "released" && receipt.target === train.target;
+  const batches = locked
+    ? [receipt.source_run_ids, ...train.batches]
+    : train.batches;
+  for (const ids of batches) {
     const members: Car[] = [];
     for (const id of ids) {
       const node = left.get(id);
@@ -15,7 +51,21 @@ export function groups(train: Entry) {
     }
     if (members.length) result.push(members);
   }
-  for (const n of left.values()) result.push([n]);
+  const landed = new Map<string, Car[]>();
+  for (const n of left.values()) {
+    if (n.status !== "landed" || !n.promotion_run_id || !n.landing_sha) {
+      result.push([n]);
+      continue;
+    }
+    const key = JSON.stringify([n.promotion_run_id, n.landing_sha]);
+    const batch = landed.get(key);
+    if (batch) batch.push(n);
+    else {
+      const pair = [n];
+      landed.set(key, pair);
+      result.push(pair);
+    }
+  }
   return result;
 }
 export function graph(nodes: Car[]) {
