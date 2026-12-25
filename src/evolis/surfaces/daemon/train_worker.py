@@ -12,6 +12,8 @@ from evolis.gateway.train_wake import listen_train
 from evolis.storage.database import Database
 from evolis.storage.train_dispatch import DispatchIndex
 from evolis.storage.train_queue import QueueStorage
+from evolis.train import intake
+from evolis.train.graph import project
 from evolis.workflows.merge_train.dispatch import (
     LandingBlocked,
     check_batch,
@@ -24,7 +26,7 @@ from evolis.workflows.merge_train.pack_service import pack_local
 
 from .train_schedule import Schedule, approval_deadline
 
-__all__ = ['prepack_loop']
+__all__ = ['TailRecheck', 'prepack_loop']
 
 _LOG = logging.getLogger(__name__)
 _RETRY = 15
@@ -90,13 +92,63 @@ def _refresh(root: Path, fleet: Fleet) -> QueueSnapshot:
     return snapshot
 
 
-def _decide(root: Path, fleet: Fleet, last: _Job | None) -> tuple[_Job | None, set[str], float | None]:
+class TailRecheck:
+    """Recheck admission after the front moves develop. Never grant CI or dispatch authority."""
+
+    def __init__(self):
+        self.checked: tuple[str, int, str] | None = None
+
+    def inspect(self, root: Path, fleet: Fleet, view: QueueSnapshot, front: dict) -> None:
+        if (front.get('phase') != 'completed' or not front.get('promotion_run_id') or view.state.paused
+                or not view.plan.batches or front['queue_revision'] != view.revision):
+            return
+        state = fleet.storage.snapshot()
+        operation = state.get('previous_tail_operation_id')
+        if not operation or state['dispatch'] != front or state['tail_holder']:
+            return
+        if self.checked and self.checked[:2] == (operation, state['revision']):
+            return
+        record = fleet.storage.read(identity='train-selection:' + operation) or {}
+        saved = record.get('selection', {})
+        tail = saved.get('tail', {})
+        if (saved.get('operation_id') != operation or saved.get('ordered_source_run_ids') != list(view.plan.batches[0])
+                or any(tail.get(k) != front.get(k) for k in ('promotion_run_id', 'pack_id', 'base_sha'))):
+            return
+        fresh = self.validate(root, view, state, saved)
+        if fleet.storage.snapshot()['revision'] != state['revision']:
+            raise QueueChanged('Tail changed during automatic admission check')
+        self.checked = operation, state['revision'], fresh
+        _LOG.info('Tail %s revalidated at %s; fresh native Pack and approval required', operation, fresh)
+
+    @staticmethod
+    def validate(root: Path, view: QueueSnapshot, state: dict, saved: dict) -> str:
+        index = {n.run_id: n for n in view.state.nodes if not n.placeholder}
+        nodes = tuple(index[key] for key in view.plan.batches[0])
+        rows = project(state['board']['nodes'], index, None, paused=False)
+        cars = saved['cars']
+        if any((car['source_run_id'], car['head_sha'], car['fixed_tag']) !=
+               (node.run_id, node.pinned_car().head, node.pinned_car().fixed_tag)
+               for car, node in zip(cars, nodes, strict=True)):
+            raise LandingBlocked('Tail pins changed')
+        result = intake.verify_sources(root, cars, rows, nodes)
+        if any(result[k] != saved[k] for k in ('deliveries', 'workflow_digest')):
+            raise LandingBlocked('Tail delivery or workflow changed')
+        return result['base_sha']
+
+
+def _decide(root: Path, fleet: Fleet, last: _Job | None,
+            tail: TailRecheck | None = None) -> tuple[_Job | None, set[str], float | None]:
     view = _refresh(root, fleet)
     row = {}
     linked = {n.run_id for n in view.state.nodes if n.status == 'pending' and not n.placeholder}
     if not view.state.paused:
         row = DispatchIndex(fleet.storage.database).last_dispatch('develop') or {}
         linked.update(row[k] for k in ('promotion_run_id', 'pack_run_id') if row.get(k))
+    if tail is not None:
+        try:
+            tail.inspect(root, fleet, view, row)
+        except (KeyError, TypeError, AttributeError) as exc:
+            raise LandingBlocked('Incomplete tail evidence') from exc
     batch, base = _job(root, fleet, view, dispatch=row)
     deadline = approval_deadline(root, linked) if linked else None
     if batch and (view.revision, batch, base) != last:
@@ -111,10 +163,11 @@ async def prepack_loop(root: Path) -> None:
     fleet = Fleet(QueueStorage(Database.for_profile(root), 'develop'))
     last: _Job | None = None
     schedule = Schedule()
+    tail = TailRecheck()
     with listen_train(fleet.storage.database.path.parent, schedule.receive):
         while True:
             try:
-                job, schedule.watched, schedule.deadline = await asyncio.to_thread(_decide, root, fleet, last)
+                job, schedule.watched, schedule.deadline = await asyncio.to_thread(_decide, root, fleet, last, tail)
                 if job:
                     if await _pack(root, fleet, job):
                         last = job

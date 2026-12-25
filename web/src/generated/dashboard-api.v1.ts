@@ -2081,6 +2081,8 @@ export interface components {
         FleetEntry: {
             /** Batches */
             batches: string[][];
+            /** @default null */
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /** Legacy */
             legacy: boolean;
             /** Name */
@@ -2118,10 +2120,20 @@ export interface components {
             fixed_tag: string | null;
             /** Head */
             head: string | null;
+            /**
+             * Landing Sha
+             * @default null
+             */
+            landing_sha: string | null;
             /** No Pack */
             no_pack: boolean;
             /** Priority */
             priority: number;
+            /**
+             * Promotion Run Id
+             * @default null
+             */
+            promotion_run_id: string | null;
             /** Run Id */
             run_id: string;
             /**
