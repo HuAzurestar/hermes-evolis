@@ -25,6 +25,7 @@ class FleetRow:
     profiles: tuple[str, ...] = ()
     reservation: str | None = None
     target_busy: bool = False
+    dispatch: dict | None = None
 
 
 def _versioned(conn):
@@ -55,7 +56,8 @@ def _rows(conn, key=None):
                                    'ORDER BY train_id, project_id', (key, key)))
     profiles = _links(conn.execute('SELECT train_id, profile_id FROM train_profiles WHERE ? IS NULL OR train_id=? '
                                    'ORDER BY train_id, profile_id', (key, key)))
-    busy = {t for t in ('develop', 'main') if _active(conn, t)}
+    latest = {t: load_run(conn, 'train-dispatch:' + t) for t in ('develop', 'main')}
+    busy = {t for t, row in latest.items() if row and row['phase'] not in {'completed', 'released'}}
     rows = conn.execute(
         'SELECT f.train_id, f.name, f.target, COALESCE(q.revision,f.revision), COALESCE(q.state_json,f.state_json), '
         'f.legacy, l.train_id, l.operation_id FROM train_fleet f '
@@ -63,7 +65,8 @@ def _rows(conn, key=None):
         'LEFT JOIN train_locks l ON l.repository=? AND l.target=f.target '
         'WHERE ? IS NULL OR f.train_id=? ORDER BY f.train_id', (REPOSITORY, key, key))
     return [FleetRow(k, name, target, rev, payload, bool(legacy), projects.get(k, ()), profiles.get(k, ()),
-                     operation if k == owner else None, owner is not None or target in busy)
+                     operation if k == owner else None, owner is not None or target in busy,
+                     latest.get(target) if legacy else None)
             for k, name, target, rev, payload, legacy, owner, operation in rows]
 
 

@@ -17,6 +17,7 @@ from evolis.contracts.train_fleet import (
 )
 from evolis.storage.train_fleet import REPOSITORY, FleetRow, FleetStore
 from evolis.train.graph import digest
+from evolis.train.receipts import dispatch_receipt
 
 from .fleet import FleetState, QueueChanged
 from .queue import RunNode, plan_queue
@@ -36,8 +37,10 @@ def _entry(row: FleetRow) -> dict:
     return dict(train_id=row.train_id, name=row.name, target=row.target, revision=row.revision, legacy=row.legacy,
                 projects=list(row.projects), profiles=list(row.profiles), paused=state.paused,
                 pause_reason=state.pause_reason, reservation=row.reservation, target_busy=row.target_busy,
+                dispatch_receipt=dispatch_receipt(row.dispatch),
                 ready=list(plan.ready), batches=[list(batch) for batch in plan.batches],
                 nodes=[dict(run_id=n.run_id, after=list(n.after), status=n.status, priority=n.priority,
+                            promotion_run_id=n.promotion_run_id, landing_sha=n.landing_sha,
                             no_pack=n.no_pack, fixed_tag=n.car.fixed_tag if n.car else None,
                             head=n.car.head if n.car else None, blocked_by=list(plan.blocked.get(n.run_id, ())))
                        for n in state.nodes])

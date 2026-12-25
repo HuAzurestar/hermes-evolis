@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
-from .train_board import Digest, Identifier
+from .train_board import Digest, Identifier, NativeDispatchReceipt
 from .train_sources import SourcePage
 
 __all__ = ['FleetCommand', 'FleetReceipt', 'FleetView', 'fleet_operations']
@@ -32,6 +32,7 @@ class FleetEntry(WireModel):
     pause_reason: str
     reservation: Identifier | None
     target_busy: bool
+    dispatch_receipt: NativeDispatchReceipt | None = None
     ready: list[NodeId]
     batches: list[list[NodeId]]
     nodes: list['FleetNode']
@@ -43,6 +44,8 @@ class FleetNode(WireModel):
     status: Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
     fixed_tag: str | None
     head: str | None
+    promotion_run_id: NodeId | None = None
+    landing_sha: str | None = None
     no_pack: bool
     priority: int
     blocked_by: list[NodeId]
