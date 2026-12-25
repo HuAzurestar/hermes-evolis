@@ -154,11 +154,21 @@ class TrainBoard:
             raise FileNotFoundError('Unknown train operation')
         return TrainOperation.model_validate(row['receipt']).model_dump()
 
+    def _previous(self, identity: str):
+        try:
+            return self.storage.read(identity=identity)
+        except OSError as exc:
+            # A strict snapshot already succeeded. Another first writer may have created
+            # the file but not committed its schema yet. Fail closed; never migrate on read.
+            if self.view['revision'] == 0 and str(exc) == 'migration_required':
+                raise QueueChanged('stale_revision') from exc
+            raise
+
     def apply(self, edit, *, actor: str) -> dict:
         op_id = digest([actor, edit.idempotency_key])[:32]
         identity = 'train-operation:' + op_id
         fingerprint = digest([actor, edit.model_dump()])
-        if previous := self.storage.read(identity=identity):
+        if previous := self._previous(identity):
             if previous['digest'] != fingerprint:
                 raise QueueChanged('idempotency_conflict')
             return previous['receipt']

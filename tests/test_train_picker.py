@@ -11,6 +11,7 @@ import test_fleet_sources as fixtures
 from pydantic import RootModel
 
 from evolis.connectors.multica import multica_integration, train_catalog
+from evolis.contracts.train_board import DeclareWorkflow
 from evolis.contracts.train_fleet import FleetCommand, FleetView
 from evolis.contracts.train_picker import DraftChange, Query, Workspace
 from evolis.gateway.github import GitHubRead
@@ -282,6 +283,20 @@ class PickerTests(TestCase):
             _check(type(cmd[0]) is str and bool(fingerprint))
             read.assert_called_once()
         _check(not Database.for_profile(self.root).path.exists())
+
+    def test_first_editor_detects_concurrent_schema_creation_without_migrating(self):
+        board = TrainBoard(self.root)
+        db = Database.for_profile(self.root).path
+        db.parent.mkdir(parents=True, exist_ok=True)
+        db.touch()  # A concurrent writer has opened the database but not committed migration 1.
+        edit = DeclareWorkflow.model_validate(dict(action='declare', expected_revision=0, idempotency_key=str(uuid4()),
+                                                   project_id=self.seed.project, issue_id=str(uuid4()),
+                                                   workflow_id='evolis-development', after=[]))
+        with _reject(QueueChanged, 'stale_revision'):
+            board.apply(edit, actor='operator')
+        with _reject(OSError, 'migration_required'):
+            TrainBoard(self.root)
+        _check(not db.read_bytes())
 
     def test_legacy_landed_and_issue_title(self):
         run = self.seed.seed()
