@@ -2,7 +2,8 @@ import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "../api.js";
 import { getRunSummary, getRun } from "../api/client.js";
-import { dashboardMeta } from "../route.js";
+import { dashboardMeta, profileRunsPath } from "../route.js";
+import { trainQuery } from "../api/fleet.js";
 import { Disclosure } from "../Disclosure.js";
 import { RunActions } from "./RunActions.js";
 import { HostApprovals } from "./HostApprovals.js";
@@ -237,6 +238,11 @@ export function RunPane({
 }) {
   const [task, select] = useState("");
   const id = run.run_id;
+  const trains = useQuery({ ...trainQuery(profile), staleTime: 5000 });
+  const trainPath = profileRunsPath(href.split("/runs/")[0], profile)?.replace(
+    /\/runs$/,
+    "/train",
+  );
   const client = useQueryClient();
   const query = useQuery({
     queryKey: [profile, "run", id, "summary", run.revision],
@@ -297,6 +303,19 @@ export function RunPane({
         </button>
       </div>
       <RunHeading run={run} labelId />
+      {trainPath &&
+        trains.isSuccess &&
+        trains.data
+          .filter((t) => t.nodes.some((n) => n.run_id === id))
+          .map((t) => (
+            <a
+              key={t.train_id}
+              className={linkClass}
+              href={`${trainPath}?train=${t.train_id}&node=${encodeURIComponent(id)}`}
+            >
+              关联列车 · {t.name} →
+            </a>
+          ))}
       <OpenSession {...run} profile={profile} compact allowCopy />
       <div className="run-reason">
         {expired ? (
