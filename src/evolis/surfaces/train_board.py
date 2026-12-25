@@ -27,6 +27,7 @@ from evolis.gateway.train_sources import search
 from evolis.storage.database import Database
 from evolis.storage.train_fleet import FleetStore
 from evolis.storage.train_queue import QueueChanged, QueueStorage
+from evolis.surfaces import train_catalog, train_overview
 from evolis.train.graph import HEAT, assembly, digest, project, validate
 from evolis.train.overtake import select_first
 from evolis.train.preview import compare_first
@@ -61,6 +62,10 @@ def _check_preview(edit, plan):
 
 
 class TrainBoard:
+    catalog = staticmethod(train_catalog.catalog)
+    pick = staticmethod(train_catalog.pick)
+    overview = staticmethod(train_overview.overview)
+
     @staticmethod
     def fleet(root: Path, **filters) -> dict:
         # No legacy DAG initialization, upgrade or implicit default on an empty Profile.
