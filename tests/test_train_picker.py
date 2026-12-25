@@ -110,6 +110,19 @@ class PickerTests(TestCase):
         with _reject(ValueError, 'invalid_project_scope'):
             TrainBoard.pick(self.root, query)
 
+    def test_only_picker_can_consume_a_partial_github_response(self):
+        api = GitHubRead(ValueError)
+        with patch('evolis.gateway.github.HTTPSConnection') as connect:
+            reply = connect.return_value.getresponse.return_value.__enter__.return_value
+            reply.status = 200
+            reply.getheader.return_value = '<next>; rel="next"'
+            reply.read1.side_effect = [b'[]', b'']
+            reply.length = 0
+            with _reject(ValueError, 'incomplete_workflow_history'):
+                api(['api', '--hostname', 'github.com', 'repos/team/repo/pulls/12'], 2)
+            reply.read1.assert_not_called()
+            _check(api.train_page(REPOSITORY, 'tags', 1, 10) == (b'[]', True))
+
     def test_github_kind_switch_and_link_pagination(self):
         api = self.replace(GitHubRead, '_page', (b'[]', False))
         query = Query(kind='github_issue', repository=REPOSITORY)

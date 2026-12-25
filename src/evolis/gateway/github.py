@@ -51,17 +51,14 @@ class GitHubRead:
         state = '' if resource == 'tags' else '&state=all'
         path = f'/repos/{repository}/{resource}?page={page}&per_page={limit}{state}'
         try:
-            return self._page(path, 15)
+            return self._page(path, 15, allow_next=True)
         except (HTTPException, OSError) as exc:
             raise self.error('network_error') from exc
 
     def _get(self, path: str, budget: float) -> bytes:
-        data, more = self._page(path, budget)
-        if more:
-            raise self.error('incomplete_workflow_history')
-        return data
+        return self._page(path, budget)[0]
 
-    def _page(self, path: str, budget: float) -> tuple[bytes, bool]:
+    def _page(self, path: str, budget: float, *, allow_next: bool = False) -> tuple[bytes, bool]:
         deadline = monotonic() + budget
         conn = HTTPSConnection('api.github.com', timeout=budget)
         try:
@@ -74,6 +71,8 @@ class GitHubRead:
                 if response.status != _OK:
                     raise self.error('http_error')
                 more = 'rel="next"' in (response.getheader('Link') or '')
+                if more and not allow_next:
+                    raise self.error('incomplete_workflow_history')
                 raw = bytearray()
                 while True:
                     remaining = deadline - monotonic()
