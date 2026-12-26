@@ -3,8 +3,6 @@
 from dataclasses import replace
 from uuid import uuid4
 
-from pydantic import TypeAdapter
-
 from evolis.contracts.train_fleet import (
     AddFleetSource,
     CreateFleetTrain,
@@ -15,25 +13,20 @@ from evolis.contracts.train_fleet import (
     ReserveFleetTarget,
     ResumeFleetTrain,
 )
+from evolis.contracts.train_picker import BindDraft, DraftChange, DraftIssue, SetPacking
 from evolis.storage.train_fleet import REPOSITORY, FleetRow, FleetStore
 from evolis.train.graph import digest
 from evolis.train.receipts import dispatch_receipt
 
-from .fleet import FleetState, QueueChanged
-from .queue import RunNode, plan_queue
+from . import draft
+from .draft import DraftState
+from .fleet import QueueChanged
 
-__all__ = ['apply_change', 'fleet_view']
-
-_STATE = TypeAdapter(FleetState)
-
-
-def _plan(row: FleetRow, state: FleetState):
-    return plan_queue(state.nodes, target=row.target or 'develop', max_pack_size=state.max_pack_size)
+__all__ = ['apply_change', 'apply_draft', 'entry', 'fleet_view']
 
 
-def _entry(row: FleetRow) -> dict:
-    state = _STATE.validate_json(row.payload, strict=True)
-    plan = _plan(row, state)
+def entry(row: FleetRow, state: DraftState) -> dict:
+    plan = draft.plan(row, state)
     return dict(train_id=row.train_id, name=row.name, target=row.target, revision=row.revision, legacy=row.legacy,
                 projects=list(row.projects), profiles=list(row.profiles), paused=state.paused,
                 pause_reason=state.pause_reason, reservation=row.reservation, target_busy=row.target_busy,
@@ -48,7 +41,7 @@ def _entry(row: FleetRow) -> dict:
 
 def fleet_view(store: FleetStore, *, train_id='', project='', profile_id='') -> dict:
     return {'repository': REPOSITORY, 'trains': [
-        _entry(row) for row in store.rows() if (not train_id or row.train_id == train_id)
+        entry(row, draft.decode(row)) for row in store.rows() if (not train_id or row.train_id == train_id)
         and (not project or project in row.projects) and (not profile_id or profile_id in row.profiles)
     ]}
 
@@ -66,6 +59,8 @@ def _graph(state, change, node):
     if isinstance(change, AddFleetSource):
         if node is None or node.run_id != change.run_id or node.status != 'completed':
             raise QueueChanged('source_mismatch')
+        if any(w.node_id == node.run_id for w in state.work):
+            raise QueueChanged('duplicate_draft_source')
         added = replace(node, after=tuple(change.after), priority=change.priority, no_pack=change.no_pack)
         return replace(state, nodes=(*state.nodes, added))
     if not any(n.run_id == change.run_id for n in state.nodes):
@@ -74,7 +69,7 @@ def _graph(state, change, node):
                                       for n in state.nodes))
 
 
-def _update(row: FleetRow, state: FleetState, change: FleetCommand, node: RunNode | None):
+def _update(row: FleetRow, state: DraftState, change, node):
     if isinstance(change, PauseFleetTrain):
         if not change.reason.strip():
             raise ValueError('missing_pause_reason')
@@ -87,8 +82,11 @@ def _update(row: FleetRow, state: FleetState, change: FleetCommand, node: RunNod
         row = _settings(row, change, state)
     elif isinstance(change, (AddFleetSource, FleetDependencies)):
         state = _graph(state, change, node)
-    elif isinstance(change, ReserveFleetTarget) and (not row.target or state.paused or not _plan(row, state).ready):
-        raise QueueChanged('train_not_ready')
+    elif isinstance(change, (DraftIssue, BindDraft, SetPacking)):
+        state = draft.apply_edit(row, state, change, node)
+    elif isinstance(change, ReserveFleetTarget):
+        if not row.target or state.paused or not draft.plan(row, state).ready:
+            raise QueueChanged('train_not_ready')
     return row, state
 
 
@@ -101,17 +99,17 @@ def _guard(row, change):
         raise QueueChanged('source_mismatch')
 
 
-def _transform(old: FleetRow | None, change: FleetCommand, node: RunNode | None) -> FleetRow:
+def _transform(old: FleetRow | None, change, node) -> FleetRow:
     if old is None:
         row = FleetRow(uuid4().hex, '', None, 0, '')
-        state = FleetState(paused=True, pause_reason='draft')
+        state = DraftState(paused=True, pause_reason='draft')
     else:
         _guard(old, change)
         row = old
-        state = _STATE.validate_json(old.payload, strict=True)
+        state = draft.decode(old)
     row, state = _update(row, state, change, node)
-    _plan(row, state)
-    return replace(row, revision=row.revision + 1, payload=_STATE.dump_json(state).decode())
+    draft.plan(row, state)
+    return replace(row, revision=row.revision + 1, payload=draft.encode(row, state))
 
 
 def apply_change(store: FleetStore, change: FleetCommand, actor: str, resolve) -> dict:
@@ -129,3 +127,23 @@ def apply_change(store: FleetStore, change: FleetCommand, actor: str, resolve) -
         except (ValueError, FileNotFoundError) as exc:
             raise QueueChanged('source_mismatch') from exc
     return store.commit(change, fingerprint, lambda old: _transform(old, change, node), actor)
+
+
+def apply_draft(store: FleetStore, change: DraftChange, actor: str, discover, bind) -> dict:
+    """Check revision before I/O; the FleetStore repeats CAS and replay inside the write transaction."""
+    fingerprint = digest(change.model_dump(mode='json'))
+    if prior := store.replay(change.idempotency_key, fingerprint):
+        return prior
+    row = next((r for r in store.rows() if r.train_id == change.train_id), None)
+    if not row or row.revision != change.expected_revision:
+        raise QueueChanged('stale_revision')
+    _guard(row, change)
+    state = draft.decode(row)
+    if not state.paused or row.target == 'main':
+        raise QueueChanged('paused_develop_draft_required')
+    resolved = None
+    if isinstance(change, DraftIssue):
+        resolved = discover(change)
+    elif isinstance(change, BindDraft):
+        resolved = bind(draft.work_for(state, change.node_id), change)
+    return store.commit(change, fingerprint, lambda old: _transform(old, change, resolved), actor)

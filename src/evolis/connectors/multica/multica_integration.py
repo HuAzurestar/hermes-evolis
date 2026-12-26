@@ -347,6 +347,16 @@ def _workspace_row(connection, workspace_id, command, env):
     raise WorkspaceError('The Multica workspace is outside the configured or accessible scope.')
 
 
+def workspace_reader(root, name, workspace_id):
+    """Resolve once, verify membership and pin the same connection for subsequent reads."""
+    cfg = _active(_load(root))
+    connection = _named(cfg, name)
+    # Standalone discovery reads use the same transport as list_workspaces, without creating a Profile ledger.
+    command, env = _command(connection, cfg)
+    _require_workspace(connection, workspace_id, command, env)
+    return command, env, _bound_fingerprint(cfg, name, cli=command[0])
+
+
 def _platform(row):
     metadata = row.get('metadata')
     device = row.get('device_info')
