@@ -1,3 +1,56 @@
+/* Keep Dashboard navigation on one line only in the Train workspace. */
+.workbench-header:has(+ #dashboard-main .v10) > div {
+  column-gap: clamp(8px, 1vw, 18px);
+  & nav {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    overflow-x: auto;
+    max-width: 100%;
+    padding-block: 3px;
+  }
+  & nav a {
+    padding-inline: clamp(5px, calc(2vw - 14px), 12px);
+  }
+  & nav + div {
+    margin-left: auto;
+  }
+  & .disclosure-toggle {
+    max-width: 145px;
+    padding: 3px 6px;
+    font-size: 12px;
+    line-height: 1.35;
+  }
+  @media (max-width: 1150px) {
+    padding: 7px 12px;
+    & label,
+    & span,
+    & nav a {
+      font-size: 13px;
+    }
+    & label {
+      gap: 4px;
+    }
+    & select {
+      max-width: 94px;
+      padding-inline: 2px;
+    }
+    & > span {
+      max-width: 120px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    & nav {
+      gap: 0;
+    }
+  }
+  @media (max-width: 939px) {
+    & nav {
+      order: 1;
+      width: 100%;
+    }
+  }
+}
 .v10 {
   max-width: 1640px;
   margin-inline: auto;
@@ -95,7 +148,23 @@
     font-size: 14px;
     flex-wrap: wrap;
   }
+  @media (min-width: 801px) {
+    & > .v10-head {
+      flex-wrap: nowrap;
+    }
+  }
   & .v10-head button {
+    white-space: nowrap;
+  }
+  & .v10-views {
+    margin-inline: auto;
+    flex: none;
+  }
+  & .v10-controls,
+  & .v10-status {
+    flex: none;
+  }
+  & .v10-status {
     white-space: nowrap;
   }
   & .v10-tabs {
@@ -103,7 +172,6 @@
     padding: 3px;
     border-radius: 9px;
     background: var(--well);
-    margin-inline: auto;
   }
   & .v10-tabs button {
     border-color: transparent;
@@ -116,15 +184,18 @@
     min-width: 0;
   }
   & .v10-title {
-    max-width: clamp(138px, 18vw, 245px);
     font-size: 19px;
     font-weight: 620;
-    text-overflow: ellipsis;
-    overflow: hidden;
+    max-inline-size: min(100%, clamp(138px, 18vw, 245px));
     background: transparent;
     border-color: transparent;
     padding-left: 10px;
-    display: block;
+    display: flex;
+    gap: 6px;
+  }
+  & .v10-title span {
+    text-overflow: ellipsis;
+    overflow: hidden;
   }
   & .v10-status {
     font-size: 13px;
@@ -439,6 +510,12 @@
     }
   }
   @media (max-width: 1150px) {
+    & .v10-head .v10-row {
+      gap: 6px;
+    }
+    & .v10-head .v10-tabs {
+      gap: 0;
+    }
     & .v10-head {
       padding: 8px;
       gap: 6px;
@@ -466,8 +543,11 @@
     & .v10-foot {
       flex-wrap: wrap;
     }
-    & .v10-tabs {
-      margin: 0;
+    & .v10-views {
+      order: 1;
+      width: 100%;
+      justify-content: center;
+      flex-wrap: wrap;
     }
   }
 }

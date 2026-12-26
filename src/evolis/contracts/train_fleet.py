@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import Count, RunId, WireModel
-from .train_board import Digest, Identifier
+from .train_board import Digest, Identifier, NativeDispatchReceipt
 from .train_sources import SourcePage
 
 __all__ = ['FleetCommand', 'FleetReceipt', 'FleetView', 'fleet_operations']
@@ -20,6 +20,15 @@ Target = Literal['develop', 'main']
 NodeId = Annotated[str, StringConstraints(min_length=1)]
 
 
+class FleetEvent(WireModel):
+    event_id: int
+    created_at: str
+    action: str
+    pack_id: str | None
+    operation_id: str | None
+    promotion_run_id: str | None
+
+
 class FleetEntry(WireModel):
     train_id: TrainId
     name: Text
@@ -32,6 +41,7 @@ class FleetEntry(WireModel):
     pause_reason: str
     reservation: Identifier | None
     target_busy: bool
+    dispatch_receipt: NativeDispatchReceipt | None = None
     ready: list[NodeId]
     batches: list[list[NodeId]]
     nodes: list['FleetNode']
@@ -43,6 +53,8 @@ class FleetNode(WireModel):
     status: Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
     fixed_tag: str | None
     head: str | None
+    promotion_run_id: NodeId | None = None
+    landing_sha: str | None = None
     no_pack: bool
     priority: int
     blocked_by: list[NodeId]
@@ -57,7 +69,8 @@ class FleetReceipt(WireModel):
     operation_id: Identifier
     train_id: TrainId
     revision: Count
-    action: Literal['create', 'edit', 'pause', 'resume', 'add', 'dependencies', 'reserve', 'release']
+    action: Literal['create', 'edit', 'pause', 'resume', 'add', 'dependencies', 'reserve', 'release',
+                    'declare', 'bind', 'packing', 'associate']
 
 
 class Mutation(WireModel):
@@ -124,6 +137,7 @@ FleetCommand = Annotated[CreateFleetTrain | EditFleetTrain | PauseFleetTrain | R
 
 
 def fleet_operations(operation, parameter):
+
     operation('/train/fleet', 'getTrainFleet', 'Read trains, dependencies and plans without dispatch.', FleetView, [
         parameter('train_id', TrainId, description='Stable train ID.'),
         parameter('project', Identifier, description='Project membership filter.'),

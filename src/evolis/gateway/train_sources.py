@@ -13,7 +13,7 @@ from evolis.core.continuation_handoff import terminal_state
 from evolis.core.run_events import read_observations
 from evolis.core.run_store import RunStore, normalize_summary
 
-__all__ = ['RunHostAdapter', 'resolve', 'search']
+__all__ = ['RunHostAdapter', 'candidate', 'inspect_run', 'resolve', 'run_identity', 'search']
 
 _MAX_PAGE = 100
 _REPO = 'HuAzurestar/hermes-evolis'
@@ -123,13 +123,53 @@ def _tag(rows: list[dict], landing: dict) -> str:
     return tag
 
 
-def _read(root: Path, run_id: str) -> SourceItem:
+def _snapshot(root: Path, run_id: str) -> dict:
     if not re.fullmatch('[a-f0-9]{32}', run_id):
         raise ValueError('invalid_run_id')
     path = root / 'evolis' / 'runs' / run_id / 'run.json'
     if not path.is_file() or path.resolve(strict=True) != path:
         raise ValueError('invalid_run_path')
     run = RunStore(root).read(run_id)
+    if run['run_id'] != run_id:
+        raise ValueError('invalid_run_id')
+    return run
+
+
+def run_identity(root: Path, run_id: str) -> dict:
+    """Local display fields only; never expose the raw Run or use this as admission."""
+    root = root.resolve()
+    return _labels(root, _snapshot(root, run_id))
+
+
+def _labels(root: Path, run: dict) -> dict:
+    run_id = run['run_id']
+    scope = run.get('execution_scope') or {}
+    issue = scope.get('issue') or (run.get('control') or {}).get('development_issue') or {}
+    details = (d['result'] for d in reversed(run['decisions']) if _finished(d, 'evolis_multica_issue_details'))
+    title = next((row['issue_content']['title'] for row in details if row.get('issue_content', {}).get('title')
+                  and issue.get('issue_id') and row.get('issue_id') == issue['issue_id']
+                  and row.get('workspace_id') == issue.get('workspace_id')), None)
+    return dict(number=issue.get('identifier') or run_id, project_id=issue.get('project_id'),
+                title=normalize_summary(title or run.get('summary'), truncate=True) or run['definition']['id'],
+                repository=scope.get('repository'), version=_digest([str(root.resolve()), run]))
+
+
+def _read(root: Path, run_id: str) -> SourceItem:
+    return _hot(root, _snapshot(root, run_id))
+
+
+def inspect_run(root: Path, run_id: str) -> tuple[dict, SourceItem | None]:
+    """Read display labels and hot-test eligibility from one committed revision."""
+    run = _snapshot(root, run_id)
+    labels = _labels(root, run)
+    try:
+        return labels, _hot(root, run)
+    except _INVALID:
+        return labels, None
+
+
+def _hot(root: Path, run: dict) -> SourceItem:
+    run_id = run['run_id']
     issue = _issue(run)
     if not isinstance(run['workspace']['repo_dir'], str) or not run['workspace']['repo_dir']:
         raise ValueError('missing_source_repository')
@@ -222,6 +262,16 @@ def _current(root: Path, run_id: str, version: str) -> SourceItem:
     if item.version != version:
         raise ValueError('train_source_changed')
     return item
+
+
+def candidate(root: Path, run_id: str, version: str) -> tuple[SourceItem, str, str]:
+    root = root.resolve()
+    run = _snapshot(root, run_id)
+    item = _hot(root, run)
+    if item.version != version:
+        raise ValueError('train_source_changed')
+    issue = _issue(run)
+    return item, issue['connection'], issue['connection_fingerprint']
 
 
 def resolve(root: Path, run_id: str, version: str, *, register_source: Callable[[Path, str, str], _NodeT]) -> _NodeT:

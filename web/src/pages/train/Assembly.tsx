@@ -1,120 +1,145 @@
+import type { Entry, Car } from "../../api/fleet.js";
+import { DispatchReceipt } from "./Dispatch.js";
+import { SchedulingHistory } from "./SchedulingHistory.js";
 import type { Snapshot } from "./types.js";
-import { Id, Ids } from "./Graph.js";
 
-const splitReason = {
-  no_pack: "Solo policy",
-  line_overlap: "Overlapping lines",
-  stable_single: "Stable target",
-  size_limit: "Batch size limit",
+export { SchedulingHistory };
+type FleetProps = {
+  train: Entry;
+  profile?: string;
 };
-const reason = {
-  dependencies: "Dependencies",
-  pending: "Pending",
-  ejected: "Ejected",
-  replaced: "Replaced",
-};
-export function Assembly({
-  graph,
-  queue,
-  plan,
-  selected,
-  select,
-}: Snapshot & { selected?: string; select?: (id: string) => void }) {
+function memberName(node: Car) {
   return (
-    <>
-      <h2>Departure preview</h2>
-      {queue ? (
-        <p>
-          Ready · <Ids ids={queue.ready} />
+    [node.number, node.title].filter(Boolean).join(" · ") ||
+    node.fixed_tag ||
+    node.run_id.slice(0, 8)
+  );
+}
+
+export function AssemblyReceipts({ train }: FleetProps) {
+  const names = new Map(
+    train.nodes.map((node) => [node.run_id, memberName(node)]),
+  );
+  const receipt =
+    train.legacy && train.dispatch_receipt?.target === train.target
+      ? train.dispatch_receipt
+      : null;
+  const covered = new Set(
+    receipt?.status === "completed" ? receipt.source_run_ids : [],
+  );
+  const landed = train.nodes.filter(
+    (node) =>
+      node.status === "landed" && node.landing_sha && !covered.has(node.run_id),
+  );
+  return (
+    <section aria-label="组装回执" className="[overflow-wrap:anywhere]">
+      {receipt && (
+        <DispatchReceipt
+          receipt={receipt}
+          name={(id) => names.get(id) ?? id.slice(0, 8)}
+        />
+      )}
+      {landed.map((node) => (
+        <div className="my-3" key={node.run_id}>
+          <b>落地回执 · {memberName(node)}</b>
+          <p>合入 {node.landing_sha}</p>
+          <p>
+            来源 Run {node.run_id}
+            {node.fixed_tag && " · " + node.fixed_tag}
+          </p>
+          {node.promotion_run_id && <p>晋级 Run {node.promotion_run_id}</p>}
+        </div>
+      ))}
+      {!receipt && !landed.length && <p>暂无发车或落地回执</p>}
+    </section>
+  );
+}
+
+function FleetAssembly({ train, profile }: FleetProps) {
+  const byId = new Map(train.nodes.map((n) => [n.run_id, n]));
+  const planned = new Set(train.batches.flat());
+  return (
+    <section className="v10-summary [overflow-wrap:anywhere]">
+      <h3>当前组装方案</h3>
+      {train.associations?.map((a) => (
+        <p key={a.key}>
+          仅关联 · {a.number} {a.title}
         </p>
-      ) : (
-        <p>Queue unavailable</p>
-      )}
-      {plan ? (
-        <ol className="mt-3">
-          {plan.assembly.batches.map((batch, index) => (
-            <li
-              className="train-batch"
-              key={batch.cars.map((c) => c.run_id).join("-")}
-            >
-              <div className="flex flex-wrap items-center justify-between gap-1">
-                <h3>预演批次 {index + 1}</h3>
-                <span className="text-xs">
-                  {batch.cars.length === 1
-                    ? "单发预演 · 无需合包"
-                    : batch.can_prepack
-                      ? "Can prepack"
-                      : "Prepack blocked"}
-                </span>
-              </div>
-              {batch.split && (
-                <p className="text-xs text-slate-600">
-                  Split · {splitReason[batch.split.reason]}{" "}
-                  <Ids ids={batch.split.related_run_ids} />
-                </p>
-              )}
-              {batch.cars.map((car) => (
-                <div
-                  key={car.run_id}
-                  className="mt-2 border-t border-slate-200 pt-2"
-                >
-                  <div className="flex justify-between gap-2">
-                    {select ? (
-                      <button
-                        type="button"
-                        className="segment"
-                        aria-pressed={selected === car.run_id}
-                        onClick={() => {
-                          select(car.run_id);
-                        }}
-                      >
-                        <Id id={car.run_id} />
-                      </button>
-                    ) : (
-                      <Id id={car.run_id} />
-                    )}
-                    {car.no_pack && <span>no_pack</span>}
-                  </div>
-                  <p className="font-mono text-xs text-slate-600">
-                    {car.fixed_tag} · <Id id={car.head_sha} />
-                  </p>
-                </div>
-              ))}
-              {batch.waiting_for_landing.length > 0 && (
-                <p className="train-warn mt-2">
-                  Awaiting landing · <Ids ids={batch.waiting_for_landing} />
-                </p>
-              )}
-            </li>
-          ))}
-          {!plan.assembly.batches.length && <li>No planned batches.</li>}
-        </ol>
-      ) : (
-        <p>Batch plan unavailable</p>
-      )}
-      <h3 className="mt-4">Queue admission blockers</h3>
-      {queue ? (
-        queue.blocked.length ? (
-          queue.blocked.map((item) => (
-            <p key={item.run_id}>
-              <Id id={item.run_id} /> · {reason[item.reason]}{" "}
-              <Ids ids={item.wait_for} />
-            </p>
-          ))
-        ) : (
-          <p>No queue blockers.</p>
-        )
-      ) : (
-        <p>Blockers unavailable</p>
-      )}
-      {graph && (
-        <p className="mt-2">
-          Startable · <Ids ids={graph.dag.startable} />
-        </p>
-      )}
-      <p className="mt-2 text-xs text-slate-600">
-        仅为分批预演，不代表已发车。启动、隔离和回滚须走原生流程。
+      ))}
+      <p>
+        {profile && profile + " · "}
+        {train.target ?? "未设置目标"} · {train.nodes.length} 项
       </p>
-    </>
+      {train.batches.map((ids, i) => (
+        <p key={ids.join(":")}>
+          计划{ids.length > 1 ? "合包" : "单发"} #{i + 1} ·{" "}
+          {ids
+            .map((id) => {
+              const node = byId.get(id);
+              return node ? memberName(node) : id.slice(0, 8);
+            })
+            .join(" + ")}
+        </p>
+      ))}
+      {train.nodes
+        .filter(
+          (n) =>
+            !planned.has(n.run_id) &&
+            n.status !== "landed" &&
+            n.status !== "replaced" &&
+            n.status !== "ejected",
+        )
+        .map((n) => (
+          <p key={n.run_id}>
+            {memberName(n)} ·{" "}
+            {n.effective_no_pack || n.no_pack ? "单发" : "未分批"}
+          </p>
+        ))}
+      {train.reservation && <p>发车位已预留</p>}
+      {train.nodes.some(
+        (n) =>
+          n.status === "landed" && !n.landing_sha && !train.dispatch_receipt,
+      ) && <p>部分工作项已标记落地，缺少合入提交。</p>}
+      <AssemblyReceipts train={train} />
+      <SchedulingHistory train={train} />
+    </section>
+  );
+}
+
+// Older queue snapshots carry only the plan, never evidence of a dispatch.
+export function Assembly(
+  props:
+    | FleetProps
+    | (Snapshot & { selected?: string; select?: (id: string) => void }),
+) {
+  if ("train" in props) return <FleetAssembly {...props} />;
+  const batches = props.plan?.assembly.batches;
+  if (!batches?.length) return <p>暂无计划批次</p>;
+  return (
+    <ol>
+      {batches.map((batch, i) => (
+        <li
+          key={batch.cars.map((car) => car.run_id).join(":")}
+          className="train-batch"
+        >
+          <h3>
+            计划批次 {i + 1} ·{" "}
+            {batch.cars.length === 1
+              ? "单发"
+              : batch.can_prepack
+                ? "可合包"
+                : "Prepack blocked"}
+          </h3>
+          {batch.cars.map((car) => (
+            <p key={car.run_id}>
+              {car.fixed_tag} · {car.head_sha}
+            </p>
+          ))}
+          {batch.waiting_for_landing.length > 0 && (
+            <p>Awaiting landing · {batch.waiting_for_landing.join("、")}</p>
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }

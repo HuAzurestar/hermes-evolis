@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSelectedViewport } from "./useSelectedViewport.js";
 import type { BoardNode } from "./board-wire.js";
 import type { Live } from "./commands.js";
 export const life = {
@@ -61,6 +62,7 @@ export function WorkflowMap({
   const [fold, setFold] = useState(false),
     [focus, setFocus] = useState(false),
     [filter, setFilter] = useState("全部");
+  const viewport = useSelectedViewport(node?.node_id);
   const all = data.dag.nodes;
   const selected = new Set(
     all.filter((n) => n.issue_id === node?.issue_id).map((n) => n.node_id),
@@ -154,7 +156,7 @@ export function WorkflowMap({
         {node ? `项目 ${node.project_id}` : "暂无声明，先添加热测节点。"}
       </p>
       {node && (
-        <div className="train-canvas">
+        <div ref={viewport} className="train-canvas">
           <div style={{ position: "relative", width, height }}>
             <svg width={width} height={height} aria-hidden="true">
               <defs>
@@ -189,7 +191,7 @@ export function WorkflowMap({
                   key={n.node_id}
                   className="train-node tw-flow"
                   style={{ left: x, top: y }}
-                  aria-pressed={n === node}
+                  aria-pressed={n.node_id === node.node_id}
                   title={n.issue_id}
                   onClick={() => {
                     choose(n.node_id);

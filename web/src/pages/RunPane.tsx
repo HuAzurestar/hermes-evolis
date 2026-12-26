@@ -4,6 +4,7 @@ import type { components } from "../api.js";
 import { getRunSummary, getRun } from "../api/client.js";
 import { dashboardMeta, profileRunsPath } from "../route.js";
 import { trainQuery } from "../api/fleet.js";
+import { receiptFor, receiptLabel } from "./train/layout.js";
 import { Disclosure } from "../Disclosure.js";
 import { RunActions } from "./RunActions.js";
 import { HostApprovals } from "./HostApprovals.js";
@@ -305,17 +306,27 @@ export function RunPane({
       <RunHeading run={run} labelId />
       {trainPath &&
         trains.isSuccess &&
-        trains.data
-          .filter((t) => t.nodes.some((n) => n.run_id === id))
-          .map((t) => (
-            <a
-              key={t.train_id}
-              className={linkClass}
-              href={`${trainPath}?train=${t.train_id}&node=${encodeURIComponent(id)}`}
-            >
-              关联列车 · {t.name} →
-            </a>
-          ))}
+        trains.data.map((t) => {
+          const node = t.nodes.find(
+            (n) =>
+              n.run_id === id ||
+              n.promotion_run_id === id ||
+              receiptFor(t, n.run_id)?.promotion_run_id === id,
+          );
+          if (!node) return null;
+          const label = receiptLabel(t, node);
+          return (
+            <div key={t.train_id}>
+              <a
+                className={linkClass}
+                href={`${trainPath}?train=${t.train_id}&node=${encodeURIComponent(node.run_id)}`}
+              >
+                关联列车 · {t.name} →
+              </a>
+              {label && <small>{label}</small>}
+            </div>
+          );
+        })}
       <OpenSession {...run} profile={profile} compact allowCopy />
       <div className="run-reason">
         {expired ? (

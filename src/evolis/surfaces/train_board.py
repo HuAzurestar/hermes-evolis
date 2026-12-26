@@ -27,6 +27,7 @@ from evolis.gateway.train_sources import search
 from evolis.storage.database import Database
 from evolis.storage.train_fleet import FleetStore
 from evolis.storage.train_queue import QueueChanged, QueueStorage
+from evolis.surfaces import train_catalog, train_overview
 from evolis.train.graph import HEAT, assembly, digest, project, validate
 from evolis.train.overtake import select_first
 from evolis.train.preview import compare_first
@@ -61,6 +62,10 @@ def _check_preview(edit, plan):
 
 
 class TrainBoard:
+    catalog = staticmethod(train_catalog.catalog)
+    pick = staticmethod(train_catalog.pick)
+    overview = staticmethod(train_overview.overview)
+
     @staticmethod
     def fleet(root: Path, **filters) -> dict:
         # No legacy DAG initialization, upgrade or implicit default on an empty Profile.
@@ -149,11 +154,21 @@ class TrainBoard:
             raise FileNotFoundError('Unknown train operation')
         return TrainOperation.model_validate(row['receipt']).model_dump()
 
+    def _previous(self, identity: str):
+        try:
+            return self.storage.read(identity=identity)
+        except OSError as exc:
+            # A strict snapshot already succeeded. Another first writer may have created
+            # the file but not committed its schema yet. Fail closed; never migrate on read.
+            if self.view['revision'] == 0 and str(exc) == 'migration_required':
+                raise QueueChanged('stale_revision') from exc
+            raise
+
     def apply(self, edit, *, actor: str) -> dict:
         op_id = digest([actor, edit.idempotency_key])[:32]
         identity = 'train-operation:' + op_id
         fingerprint = digest([actor, edit.model_dump()])
-        if previous := self.storage.read(identity=identity):
+        if previous := self._previous(identity):
             if previous['digest'] != fingerprint:
                 raise QueueChanged('idempotency_conflict')
             return previous['receipt']

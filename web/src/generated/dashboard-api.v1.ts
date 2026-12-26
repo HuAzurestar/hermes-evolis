@@ -809,6 +809,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Operator: list profiles, repositories, eligible targets and workspace projects. */
+        get: operations["getTrainCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/train/config": {
         parameters: {
             query?: never;
@@ -856,6 +873,23 @@ export interface paths {
         put?: never;
         /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
         post: operations["dispatchTrainPack"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/draft": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Operator: declare an issue, bind a Run or change packing on a paused train. Origin and CSRF required. */
+        post: operations["editTrainDraft"];
         delete?: never;
         options?: never;
         head?: never;
@@ -932,6 +966,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/profiles/{profile}/train/overview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Read scheduling history and source metadata. */
+        get: operations["getTrainOverview"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/profiles/{profile}/train/pack": {
         parameters: {
             query?: never;
@@ -960,6 +1011,23 @@ export interface paths {
         put?: never;
         /** @description Operator proxy, Origin, CSRF and exact queue revision required. */
         post: operations["setTrainPause"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/profiles/{profile}/train/pick": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Operator: browse one page of sources for a train draft. */
+        get: operations["pickTrainSources"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1465,6 +1533,25 @@ export interface components {
              */
             state: "available" | "installed" | "missing" | "conflict" | "modified" | "customized" | "update available" | "newer" | "unmanaged";
         };
+        /** Associate */
+        Associate: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "associate";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Key */
+            key: string;
+            query: components["schemas"]["Query"];
+            /** Train Id */
+            train_id: string;
+            /** Version */
+            version: string;
+        };
         /** AttachRun */
         AttachRun: {
             /**
@@ -1529,6 +1616,26 @@ export interface components {
             node_id: string;
             /** Run Id */
             run_id: string;
+        };
+        /** BindDraft */
+        BindDraft: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "bind";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Node Id */
+            node_id: string;
+            /** Run Id */
+            run_id: string;
+            /** Train Id */
+            train_id: string;
+            /** Version */
+            version: string;
         };
         /** BlobPreview */
         BlobPreview: {
@@ -1643,6 +1750,18 @@ export interface components {
              * @default
              */
             reason: string;
+        };
+        /** Catalog */
+        Catalog: {
+            /** Profiles */
+            profiles: string[];
+            /** Projects */
+            projects: components["schemas"]["Project"][];
+            /** Repositories */
+            repositories: {
+                [key: string]: ("develop" | "main")[];
+            };
+            workspace: components["schemas"]["Workspace"] | null;
         };
         /** CheckoutMilestone */
         CheckoutMilestone: {
@@ -1918,6 +2037,39 @@ export interface components {
             /** Revision */
             revision: number;
         };
+        /** DraftIssue */
+        DraftIssue: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "declare";
+            /** After */
+            after?: string[];
+            /** Expected Revision */
+            expected_revision: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Key */
+            key: string;
+            /**
+             * No Pack
+             * @default false
+             */
+            no_pack: boolean;
+            /** Node Id */
+            node_id: string;
+            query: components["schemas"]["Query"];
+            /** Train Id */
+            train_id: string;
+            /** Version */
+            version: string;
+            /**
+             * Workflow
+             * @enum {string}
+             */
+            workflow: "evolis-development" | "evolis-release-promote";
+        };
         /** EditFleetTrain */
         EditFleetTrain: {
             /**
@@ -2081,6 +2233,8 @@ export interface components {
         FleetEntry: {
             /** Batches */
             batches: string[][];
+            /** @default null */
+            dispatch_receipt: components["schemas"]["NativeDispatchReceipt"] | null;
             /** Legacy */
             legacy: boolean;
             /** Name */
@@ -2108,6 +2262,21 @@ export interface components {
             /** Train Id */
             train_id: string;
         };
+        /** FleetEvent */
+        FleetEvent: {
+            /** Action */
+            action: string;
+            /** Created At */
+            created_at: string;
+            /** Event Id */
+            event_id: number;
+            /** Operation Id */
+            operation_id: string | null;
+            /** Pack Id */
+            pack_id: string | null;
+            /** Promotion Run Id */
+            promotion_run_id: string | null;
+        };
         /** FleetNode */
         FleetNode: {
             /** After */
@@ -2118,10 +2287,20 @@ export interface components {
             fixed_tag: string | null;
             /** Head */
             head: string | null;
+            /**
+             * Landing Sha
+             * @default null
+             */
+            landing_sha: string | null;
             /** No Pack */
             no_pack: boolean;
             /** Priority */
             priority: number;
+            /**
+             * Promotion Run Id
+             * @default null
+             */
+            promotion_run_id: string | null;
             /** Run Id */
             run_id: string;
             /**
@@ -2136,7 +2315,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "create" | "edit" | "pause" | "resume" | "add" | "dependencies" | "reserve" | "release";
+            action: "create" | "edit" | "pause" | "resume" | "add" | "dependencies" | "reserve" | "release" | "declare" | "bind" | "packing" | "associate";
             /** Operation Id */
             operation_id: string;
             /** Revision */
@@ -2615,6 +2794,60 @@ export interface components {
             /** Reason */
             reason: ("waiting_for_landing" | "awaiting_pin" | "already_bound" | "paused" | "landed" | "unavailable") | null;
         };
+        /** Overview */
+        Overview: {
+            /** Repository */
+            repository: string;
+            /** Trains */
+            trains: components["schemas"]["OverviewEntry"][];
+        };
+        /** OverviewEntry */
+        OverviewEntry: {
+            /** Associations */
+            associations: components["schemas"]["Pick"][];
+            /** Blockers */
+            blockers: {
+                [key: string]: number;
+            };
+            /** No Pack */
+            no_pack: boolean;
+            /** Nodes */
+            nodes: components["schemas"]["OverviewNode"][];
+            /** Recent */
+            recent: components["schemas"]["FleetEvent"][];
+            /** Revision */
+            revision: number;
+            /** Target */
+            target: ("develop" | "main") | null;
+            /** Train Id */
+            train_id: string;
+        };
+        /** OverviewNode */
+        OverviewNode: {
+            /** After Node Ids */
+            after_node_ids: string[];
+            /** Blocked Reason */
+            blocked_reason: string | null;
+            /** Effective No Pack */
+            effective_no_pack: boolean;
+            /** Group */
+            group: string;
+            /** Node Id */
+            node_id: string;
+            /** Number */
+            number: string | null;
+            /** Placeholder */
+            placeholder: boolean;
+            /** Run Id */
+            run_id: string | null;
+            source: components["schemas"]["Pick"] | null;
+            /** Status */
+            status: string;
+            /** Title */
+            title: string | null;
+            /** Workflow */
+            workflow: string;
+        };
         /** PackReceipt */
         PackReceipt: {
             /** Accepted */
@@ -2658,6 +2891,25 @@ export interface components {
             /** Run Ids */
             run_ids: string[];
         };
+        /** Page */
+        Page: {
+            /** Association Only */
+            association_only: boolean;
+            /** Items */
+            items: components["schemas"]["Pick"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+            /**
+             * Revalidate
+             * @default true
+             */
+            revalidate: boolean;
+            /**
+             * Search Scope
+             * @enum {string}
+             */
+            search_scope: "profile" | "current_page";
+        };
         /** Pause */
         Pause: {
             /**
@@ -2685,6 +2937,41 @@ export interface components {
             reason: string;
             /** Train Id */
             train_id: string;
+        };
+        /** Pick */
+        Pick: {
+            /**
+             * Can Bind
+             * @default false
+             */
+            can_bind: boolean;
+            /**
+             * Can Declare
+             * @default false
+             */
+            can_declare: boolean;
+            /** Key */
+            key: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "multica_issue" | "github_issue" | "github_pr" | "git_tag" | "run";
+            /** Native Id */
+            native_id: string;
+            /** Number */
+            number: string;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: string | null;
+            /** Scope */
+            scope: string;
+            /** Title */
+            title: string;
+            /** Version */
+            version: string;
         };
         /** PlanRun */
         PlanRun: {
@@ -2726,6 +3013,15 @@ export interface components {
             default_profile: string;
             /** Profiles */
             profiles: string[];
+        };
+        /** Project */
+        Project: {
+            /** Name */
+            name: string;
+            /** Number */
+            number: string | null;
+            /** Project Id */
+            project_id: string;
         };
         /** ProjectEdit */
         ProjectEdit: {
@@ -2810,6 +3106,46 @@ export interface components {
             tracker_workspaces: number;
             /** Workflow Configs */
             workflow_configs: string[];
+        };
+        /** Query */
+        Query: {
+            /**
+             * Cursor
+             * @default
+             */
+            cursor: string;
+            /**
+             * Hot Only
+             * @default false
+             */
+            hot_only: boolean;
+            /**
+             * Keyword
+             * @default
+             */
+            keyword: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "multica_issue" | "github_issue" | "github_pr" | "git_tag" | "run";
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+            /**
+             * Project Id
+             * @default null
+             */
+            project_id: string | null;
+            /**
+             * Repository
+             * @default null
+             */
+            repository: string | null;
+            /** @default null */
+            workspace: components["schemas"]["Workspace"] | null;
         };
         /** QueuedDelegation */
         QueuedDelegation: {
@@ -3637,6 +3973,27 @@ export interface components {
             /** Node Id */
             node_id: string;
         };
+        /** SetPacking */
+        SetPacking: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "packing";
+            /** Expected Revision */
+            expected_revision: number;
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** No Pack */
+            no_pack: boolean;
+            /**
+             * Node Id
+             * @default null
+             */
+            node_id: string | null;
+            /** Train Id */
+            train_id: string;
+        };
         /** SetPolicy */
         SetPolicy: {
             /**
@@ -4141,6 +4498,13 @@ export interface components {
             override_json: string;
             /** Revision */
             revision: string;
+        };
+        /** Workspace */
+        Workspace: {
+            /** Connection */
+            connection: string;
+            /** Workspace Id */
+            workspace_id: string;
         };
         /** _Hook */
         _Hook: {
@@ -9606,6 +9970,94 @@ export interface operations {
             };
         };
     };
+    getTrainCatalog: {
+        parameters: {
+            query?: {
+                /** @description Multica connection. Supply together with workspace_id. */
+                connection?: string;
+                /** @description Multica workspace UUID. Supply together with connection. */
+                workspace_id?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     getTrainConfig: {
         parameters: {
             query?: {
@@ -10050,6 +10502,129 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DispatchReceipt"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Stale Run revision, claim, or interaction; reload before retrying. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "conflict";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request body is too large. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "payload_too_large";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Expected application/json. */
+            415: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    editTrainDraft: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Associate"] | components["schemas"]["DraftIssue"] | components["schemas"]["BindDraft"] | components["schemas"]["SetPacking"];
+            };
+        };
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetReceipt"];
                 };
             };
             /** @description Invalid input, query or cursor. */
@@ -10786,6 +11361,96 @@ export interface operations {
             };
         };
     };
+    getTrainOverview: {
+        parameters: {
+            query?: {
+                /** @description Stable train ID. */
+                train_id?: string;
+                /** @description Node visibility. */
+                group?: "active" | "history" | "all";
+                /** @description History limit. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Overview"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
     prepareTrainPack: {
         parameters: {
             query?: {
@@ -11009,6 +11674,108 @@ export interface operations {
                     "application/json": {
                         /** @constant */
                         code?: "unsupported_media_type";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Unexpected server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "internal_error";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Required local service unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "unavailable";
+                    } & components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    pickTrainSources: {
+        parameters: {
+            query: {
+                /** @description Source type. */
+                kind: "multica_issue" | "github_issue" | "github_pr" | "git_tag" | "run";
+                /** @description Multica connection. Supply together with workspace_id. */
+                connection?: string;
+                /** @description Multica workspace UUID. Supply together with connection. */
+                workspace_id?: string;
+                /** @description Project UUID. */
+                project_id?: string;
+                /** @description Registered repository for GitHub issues, PRs or Git tags. */
+                repository?: string;
+                /** @description Search text. Check search_scope for page-only filtering. */
+                keyword?: string;
+                /** @description Maximum number of candidates. */
+                limit?: number;
+                /** @description Continuation returned by the previous page. */
+                cursor?: string;
+                /** @description Restrict Run results to hot-test candidates. */
+                hot_only?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Profile name (not a filesystem path). */
+                profile: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page"];
+                };
+            };
+            /** @description Invalid input, query or cursor. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "bad_request";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Request is outside the allowed origin, mode or operator scope. */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "forbidden";
+                    } & components["schemas"]["Error"];
+                };
+            };
+            /** @description Profile or resource not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        code?: "not_found";
                     } & components["schemas"]["Error"];
                 };
             };

@@ -2,7 +2,8 @@ import { matches, type Edit } from "../../api/train.js";
 export type { Edit } from "../../api/train.js";
 import { life } from "./projection.js";
 import type { operations } from "../../api.js";
-import { read, type ReadJson } from "../../api/request.js";
+import type { TrainRun } from "./types.js";
+import { read, runPath, type ReadJson } from "../../api/request.js";
 
 export type Graph = ReadJson<operations["getTrainGraph"]>;
 export type Plan = ReadJson<operations["getTrainPlan"]>;
@@ -189,4 +190,34 @@ export async function reconcile(
           ? `Verified at revision ${view.revision}.`
           : "Change not verified. Check current state before another edit.";
   return { message, denied: result === "unavailable" };
+}
+
+// Workbench rows are paginated. Resolve only missing IDs from the visible
+// train, with bounded concurrency and no writes to the global Runs cache.
+export async function readTrainRuns(
+  profile: string,
+  ids: readonly string[],
+  signal: AbortSignal,
+) {
+  const pending = Array.from(new Set(ids.filter(isId))).reverse();
+  const rows: TrainRun[] = [];
+  async function worker() {
+    while (pending.length) {
+      signal.throwIfAborted();
+      const id = pending.pop();
+      if (!id) return;
+      const run = await read<ReadJson<operations["getRun"]>>(
+        profile,
+        runPath(id),
+        undefined,
+        signal,
+      ).catch(() => null);
+      signal.throwIfAborted();
+      if (run?.run_id === id) rows.push(run);
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(4, pending.length) }, worker),
+  );
+  return rows;
 }

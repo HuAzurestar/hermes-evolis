@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+import { getRun } from "../api/client.js";
 import { useState, useEffect, useRef, useLayoutEffect } from "react";
 import {
   useRunWorkset,
@@ -120,10 +122,21 @@ export default function Runs({
     !!selected &&
     /^[a-f0-9]{32}$/.test(selected) &&
     new URLSearchParams(window.location.search).has("train");
-  const current = (
-    rows.find((row) => row.values.ID === selected) ??
-    (fromTrain ? undefined : rows.at(0))
-  )?.run;
+  const match = rows.find((row) => row.values.ID === selected)?.run;
+  // A train can link to a Run well beyond the first Workbench page.
+  const linked = useQuery({
+    queryKey: [profile, "run", selected, "latest"],
+    queryFn: () => getRun(profile, selected ?? ""),
+    enabled: fromTrain && !match,
+    retry: false,
+  });
+  const current =
+    match ??
+    (fromTrain
+      ? linked.data?.run_id === selected
+        ? linked.data
+        : undefined
+      : rows.at(0)?.run);
   function select(id: string) {
     setSelected(id);
     hide(false);
@@ -137,7 +150,7 @@ export default function Runs({
   return (
     <section className="space-y-2">
       <RunFilters root={root} search={search} />
-      {fromTrain && !current && (
+      {fromTrain && !current && !linked.isPending && (
         <p role="status">
           所选 Run 未在当前列表中，请加载更多或清除筛选。{" "}
           <a href={href(selected)}>查看此 Run 的完整轨迹 →</a>
