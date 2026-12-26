@@ -162,6 +162,7 @@ def inspect_run(root: Path, run_id: str) -> tuple[dict, SourceItem | None]:
     """Read display labels and hot-test eligibility from one committed revision."""
     run = _snapshot(root, run_id)
     labels = _labels(root, run)
+    labels['timestamp'] = run.get('updated_at') or run.get('created_at')
     try:
         return labels, _hot(root, run)
     except _INVALID:

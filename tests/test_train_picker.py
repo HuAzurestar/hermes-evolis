@@ -70,6 +70,14 @@ class PickerTests(TestCase):
         return dict(workspace_id=self.scope.workspace_id, project_id=self.seed.project, id=f'00000000-0000-0000-0000-'
                     f'{number:012x}', identifier=f'POLA-{number}', title=f'Feature {number}', status='open')
 
+    def test_local_project_routes(self):
+        link = dict(connection='private', workspace_id=self.seed.workspace, project_id=self.seed.project)
+        registry = self.root / 'evolis/projects.json'
+        registry.parent.mkdir(exist_ok=True)
+        registry.write_text(json.dumps(dict(projects=dict(evolis=dict(multica=[link], repositories=dict(app=REPOSITORY))))))
+        local = TrainBoard.catalog(self.root).projects
+        _check([(p.name, p.project_id) for p in local] == [('evolis', self.seed.project)])
+
     def test_profile_catalog_has_no_paths_and_scopes_projects(self):
         home = self.root / 'profiles' / 'qa'
         home.mkdir(parents=True)
@@ -133,13 +141,16 @@ class PickerTests(TestCase):
         api.assert_not_called()
         issue = dict(id=42, number=7, title='Title')
         with patch('evolis.surfaces.train_catalog.repository_registry', return_value={'one': (REPOSITORY, (), None)}):
-            api.return_value = json.dumps([{**issue, 'pull_request': {}}]).encode(), True
+            mixed = [{**issue, 'pull_request': {}}, dict(id=41, number=6, title='First')]
+            api.return_value = json.dumps(dict(items=mixed, incomplete_results=False)).encode(), True
             first = TrainBoard.pick(self.root, query)
-            _check(not first.items)
-            api.return_value = json.dumps([issue]).encode(), False
+            _check([item.number for item in first.items] == ['#6'])
+            _check('is%3Aissue' in api.call_args.args[0])
+            api.return_value = json.dumps(dict(items=[issue], incomplete_results=False)).encode(), False
             item = TrainBoard.pick(self.root, query.model_copy(update={'cursor': first.next_cursor})).items[0]
             _check('/issues?page=2&' in api.call_args.args[0])
             _check((item.number, item.native_id) == ('#7', '42'))
+            api.return_value = json.dumps([issue]).encode(), False
             pr = TrainBoard.pick(self.root, Query(kind='github_pr', repository=REPOSITORY))
             _check('/pulls?' in api.call_args.args[0])
             _check(pr.association_only)
@@ -153,16 +164,23 @@ class PickerTests(TestCase):
 
     def test_local_run_filter_keeps_hot_gate_and_profile_snapshot(self):
         first = self.seed.seed(1)
+        first['updated_at'] = '2026-12-01T12:00:00Z'
+        self.seed.save(first)
         another = self.seed.seed(2)
+        another['updated_at'] = '2026-12-02T12:00:00Z'
         another['task_states']['landing'] = 'R'
         self.seed.save(another)
         query = Query(kind='run', limit=1)
         page = TrainBoard.pick(self.root, query)
-        _check(page.items[0].native_id == first['run_id'])
-        _check(page.items[0].version == TrainBoard.search_sources(self.root)['items'][0]['version'])
-        _check(page.items[0].can_bind)
+        _check(page.items[0].native_id == another['run_id'])
+        _check(not page.items[0].can_bind)
+        with patch('evolis.gateway.train_picker.inspect_run') as read:
+            _check(TrainBoard.pick(self.root, query) == page)
+            read.assert_not_called()
         nxt = query.model_copy(update={'cursor': page.next_cursor})
-        _check(not TrainBoard.pick(self.root, nxt).items[0].can_bind)
+        next_item = TrainBoard.pick(self.root, nxt).items[0]
+        _check(next_item.can_bind and next_item.native_id == first['run_id'])
+        _check(next_item.version == TrainBoard.search_sources(self.root)['items'][0]['version'])
         _check(TrainBoard.pick(self.root, Query(kind='run', hot_only=True)).next_cursor is None)
         _check(TrainBoard.pick(self.root, Query(kind='run', keyword='delivery 2')).items[0].number == 'POLA-2')
         another['summary'] = 'New'

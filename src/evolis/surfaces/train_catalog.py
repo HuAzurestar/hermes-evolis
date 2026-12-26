@@ -4,8 +4,9 @@ from pathlib import Path
 
 from evolis.connectors.git.workspace import EVOLIS_REPO, WorkspaceError, repository_registry, select_repository
 from evolis.connectors.multica.train_catalog import issues, projects
-from evolis.contracts.train_picker import Catalog, Page, Query, Workspace
+from evolis.contracts.train_picker import Catalog, Page, Project, Query, Workspace
 from evolis.core.config.profile import dashboard_profiles
+from evolis.core.config.project_context import load_projects
 from evolis.gateway.train_picker import github_page, run_page
 
 __all__ = ['catalog', 'pick']
@@ -29,7 +30,13 @@ def catalog(root: Path, *, workspace: Workspace | None = None) -> Catalog:
     if root not in names.values():
         raise ValueError('unknown_profile')
     # Other registered repositories are browsable, not executable train targets.
-    return Catalog(profiles=sorted(names), workspace=workspace, projects=projects(root, workspace) if workspace else [],
+    routes = load_projects(root)[2]
+    local = {key: Project(project_id=key, number=None, name=name)
+             for (connection, wid, key), name in routes.items()
+             if not workspace or (connection, wid) == (workspace.connection, workspace.workspace_id)}
+    if workspace:
+        local.update((project.project_id, project) for project in projects(root, workspace))
+    return Catalog(profiles=sorted(names), workspace=workspace, projects=list(local.values()),
                    repositories={slug: ['develop', 'main'] if slug.casefold() == EVOLIS_REPO.casefold() else []
                                  for slug in _repositories(root)})
 

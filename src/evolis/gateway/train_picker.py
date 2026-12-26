@@ -2,6 +2,8 @@
 
 import json
 import re
+from datetime import datetime, timezone
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
@@ -75,18 +77,32 @@ def github_page(root: Path, query: Query) -> Page:
     return page(query, fence, items, index + 1 if more else None)
 
 
-def _local(root: Path, query: Query, key: str) -> Pick | None:
+@lru_cache(maxsize=4096)
+def _indexed(root: Path, key: str, stamp: tuple[int, ...]) -> tuple[float, Pick]:
+    """Cache display data only. Binding still reads and verifies the committed Run."""
     data, hot = inspect_run(root, key)
-    if query.hot_only and not hot:
-        return None
-    if query.project_id and (hot.project_id if hot else data['project_id']) != query.project_id:
-        return None
-    if query.repository and (hot.repository if hot else data['repository']) != query.repository:
-        return None
+    try:
+        updated = datetime.fromisoformat(data['timestamp'].replace('Z', '+00:00'))
+        timestamp = (updated if updated.tzinfo else updated.replace(tzinfo=timezone.utc)).timestamp()
+    except (AttributeError, ValueError, OverflowError, OSError):
+        timestamp = stamp[0] / 1e9
     scope = hot.repository if hot else (data['repository'] or 'profile')
-    return Pick(kind='run', scope=scope, native_id=key, key=identity('run', str(root), key),
+    item = Pick(kind='run', scope=scope, native_id=key, key=identity('run', str(root), key),
                 number=hot.identifier if hot and hot.identifier else data['number'], title=data['title'],
                 version=data['version'], project_id=hot.project_id if hot else data['project_id'], can_bind=bool(hot))
+    return timestamp, item
+
+
+def _entries(directory: Path):
+    for entry in directory.glob('*'):
+        if not re.fullmatch('[a-f0-9]{32}', entry.name) or entry.is_symlink():
+            continue
+        try:
+            stat = (entry / 'run.json').lstat()
+            yield _indexed(directory.parent.parent, entry.name,
+                           (stat.st_mtime_ns, stat.st_size, stat.st_ino, stat.st_ctime_ns))
+        except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError, NotADirectoryError):
+            continue
 
 
 def run_page(root: Path, query: Query) -> Page:
@@ -94,15 +110,13 @@ def run_page(root: Path, query: Query) -> Page:
     directory = root / 'evolis' / 'runs'
     if directory.resolve() != directory:
         raise ValueError('invalid_run_directory')
-    items = []
-    for entry in sorted(directory.glob('*')):
-        try:
-            item = _local(root, query, entry.name)
-        except (ValueError, KeyError, TypeError, AttributeError, FileNotFoundError, NotADirectoryError):
-            continue
-        if item and _matches(query, item):
-            items.append(item)
-    fence = identity(str(root), [item.version for item in items])
+    rows = [(ts, item) for ts, item in _entries(directory)
+            if (not query.hot_only or item.can_bind)
+            and (not query.project_id or item.project_id == query.project_id)
+            and (not query.repository or item.scope == query.repository)
+            and (not query.keyword or _matches(query, item))]
+    rows.sort(key=lambda pair: (-pair[0], pair[1].native_id))
+    fence = identity(str(root), [(item.native_id, item.version) for _, item in rows])
     start = offset(query, fence)
     end = start + query.limit
-    return page(query, fence, items[start:end], end if end < len(items) else None)
+    return page(query, fence, [item for _, item in rows[start:end]], end if end < len(rows) else None)

@@ -139,7 +139,8 @@ def check_multica_connection(views, _dashboard, _params, body: MulticaConnection
 def discover_multica_workspaces(views, _dashboard, _params, body: MulticaConnectionRequest) -> MulticaWorkspaces:
     result = _diagnostic(views, multica_integration.list_workspaces, body.connection)
     return MulticaWorkspaces.model_validate({'workspaces': [
-        {'id': row['id'], 'slug': safe_identifier(row['slug']), 'name': safe_text(row['name'])} for row in result
+        {'id': row['id'], 'slug': safe_identifier(row['slug']), 'name': safe_text(row['name']),
+         'is_default': row.get('is_default') is True} for row in result
     ]})
 
 

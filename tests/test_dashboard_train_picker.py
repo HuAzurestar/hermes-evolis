@@ -158,6 +158,7 @@ class DashboardPickerTests(TestCase):
         _check(hot['can_bind'])
         second = self.read('pick', cursor=page['next_cursor'], **filters)
         _check(second['items'][0]['key'] != hot['key'])
+        hot = next(row for row in [hot, *second['items']] if row['number'] == 'POLA-1')
         self.read('pick', 400, cursor=page['next_cursor'], kind='run', limit=1, hot_only='false')
         create = dict(action='create', name='Wave', expected_revision=0, idempotency_key=str(uuid4()))
         train = self.post(create, 'fleet')

@@ -1,5 +1,6 @@
 """Bounded public GitHub GET transport for the existing CI observer port."""
 
+import json
 import math
 import re
 from collections.abc import Callable
@@ -51,6 +52,14 @@ class GitHubRead:
         state = '' if resource == 'tags' else '&state=all'
         path = f'/repos/{repository}/{resource}?page={page}&per_page={limit}{state}'
         try:
+            if resource == 'issues':
+                query = f'repo%3A{repository}%20is%3Aissue'
+                path = f'/search/issues?page={page}&per_page={limit}&sort=created&order=desc&q={query}'
+                raw, more = self._page(path, 15, allow_next=True)
+                result = json.loads(raw)
+                if not isinstance(result, dict) or result.get('incomplete_results') is not False:
+                    raise self.error('incomplete_response')
+                return json.dumps(result['items']).encode(), more
             return self._page(path, 15, allow_next=True)
         except (HTTPException, OSError) as exc:
             raise self.error('network_error') from exc

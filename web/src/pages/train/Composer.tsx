@@ -107,7 +107,7 @@ function Membership({
 }
 // prettier-ignore
 function WorkspaceSelect({ profile, choose, scope }: { profile: string; choose: (value: Workspace | null) => void; scope: Workspace | null }) {
-  const { connection, setName, load, requested, list } = useWorkspaceList(profile);
+  const { connection, setName, load, requested, list, missing } = useWorkspaceList(profile, scope, choose);
   return (
     <>
       <div className="v10-row">
@@ -132,6 +132,7 @@ function WorkspaceSelect({ profile, choose, scope }: { profile: string; choose: 
           {list.isFetching ? "查询中…" : "获取工作区"}
         </button>
       </div>
+      {missing && <small>未配置默认 Multica 连接，请先在设置中配置或输入已保存的连接名。</small>}
       {list.isError && <small role="alert">工作区查询失败，请检查连接和权限。</small>}
       {list.data && (
         <label>
@@ -168,7 +169,7 @@ function Results({
   train?: Entry;
   toggle: (s: Selection) => void;
 }) {
-  const { args, workflow, plan, input, set, page, data, history, next, ready, q } = useResults(profile, filter);
+  const { args, workflow, plan, input, set, page, data, history, next, ready, q, transitioning } = useResults(profile, filter);
   return (
     <>
       {(args.kind === "multica_issue" || args.kind === "github_issue") && (
@@ -201,7 +202,7 @@ function Results({
         </small>
         <button
           aria-label="上一页"
-          disabled={!history.length}
+          disabled={!history.length || transitioning}
           onClick={() => { page(history.slice(0, -1)); }}
         >
           ‹
@@ -209,12 +210,13 @@ function Results({
         第 {history.length + 1} 页
         <button
           aria-label="下一页"
-          disabled={!next}
+          disabled={!next || transitioning}
           onClick={() => { if (next) page([...history, next]); }}
         >
           ›
         </button>
       </div>
+      {transitioning && data && <small role="status">更新中…</small>}
       {data?.association_only && <small>仅关联到列车，不参与发车。</small>}
       {ready && q.isError ? (
         <p role="alert">
@@ -243,7 +245,7 @@ function Results({
               key={item.key}
               title={description(item)}
               aria-pressed={!!selected}
-              disabled={exists || (!allowed && !selected)}
+              disabled={transitioning || exists || (!allowed && !selected)}
               onClick={() => {
                 toggle(
                   selected ?? {
@@ -303,6 +305,7 @@ export function Composer({
                 </button>
               ))}
             </div>
+            {kind === "run" && <label><input type="checkbox" checked={form.hotOnly} onChange={e=>{form.setHotOnly(e.target.checked);}}/> 只看可绑定热测 Run</label>}
             {kind === "multica_issue" && (
               <WorkspaceSelect
                 profile={profile}
@@ -413,7 +416,7 @@ export function Composer({
                 onChange={(e) => { rename(e.target.value); }}
               />
             </label>
-            <Membership title="关联项目" options={options} selected={projects} update={bind} />
+            <Membership title="关联项目" options={form.memberships} selected={projects} update={bind} />
             {!data?.workspace && (
               <button
                 onClick={() => { tab("multica_issue"); }}

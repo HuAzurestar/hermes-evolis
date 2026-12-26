@@ -321,6 +321,8 @@ def _workspaces(connection, command, env):
         ids.add(wid)
         if _policy_allows(connection, wid):
             result.append({'id': wid, 'slug': slug, 'name': row['name'] if _text(row.get('name')) else slug})
+            if row.get('is_default') is True:
+                result[-1]['is_default'] = True
     return result
 
 

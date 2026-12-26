@@ -1,7 +1,11 @@
 import { useState, useEffect } from "react";
 import { dashboardMeta } from "../../route.js";
 import { getIntegrations, multicaDiagnostic } from "../../api/client.js";
-import { useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  queryOptions,
+} from "@tanstack/react-query";
 import {
   catalog,
   pick,
@@ -250,15 +254,35 @@ function projectOptions(data?: Catalog) {
     })) ?? []
   );
 }
-export function useWorkspaceList(profile: string) {
+export const pickerCache = { staleTime: 15000, gcTime: 300000 };
+export function preferredWorkspace(
+  rows: { id: string; is_default?: boolean }[],
+) {
+  const defaults = rows.filter((row) => row.is_default);
+  return rows.length === 1
+    ? rows[0].id
+    : defaults.length === 1
+      ? defaults[0].id
+      : null;
+}
+export function useWorkspaceList(
+  profile: string,
+  scope: Workspace | null,
+  choose: (value: Workspace | null) => void,
+) {
   const saved = useQuery({
     queryKey: [profile, "integrations"],
     queryFn: () => getIntegrations(profile),
     retry: false,
   });
   const [name, setName] = useState<string>();
-  const connection = name ?? saved.data?.default_connection ?? "";
-  const [requested, load] = useState("");
+  const connection =
+    name ??
+    scope?.connection ??
+    (saved.data?.enabled ? saved.data.default_connection : null) ??
+    "";
+  const [manual, load] = useState<string>();
+  const requested = manual ?? connection;
   const list = useQuery({
     queryKey: [profile, "train-workspaces", requested],
     queryFn: () =>
@@ -268,11 +292,45 @@ export function useWorkspaceList(profile: string) {
         { connection: requested },
         dashboardMeta("csrf"),
       ),
-    enabled: !!requested,
+    enabled: !!requested && !!dashboardMeta("csrf"),
+    ...pickerCache,
     retry: false,
     refetchOnWindowFocus: false,
   });
-  return { connection, setName, load, requested, list };
+  const preferred = preferredWorkspace(list.data?.workspaces ?? []);
+  useEffect(() => {
+    if (!scope && preferred && requested && !list.isError)
+      choose({ connection: requested, workspace_id: preferred });
+  }, [preferred, requested, scope, choose, list.isError]);
+  return {
+    connection,
+    setName,
+    load,
+    requested,
+    list,
+    missing: saved.isSuccess && !connection,
+  };
+}
+export function pickerOptions(
+  profile: string,
+  args: Discovery = {
+    kind: "run",
+    workspace: null,
+    project_id: null,
+    repository: null,
+    limit: 5,
+    hot_only: false,
+    keyword: "",
+    cursor: "",
+  },
+) {
+  return queryOptions({
+    queryKey: [profile, "train-pick", args],
+    queryFn: ({ signal }) => pick(profile, args, signal),
+    retry: false,
+    ...pickerCache,
+    refetchOnWindowFocus: false,
+  });
 }
 export function useResults(
   profile: string,
@@ -293,14 +351,12 @@ export function useResults(
   const args = { ...filter, keyword, cursor: history.at(-1) ?? "" };
   const ready = keyword === input.trim();
   const q = useQuery({
-    queryKey: [profile, "train-pick", args],
-    queryFn: ({ signal }) => pick(profile, args, signal),
+    ...pickerOptions(profile, args),
     enabled: ready,
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
+    placeholderData: keepPreviousData,
   });
-  const data = ready && q.isSuccess && !q.isFetching ? q.data : undefined;
+  const data = q.data;
+  const transitioning = !ready || q.isPlaceholderData;
   const next = data?.next_cursor;
   return {
     args,
@@ -312,6 +368,7 @@ export function useResults(
     data,
     history,
     next,
+    transitioning,
     ready,
     q,
   };
@@ -323,16 +380,19 @@ export function useDraft(profile: string, train?: Entry) {
   const [target, choose] = useState<Settings["target"]>(train?.target ?? null);
   const [scope, setScope] = useState<Workspace | null>(null);
   const [kind, tab] = useState<Kind>("run");
+  const [hotOnly, setHotOnly] = useState(false);
   const [project, filterProject] = useState("");
   const [repo, setRepo] = useState("");
   const [picks, select] = useState<Selection[]>([]);
   const base = useQuery({
+    ...pickerCache,
     queryKey: [profile, "train-catalog"],
     queryFn: ({ signal }) => catalog(profile, null, signal),
     retry: false,
     refetchOnWindowFocus: false,
   });
   const scoped = useQuery({
+    ...pickerCache,
     queryKey: [profile, "train-catalog", scope],
     queryFn: ({ signal }) => catalog(profile, scope, signal),
     enabled: !!scope,
@@ -340,7 +400,16 @@ export function useDraft(profile: string, train?: Entry) {
     refetchOnWindowFocus: false,
   });
   const data = scope ? scoped.data : base.data;
-  const options = projectOptions(data);
+  const options = projectOptions(
+    kind === "multica_issue" && scope ? scoped.data : (data ?? base.data),
+  );
+  const memberships = [
+    ...new Map(
+      [...projectOptions(base.data), ...projectOptions(scoped.data)].map(
+        (o) => [o.id, o],
+      ),
+    ).values(),
+  ];
   const repos = base.data?.repositories ?? {};
   const slugs = Object.keys(repos);
   const executable = slugs.find(
@@ -355,7 +424,7 @@ export function useDraft(profile: string, train?: Entry) {
     repository: github ? sourceRepo : null,
     project_id: github ? null : project || null,
     limit: 5,
-    hot_only: false,
+    hot_only: kind === "run" && hotOnly,
   };
   function toggle(s: Selection) {
     select((old) =>
@@ -394,6 +463,8 @@ export function useDraft(profile: string, train?: Entry) {
     kind,
     tab,
     project,
+    hotOnly,
+    setHotOnly,
     filterProject,
     setRepo,
     picks,
@@ -402,6 +473,7 @@ export function useDraft(profile: string, train?: Entry) {
     scoped,
     data,
     options,
+    memberships,
     slugs,
     executable,
     branches,

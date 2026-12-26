@@ -4560,6 +4560,11 @@ export interface components {
         _MulticaWorkspace: {
             /** Id */
             id: string;
+            /**
+             * Is Default
+             * @default false
+             */
+            is_default: boolean;
             /** Name */
             name: string | null;
             /** Slug */

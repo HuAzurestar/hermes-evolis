@@ -1,12 +1,12 @@
 import { TrainHistory } from "./train/TrainHistory.js";
 import { useEffect, useState, useRef } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { trainQuery, type Entry } from "../api/fleet.js";
 import { dashboardMeta } from "../route.js";
 import { Canvas } from "./train/Canvas.js";
 import { Composer, Modal } from "./train/Composer.js";
 import { blocked } from "./train/layout.js";
-import { applyFleet, type Intent } from "./train/saveFleet.js";
+import { pickerOptions, applyFleet, type Intent } from "./train/saveFleet.js";
 import { Assembly } from "./train/Assembly.js";
 import "./train/v10.css";
 export { trainQuery, trainQuery as trainPreview };
@@ -31,6 +31,7 @@ function bindings(t: Entry) {
   return `项目 ${t.projects.join(" / ") || "未关联"} · Profile ${t.profiles.join(" / ") || "未关联"}`;
 }
 function Switcher({
+  profile,
   entries,
   current,
   disabled,
@@ -38,6 +39,7 @@ function Switcher({
   create,
   choose,
 }: {
+  profile: string;
   entries: Entry[];
   current?: Entry;
   disabled: boolean;
@@ -45,6 +47,7 @@ function Switcher({
   create: () => void;
   choose: (id: string) => void;
 }) {
+  const client = useQueryClient();
   const [open, show] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -71,6 +74,8 @@ function Switcher({
         title={current?.name}
         aria-expanded={open}
         onClick={() => {
+          if (!open && !readOnly)
+            void client.query(pickerOptions(profile)).catch(() => undefined);
           show(!open);
         }}
       >
@@ -194,6 +199,7 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
       <div className="v10-row v10-head">
         <div className="v10-row v10-identity">
           <Switcher
+            profile={profile}
             entries={entries}
             current={current}
             disabled={busy}
