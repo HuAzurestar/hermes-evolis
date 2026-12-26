@@ -13,7 +13,7 @@ from evolis.contracts.train_fleet import (
     ReserveFleetTarget,
     ResumeFleetTrain,
 )
-from evolis.contracts.train_picker import BindDraft, DraftChange, DraftIssue, SetPacking
+from evolis.contracts.train_picker import Associate, BindDraft, DraftChange, DraftIssue, SetPacking
 from evolis.storage.train_fleet import REPOSITORY, FleetRow, FleetStore
 from evolis.train.graph import digest
 from evolis.train.receipts import dispatch_receipt
@@ -82,7 +82,7 @@ def _update(row: FleetRow, state: DraftState, change, node):
         row = _settings(row, change, state)
     elif isinstance(change, (AddFleetSource, FleetDependencies)):
         state = _graph(state, change, node)
-    elif isinstance(change, (DraftIssue, BindDraft, SetPacking)):
+    elif isinstance(change, (Associate, DraftIssue, BindDraft, SetPacking)):
         state = draft.apply_edit(row, state, change, node)
     elif isinstance(change, ReserveFleetTarget):
         if not row.target or state.paused or not draft.plan(row, state).ready:
@@ -142,7 +142,7 @@ def apply_draft(store: FleetStore, change: DraftChange, actor: str, discover, bi
     if not state.paused or row.target == 'main':
         raise QueueChanged('paused_develop_draft_required')
     resolved = None
-    if isinstance(change, DraftIssue):
+    if isinstance(change, (Associate, DraftIssue)):
         resolved = discover(change)
     elif isinstance(change, BindDraft):
         resolved = bind(draft.work_for(state, change.node_id), change)

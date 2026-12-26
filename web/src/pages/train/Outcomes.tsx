@@ -1,3 +1,14 @@
+import { InteractionForm } from "../InteractionForm.js";
+import { dashboardMeta } from "../../route.js";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getRun } from "../../api/client.js";
+import { runId, type Entry, type Car } from "../../api/fleet.js";
+import type { components } from "../../api.js";
+import { runIdentity } from "../RunHeading.js";
+import { useRunWorkset, worksetRows } from "../RunWorkset.js";
+import { readTrainRuns } from "./client.js";
+import { receiptFor } from "./layout.js";
+import "./train.css";
 import { life } from "./projection.js";
 import type { Graph, Node } from "./types.js";
 
@@ -44,7 +55,7 @@ export function Outcomes({
       <dl className="train-fields">
         <dt>来源 Run</dt>
         <dd>
-          {selected.source_run_id ? (
+          {selected.source_run_id && runId.test(selected.source_run_id) ? (
             <a href={`${root}/runs/${selected.source_run_id}`}>
               {selected.source_run_id}
             </a>
@@ -84,6 +95,244 @@ export function Outcomes({
       <p className="tw-muted">
         热测标签和提交只标识来源，不代表目标版本。缺少回执不代表未执行。
       </p>
+    </section>
+  );
+}
+
+export type FleetRun = components["schemas"]["RunSummary"];
+
+export function useFleetRuns(profile: string, train: Entry) {
+  const rows = useRunWorkset(profile, "", true);
+  const runs = new Map(
+    worksetRows(rows.isError ? undefined : rows.data?.pages)
+      .filter((r) => runId.test(r.run_id))
+      .map((r) => [r.run_id, r]),
+  );
+  const receipt = train.dispatch_receipt;
+  const sources = new Set(receipt?.source_run_ids);
+  const bound =
+    receipt &&
+    train.legacy &&
+    receipt.target === train.target &&
+    train.nodes.some((n) => sources.has(n.run_id))
+      ? receipt
+      : null;
+  const missing = [bound?.promotion_run_id, bound?.pack_run_id].filter(
+    (id): id is string => !!id && runId.test(id) && !runs.has(id),
+  );
+  const extra = useQuery({
+    queryKey: [
+      profile,
+      "train",
+      train.train_id,
+      "dispatchRuns",
+      train.revision,
+      missing,
+    ],
+    queryFn: ({ signal }) => readTrainRuns(profile, missing, signal),
+    enabled: !rows.isPending && missing.length > 0,
+    staleTime: 5000,
+    retry: false,
+  });
+  for (const row of extra.data ?? []) runs.set(row.run_id, row);
+  return runs;
+}
+
+export function prLabel(run?: FleetRun) {
+  if (!run) return "";
+  const { pr, prHref } = runIdentity(run);
+  return prHref && pr ? `PR #${pr}` : "";
+}
+
+export function runProgress(
+  run?: FleetRun,
+): [string, "warn" | "plan" | "idle"] | undefined {
+  if (!run) return;
+  switch (run.control_state) {
+    case "failed":
+      return ["执行失败", "warn"];
+    case "cancelled":
+      return ["已取消", "warn"];
+    case "completed":
+      return ["执行完成 · 待核对", "idle"];
+  }
+  if (run.answerable)
+    return [
+      run.interaction_kind === "approval" ? "等待审批" : "等待答复",
+      "warn",
+    ];
+  if (run.control_state === "paused") return ["已暂停", "warn"];
+  if (run.activity === "pending_wake") return ["等待唤醒", "idle"];
+  if (run.activity === "stalled" || run.execution_state === "needs_human")
+    return ["等待处理", "warn"];
+  if (run.activity === "active") return [run.current_task || "运行中", "plan"];
+}
+
+type Scope = { profile: string; root: string; train: Entry };
+
+function RunOutcome({
+  profile,
+  root,
+  train,
+  id,
+  label,
+  summary,
+}: Scope & { id: string; label: string; summary?: FleetRun }) {
+  const query = useQuery({
+    queryKey: [profile, "run", id, "latest"],
+    queryFn: () => getRun(profile, id),
+    enabled: !summary || summary.answerable,
+    retry: false,
+    staleTime: 0,
+  });
+  const current =
+    query.isSuccess &&
+    !query.isFetching &&
+    query.data.run_id === id &&
+    (!summary ||
+      (query.data.workflow_id === summary.workflow_id &&
+        query.data.revision >= summary.revision))
+      ? query.data
+      : undefined;
+  const run = current ?? summary;
+  const client = useQueryClient();
+  const csrf = dashboardMeta("csrf");
+  const offer = current?.pending_interaction;
+  const valid =
+    offer?.kind !== "approval" ||
+    offer.expires_at === null ||
+    Number.isFinite(Date.parse(offer.expires_at));
+  if (!/^\/(?:[A-Za-z0-9_-]+\/)*p\/[a-z0-9_-]+(?:\/next)?$/.test(root))
+    return null;
+  const href = `${root}/runs?${new URLSearchParams({ selected: id, train: train.train_id }).toString()}`;
+  const pr = run && runIdentity(run).prHref;
+  const progress =
+    run?.control_state === "completed" ? undefined : runProgress(run);
+  if (!pr && !progress && !offer && label !== "合包") return null;
+  return (
+    <div className="tw-run-result">
+      <div>
+        <b>{label}</b>
+        {progress && <span className={progress[1]}>{progress[0]}</span>}
+        {pr && (
+          <a href={pr} target="_blank" rel="noopener noreferrer">
+            {prLabel(run)} ↗
+          </a>
+        )}
+      </div>
+      {offer && <small>{offer.reason}</small>}
+      {offer?.kind === "approval" && offer.expires_at && (
+        <small>审批截止 {offer.expires_at}</small>
+      )}
+      {offer && valid && current.answerable && csrf && (
+        <InteractionForm
+          key={`${id}:${offer.interaction_id}:${current.revision}`}
+          profile={profile}
+          runId={id}
+          revision={current.revision}
+          interaction={offer}
+          csrf={csrf}
+          onReceipt={() =>
+            void client.invalidateQueries({ queryKey: [profile] })
+          }
+        />
+      )}
+      {(label === "合包" || progress?.[1] === "warn" || offer) && (
+        <a href={href}>
+          {offer?.kind === "approval" ||
+          (run?.interaction_kind === "approval" && run.answerable)
+            ? "在 Run 中核对审批 →"
+            : offer?.kind === "input"
+              ? "在 Run 中答复 →"
+              : `查看${label}执行记录 →`}
+        </a>
+      )}
+    </div>
+  );
+}
+
+export function FleetOutcomes({
+  train,
+  selected,
+  profile,
+  root,
+  pick,
+  name,
+}: Scope & {
+  selected: Car;
+  pick: (n: Car) => void;
+  name: (id: string) => string;
+}) {
+  const runs = useFleetRuns(profile, train);
+  const byId = new Map(train.nodes.map((n) => [n.run_id, n]));
+  const node = byId.get(selected.run_id);
+  if (!node) return null;
+  const receipt = receiptFor(train, node.run_id);
+  const stages = [
+    ["热测", node.placeholder ? null : node.run_id],
+    ["合包", receipt?.pack_run_id],
+    ["晋级", receipt ? receipt.promotion_run_id : node.promotion_run_id],
+  ] as const;
+  return (
+    <section className="tw-resolution" aria-label="执行与阻塞">
+      {node.blocked_by.length > 0 && (
+        <div className="tw-blockers">
+          <b className="warn">等待前置落地</b>
+          {node.blocked_by.map((id) => {
+            const parent = byId.get(id);
+            return parent ? (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  pick(parent);
+                }}
+              >
+                定位 {name(id)} →
+              </button>
+            ) : (
+              <small key={id}>{name(id)} · 当前列车中不可用</small>
+            );
+          })}
+        </div>
+      )}
+      {node.blocked_reason === "awaiting_delivery" && (
+        <p className="warn">等待开发 Run 交付热测产物。</p>
+      )}
+      {node.blocked_reason === "target_required" && (
+        <p className="warn">请在组装列车中补全目标分支。</p>
+      )}
+      {node.blocked_reason === "target_busy" && !receipt && (
+        <p className="warn">目标分支正在发车，请等待占用释放。</p>
+      )}
+      {node.blocked_reason === "paused" && (
+        <p className="warn">列车已暂停。核对队列后可恢复发车。</p>
+      )}
+      {(node.placeholder || !runId.test(node.run_id)) &&
+        node.status === "pending" && (
+          <p className="warn">占位项尚未绑定，请在组装列车中选择 Run。</p>
+        )}
+      {receipt?.status === "post_smoke_failed" && (
+        <p className="warn">
+          合入后冒烟失败，请在晋级 Run 中核对恢复或回滚记录。
+        </p>
+      )}
+      {receipt?.status === "rollback_reconciled" && (
+        <p className="warn">已回滚，需重新验证后再发车。</p>
+      )}
+      {stages.map(([label, id]) =>
+        id && runId.test(id) ? (
+          <RunOutcome
+            key={label + id}
+            profile={profile}
+            root={root}
+            train={train}
+            label={label}
+            id={id}
+            summary={runs.get(id)}
+          />
+        ) : null,
+      )}
     </section>
   );
 }

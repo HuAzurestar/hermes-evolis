@@ -961,6 +961,55 @@
         "title": "AssetRow",
         "type": "object"
       },
+      "Associate": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "associate",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Query"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "query",
+          "key",
+          "version"
+        ],
+        "title": "Associate",
+        "type": "object"
+      },
       "AttachRun": {
         "additionalProperties": false,
         "properties": {
@@ -1122,6 +1171,57 @@
           "run_id"
         ],
         "title": "BindDelivery",
+        "type": "object"
+      },
+      "BindDraft": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "bind",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "node_id",
+          "run_id",
+          "version"
+        ],
+        "title": "BindDraft",
         "type": "object"
       },
       "BlobPreview": {
@@ -1467,6 +1567,58 @@
           "confirm"
         ],
         "title": "CancelRunRequest",
+        "type": "object"
+      },
+      "Catalog": {
+        "additionalProperties": false,
+        "properties": {
+          "profiles": {
+            "items": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            "title": "Profiles",
+            "type": "array"
+          },
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            },
+            "title": "Projects",
+            "type": "array"
+          },
+          "repositories": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "develop",
+                  "main"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "Repositories",
+            "type": "object"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "profiles",
+          "repositories",
+          "workspace",
+          "projects"
+        ],
+        "title": "Catalog",
         "type": "object"
       },
       "CheckoutMilestone": {
@@ -2306,6 +2458,84 @@
         "title": "DispatchTrain",
         "type": "object"
       },
+      "DraftIssue": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "declare",
+            "title": "Action",
+            "type": "string"
+          },
+          "after": {
+            "items": {
+              "pattern": "^[0-9a-f]{32}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "title": "After",
+            "type": "array"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "key": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "no_pack": {
+            "default": false,
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Node Id",
+            "type": "string"
+          },
+          "query": {
+            "$ref": "#/components/schemas/Query"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          },
+          "workflow": {
+            "enum": [
+              "evolis-development",
+              "evolis-release-promote"
+            ],
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "node_id",
+          "workflow",
+          "query",
+          "key",
+          "version"
+        ],
+        "title": "DraftIssue",
+        "type": "object"
+      },
       "EditFleetTrain": {
         "additionalProperties": false,
         "properties": {
@@ -2942,6 +3172,66 @@
         "title": "FleetEntry",
         "type": "object"
       },
+      "FleetEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "created_at": {
+            "title": "Created At",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "integer"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          },
+          "pack_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pack Id"
+          },
+          "promotion_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Promotion Run Id"
+          }
+        },
+        "required": [
+          "event_id",
+          "created_at",
+          "action",
+          "pack_id",
+          "operation_id",
+          "promotion_run_id"
+        ],
+        "title": "FleetEvent",
+        "type": "object"
+      },
       "FleetNode": {
         "additionalProperties": false,
         "properties": {
@@ -3058,7 +3348,11 @@
               "add",
               "dependencies",
               "reserve",
-              "release"
+              "release",
+              "declare",
+              "bind",
+              "packing",
+              "associate"
             ],
             "title": "Action",
             "type": "string"
@@ -4622,6 +4916,207 @@
         "title": "NodeEligibility",
         "type": "object"
       },
+      "Overview": {
+        "additionalProperties": false,
+        "properties": {
+          "repository": {
+            "title": "Repository",
+            "type": "string"
+          },
+          "trains": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewEntry"
+            },
+            "title": "Trains",
+            "type": "array"
+          }
+        },
+        "required": [
+          "repository",
+          "trains"
+        ],
+        "title": "Overview",
+        "type": "object"
+      },
+      "OverviewEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "associations": {
+            "items": {
+              "$ref": "#/components/schemas/Pick"
+            },
+            "title": "Associations",
+            "type": "array"
+          },
+          "blockers": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Blockers",
+            "type": "object"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/OverviewNode"
+            },
+            "title": "Nodes",
+            "type": "array"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/FleetEvent"
+            },
+            "title": "Recent",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "enum": [
+                  "develop",
+                  "main"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "train_id",
+          "revision",
+          "target",
+          "no_pack",
+          "blockers",
+          "nodes",
+          "associations",
+          "recent"
+        ],
+        "title": "OverviewEntry",
+        "type": "object"
+      },
+      "OverviewNode": {
+        "additionalProperties": false,
+        "properties": {
+          "after_node_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "After Node Ids",
+            "type": "array"
+          },
+          "blocked_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked Reason"
+          },
+          "effective_no_pack": {
+            "title": "Effective No Pack",
+            "type": "boolean"
+          },
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "node_id": {
+            "title": "Node Id",
+            "type": "string"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "placeholder": {
+            "title": "Placeholder",
+            "type": "boolean"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Pick"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "workflow": {
+            "title": "Workflow",
+            "type": "string"
+          }
+        },
+        "required": [
+          "node_id",
+          "run_id",
+          "status",
+          "title",
+          "number",
+          "source",
+          "placeholder",
+          "effective_no_pack",
+          "blocked_reason",
+          "workflow",
+          "after_node_ids",
+          "group"
+        ],
+        "title": "OverviewNode",
+        "type": "object"
+      },
       "PackReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -4778,6 +5273,55 @@
         "title": "PackTrain",
         "type": "object"
       },
+      "Page": {
+        "additionalProperties": false,
+        "properties": {
+          "association_only": {
+            "title": "Association Only",
+            "type": "boolean"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Pick"
+            },
+            "maxItems": 100,
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "revalidate": {
+            "default": true,
+            "title": "Revalidate",
+            "type": "boolean"
+          },
+          "search_scope": {
+            "enum": [
+              "profile",
+              "current_page"
+            ],
+            "title": "Search Scope",
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor",
+          "search_scope",
+          "association_only"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "Pause": {
         "additionalProperties": false,
         "properties": {
@@ -4844,6 +5388,90 @@
           "reason"
         ],
         "title": "PauseFleetTrain",
+        "type": "object"
+      },
+      "Pick": {
+        "additionalProperties": false,
+        "properties": {
+          "can_bind": {
+            "default": false,
+            "title": "Can Bind",
+            "type": "boolean"
+          },
+          "can_declare": {
+            "default": false,
+            "title": "Can Declare",
+            "type": "boolean"
+          },
+          "key": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Key",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "multica_issue",
+              "github_issue",
+              "github_pr",
+              "git_tag",
+              "run"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "native_id": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Native Id",
+            "type": "string"
+          },
+          "number": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Number",
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "scope": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          },
+          "title": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[a-f0-9]{64}$",
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "scope",
+          "native_id",
+          "key",
+          "number",
+          "title",
+          "version"
+        ],
+        "title": "Pick",
         "type": "object"
       },
       "PlanRun": {
@@ -4938,6 +5566,42 @@
           "current_profile"
         ],
         "title": "ProfileList",
+        "type": "object"
+      },
+      "Project": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "number": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Number"
+          },
+          "project_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "number",
+          "name"
+        ],
+        "title": "Project",
         "type": "object"
       },
       "ProjectEdit": {
@@ -5188,6 +5852,89 @@
           "tracker_workspaces"
         ],
         "title": "ProjectSummary",
+        "type": "object"
+      },
+      "Query": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Cursor",
+            "type": "string"
+          },
+          "hot_only": {
+            "default": false,
+            "title": "Hot Only",
+            "type": "boolean"
+          },
+          "keyword": {
+            "default": "",
+            "maxLength": 160,
+            "title": "Keyword",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "multica_issue",
+              "github_issue",
+              "github_pr",
+              "git_tag",
+              "run"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "limit": {
+            "default": 25,
+            "maximum": 100,
+            "minimum": 1,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Project Id"
+          },
+          "repository": {
+            "anyOf": [
+              {
+                "maxLength": 160,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Repository"
+          },
+          "workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Workspace"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "Query",
         "type": "object"
       },
       "QueuedDelegation": {
@@ -7623,6 +8370,57 @@
         "title": "SetDependencies",
         "type": "object"
       },
+      "SetPacking": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "packing",
+            "title": "Action",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Idempotency Key",
+            "type": "string"
+          },
+          "no_pack": {
+            "title": "No Pack",
+            "type": "boolean"
+          },
+          "node_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Node Id"
+          },
+          "train_id": {
+            "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+            "title": "Train Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "idempotency_key",
+          "train_id",
+          "action",
+          "no_pack"
+        ],
+        "title": "SetPacking",
+        "type": "object"
+      },
       "SetPolicy": {
         "additionalProperties": false,
         "properties": {
@@ -9101,6 +9899,28 @@
           "override_json"
         ],
         "title": "WorkflowConfiguration",
+        "type": "object"
+      },
+      "Workspace": {
+        "additionalProperties": false,
+        "properties": {
+          "connection": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Connection",
+            "type": "string"
+          },
+          "workspace_id": {
+            "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+            "title": "Workspace Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "connection",
+          "workspace_id"
+        ],
+        "title": "Workspace",
         "type": "object"
       },
       "_Hook": {
@@ -18343,6 +19163,152 @@
         }
       }
     },
+    "/api/v1/profiles/{profile}/train/catalog": {
+      "get": {
+        "description": "Operator: list profiles, repositories, eligible targets and workspace projects.",
+        "operationId": "getTrainCatalog",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Multica connection. Supply together with workspace_id.",
+            "in": "query",
+            "name": "connection",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Multica workspace UUID. Supply together with connection.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      }
+    },
     "/api/v1/profiles/{profile}/train/config": {
       "get": {
         "description": "Read the train policy for this Profile and target.",
@@ -19087,6 +20053,225 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DispatchReceipt"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Stale Run revision, claim, or interaction; reload before retrying."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "payload_too_large"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request body is too large."
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unsupported_media_type"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Expected application/json."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        },
+        "security": [
+          {
+            "DashboardCsrf": []
+          }
+        ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/draft": {
+      "post": {
+        "description": "Operator: declare an issue, bind a Run or change packing on a paused train. Origin and CSRF required.",
+        "operationId": "editTrainDraft",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "discriminator": {
+                  "mapping": {
+                    "associate": "#/components/schemas/Associate",
+                    "bind": "#/components/schemas/BindDraft",
+                    "declare": "#/components/schemas/DraftIssue",
+                    "packing": "#/components/schemas/SetPacking"
+                  },
+                  "propertyName": "action"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Associate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DraftIssue"
+                  },
+                  {
+                    "$ref": "#/components/schemas/BindDraft"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetPacking"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FleetReceipt"
                 }
               }
             },
@@ -20364,6 +21549,168 @@
         }
       }
     },
+    "/api/v1/profiles/{profile}/train/overview": {
+      "get": {
+        "description": "Read scheduling history and source metadata.",
+        "operationId": "getTrainOverview",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Stable train ID.",
+            "in": "query",
+            "name": "train_id",
+            "required": false,
+            "schema": {
+              "pattern": "^([a-f0-9]{32}|default-develop|default-main)$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Node visibility.",
+            "in": "query",
+            "name": "group",
+            "required": false,
+            "schema": {
+              "default": "active",
+              "enum": [
+                "active",
+                "history",
+                "all"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "History limit.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 10,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
+      }
+    },
     "/api/v1/profiles/{profile}/train/pack": {
       "post": {
         "description": "Operator proxy, Origin, CSRF and exact queue revision required.",
@@ -20798,6 +22145,231 @@
             "DashboardCsrf": []
           }
         ]
+      }
+    },
+    "/api/v1/profiles/{profile}/train/pick": {
+      "get": {
+        "description": "Operator: browse one page of sources for a train draft.",
+        "operationId": "pickTrainSources",
+        "parameters": [
+          {
+            "description": "Profile name (not a filesystem path).",
+            "in": "path",
+            "name": "profile",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Source type.",
+            "in": "query",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "multica_issue",
+                "github_issue",
+                "github_pr",
+                "git_tag",
+                "run"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Multica connection. Supply together with workspace_id.",
+            "in": "query",
+            "name": "connection",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Multica workspace UUID. Supply together with connection.",
+            "in": "query",
+            "name": "workspace_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Project UUID.",
+            "in": "query",
+            "name": "project_id",
+            "required": false,
+            "schema": {
+              "pattern": "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Registered repository for GitHub issues, PRs or Git tags.",
+            "in": "query",
+            "name": "repository",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Search text. Check search_scope for page-only filtering.",
+            "in": "query",
+            "name": "keyword",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum number of candidates.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Continuation returned by the previous page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "maxLength": 160,
+              "type": "string"
+            }
+          },
+          {
+            "description": "Restrict Run results to hot-test candidates.",
+            "in": "query",
+            "name": "hot_only",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            },
+            "description": "Success"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "bad_request"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Invalid input, query or cursor."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Request is outside the allowed origin, mode or operator scope."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Profile or resource not found."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "internal_error"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Unexpected server error."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Error"
+                    }
+                  ],
+                  "properties": {
+                    "code": {
+                      "const": "unavailable"
+                    }
+                  }
+                }
+              }
+            },
+            "description": "Required local service unavailable."
+          }
+        }
       }
     },
     "/api/v1/profiles/{profile}/train/plan": {

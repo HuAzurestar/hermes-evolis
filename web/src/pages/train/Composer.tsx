@@ -1,15 +1,19 @@
-import { useState, useEffect, useRef, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
-import {
-  uuid,
-  repository,
-  sources,
-  type Source,
-  type Entry,
-  type Settings,
+import { useEffect, useRef, type ReactNode } from "react";
+import type {
+  Candidate,
+  Workspace,
+  Discovery,
+  Entry,
 } from "../../api/fleet.js";
-import { changed, type Intent } from "./saveFleet.js";
-
+import {
+  changed,
+  tabs,
+  useWorkspaceList,
+  useResults,
+  useDraft,
+  type Selection,
+  type Intent,
+} from "./saveFleet.js";
 export function Modal({
   label,
   busy,
@@ -49,110 +53,156 @@ export function Modal({
     </dialog>
   );
 }
-function keys(text: string) {
-  return [
-    ...new Set(
-      text
-        .trim()
-        .toLowerCase()
-        .split(/[\s,，]+/)
-        .filter(Boolean),
-    ),
-  ];
+type Kind = keyof typeof tabs;
+type Option = { id: string; label: string };
+
+function description(i: Candidate) {
+  return [tabs[i.kind], i.scope, i.number, i.title, i.native_id].join(" · ");
 }
-function description(i: Source) {
-  return `${i.identifier || i.issue_id} · ${i.run_id} · ${i.fixed_tag} · ${i.project_id}`;
-}
-function Picker({
-  profile,
-  train,
-  picks,
-  toggle,
-  projects,
+function Membership({
+  title,
+  options,
+  selected,
+  update,
 }: {
-  profile: string;
-  train?: Entry;
-  picks: Source[];
-  toggle: (s: Source) => void;
-  projects: string[];
+  title: string;
+  options: Option[];
+  selected: string[];
+  update: (ids: string[]) => void;
 }) {
-  const [input, set] = useState({ keyword: "", issue: "", project: "" });
-  const [filters, search] = useState(input);
-  const [history, page] = useState<string[]>([]);
-  useEffect(() => {
-    if (filters === input) return;
-    const timer = setTimeout(() => {
-      search(input);
-      page([]);
-    }, 300);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [input, filters]);
-  const valid =
-    !input.project.trim() || uuid.test(input.project.trim().toLowerCase());
-  const ready = filters === input && valid;
-  const args = {
-    keyword: filters.keyword.trim() || undefined,
-    issue: filters.issue.trim() || undefined,
-    project: filters.project.trim().toLowerCase() || undefined,
-    cursor: history.at(-1),
-  };
-  const q = useQuery({
-    queryKey: [profile, "train-sources", args],
-    queryFn: ({ signal }) => sources(profile, args, signal),
-    enabled: ready,
-    retry: false,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
-  const data = ready && q.isSuccess && !q.isFetching ? q.data : undefined;
-  const next = data?.next_cursor;
   return (
-    <section>
-      <b>热测 Run</b> <small>当前 Profile · {profile} · 全范围查询</small>
-      <input
-        aria-label="搜索热测 Run"
-        placeholder="搜索标题、工单编号、Run 或固定标签"
-        maxLength={160}
-        value={input.keyword}
-        onChange={(e) => {
-          set({ ...input, keyword: e.target.value });
-        }}
-      />
+    <>
+      <label>
+        {title}
+        <select
+          value=""
+          onChange={(e) => {
+            update([...selected, e.target.value]);
+          }}
+        >
+          <option value="" disabled>
+            {options.length ? "选择并添加…" : "暂无可选项"}
+          </option>
+          {options.map((o) => (
+            <option key={o.id} value={o.id} disabled={selected.includes(o.id)}>
+              {o.label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {selected.map((id) => (
+        <button
+          key={id}
+          title={id}
+          className="max-w-full truncate"
+          onClick={() => {
+            update(selected.filter((v) => v !== id));
+          }}
+        >
+          {options.find((o) => o.id === id)?.label ?? id} ×
+        </button>
+      ))}
+    </>
+  );
+}
+// prettier-ignore
+function WorkspaceSelect({ profile, choose, scope }: { profile: string; choose: (value: Workspace | null) => void; scope: Workspace | null }) {
+  const { connection, setName, load, requested, list } = useWorkspaceList(profile);
+  return (
+    <>
       <div className="v10-row">
         <input
-          aria-label="按项目检索"
-          list="v10-projects"
-          placeholder="项目 UUID"
-          value={input.project}
+          aria-label="Multica 连接"
+          placeholder="已保存的 Multica 连接名"
+          value={connection}
           onChange={(e) => {
-            set({ ...input, project: e.target.value });
+            setName(e.target.value);
+            load("");
+            choose(null);
           }}
         />
-        <datalist id="v10-projects">
-          {projects.map((id) => (
-            <option value={id} key={id} />
-          ))}
-        </datalist>
-        <input
-          aria-label="按工单检索"
-          placeholder="工单号或 UUID"
-          value={input.issue}
-          maxLength={160}
-          onChange={(e) => {
-            set({ ...input, issue: e.target.value });
+        <button
+          className="shrink-0"
+          disabled={!connection.trim() || list.isFetching}
+          onClick={() => {
+            if (requested) void list.refetch();
+            else load(connection.trim());
           }}
-        />
+        >
+          {list.isFetching ? "查询中…" : "获取工作区"}
+        </button>
       </div>
+      {list.isError && <small role="alert">工作区查询失败，请检查连接和权限。</small>}
+      {list.data && (
+        <label>
+          工作区
+          <select
+            value={scope?.workspace_id ?? ""}
+            onChange={(e) => {
+              choose(e.target.value ? { connection: requested, workspace_id: e.target.value } : null);
+            }}
+          >
+            <option value="">{list.data.workspaces.length ? "选择工作区" : "没有可用工作区"}</option>
+            {list.data.workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name || w.slug || w.id}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+    </>
+  );
+}
+// prettier-ignore
+function Results({
+  profile,
+  filter,
+  picks,
+  train,
+  toggle,
+}: {
+  profile: string;
+  filter: Omit<Discovery, "cursor" | "keyword">;
+  picks: Selection[];
+  train?: Entry;
+  toggle: (s: Selection) => void;
+}) {
+  const { args, workflow, plan, input, set, page, data, history, next, ready, q } = useResults(profile, filter);
+  return (
+    <>
+      {(args.kind === "multica_issue" || args.kind === "github_issue") && (
+        <label>
+          占位工作流
+          <select
+            value={workflow}
+            onChange={(e) => {
+              plan(e.target.value === "evolis-development" ? "evolis-development" : "evolis-release-promote");
+            }}
+          >
+            <option value="evolis-development">开发 · evolis-development</option>
+            <option value="evolis-release-promote">晋级 · evolis-release-promote</option>
+          </select>
+        </label>
+      )}
+      <input
+        aria-label="搜索来源"
+        placeholder="搜索标题、工单编号、PR 或标签"
+        maxLength={160}
+        value={input}
+        onChange={(e) => {
+          set(e.target.value);
+          page([]);
+        }}
+      />
       <div className="v10-row v10-pages">
-        <small>按 Run ID · 每页 5 项</small>
+        <small>
+          {data?.search_scope === "profile" ? "全 Profile 搜索" : "本页筛选"} · 每页 {args.limit} 项
+        </small>
         <button
           aria-label="上一页"
-          disabled={!ready || !history.length}
-          onClick={() => {
-            page(history.slice(0, -1));
-          }}
+          disabled={!history.length}
+          onClick={() => { page(history.slice(0, -1)); }}
         >
           ‹
         </button>
@@ -160,18 +210,15 @@ function Picker({
         <button
           aria-label="下一页"
           disabled={!next}
-          onClick={() => {
-            if (next) page([...history, next]);
-          }}
+          onClick={() => { if (next) page([...history, next]); }}
         >
           ›
         </button>
       </div>
-      {!valid ? (
-        <p>请输入完整项目 UUID</p>
-      ) : ready && q.isError ? (
+      {data?.association_only && <small>仅关联到列车，不参与发车。</small>}
+      {ready && q.isError ? (
         <p role="alert">
-          候选不可用，请检查权限或重查。
+          候选不可用，请检查权限。
           <button
             onClick={() => {
               if (history.length) page([]);
@@ -184,34 +231,43 @@ function Picker({
       ) : !data ? (
         <p role="status">正在查询…</p>
       ) : !data.items.length ? (
-        <p>没有匹配项，请更换关键词。</p>
+        <p>本页没有匹配项。</p>
       ) : (
-        data.items.map((i) => {
-          const exists = !!train?.nodes.some((n) => n.run_id === i.run_id);
-          const selected = picks.some((p) => p.run_id === i.run_id);
+        data.items.map((item) => {
+          const selected = picks.find((p) => p.item.key === item.key);
+          const exists = train?.associations?.some(a => a.key === item.key) || train?.nodes.some((n) => n.source?.key === item.key || (item.kind === "run" && n.run_id === item.native_id));
+          const allowed = data.association_only || (item.kind === "run" ? item.can_bind : item.can_declare);
           return (
             <button
-              key={i.run_id}
-              title={description(i)}
               className="v10-entry"
-              aria-pressed={selected}
-              disabled={exists}
+              key={item.key}
+              title={description(item)}
+              aria-pressed={!!selected}
+              disabled={exists || (!allowed && !selected)}
               onClick={() => {
-                toggle(i);
+                toggle(
+                  selected ?? {
+                    item,
+                    query: args,
+                    workflow,
+                    nodeId: crypto.randomUUID().replaceAll("-", ""),
+                  },
+                );
               }}
             >
-              <span>{exists ? "已加入" : selected ? "☑" : "□"}</span>
-              <b>{i.title || i.identifier}</b>
+              <span>{exists ? "已加入" : selected ? "☑" : allowed ? "□" : "只读"}</span>
+              <b>{item.title}</b>
               <small>
-                {i.identifier} · {i.run_id.slice(-7)}
+                {item.number} · {item.kind === "run" ? item.native_id.slice(-7) : item.scope}
               </small>
             </button>
           );
         })
       )}
-    </section>
+    </>
   );
 }
+// prettier-ignore
 export function Composer({
   profile,
   train,
@@ -225,137 +281,201 @@ export function Composer({
   close: () => void;
   save: (i: Intent) => void;
 }) {
-  const [name, rename] = useState(train?.name ?? "");
-  const [projects, bind] = useState(train?.projects.join(", ") ?? "");
-  const [profiles, assign] = useState(train?.profiles.join(", ") ?? "");
-  const [target, choose] = useState<Settings["target"]>(train?.target ?? null);
-  const [picks, select] = useState<Source[]>([]);
-  function toggle(item: Source) {
-    select((old) =>
-      old.some((i) => i.run_id === item.run_id)
-        ? old.filter((i) => i.run_id !== item.run_id)
-        : [...old, item],
-    );
-  }
-  const draft = {
-    name: name.trim(),
-    projects: keys(projects),
-    profiles: keys(profiles),
-    target,
-  };
-  const invalid =
-    draft.projects.some((p) => !uuid.test(p)) || draft.projects.length > 256
-      ? "项目请填写 UUID（最多 256 个）"
-      : draft.profiles.some((p) => !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(p)) ||
-          draft.profiles.length > 256
-        ? "请检查 Profile 名称（最多 256 个）"
-        : target === "main" && (picks.length || train?.nodes.length)
-          ? "热测 Run 只支持 develop，或留空保存。"
-          : "";
+  const form = useDraft(profile, train);
+  const { branches, sourceRepo, github, filter, toggle, draft, invalid, pending } = form;
+  const { picks, select, base, scoped, data, options, slugs, executable } = form;
+  const { scope, setScope, kind, tab, project, filterProject, setRepo } = form;
+  const { name, rename, projects, bind, profiles, assign, target, choose } = form;
   return (
-    <Modal
-      label={train ? `组装列车 / ${train.name}` : "新建列车"}
-      busy={busy}
-      close={close}
-    >
+    <Modal label={train ? `组装列车 / ${train.name}` : "新建列车"} busy={busy} close={close}>
       <fieldset disabled={busy}>
         <div className="v10-picker">
-          <Picker
-            {...{ profile, train, picks, toggle, projects: draft.projects }}
-          />
           <section>
-            <b>已选工作项 {picks.length}</b>
-            <small>车内已有 {train?.nodes.length ?? 0} 项</small>
+            <div className="flex flex-wrap gap-1" aria-label="来源类型">
+              {(Object.keys(tabs) as Kind[]).map((k) => (
+                <button
+                  style={{ padding: "7px 8px", fontSize: 13 }}
+                  key={k}
+                  aria-pressed={kind === k}
+                  onClick={() => { tab(k); }}
+                >
+                  {tabs[k]}
+                </button>
+              ))}
+            </div>
+            {kind === "multica_issue" && (
+              <WorkspaceSelect
+                profile={profile}
+                scope={scope}
+                choose={(value) => {
+                  setScope(value);
+                  filterProject("");
+                }}
+              />
+            )}
+            {github ? (
+              <label>
+                来源仓库
+                <select
+                  value={sourceRepo}
+                  onChange={(e) => { setRepo(e.target.value); }}
+                >
+                  {slugs.map((r) => (
+                    <option key={r}>{r}</option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <label>
+                按项目检索
+                <select
+                  value={project}
+                  onChange={(e) => { filterProject(e.target.value); }}
+                >
+                  <option value="">全部项目</option>
+                  {options.map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {kind === "multica_issue" && !filter.workspace ? (
+              <small>选择工作区后可检索工单和关联项目。</small>
+            ) : github && !sourceRepo ? (
+              <small>没有可用的来源仓库。</small>
+            ) : (
+              <Results key={JSON.stringify(filter)} {...{ profile, filter, picks, train, toggle }} />
+            )}
+          </section>
+          <section>
+            <div className="v10-row">
+              <b>已选工作项 {picks.length}</b>
+              <small>车内已有 {train?.nodes.length ?? 0} 项</small>
+            </div>
             <div className="v10-chosen">
-              {picks.length ? (
-                picks.map((i) => (
-                  <button
-                    className="v10-entry"
-                    key={i.run_id}
-                    onClick={() => {
-                      toggle(i);
-                    }}
-                    title={description(i)}
-                  >
-                    <b>{i.title || i.identifier}</b>
-                    <small>
-                      {i.identifier} · {i.run_id.slice(-7)} ×
-                    </small>
-                  </button>
-                ))
-              ) : (
-                <small>从左侧勾选，可跨页保留选择。</small>
+              {!picks.length && (
+                <small>
+                  可跨页选择 Issue 占位或添加热测 Run。
+                  {pending.length > 0 && "选择对应 Run 后可绑定已有占位。"}
+                </small>
               )}
+              {picks.map((s) => {
+                const item = s.item;
+                const matches = pending.filter((n) => n.number === item.number && n.source?.project_id === item.project_id);
+                return (
+                  <div key={item.key}>
+                    <button
+                      className="v10-entry"
+                      title={description(item)}
+                      onClick={() => { toggle(s); }}
+                    >
+                      <b>
+                        {item.number} · {item.title}
+                      </b>
+                      <small>
+                        {item.kind === "run"
+                          ? `Run · ${item.native_id.slice(-7)}`
+                          : item.kind === "git_tag" || item.kind === "github_pr" ? "仅关联" : `${tabs[item.kind]} · ${s.workflow === "evolis-development" ? "开发" : "晋级"}占位`}{" "}
+                        ×
+                      </small>
+                    </button>
+                    {item.kind === "run" && matches.length > 0 && (
+                      <label>
+                        绑定占位
+                        <select
+                          value={s.bindTo ?? ""}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            select((old) => old.map((v) => (v === s ? { ...v, bindTo: id || undefined } : v)));
+                          }}
+                        >
+                          <option value="">独立添加 Run</option>
+                          {matches.map((n) => (
+                            <option key={n.run_id} value={n.run_id} disabled={picks.some((v) => v !== s && v.bindTo === n.run_id)}>
+                              {n.number} · {n.title}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+                );
+              })}
             </div>
             <label>
               列车名称
               <input
                 value={name}
                 maxLength={160}
-                onChange={(e) => {
-                  rename(e.target.value);
-                }}
                 placeholder="输入列车名称"
+                onChange={(e) => { rename(e.target.value); }}
               />
             </label>
-            <label>
-              关联项目
-              <input
-                value={projects}
-                onChange={(e) => {
-                  bind(e.target.value);
-                }}
-                placeholder="项目 UUID，逗号分隔"
-              />
-            </label>
-            <label>
-              关联 Profile
-              <input
-                value={profiles}
-                onChange={(e) => {
-                  assign(e.target.value);
-                }}
-                placeholder="名称，逗号分隔"
-              />
-            </label>
-            <label>
-              发布目标
-              <select
-                value={target ?? ""}
-                onChange={(e) => {
-                  choose(
-                    e.target.value === "develop"
-                      ? "develop"
-                      : e.target.value === "main"
-                        ? "main"
-                        : null,
-                  );
-                }}
+            <Membership title="关联项目" options={options} selected={projects} update={bind} />
+            {!data?.workspace && (
+              <button
+                onClick={() => { tab("multica_issue"); }}
               >
-                <option value="">未设置 · 草稿可留空</option>
-                <option>develop</option>
-                <option>main</option>
+                从 Multica 工作区加载项目
+              </button>
+            )}
+            <Membership
+              title="关联 Profile"
+              options={base.data?.profiles.map((id) => ({ id, label: id })) ?? []}
+              selected={profiles}
+              update={assign}
+            />
+            <label>
+              执行仓库
+              <select
+                disabled={!executable}
+                value={executable ?? ""}
+                onChange={() => { choose(null); }}
+              >
+                {!executable && <option value="">暂无可执行仓库</option>}
+                {slugs.map((r) => (
+                  <option key={r} disabled={r !== executable}>
+                    {r}
+                  </option>
+                ))}
               </select>
             </label>
-            <small>仓库 · {repository}</small>
+            <label>
+              目标分支
+              <select
+                value={target ?? ""}
+                onChange={(e) => { choose(branches.find((b) => b === e.target.value) ?? null); }}
+              >
+                <option value="">未设置 · 草稿可留空</option>
+                {target && !branches.includes(target) && <option disabled>{target}</option>}
+                {branches.map((b) => (
+                  <option key={b}>{b}</option>
+                ))}
+              </select>
+            </label>
+            <small>执行 Profile · {profile}</small>
+            {(base.isFetching || scoped.isFetching) && <p role="status">正在加载目录…</p>}
+            {(base.isError || scoped.isError) && (
+              <p role="alert">
+                目录加载失败。
+                <button
+                  onClick={() => { void (base.isError ? base : scoped).refetch(); }}
+                >
+                  重试
+                </button>
+              </p>
+            )}
           </section>
         </div>
         <div className="v10-row v10-foot">
-          <small>
-            {invalid ||
-              "仅支持热测 Run · 逐项保存，失败时已保存项不回滚。关联不改变执行 Profile。"}
-          </small>
+          <small>{invalid || "逐项保存，失败时保留已保存项。关联项目和 Profile 不改变执行目标。"}</small>
           <button onClick={close}>取消</button>
           <button
             className="v10-primary"
-            disabled={
-              !draft.name ||
-              !!invalid ||
-              (!changed(train, draft) && !picks.length)
-            }
-            onClick={() => {
-              save({ type: "save", draft, picks, train });
-            }}
+            disabled={!draft.name || !!invalid || (!changed(train, draft) && !picks.length)}
+            onClick={() => { save({ type: "save", draft, picks, train }); }}
           >
             {busy ? "正在核对…" : "保存并停发"}
           </button>
@@ -363,4 +483,4 @@ export function Composer({
       </fieldset>
     </Modal>
   );
-}
+};

@@ -1,4 +1,20 @@
 import { useId, useState } from "react";
+import { runId, type Car, type Entry } from "../../api/fleet.js";
+import {
+  groups,
+  state,
+  receiptFor,
+  dispatchStatus,
+  blocked,
+} from "./layout.js";
+import {
+  useFleetRuns,
+  runProgress,
+  prLabel,
+  type FleetRun,
+} from "./Outcomes.js";
+import { useSelectedViewport } from "./useSelectedViewport.js";
+import "./train.css";
 import type { Board, Tile } from "./projection.js";
 
 const headings = ["工单依赖", "热测", "归并与集成热测", "发车"];
@@ -146,19 +162,18 @@ export function Lanes({
                     <span>{t.status}</span>
                   </button>
                 ))}
-              {!board.tiles.some((t) => t.lane === 2) && (
-                <div className="tw-empty">
-                  {board.origin === "simulation" ? "本轮单发" : "暂无合包投影"}
-                </div>
-              )}
             </div>
           )}
         </div>
       </div>
-      <div className="tw-sequence">
-        <b>{board.origin === "simulation" ? "模拟晋级序列" : "实际晋级序列"}</b>
-        {board.sequence?.join(" → ") ?? "未接入 · 不以批次预演代替"}
-      </div>
+      {board.sequence?.length ? (
+        <div className="tw-sequence">
+          <b>
+            {board.origin === "simulation" ? "模拟晋级序列" : "实际晋级序列"}
+          </b>
+          {board.sequence.join(" → ")}
+        </div>
+      ) : null}
     </section>
   );
 }
@@ -180,5 +195,254 @@ export function Inspector({
       <p>{tile.detail}</p>
       {tile.identity && <code>{tile.identity}</code>}
     </section>
+  );
+}
+
+type View = {
+  train: Entry;
+  name: (id: string) => string;
+  issue: (id: string) => string;
+  pick: (n: Car) => void;
+  selected?: Car;
+};
+function Wire({
+  a,
+  b,
+  y,
+  z,
+  solid,
+}: {
+  a: number;
+  b: number;
+  y: number;
+  z: number;
+  solid: boolean;
+}) {
+  const left = a * 25.925 + 22.225,
+    right = b * 25.925,
+    m = (left + right) / 2;
+  return (
+    <path
+      d={`M${left} ${y} C${m} ${y} ${m} ${z} ${right} ${z}`}
+      fill="none"
+      vectorEffect="non-scaling-stroke"
+      stroke={solid ? "#64d3ba" : "#496684"}
+      strokeWidth="2"
+      strokeDasharray={solid ? undefined : "5 4"}
+    />
+  );
+}
+type Tone = "warn" | "plan" | "pass" | "idle";
+type Stage = [string, Tone];
+
+function dispatchStage(
+  train: Entry,
+  members: Car[],
+  ready: Set<string>,
+  promotion?: FleetRun,
+): Stage {
+  const first = members[0];
+  const receipt = receiptFor(train, first.run_id);
+  if (receipt && receipt.status !== "released") {
+    if (receipt.status === "promotion_bound" && promotion) {
+      const progress = runProgress(promotion);
+      if (progress) return progress;
+    }
+    return [
+      dispatchStatus(receipt),
+      receipt.status === "completed"
+        ? "pass"
+        : receipt.status === "post_smoke_failed" ||
+            receipt.status === "rollback_reconciled"
+          ? "warn"
+          : "plan",
+    ];
+  }
+  if (members.every((n) => n.status === "landed")) return ["已落地", "pass"];
+  if (receipt) return ["已释放", "idle"];
+  if (members.some(blocked)) return ["等待处理", "warn"];
+  if (!train.target) return ["待补全目标", "warn"];
+  if (members.some((n) => n.status !== "completed")) return ["待热测", "idle"];
+  if (train.paused) return ["不发车", "idle"];
+  if (!members.every((n) => ready.has(n.run_id))) return ["待调度", "idle"];
+  if (train.reservation) return ["目标已预留", "plan"];
+  if (train.target_busy) return ["目标占用", "warn"];
+  return [members.length > 1 ? "待归并" : "待发车", "plan"];
+}
+
+function heatStage(n: Car, run?: FleetRun): Stage {
+  if (n.status === "ejected" || n.status === "replaced")
+    return [state(n), "warn"];
+  if (n.fixed_tag)
+    return [`✓ ${n.fixed_tag.replace(/\.\d{14}\./, ".….")}`, "pass"];
+  if (n.status === "completed" || n.status === "landed")
+    return ["热测完成", "pass"];
+  if (n.placeholder || !runId.test(n.run_id)) return ["待绑定 Run", "idle"];
+  return runProgress(run) ?? [state(n), "idle"];
+}
+
+export function Flow({
+  train,
+  name,
+  issue,
+  pick,
+  selected,
+  profile,
+}: View & { profile: string; root: string }) {
+  const runs = useFleetRuns(profile, train);
+  const ready = new Set(train.ready);
+  const ref = useSelectedViewport(selected?.run_id, train.revision);
+  return (
+    <div className="v10-flow v10-dots" ref={ref}>
+      <div className="v10-labels">
+        {["工单", "独立热测", "归并与集成热测", "发车"].map((title, i) => (
+          <b key={title}>
+            0{i + 1} {title}
+          </b>
+        ))}
+      </div>
+      {groups(train).map((members) => {
+        const first = members[0],
+          multi = members.length > 1,
+          h = members.length * 100,
+          mid = h / 2;
+        const current = members.find((n) => n.run_id === selected?.run_id);
+        const receipt = receiptFor(train, first.run_id);
+        const bound = receipt && receipt.status !== "released" ? receipt : null;
+        const landed = members.every((n) => n.status === "landed");
+        const promotion = runs.get(
+          (receipt ? bound?.promotion_run_id : first.promotion_run_id) ?? "",
+        );
+        const [ship, color] = dispatchStage(train, members, ready, promotion);
+        const identity = [
+          prLabel(promotion),
+          bound?.version,
+          bound?.smoke_status === "passed"
+            ? "冒烟通过"
+            : bound?.rollback_merge_sha?.slice(0, 8),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        const caption =
+          identity ||
+          (landed
+            ? first.landing_sha?.slice(0, 8)
+            : multi
+              ? "计划批次"
+              : first.effective_no_pack || first.no_pack
+                ? "单发"
+                : "独立项");
+        function tile(
+          n: Car,
+          col: number,
+          y: number,
+          title: string,
+          sub: string,
+          tone: Tone,
+        ) {
+          return (
+            <button
+              key={`${col}:${n.run_id}`}
+              type="button"
+              data-lane={col}
+              className={`v10-tile ${tone}`}
+              style={{ left: `${col * 25.925}%`, top: y - 40 }}
+              title={`${title} · ${sub}`}
+              aria-pressed={col < 2 ? current === n : !!current}
+              onClick={() => {
+                pick(n);
+              }}
+            >
+              <b>{title}</b>
+              <small>{sub}</small>
+            </button>
+          );
+        }
+        return (
+          <div className="v10-group" style={{ height: h }} key={first.run_id}>
+            <svg
+              aria-hidden="true"
+              width="100%"
+              height={h}
+              viewBox={`0 0 100 ${h}`}
+              preserveAspectRatio="none"
+            >
+              {members.map((n, i) => {
+                const y = i * 100 + 50;
+                return (
+                  <g key={n.run_id}>
+                    <Wire a={0} b={1} y={y} z={y} solid={!!n.fixed_tag} />
+                    <Wire
+                      a={1}
+                      b={multi ? 2 : 3}
+                      y={y}
+                      z={mid}
+                      solid={ready.has(n.run_id) || !!bound || landed}
+                    />
+                  </g>
+                );
+              })}
+              {multi && (
+                <Wire a={2} b={3} y={mid} z={mid} solid={!!bound || landed} />
+              )}
+            </svg>
+            {members.flatMap((n, i) => {
+              const y = i * 100 + 50,
+                run = n.placeholder ? undefined : runs.get(n.run_id);
+              const [heat, tone] = heatStage(n, run);
+              const detail = [
+                prLabel(run),
+                n.fixed_tag
+                  ? "已固定"
+                  : run?.current_task === heat
+                    ? issue(n.run_id)
+                    : run?.current_task,
+                n.effective_no_pack || n.no_pack ? "单发" : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return [
+                tile(
+                  n,
+                  0,
+                  y,
+                  name(n.run_id),
+                  issue(n.run_id),
+                  blocked(n) ? "warn" : tone,
+                ),
+                tile(
+                  n,
+                  1,
+                  y,
+                  heat,
+                  n.blocked_by.length
+                    ? `等待 ${n.blocked_by.length} 项前置`
+                    : detail || state(n),
+                  tone,
+                ),
+              ];
+            })}
+            {multi &&
+              tile(
+                current ?? first,
+                2,
+                mid,
+                bound?.pack_id ?? (landed ? "共同晋级" : "计划合包"),
+                `${members.length} 项 · ${bound ? bound.version : landed ? "已落地" : "待集成验证"}`,
+                bound || landed ? "pass" : "plan",
+              )}
+            {tile(
+              current ?? first,
+              3,
+              mid,
+              ship,
+              [caption, train.target ?? "未设置"].filter(Boolean).join(" → "),
+              color,
+            )}
+          </div>
+        );
+      })}
+      <small>实线表示已就绪的路径 · 虚线表示计划路径</small>
+    </div>
   );
 }

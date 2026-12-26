@@ -17,7 +17,7 @@ from evolis.contracts.dashboard_train import (
     TrainTarget,
 )
 from evolis.contracts.train_fleet import FleetCommand
-from evolis.contracts.train_picker import BindDraft, DraftChange, DraftIssue, Pick
+from evolis.contracts.train_picker import Associate, BindDraft, DraftChange, DraftIssue, Pick
 from evolis.core.run_store import RunStore
 from evolis.gateway.train_sources import candidate, resolve
 from evolis.storage.database import Database
@@ -59,8 +59,9 @@ class TrainControl:
             raise QueueChanged('invalid_draft_scope')
         return apply_draft(FleetStore(self.fleet.storage.database), change, actor, self._discover, self._bind)
 
-    def _discover(self, edit: DraftIssue) -> Pick:
-        if edit.query.kind not in ('multica_issue', 'github_issue'):
+    def _discover(self, edit: Associate | DraftIssue) -> Pick:
+        allowed = ('github_pr', 'git_tag') if isinstance(edit, Associate) else ('multica_issue', 'github_issue')
+        if edit.query.kind not in allowed:
             raise QueueChanged('issue_required')
         for item in pick(self.root, edit.query).items:
             if item.key == edit.key and item.version == edit.version:

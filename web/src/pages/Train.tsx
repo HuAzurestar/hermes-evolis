@@ -1,4 +1,5 @@
-import { useEffect, useState, useRef, lazy, Suspense } from "react";
+import { TrainHistory } from "./train/TrainHistory.js";
+import { useEffect, useState, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { trainQuery, type Entry } from "../api/fleet.js";
 import { dashboardMeta } from "../route.js";
@@ -6,11 +7,9 @@ import { Canvas } from "./train/Canvas.js";
 import { Composer, Modal } from "./train/Composer.js";
 import { blocked } from "./train/layout.js";
 import { applyFleet, type Intent } from "./train/saveFleet.js";
+import { Assembly } from "./train/Assembly.js";
 import "./train/v10.css";
 export { trainQuery, trainQuery as trainPreview };
-const Legacy = lazy(async () => ({
-  default: (await import("./train/Board.js")).Board,
-}));
 function progress(t: Entry) {
   const done = t.nodes.filter((n) => n.status === "landed").length;
   const count = t.nodes.length;
@@ -69,12 +68,13 @@ function Switcher({
       <button
         disabled={disabled}
         className="v10-title"
+        title={current?.name}
         aria-expanded={open}
         onClick={() => {
           show(!open);
         }}
       >
-        {current?.name ?? "选择列车"} ⌄
+        <span>{current?.name ?? "选择列车"}</span> ⌄
       </button>
       {open && (
         <div className="v10-menu">
@@ -97,7 +97,7 @@ function Switcher({
                 </span>
                 <small>{bindings(t)}</small>
                 <small>
-                  {t.target ?? "无目标"} · {done} / {count} 落地 · {t.train_id}
+                  {t.target ?? "无目标"} · {done} / {count} 落地
                 </small>
                 <span className="v10-bar">
                   <span style={{ width: `${(100 * done) / (count || 1)}%` }} />
@@ -124,13 +124,13 @@ export default function Train(props: { profile: string; root: string }) {
   return <Workspace key={props.profile} {...props} />;
 }
 function Workspace({ profile, root }: { profile: string; root: string }) {
-  const query = useQuery(trainQuery(profile));
+  const query = useQuery({ ...trainQuery(profile), refetchInterval: 15000 });
   const params = new URLSearchParams(window.location.search);
   const [chosen, choose] = useState(params.get("train"));
   const [node, select] = useState(params.get("node") ?? "");
   const [dag, setDag] = useState(false);
   const [dialog, open] = useState<
-    "new" | "settings" | "legacy" | { toggle: Entry } | Entry
+    "new" | "settings" | { toggle: Entry } | Entry
   >();
   const [notice, report] = useState<{ ok: boolean; message: string }>();
   const [busy, setBusy] = useState(false);
@@ -149,7 +149,7 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
     busy || query.isFetching || query.isError || notice?.ok === false;
   const locked = disabled || !csrf;
   const editable =
-    current?.paused && !current.legacy && !current.reservation && csrf;
+    current?.paused && !current.legacy && !current.reservation && !!csrf;
   function switchTo(id: string) {
     const url = new URL(window.location.href);
     url.searchParams.set("train", id);
@@ -192,96 +192,102 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
   return (
     <div className="v10" aria-label="合并列车" role="region">
       <div className="v10-row v10-head">
-        <Switcher
-          entries={entries}
-          current={current}
-          disabled={busy}
-          readOnly={locked}
-          create={() => {
-            open("new");
-          }}
-          choose={switchTo}
-        />
-        {current && stats && (
-          <div className="v10-status">
-            <b
-              className={
-                current.paused ? "plan" : blocks.length ? "warn" : "pass"
-              }
-            >
-              {stats.status}
-            </b>
-            <small>
-              {stats.done}/{stats.count} 落地 · {current.target ?? "无目标"} · r
-              {current.revision}
-            </small>
-          </div>
-        )}
-        <div className="v10-row v10-tabs">
-          <button
-            aria-pressed={!dag}
-            onClick={() => {
-              setDag(false);
+        <div className="v10-row v10-identity">
+          <Switcher
+            entries={entries}
+            current={current}
+            disabled={busy}
+            readOnly={locked}
+            create={() => {
+              open("new");
             }}
-          >
-            四泳道
-          </button>
-          <button
-            aria-pressed={dag}
-            onClick={() => {
-              setDag(true);
-            }}
-          >
-            依赖 DAG
-          </button>
+            choose={switchTo}
+          />
+          {current && stats && (
+            <div className="v10-status">
+              <b
+                className={
+                  current.paused ? "plan" : blocks.length ? "warn" : "pass"
+                }
+              >
+                {stats.status}
+                {!csrf && " · 只读"}
+              </b>
+              <small>
+                {stats.done}/{stats.count} 落地
+              </small>
+            </div>
+          )}
         </div>
-        {current && (
-          <button className="plan" disabled={busy} onClick={assemble}>
-            {editable ? "＋ 组装列车" : "查看组装"}
-          </button>
-        )}
-        <button
-          aria-label="刷新列车"
-          disabled={busy || query.isFetching}
-          onClick={refresh}
-        >
-          ↻
-        </button>
-        {current && (
-          <>
+        <div className="v10-row v10-views">
+          <div className="v10-row v10-tabs" role="group" aria-label="列车视图">
             <button
-              className={blocks.length ? "warn" : ""}
-              disabled={!blocks.length}
+              aria-pressed={!dag}
               onClick={() => {
-                select(blocks[0].run_id);
+                setDag(false);
               }}
             >
-              阻塞 {blocks.length}
+              四泳道
             </button>
             <button
-              disabled={
-                locked ||
-                (!current.nodes.length && current.paused) ||
-                (!current.target && !editable)
-              }
-              className={current.paused ? "v10-primary" : ""}
+              aria-pressed={dag}
               onClick={() => {
-                if (current.target) open({ toggle: current });
-                else assemble();
+                setDag(true);
               }}
             >
-              {!current.target
-                ? "补全目标"
-                : current.paused
-                  ? "恢复发车"
-                  : "暂停发车"}
+              依赖 DAG
             </button>
-          </>
-        )}
+          </div>
+          {current && (
+            <button
+              className="plan"
+              disabled={busy || (editable && disabled)}
+              onClick={assemble}
+            >
+              {editable ? "＋ 组装列车" : "查看组装"}
+            </button>
+          )}
+        </div>
+        <div className="v10-row v10-controls">
+          {(query.isError || notice?.ok === false) && (
+            <button disabled={busy || query.isFetching} onClick={refresh}>
+              刷新重试
+            </button>
+          )}
+          {current && (
+            <>
+              <button
+                className={blocks.length ? "warn" : ""}
+                disabled={!blocks.length}
+                onClick={() => {
+                  const index = blocks.findIndex((n) => n.run_id === node);
+                  select(blocks[(index + 1) % blocks.length].run_id);
+                }}
+              >
+                阻塞 {blocks.length}
+              </button>
+              <button
+                disabled={
+                  locked ||
+                  (!current.nodes.length && current.paused) ||
+                  (!current.target && !editable)
+                }
+                className={current.paused ? "v10-primary" : ""}
+                onClick={() => {
+                  if (current.target) open({ toggle: current });
+                  else assemble();
+                }}
+              >
+                {!current.target
+                  ? "补全目标"
+                  : current.paused
+                    ? "恢复发车"
+                    : "暂停发车"}
+              </button>
+            </>
+          )}
+        </div>
       </div>
-      {!csrf && (
-        <p className="v10-message">只读 · 需要操作员权限才能组装或启停列车。</p>
-      )}
       {notice && (
         <p role={notice.ok ? "status" : "alert"} className="v10-message">
           {notice.message}
@@ -296,6 +302,7 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
       ) : current?.nodes.length ? (
         <Canvas
           key={current.train_id}
+          locked={locked}
           {...{ profile, root, train: current, dag, setDag, id: node, select }}
         />
       ) : (
@@ -325,6 +332,9 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
           )}
         </div>
       )}
+      {current && !query.isError && (
+        <TrainHistory key={`history-${current.train_id}`} train={current} />
+      )}
       {(dialog === "new" ||
         (typeof dialog === "object" && "train_id" in dialog)) && (
         <Composer
@@ -332,42 +342,21 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
           busy={busy}
           train={dialog === "new" ? undefined : dialog}
           close={close}
-          save={(intent) => {
+          save={(intent: Intent) => {
             void save(intent);
           }}
         />
       )}
       {current && dialog === "settings" && (
         <Modal label={`当前组装 / ${current.name}`} busy={busy} close={close}>
-          <section className="v10-summary">
-            <p>{bindings(current)}</p>
-            <p>
-              {profile} · {current.target ?? "未设置目标"} · r{current.revision}
-            </p>
-            <p>
-              {current.legacy
-                ? "旧队列，使用原生控制。"
-                : current.reservation
-                  ? "发车位已预留，组装只读。"
-                  : !current.paused
-                    ? "暂停后可编辑。"
-                    : "只读"}
-            </p>
-            {current.legacy && current.train_id === "default-develop" && (
-              <button
-                onClick={() => {
-                  open("legacy");
-                }}
-              >
-                原生控制与回执
-              </button>
+          <p className="v10-message">{bindings(current)}</p>
+          {csrf &&
+            !current.legacy &&
+            !current.paused &&
+            !current.reservation && (
+              <small className="v10-message">暂停发车后可编辑组装。</small>
             )}
-            {current.nodes.map((n) => (
-              <p key={n.run_id}>
-                {n.run_id} · {n.fixed_tag ?? n.status}
-              </p>
-            ))}
-          </section>
+          <Assembly train={current} profile={profile} />
         </Modal>
       )}
       {current && typeof dialog === "object" && "toggle" in dialog && (
@@ -377,8 +366,7 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
           close={close}
         >
           <section className="v10-summary">
-            {dialog.toggle.name} · {profile} → {dialog.toggle.target} · r
-            {dialog.toggle.revision}
+            {dialog.toggle.name} · {profile} → {dialog.toggle.target}
             <p>
               只变更本列车的调度状态，不代表已发车或已落地，不中断在途操作。
             </p>
@@ -398,27 +386,6 @@ function Workspace({ profile, root }: { profile: string; root: string }) {
               确认{dialog.toggle.paused ? "恢复" : "暂停"}
             </button>
           </section>
-        </Modal>
-      )}
-      {dialog === "legacy" && current?.train_id === "default-develop" && (
-        <Modal
-          label="默认队列 · develop"
-          busy={false}
-          close={() => {
-            close();
-            refresh();
-          }}
-        >
-          <Suspense fallback="加载中…">
-            <Legacy
-              {...{ root, profile }}
-              readOnly={locked}
-              back={() => {
-                close();
-                refresh();
-              }}
-            />
-          </Suspense>
         </Modal>
       )}
     </div>

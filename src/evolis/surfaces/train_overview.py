@@ -64,7 +64,8 @@ def _train(root: Path, row: FleetRow, group: str, recent: list[dict]) -> dict:
                                                                for k in original.after],
                         'source': draft.issue.model_dump() if draft else None,
                         'effective_no_pack': single})
-    return {**train, 'nodes': visible, 'no_pack': state.no_pack, 'blockers': counts, 'recent': recent}
+    return {**train, 'associations': [item.model_dump(mode='json') for item in state.associations],
+            'nodes': visible, 'no_pack': state.no_pack, 'blockers': counts, 'recent': recent}
 
 
 def overview(root: Path, *, train_id: str = '', group: Literal['active', 'history', 'all'] = 'active',

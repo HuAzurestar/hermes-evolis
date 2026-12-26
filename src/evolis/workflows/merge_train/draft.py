@@ -4,7 +4,7 @@ from dataclasses import dataclass, replace
 
 from pydantic import TypeAdapter
 
-from evolis.contracts.train_picker import BindDraft, DraftIssue, Pick, SetPacking, Workspace
+from evolis.contracts.train_picker import Associate, BindDraft, DraftIssue, Pick, SetPacking, Workspace
 from evolis.storage.train_fleet import FleetRow
 from evolis.storage.train_queue import QueueChanged
 
@@ -29,6 +29,7 @@ class Work:
 
 @dataclass(frozen=True)
 class DraftState(FleetState):
+    associations: tuple[Pick, ...] = ()
     work: tuple[Work, ...] = ()
     no_pack: bool = False
 
@@ -105,6 +106,12 @@ def _policy(state: DraftState, edit: SetPacking) -> DraftState:
 def apply_edit(row: FleetRow, state: DraftState, edit, resolved: Pick | RunNode | None) -> DraftState:
     if not state.paused or row.target == 'main':
         raise QueueChanged('paused_develop_draft_required')
+    if isinstance(edit, Associate) and isinstance(resolved, Pick):
+        if (resolved.kind not in ('github_pr', 'git_tag') or resolved.kind != edit.query.kind
+                or resolved.key != edit.key or resolved.version != edit.version
+                or any(item.key == edit.key for item in state.associations)):
+            raise QueueChanged('source_mismatch')
+        return replace(state, associations=(*state.associations, resolved))
     if isinstance(edit, SetPacking):
         return _policy(state, edit)
     if isinstance(edit, DraftIssue) and isinstance(resolved, Pick):

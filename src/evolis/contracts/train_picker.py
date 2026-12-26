@@ -1,4 +1,4 @@
-"""Internal operator services. Not part of the Dashboard v1 wire schema."""
+"""Operator catalog, source picker and revisioned train draft contracts."""
 
 from typing import Annotated, Literal
 
@@ -6,10 +6,12 @@ from pydantic import Field, StringConstraints
 
 from .dashboard_mutations import RunId, WireModel
 from .train_board import Digest, Identifier, Workflow
-from .train_fleet import Change, Profile, Target, Text
+from .train_fleet import Change, FleetEvent, FleetReceipt, Profile, Target, Text, TrainId
 
 __all__ = [
-    'BindDraft', 'Catalog', 'DraftChange', 'DraftIssue', 'Page', 'Pick', 'Project', 'Query', 'SetPacking', 'Workspace',
+    'Associate', 'BindDraft', 'Catalog', 'DraftChange', 'DraftIssue', 'Page', 'Pick', 'Project', 'Query', 'SetPacking',
+    'Workspace',
+    'Overview', 'picker_operations',
 ]
 
 Kind = Literal['multica_issue', 'github_issue', 'github_pr', 'git_tag', 'run']
@@ -34,14 +36,18 @@ class Catalog(WireModel):
     projects: list[Project]
 
 
+SearchText = Annotated[str, StringConstraints(max_length=160)]
+PageSize = Annotated[int, Field(ge=1, le=100)]
+
+
 class Query(WireModel):
     kind: Kind
     workspace: Workspace | None = None
     project_id: Identifier | None = None
     repository: Text | None = None
-    keyword: Annotated[str, StringConstraints(max_length=160)] = ''
-    limit: Annotated[int, Field(ge=1, le=100)] = 25
-    cursor: Annotated[str, StringConstraints(max_length=160)] = ''
+    keyword: SearchText = ''
+    limit: PageSize = 25
+    cursor: SearchText = ''
     hot_only: bool = False
 
 
@@ -64,6 +70,13 @@ class Page(WireModel):
     search_scope: Literal['profile', 'current_page']
     association_only: bool
     revalidate: bool = True
+
+
+class Associate(Change):
+    action: Literal['associate']
+    query: Query
+    key: Digest
+    version: Digest
 
 
 class DraftIssue(Change):
@@ -90,4 +103,61 @@ class SetPacking(Change):
     no_pack: bool
 
 
-DraftChange = Annotated[DraftIssue | BindDraft | SetPacking, Field(discriminator='action')]
+DraftChange = Annotated[Associate | DraftIssue | BindDraft | SetPacking, Field(discriminator='action')]
+
+
+class OverviewNode(WireModel):
+    node_id: str
+    run_id: str | None
+    status: str
+    title: str | None
+    number: str | None
+    source: Pick | None
+    placeholder: bool
+    effective_no_pack: bool
+    blocked_reason: str | None
+    workflow: str
+    after_node_ids: list[str]
+    group: str
+
+
+class OverviewEntry(WireModel):
+    train_id: TrainId
+    revision: int
+    target: Target | None
+    no_pack: bool
+    blockers: dict[str, int]
+    nodes: list[OverviewNode]
+    associations: list[Pick]
+    recent: list[FleetEvent]
+
+
+class Overview(WireModel):
+    repository: str
+    trains: list[OverviewEntry]
+
+
+def picker_operations(operation, parameter):
+    operation('/train/overview', 'getTrainOverview', 'Read scheduling history and source metadata.', Overview, [
+        parameter('train_id', TrainId, description='Stable train ID.'),
+        parameter('group', Literal['active', 'history', 'all'], default='active', description='Node visibility.'),
+        parameter('limit', PageSize, default=10, description='History limit.')])
+    workspace = [
+        parameter('connection', Text, description='Multica connection. Supply together with workspace_id.'),
+        parameter('workspace_id', Identifier, description='Multica workspace UUID. Supply together with connection.'),
+    ]
+    operation('/train/catalog', 'getTrainCatalog',
+              'Operator: list profiles, repositories, eligible targets and workspace projects.', Catalog, workspace)
+    operation('/train/pick', 'pickTrainSources', 'Operator: browse one page of sources for a train draft.', Page, [
+        {**parameter('kind', Kind, description='Source type.'), 'required': True},
+        *workspace,
+        parameter('project_id', Identifier, description='Project UUID.'),
+        parameter('repository', Text, description='Registered repository for GitHub issues, PRs or Git tags.'),
+        parameter('keyword', SearchText, description='Search text. Check search_scope for page-only filtering.'),
+        parameter('limit', PageSize, default=25, description='Maximum number of candidates.'),
+        parameter('cursor', SearchText, description='Continuation returned by the previous page.'),
+        parameter('hot_only', bool, default=False, description='Restrict Run results to hot-test candidates.'),
+    ])
+    operation('/train/draft', 'editTrainDraft',
+              'Operator: declare an issue, bind a Run or change packing on a paused train. Origin and CSRF required.',
+              FleetReceipt, body=DraftChange)

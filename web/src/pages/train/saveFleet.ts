@@ -1,5 +1,21 @@
+import { useState, useEffect } from "react";
+import { dashboardMeta } from "../../route.js";
+import { getIntegrations, multicaDiagnostic } from "../../api/client.js";
+import { useQuery } from "@tanstack/react-query";
+import {
+  catalog,
+  pick,
+  repository,
+  type Workspace,
+  type Catalog,
+} from "../../api/fleet.js";
 import {
   fleet,
+  detailedFleet,
+  sources,
+  type Candidate,
+  type Discovery,
+  type Workflow,
   submitFleet,
   type Source,
   type Settings,
@@ -7,8 +23,28 @@ import {
   type Command,
 } from "../../api/fleet.js";
 import { DashboardReadError } from "../../api/request.js";
+export type Selection = {
+  item: Candidate;
+  query: Discovery;
+  workflow: Workflow;
+  nodeId: string;
+  bindTo?: string;
+};
+async function pinned(profile: string, item: Candidate, signal: AbortSignal) {
+  const page = await sources(profile, { keyword: item.native_id }, signal);
+  const source = page.items.find(
+    (s) => s.run_id === item.native_id && s.version === item.version,
+  );
+  if (!source) throw new DashboardReadError(409);
+  return source;
+}
 export type Intent =
-  | { type: "save"; draft: Settings; picks: Source[]; train?: Entry }
+  | {
+      type: "save";
+      draft: Settings;
+      picks: (Source | Selection)[];
+      train?: Entry;
+    }
   | { type: "pause" | "resume"; train: Entry };
 function equal(a: string[], b: string[]) {
   return JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
@@ -35,7 +71,10 @@ export async function applyFleet(
   async function commit(command: Command, verify: (row: Entry) => boolean) {
     signal.throwIfAborted();
     const receipt = await submitFleet(profile, csrf, command);
-    const rows = await fleet(profile);
+    const rows =
+      command.action === "associate"
+        ? await detailedFleet(profile, signal)
+        : await fleet(profile);
     const row = rows.find((r) => r.train_id === receipt.train_id);
     if (!row || row.revision !== receipt.revision || !verify(row))
       throw new Error("Readback mismatch");
@@ -65,33 +104,97 @@ export async function applyFleet(
           (t) => t.paused && matches(t, draft),
         );
       }
-      for (const item of picks) {
+      for (const selection of picks) {
+        if (current.target === "main") throw new Error("Invalid target");
+        const train_id = current.train_id;
         if (
-          current.target === "main" ||
-          current.nodes.some((n) => n.run_id === item.run_id)
-        )
-          throw new Error("Invalid selection");
-        current = await commit(
-          {
+          "item" in selection &&
+          (selection.item.kind === "github_pr" ||
+            selection.item.kind === "git_tag")
+        ) {
+          const { item, query } = selection;
+          current = await commit(
+            {
+              ...stamp(),
+              train_id,
+              action: "associate",
+              query,
+              key: item.key,
+              version: item.version,
+            },
+            (t) =>
+              t.paused &&
+              !!t.associations?.some(
+                (a) => a.key === item.key && a.version === item.version,
+              ),
+          );
+        } else if ("item" in selection && selection.item.kind !== "run") {
+          const { item, query, nodeId, workflow } = selection;
+          if (!item.can_declare) throw new Error("Invalid source");
+          current = await commit(
+            {
+              ...stamp(),
+              train_id,
+              action: "declare",
+              node_id: nodeId,
+              workflow,
+              query,
+              key: item.key,
+              version: item.version,
+              after: [],
+              no_pack: false,
+            },
+            (t) =>
+              t.paused &&
+              t.nodes.some(
+                (n) => n.run_id === nodeId && n.status === "pending",
+              ),
+          );
+        } else {
+          const item =
+            "item" in selection
+              ? await pinned(profile, selection.item, signal)
+              : selection;
+          const node = "item" in selection ? selection.bindTo : undefined;
+          if (
+            current.nodes.some((n) => n.run_id === item.run_id) ||
+            (node &&
+              !current.nodes.some(
+                (n) => n.run_id === node && n.status === "pending",
+              ))
+          )
+            throw new Error("Invalid selection");
+          const base = {
             ...stamp(),
-            action: "add",
-            train_id: current.train_id,
+            train_id,
             run_id: item.run_id,
             version: item.version,
-            after: [],
-            priority: 0,
-            no_pack: false,
-          },
-          (t) =>
-            t.paused &&
-            t.nodes.some(
-              (n) =>
-                n.run_id === item.run_id &&
-                n.head === item.head &&
-                n.fixed_tag === item.fixed_tag &&
-                n.status === "completed",
-            ),
-        );
+          };
+          current = await commit(
+            node
+              ? { ...base, action: "bind", node_id: node }
+              : {
+                  ...base,
+                  action: "add",
+                  after: [],
+                  priority: 0,
+                  no_pack: false,
+                },
+            (t) =>
+              t.paused &&
+              (!node ||
+                !t.nodes.some(
+                  (n) => n.run_id === node || n.after.includes(node),
+                )) &&
+              t.nodes.some(
+                (n) =>
+                  n.run_id === item.run_id &&
+                  n.head === item.head &&
+                  n.fixed_tag === item.fixed_tag &&
+                  n.status === "completed",
+              ),
+          );
+        }
         added++;
       }
     } else {
@@ -129,4 +232,185 @@ export async function applyFleet(
       message: `${reason}已核对新增 ${added} 项${current ? `，最后确认 ${current.name} r${current.revision}` : ""}。后续操作已停止，请刷新核对后再编辑。`,
     };
   }
+}
+
+export const tabs = {
+  multica_issue: "Multica Issue",
+  github_issue: "GitHub Issue",
+  github_pr: "GitHub PR",
+  git_tag: "Git Tag",
+  run: "Run",
+};
+type Kind = keyof typeof tabs;
+function projectOptions(data?: Catalog) {
+  return (
+    data?.projects.map((p) => ({
+      id: p.project_id,
+      label: [p.number, p.name].filter(Boolean).join(" · "),
+    })) ?? []
+  );
+}
+export function useWorkspaceList(profile: string) {
+  const saved = useQuery({
+    queryKey: [profile, "integrations"],
+    queryFn: () => getIntegrations(profile),
+    retry: false,
+  });
+  const [name, setName] = useState<string>();
+  const connection = name ?? saved.data?.default_connection ?? "";
+  const [requested, load] = useState("");
+  const list = useQuery({
+    queryKey: [profile, "train-workspaces", requested],
+    queryFn: () =>
+      multicaDiagnostic(
+        profile,
+        "workspaces",
+        { connection: requested },
+        dashboardMeta("csrf"),
+      ),
+    enabled: !!requested,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  return { connection, setName, load, requested, list };
+}
+export function useResults(
+  profile: string,
+  filter: Omit<Discovery, "cursor" | "keyword">,
+) {
+  const [input, set] = useState("");
+  const [keyword, search] = useState("");
+  const [history, page] = useState<string[]>([]);
+  const [workflow, plan] = useState<Workflow>("evolis-development");
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      search(input.trim());
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [input]);
+  const args = { ...filter, keyword, cursor: history.at(-1) ?? "" };
+  const ready = keyword === input.trim();
+  const q = useQuery({
+    queryKey: [profile, "train-pick", args],
+    queryFn: ({ signal }) => pick(profile, args, signal),
+    enabled: ready,
+    retry: false,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const data = ready && q.isSuccess && !q.isFetching ? q.data : undefined;
+  const next = data?.next_cursor;
+  return {
+    args,
+    workflow,
+    plan,
+    input,
+    set,
+    page,
+    data,
+    history,
+    next,
+    ready,
+    q,
+  };
+}
+export function useDraft(profile: string, train?: Entry) {
+  const [name, rename] = useState(train?.name ?? "");
+  const [projects, bind] = useState(train?.projects ?? []);
+  const [profiles, assign] = useState(train?.profiles ?? []);
+  const [target, choose] = useState<Settings["target"]>(train?.target ?? null);
+  const [scope, setScope] = useState<Workspace | null>(null);
+  const [kind, tab] = useState<Kind>("run");
+  const [project, filterProject] = useState("");
+  const [repo, setRepo] = useState("");
+  const [picks, select] = useState<Selection[]>([]);
+  const base = useQuery({
+    queryKey: [profile, "train-catalog"],
+    queryFn: ({ signal }) => catalog(profile, null, signal),
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const scoped = useQuery({
+    queryKey: [profile, "train-catalog", scope],
+    queryFn: ({ signal }) => catalog(profile, scope, signal),
+    enabled: !!scope,
+    retry: false,
+    refetchOnWindowFocus: false,
+  });
+  const data = scope ? scoped.data : base.data;
+  const options = projectOptions(data);
+  const repos = base.data?.repositories ?? {};
+  const slugs = Object.keys(repos);
+  const executable = slugs.find(
+    (r) => r.toLowerCase() === repository.toLowerCase() && repos[r].length,
+  );
+  const branches = executable ? repos[executable] : [];
+  const sourceRepo = repo || executable || slugs[0];
+  const github = kind !== "run" && kind !== "multica_issue";
+  const filter = {
+    kind,
+    workspace: kind === "multica_issue" ? (data?.workspace ?? null) : null,
+    repository: github ? sourceRepo : null,
+    project_id: github ? null : project || null,
+    limit: 5,
+    hot_only: false,
+  };
+  function toggle(s: Selection) {
+    select((old) =>
+      old.some((p) => p.item.key === s.item.key)
+        ? old.filter((p) => p.item.key !== s.item.key)
+        : [...old, s],
+    );
+  }
+  const draft = { name: name.trim(), projects, profiles, target };
+  const invalid =
+    target === "main" && (picks.length || train?.nodes.length)
+      ? "工作项仅支持 develop 或未设置目标。"
+      : target && target !== train?.target && !branches.includes(target)
+        ? "请核对仓库和目标分支。"
+        : projects.length > 256 || profiles.length > 256
+          ? "项目与 Profile 各限 256 个。"
+          : "";
+  const pending =
+    train?.nodes.filter(
+      (n) =>
+        n.placeholder &&
+        n.status === "pending" &&
+        n.source?.kind === "multica_issue",
+    ) ?? [];
+  return {
+    name,
+    rename,
+    projects,
+    bind,
+    profiles,
+    assign,
+    target,
+    choose,
+    scope,
+    setScope,
+    kind,
+    tab,
+    project,
+    filterProject,
+    setRepo,
+    picks,
+    select,
+    base,
+    scoped,
+    data,
+    options,
+    slugs,
+    executable,
+    branches,
+    sourceRepo,
+    github,
+    filter,
+    toggle,
+    draft,
+    invalid,
+    pending,
+  };
 }

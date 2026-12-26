@@ -20,6 +20,15 @@ Target = Literal['develop', 'main']
 NodeId = Annotated[str, StringConstraints(min_length=1)]
 
 
+class FleetEvent(WireModel):
+    event_id: int
+    created_at: str
+    action: str
+    pack_id: str | None
+    operation_id: str | None
+    promotion_run_id: str | None
+
+
 class FleetEntry(WireModel):
     train_id: TrainId
     name: Text
@@ -60,7 +69,8 @@ class FleetReceipt(WireModel):
     operation_id: Identifier
     train_id: TrainId
     revision: Count
-    action: Literal['create', 'edit', 'pause', 'resume', 'add', 'dependencies', 'reserve', 'release']
+    action: Literal['create', 'edit', 'pause', 'resume', 'add', 'dependencies', 'reserve', 'release',
+                    'declare', 'bind', 'packing', 'associate']
 
 
 class Mutation(WireModel):
@@ -127,6 +137,7 @@ FleetCommand = Annotated[CreateFleetTrain | EditFleetTrain | PauseFleetTrain | R
 
 
 def fleet_operations(operation, parameter):
+
     operation('/train/fleet', 'getTrainFleet', 'Read trains, dependencies and plans without dispatch.', FleetView, [
         parameter('train_id', TrainId, description='Stable train ID.'),
         parameter('project', Identifier, description='Project membership filter.'),
