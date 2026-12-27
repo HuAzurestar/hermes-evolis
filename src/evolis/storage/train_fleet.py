@@ -5,6 +5,7 @@ from dataclasses import dataclass
 
 from .database import Database
 from .state import append_audit, load_run
+from .train_dispatch import commit_automatic
 from .train_events import train_transaction
 from .train_queue import QueueChanged, QueueStorage
 
@@ -26,6 +27,7 @@ class FleetRow:
     reservation: str | None = None
     target_busy: bool = False
     dispatch: dict | None = None
+    automatic: dict | None = None
 
 
 def _versioned(conn):
@@ -58,6 +60,9 @@ def _rows(conn, key=None):
                                    'ORDER BY train_id, profile_id', (key, key)))
     latest = {t: load_run(conn, 'train-dispatch:' + t) for t in ('develop', 'main')}
     busy = {t for t, row in latest.items() if row and row['phase'] not in {'completed', 'released'}}
+    auto = load_run(conn, 'train-auto:develop') or {}
+    if auto.get('active'):
+        busy.add('develop')
     rows = conn.execute(
         'SELECT f.train_id, f.name, f.target, COALESCE(q.revision,f.revision), COALESCE(q.state_json,f.state_json), '
         'f.legacy, l.train_id, l.operation_id FROM train_fleet f '
@@ -66,7 +71,7 @@ def _rows(conn, key=None):
         'WHERE ? IS NULL OR f.train_id=? ORDER BY f.train_id', (REPOSITORY, key, key))
     return [FleetRow(k, name, target, rev, payload, bool(legacy), projects.get(k, ()), profiles.get(k, ()),
                      operation if k == owner else None, owner is not None or target in busy,
-                     latest.get(target) if legacy else None)
+                     latest.get(target) if legacy else None, auto if k == auto.get('train_id') else None)
             for k, name, target, rev, payload, legacy, owner, operation in rows]
 
 
@@ -124,9 +129,11 @@ def _recent(conn, rows: list[FleetRow], limit: int) -> dict[str, list[dict]]:
     owners = {'train-dispatch:' + str(row.target): row.train_id for row in rows if row.legacy}
     events = conn.execute(
         "WITH history AS (SELECT event_id,created_at,event_type,details_json,run_id, "
-        "CASE WHEN event_type='merge_train.fleet_changed' THEN json_extract(details_json,'$.train_id') "
+        "CASE WHEN event_type IN ('merge_train.fleet_changed','merge_train.automatic') "
+        "THEN json_extract(details_json,'$.train_id') "
         "ELSE run_id END AS owner FROM audit_events WHERE "
-        "(event_type='merge_train.fleet_changed' AND json_extract(details_json,'$.action') "
+        "event_type='merge_train.automatic' OR (event_type='merge_train.fleet_changed' AND "
+        "json_extract(details_json,'$.action') "
         "IN ('reserve','release','pause','resume')) OR (event_type GLOB 'merge_train.*' "
         "AND run_id IN ('train-dispatch:develop','train-dispatch:main'))), "
         "ranked AS (SELECT *,row_number() OVER (PARTITION BY owner ORDER BY event_id DESC) AS pos FROM history) "
@@ -138,6 +145,8 @@ def _recent(conn, rows: list[FleetRow], limit: int) -> dict[str, list[dict]]:
             continue
         fields = json.loads(raw)
         action = fields.get('action', event.removeprefix('merge_train.'))
+        if event == 'merge_train.automatic':
+            action = 'auto_' + fields['stage']
         result[train_id].append(dict(event_id=key, created_at=timestamp, action=action,
                                      pack_id=fields.get('pack_id'), operation_id=fields.get('operation_id'),
                                      promotion_run_id=fields.get('promotion_run_id')))
@@ -192,3 +201,28 @@ class FleetStore:
                          (key, digest, json.dumps(receipt)))
             append_audit(conn, 'merge_train.fleet_changed', actor=actor, details=receipt)
             return receipt
+
+    def automatic(self):
+        return self.reader.read(identity='train-auto:develop') or {}
+
+    def advance(self, prior, row, update, *, payload=None, queue=None):
+        # One durable owner per native repository/target. Never hold SQLite during host or provider calls.
+        with train_transaction(self.database, 'develop') as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            key = 'train-auto:develop'
+            current = _rows(conn, row.train_id)[0]
+            if (current.revision != row.revision or current.target != 'develop'
+                    or (load_run(conn, key) or {}) != prior):
+                raise QueueChanged('stale_automatic_step')
+            if not prior.get('active'):
+                if current.target_busy or current.reservation:
+                    raise QueueChanged('target_reserved')
+            elif prior['train_id'] != row.train_id:
+                raise QueueChanged('wrong_dispatch_owner')
+            if queue is not None:
+                self.reader.commit_queue(conn, queue[0], queue[1], 'add')
+            if payload is not None and not current.legacy:
+                conn.execute('UPDATE train_fleet SET revision=revision+1,state_json=? WHERE train_id=?',
+                             (payload, row.train_id))
+            record = dict(update, run_id=key, train_id=row.train_id, revision=prior.get('revision', -1) + 1)
+            return commit_automatic(conn, record)

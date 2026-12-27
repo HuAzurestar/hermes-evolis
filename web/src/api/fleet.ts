@@ -4,7 +4,8 @@ import { apiRoot, read, DashboardReadError } from "./request.js";
 
 type Schema = components["schemas"];
 type FleetDetails = Schema["OverviewEntry"];
-export type Car = Schema["FleetNode"] &
+export type Car = Omit<Schema["FleetNode"], "automatic_stage" | "pack_run_id"> &
+  Partial<Pick<Schema["FleetNode"], "automatic_stage" | "pack_run_id">> &
   Partial<Omit<Schema["OverviewNode"], "run_id" | "status">>;
 export type Entry = Omit<Schema["FleetEntry"], "nodes"> &
   Partial<Omit<FleetDetails, "nodes">> & { nodes: Car[] };

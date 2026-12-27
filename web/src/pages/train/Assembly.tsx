@@ -1,10 +1,10 @@
 import { SourceLink } from "./SourceLink.js";
 import type { Entry, Car } from "../../api/fleet.js";
 import { DispatchReceipt } from "./Dispatch.js";
-import { SchedulingHistory } from "./SchedulingHistory.js";
+
 import type { Snapshot } from "./types.js";
 
-export { SchedulingHistory };
+export { SchedulingHistory } from "./SchedulingHistory.js";
 type FleetProps = {
   train: Entry;
   profile?: string;
@@ -13,7 +13,7 @@ function memberName(node: Car) {
   return (
     [node.number, node.title].filter(Boolean).join(" · ") ||
     node.fixed_tag ||
-    node.run_id.slice(0, 8)
+    "待绑定 Run"
   );
 }
 
@@ -37,7 +37,7 @@ export function AssemblyReceipts({ train }: FleetProps) {
       {receipt && (
         <DispatchReceipt
           receipt={receipt}
-          name={(id) => names.get(id) ?? id.slice(0, 8)}
+          name={(id) => names.get(id) ?? "待绑定 Run"}
         />
       )}
       {landed.map((node) => (
@@ -51,7 +51,9 @@ export function AssemblyReceipts({ train }: FleetProps) {
           {node.promotion_run_id && <p>晋级 Run {node.promotion_run_id}</p>}
         </div>
       ))}
-      {!receipt && !landed.length && <p>暂无发车或落地回执</p>}
+      {!receipt && !train.nodes.some((n) => n.status === "landed") && (
+        <p>暂无发车或落地回执</p>
+      )}
     </section>
   );
 }
@@ -62,6 +64,11 @@ function FleetAssembly({ train, profile }: FleetProps) {
   return (
     <section className="v10-summary [overflow-wrap:anywhere]">
       <h3>当前组装方案</h3>
+      <p>
+        {train.legacy
+          ? "旧默认列车仅供查看。新建列车后可编辑组装。"
+          : "运行中的列车仅供查看。暂停发车并等待在途批次结束后可编辑组装。"}
+      </p>
       {train.associations?.map((a) => (
         <p key={a.key}>
           仅关联 · {a.number} {a.title} <SourceLink item={a} />
@@ -77,7 +84,7 @@ function FleetAssembly({ train, profile }: FleetProps) {
           {ids
             .map((id) => {
               const node = byId.get(id);
-              return node ? memberName(node) : id.slice(0, 8);
+              return node ? memberName(node) : "待绑定 Run";
             })
             .join(" + ")}
         </p>
@@ -93,7 +100,7 @@ function FleetAssembly({ train, profile }: FleetProps) {
         .map((n) => (
           <p key={n.run_id}>
             {memberName(n)} ·{" "}
-            {n.effective_no_pack || n.no_pack ? "单发" : "未分批"}
+            {n.effective_no_pack || n.no_pack ? "单发" : "等待调度"}
           </p>
         ))}
       {train.reservation && <p>发车位已预留</p>}
@@ -102,7 +109,6 @@ function FleetAssembly({ train, profile }: FleetProps) {
           n.status === "landed" && !n.landing_sha && !train.dispatch_receipt,
       ) && <p>部分工作项已标记落地，缺少合入提交。</p>}
       <AssemblyReceipts train={train} />
-      <SchedulingHistory train={train} />
     </section>
   );
 }

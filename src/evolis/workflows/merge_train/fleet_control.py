@@ -27,13 +27,23 @@ __all__ = ['apply_change', 'apply_draft', 'entry', 'fleet_view']
 
 def entry(row: FleetRow, state: DraftState) -> dict:
     plan = draft.plan(row, state)
+    auto = row.automatic or {}
+    members = set(auto.get('ids', ()))
+    stage = auto.get('stage')
+    if (stage in ('promotion', 'pack') and auto.get('admission') != 'scheduled'
+            and not auto.get(stage + '_run_id')):
+        stage = 'unconfirmed'
     return dict(train_id=row.train_id, name=row.name, target=row.target, revision=row.revision, legacy=row.legacy,
                 projects=list(row.projects), profiles=list(row.profiles), paused=state.paused,
                 pause_reason=state.pause_reason, reservation=row.reservation, target_busy=row.target_busy,
                 dispatch_receipt=dispatch_receipt(row.dispatch),
                 ready=list(plan.ready), batches=[list(batch) for batch in plan.batches],
                 nodes=[dict(run_id=n.run_id, after=list(n.after), status=n.status, priority=n.priority,
-                            promotion_run_id=n.promotion_run_id, landing_sha=n.landing_sha,
+                            pack_run_id=auto.get('pack_run_id') if n.run_id in members else None,
+                            automatic_stage=stage if n.run_id in members else None,
+                            promotion_run_id=n.promotion_run_id or (
+                                auto.get('promotion_run_id') if n.run_id in members else None),
+                            landing_sha=n.landing_sha,
                             no_pack=n.no_pack, fixed_tag=n.car.fixed_tag if n.car else None,
                             head=n.car.head if n.car else None, blocked_by=list(plan.blocked.get(n.run_id, ())))
                        for n in state.nodes])
@@ -93,6 +103,8 @@ def _update(row: FleetRow, state: DraftState, change, node):
 def _guard(row, change):
     if row.legacy and change.action not in ('pause', 'resume'):
         raise QueueChanged('legacy_control_required')
+    if row.automatic and row.automatic['active'] and change.action not in ('pause', 'resume'):
+        raise QueueChanged('target_reserved')
     if row.reservation and change.action not in ('release', 'pause', 'resume'):
         raise QueueChanged('target_reserved')
     if change.action == 'add' and row.target == 'main':

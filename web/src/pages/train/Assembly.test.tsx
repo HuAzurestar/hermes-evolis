@@ -2,7 +2,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
 import type { Entry, Car } from "../../api/fleet.js";
-import { Assembly } from "./Assembly.js";
+import { Assembly, SchedulingHistory } from "./Assembly.js";
 
 const a = "a".repeat(32),
   b = "b".repeat(32);
@@ -79,7 +79,10 @@ it("orders tied audit timestamps by descending event ID without mutating the sna
     operation_id: null,
     promotion_run_id: null,
   }));
-  const doc = render({ recent });
+  const doc = new DOMParser().parseFromString(
+    renderToStaticMarkup(<SchedulingHistory train={{ ...train, recent }} />),
+    "text/html",
+  );
   const history = doc.querySelector('[aria-label="调度记录"]');
   if (!history) throw new Error("missing history");
   expect(history.textContent).toMatch(
@@ -98,7 +101,7 @@ it("keeps a plan and a target lock separate from a receipt", () => {
     recent: [],
   });
   expect(doc.body.textContent).toContain("计划合包");
-  expect(doc.body.textContent).toContain("暂无调度记录");
+  expect(doc.querySelector('[aria-label="调度记录"]')).toBeNull();
   expect(doc.body.textContent).not.toContain(receipt.version);
   expect(doc.querySelector("input,button,select")).toBeNull();
   expect(
@@ -132,7 +135,10 @@ it("shows a single landing only with a recorded commit", () => {
   );
 });
 it("distinguishes unavailable history from an empty log", () => {
-  const doc = render({});
+  const doc = new DOMParser().parseFromString(
+    renderToStaticMarkup(<SchedulingHistory train={train} />),
+    "text/html",
+  );
   expect(doc.body.textContent).toContain("调度记录不可用");
   expect(doc.body.textContent).not.toContain("暂无调度记录");
 });
@@ -152,4 +158,17 @@ it("shows reserved pack evidence without claiming approval or landing", () => {
   expect(panel?.textContent).toContain("已预留");
   expect(panel?.textContent).toContain(receipt.pack_run_id);
   expect(panel?.textContent).not.toMatch(/晋级 Run|冒烟通过|已落地|已批准/);
+});
+it("explains a read-only placeholder without leaking queue identifiers", () => {
+  const item = {
+    ...node("00000236".padStart(32, "0")),
+    number: null,
+    title: null,
+    placeholder: true,
+  };
+  const text = render({ nodes: [item], batches: [], ready: [] }).body
+    .textContent;
+  expect(text).toContain("待绑定 Run");
+  expect(text).toContain("旧默认列车仅供查看");
+  expect(text).not.toMatch(/00000236|未分批|调度记录/);
 });

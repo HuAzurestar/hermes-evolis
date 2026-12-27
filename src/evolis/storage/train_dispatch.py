@@ -10,7 +10,7 @@ from .state import append_audit, load_run, save_run
 from .train_events import train_transaction
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
+           'commit_automatic', 'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -262,6 +262,9 @@ class DispatchIndex:
         with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             _check_fleet_lock(conn, target)
+            auto = load_run(conn, 'train-auto:' + target) or {}
+            if auto.get('active') and auto.get('pack_id') != manifest['pack_id']:
+                raise QueueChanged('target_reserved')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if active is not None and active['phase'] not in {'completed', 'released'}:
@@ -399,6 +402,13 @@ class DispatchIndex:
             receipt = {**active, 'phase': 'released', 'rollback': rollback, 'queue_revision': revision + 1}
             _record(conn, identity, receipt, 'rollback_reconciled', revision=active['revision'] + 1)
             return _record(conn, 'train-recovery:' + active['pack_id'], receipt, 'rollback_outcome')
+
+
+def commit_automatic(conn, record):
+    if not save_run(conn, record):
+        raise QueueChanged('stale_automatic_step')
+    append_audit(conn, 'merge_train.automatic', actor='daemon', run_id=record['run_id'], details=record)
+    return record
 
 
 def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str,

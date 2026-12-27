@@ -53,6 +53,8 @@ class FleetNode(WireModel):
     status: Literal['pending', 'completed', 'landed', 'ejected', 'replaced']
     fixed_tag: str | None
     head: str | None
+    pack_run_id: NodeId | None = None
+    automatic_stage: str | None = None
     promotion_run_id: NodeId | None = None
     landing_sha: str | None = None
     no_pack: bool

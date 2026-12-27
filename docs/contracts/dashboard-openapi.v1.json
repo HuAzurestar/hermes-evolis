@@ -3243,6 +3243,18 @@
             "title": "After",
             "type": "array"
           },
+          "automatic_stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Automatic Stage"
+          },
           "blocked_by": {
             "items": {
               "minLength": 1,
@@ -3288,6 +3300,19 @@
           "no_pack": {
             "title": "No Pack",
             "type": "boolean"
+          },
+          "pack_run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Pack Run Id"
           },
           "priority": {
             "title": "Priority",

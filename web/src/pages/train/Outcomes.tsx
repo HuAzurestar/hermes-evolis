@@ -117,9 +117,15 @@ export function useFleetRuns(profile: string, train: Entry) {
     train.nodes.some((n) => sources.has(n.run_id))
       ? receipt
       : null;
-  const missing = [bound?.promotion_run_id, bound?.pack_run_id].filter(
-    (id): id is string => !!id && runId.test(id) && !runs.has(id),
-  );
+  const missing = [
+    ...new Set([
+      bound?.promotion_run_id,
+      bound?.pack_run_id,
+      ...train.nodes
+        .filter((n) => n.automatic_stage && n.status !== "landed")
+        .flatMap((n) => [n.pack_run_id, n.promotion_run_id]),
+    ]),
+  ].filter((id): id is string => !!id && runId.test(id) && !runs.has(id));
   const extra = useQuery({
     queryKey: [
       profile,
@@ -208,7 +214,7 @@ function RunOutcome({
   const pr = run && runIdentity(run).prHref;
   const progress =
     run?.control_state === "completed" ? undefined : runProgress(run);
-  if (!pr && !progress && !offer && label !== "合包") return null;
+  if (!pr && !progress && !offer && label === "热测") return null;
   return (
     <div className="tw-run-result">
       <div>
@@ -237,7 +243,7 @@ function RunOutcome({
           }
         />
       )}
-      {(label === "合包" || progress?.[1] === "warn" || offer) && (
+      {(label !== "热测" || progress?.[1] === "warn" || offer) && (
         <a href={href}>
           {offer?.kind === "approval" ||
           (run?.interaction_kind === "approval" && run.answerable)
@@ -270,11 +276,14 @@ export function FleetOutcomes({
   const receipt = receiptFor(train, node.run_id);
   const stages = [
     ["热测", node.placeholder ? null : node.run_id],
-    ["合包", receipt?.pack_run_id],
+    ["合包", receipt?.pack_run_id ?? node.pack_run_id],
     ["晋级", receipt ? receipt.promotion_run_id : node.promotion_run_id],
   ] as const;
   return (
     <section className="tw-resolution" aria-label="执行与阻塞">
+      {node.automatic_stage === "unconfirmed" && (
+        <p className="warn">未确认提交结果，请核对原会话与 Run，勿重复发车。</p>
+      )}
       {node.blocked_by.length > 0 && (
         <div className="tw-blockers">
           <b className="warn">等待前置落地</b>

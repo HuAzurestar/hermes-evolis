@@ -21,6 +21,7 @@ from contextlib import AbstractContextManager, closing, contextmanager, nullcont
 from pathlib import Path
 
 from . import external_wake_cli as local
+from .train_prompt import train_prompt
 
 __all__ = ['GatewayBridge', 'GatewayBridgeError']
 
@@ -69,18 +70,14 @@ class GatewayBridgeError(RuntimeError):
     def result(self):
         return dict(status=self.status, reason=self.reason)
 
-
 def _refuse(reason):
     return GatewayBridgeError('refused', reason)
-
 
 def _degraded(reason):
     return GatewayBridgeError('degraded', reason)
 
-
 def _exact_id(value, pattern):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
-
 
 def _turn_lease(home, session_id):
     # The exact non-lineage session was verified against the same local DB by
@@ -122,7 +119,6 @@ def _attach(home, profile):
     if result.returncode or not (state == 'ready' or draining):
         raise _degraded('gateway_not_ready')
     return _attach_target(home, body, endpoint, draining)
-
 
 def _attach_target(home, body, endpoint, draining):
     if not isinstance(endpoint, dict) or endpoint.get('profile_id') != str(home):
@@ -206,7 +202,6 @@ class _Rpc:
                                    authority_epoch=self.epoch, instance_id=self.instance))
         return result
 
-
 def _rpc_result(response, method):
     if response.get('jsonrpc') != '2.0':
         raise _degraded('invalid_gateway_response')
@@ -248,7 +243,6 @@ def _channel(home, profile, session_id):
         # A stale or refused operation is not a WebSocket internal error.
         ws.close()
 
-
 def _cooldown(fd):
     previous = os.read(fd, _TIMESTAMP.size + 1)
     now = time.time_ns()
@@ -258,7 +252,6 @@ def _cooldown(fd):
         if now - _TIMESTAMP.unpack(previous)[0] < COOLDOWN_SECONDS * 1_000_000_000:
             raise _refuse('cooldown')
     return now
-
 
 def _reserve_wake(fd, now):
     # Persist before sending: another worker cannot immediately retry a write
@@ -299,13 +292,11 @@ def _local_errors():
     except (OSError, sqlite3.Error, ValueError, TypeError):
         raise _degraded('local_state_unavailable') from None
 
-
 def _confirmed_receipt(rpc, admission_id, receipt):
     ref = receipt.get('ref')
     return (receipt.get('admission_id') == admission_id and receipt.get('authority_epoch') == rpc.session_epoch
             and ref == {'profile_id': rpc.profile, 'session_id': rpc.session_id}
             and receipt.get('status') in ('queued', 'started', 'terminal'))
-
 
 def _submit(rpc, text):
     # Stable across processes and retries; never reuse this key for a different payload.
@@ -322,7 +313,6 @@ def _submit(rpc, text):
         pass
     raise GatewayBridgeError('uncertain', 'gateway_admission_unconfirmed')
 
-
 def _approval_generation(snapshot, request_id, choice):
     generation, prompts = snapshot.get('execution_generation'), snapshot.get('prompts')
     if snapshot.get('running') is not True or type(generation) is not int or not isinstance(prompts, list):
@@ -333,7 +323,6 @@ def _approval_generation(snapshot, request_id, choice):
     if len(matches) != 1:
         raise _refuse('stale_approval')
     return generation
-
 
 def _respond(rpc, request_id, choice, fence):
     matches = [p for p in rpc.pending() if p['request_id'] == request_id and choice in p['choices']]
@@ -442,6 +431,9 @@ class GatewayBridge:
                 'Reconnect to that Run using evolis_run(run_id=...). Read the committed handoff context '
                 'and report the current Task and next gate. This notification is not approval for any '
                 'protected operation or permission to execute commands. Do not redispatch an existing Await.')
+        return self._notify(session_id, text)
+
+    def _notify(self, session_id, text):
         try:
             with _local_errors():
                 home, profile = self._target(session_id)
@@ -475,6 +467,14 @@ class GatewayBridge:
                     return dict(status='ready', session_id=session_id)
         except GatewayBridgeError as exc:
             return exc.result()
+
+    def submit_train(self, session_id, *, workflow, request, operation):
+        """Only the native train workflows, never an approval response."""
+        if (workflow not in ('evolis-train-pack', 'evolis-release-promote')
+                or not _exact_id(session_id, _SESSION_ID) or not _exact_id(operation, _IDENTITY)):
+            return _refuse('invalid_train_identity').result()
+        text = train_prompt(operation, workflow, request)
+        return self._notify(session_id, text)
 
     def submit_wake(self, session_id, text):
         """Admit only a well-formed opaque Evolis wake; never send approval choices."""

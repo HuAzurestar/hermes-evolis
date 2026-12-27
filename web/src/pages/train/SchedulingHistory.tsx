@@ -4,6 +4,14 @@ import type { Entry } from "../../api/fleet.js";
 type SchedulingEvent = NonNullable<Entry["recent"]>[number];
 
 const labels = new Map([
+  ["auto_prepare", "自动发车 · 准入通过"],
+  ["auto_launch_pack", "准备合包"],
+  ["auto_pack", "等待合包回执"],
+  ["auto_reserve", "候选已冻结"],
+  ["auto_launch_promotion", "已预留发车位"],
+  ["auto_promotion", "等待晋级回执"],
+  ["auto_landed", "已核实落地"],
+  ["auto_failed", "批次失败或取消"],
   ["pause", "暂停发车"],
   ["resume", "恢复发车"],
   ["reserve", "预留发车位"],

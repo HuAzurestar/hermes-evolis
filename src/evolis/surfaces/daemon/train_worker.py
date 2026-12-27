@@ -1,4 +1,4 @@
-"""Admit completed cars and refresh only a previously reserved single car."""
+"""Reconcile one native target, giving an in-flight automatic batch priority."""
 
 import asyncio
 import logging
@@ -24,6 +24,7 @@ from evolis.workflows.merge_train.dispatch import (
 from evolis.workflows.merge_train.fleet import Fleet, QueueChanged, QueueSnapshot
 from evolis.workflows.merge_train.pack_service import pack_local
 
+from .train_auto import advance_train
 from .train_schedule import Schedule, approval_deadline
 
 __all__ = ['TailRecheck', 'prepack_loop']
@@ -138,6 +139,11 @@ class TailRecheck:
 
 def _decide(root: Path, fleet: Fleet, last: _Job | None,
             tail: TailRecheck | None = None) -> tuple[_Job | None, set[str], float | None]:
+    # Never let speculative legacy rebuilds delay receipt recovery or change an owned queue revision.
+    owner = fleet.storage.read(identity='train-auto:develop')
+    if owner and owner['active']:
+        linked = {owner[k] for k in ('promotion_run_id', 'pack_run_id') if owner.get(k)}
+        return None, linked, approval_deadline(root, linked) if linked else None
     view = _refresh(root, fleet)
     row = {}
     linked = {n.run_id for n in view.state.nodes if n.status == 'pending' and not n.placeholder}
@@ -173,9 +179,11 @@ async def prepack_loop(root: Path) -> None:
                         last = job
                     else:
                         schedule.deadline = min(schedule.deadline or float('inf'), time() + _RETRY)
+                else:
+                    await asyncio.to_thread(advance_train, root, fleet, schedule.watched)
             except LandingBlocked:
                 _LOG.warning('Speculative batch held for source or target reconciliation')
-            except (OSError, RuntimeError, ValueError, sqlite3.Error):
+            except (OSError, RuntimeError, ValueError, KeyError, IndexError, TypeError, sqlite3.Error):
                 _LOG.warning('Could not read the speculative train queue')
                 schedule.deadline = time() + _RETRY
             await asyncio.sleep(0)

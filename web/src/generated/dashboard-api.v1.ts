@@ -2281,6 +2281,11 @@ export interface components {
         FleetNode: {
             /** After */
             after: string[];
+            /**
+             * Automatic Stage
+             * @default null
+             */
+            automatic_stage: string | null;
             /** Blocked By */
             blocked_by: string[];
             /** Fixed Tag */
@@ -2294,6 +2299,11 @@ export interface components {
             landing_sha: string | null;
             /** No Pack */
             no_pack: boolean;
+            /**
+             * Pack Run Id
+             * @default null
+             */
+            pack_run_id: string | null;
             /** Priority */
             priority: number;
             /**

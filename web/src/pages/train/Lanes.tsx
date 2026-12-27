@@ -260,6 +260,11 @@ function dispatchStage(
   }
   if (members.every((n) => n.status === "landed")) return ["已落地", "pass"];
   if (receipt) return ["已释放", "idle"];
+  if (first.automatic_stage === "unconfirmed") return ["提交待核对", "warn"];
+  if (promotion && first.automatic_stage)
+    return runProgress(promotion) ?? ["晋级中", "plan"];
+  if (first.automatic_stage === "failed") return ["发车失败", "warn"];
+  if (first.automatic_stage === "promotion") return ["等待晋级回执", "plan"];
   if (members.some(blocked)) return ["等待处理", "warn"];
   if (!train.target) return ["待补全目标", "warn"];
   if (members.some((n) => n.status !== "completed")) return ["待热测", "idle"];
@@ -313,6 +318,8 @@ export function Flow({
         const promotion = runs.get(
           (receipt ? bound?.promotion_run_id : first.promotion_run_id) ?? "",
         );
+        const packRun = runs.get(first.pack_run_id ?? "");
+        const packStage = packRun && runProgress(packRun);
         const [ship, color] = dispatchStage(train, members, ready, promotion);
         const identity = [
           prLabel(promotion),
@@ -427,9 +434,15 @@ export function Flow({
                 current ?? first,
                 2,
                 mid,
-                bound?.pack_id ?? (landed ? "共同晋级" : "计划合包"),
+                bound?.pack_id ??
+                  (landed
+                    ? "共同晋级"
+                    : (packStage?.[0] ??
+                      (first.automatic_stage === "pack"
+                        ? "合包中"
+                        : "计划合包"))),
                 `${members.length} 项 · ${bound ? bound.version : landed ? "已落地" : "待集成验证"}`,
-                bound || landed ? "pass" : "plan",
+                bound || landed ? "pass" : (packStage?.[1] ?? "plan"),
               )}
             {tile(
               current ?? first,

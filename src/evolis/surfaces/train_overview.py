@@ -26,7 +26,7 @@ def _labels(root: Path, key: str, work: Work | None):
 
 
 def _reason(node: dict, train: dict) -> str | None:
-    if node['status'] in _FINISHED:
+    if node['status'] in _FINISHED or node.get('automatic_stage'):
         return None
     if node['blocked_by']:
         return 'dependencies'
