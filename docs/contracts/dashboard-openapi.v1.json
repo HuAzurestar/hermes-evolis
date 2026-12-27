@@ -7555,6 +7555,13 @@
             "title": "Active",
             "type": "integer"
           },
+          "answerable_count": {
+            "default": 0,
+            "description": "Answerable Runs across all matching pages at query time.",
+            "minimum": 0,
+            "title": "Answerable Count",
+            "type": "integer"
+          },
           "awaiting_human": {
             "minimum": 0,
             "title": "Awaiting Human",

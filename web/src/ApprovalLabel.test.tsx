@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import { ApprovalLabel } from "./ApprovalLabel.js";
 
-it("marks pending approvals and clears the gold badge on a runs invalidation", async () => {
+it("marks pending approvals and clears the gold count on a runs invalidation", async () => {
   const client = new QueryClient();
   const box = document.createElement("div");
   const root = createRoot(box);
@@ -12,7 +12,7 @@ it("marks pending approvals and clears the gold badge on a runs invalidation", a
   const fetcher = vi.fn(() =>
     Promise.resolve(
       Response.json(
-        { awaiting_human: count },
+        { awaiting_human: 41, answerable_count: count },
         { headers: { "Content-Type": "application/vnd.evolis.run-lite+json" } },
       ),
     ),

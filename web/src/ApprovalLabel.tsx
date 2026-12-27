@@ -12,7 +12,7 @@ export function ApprovalLabel({ profile }: { profile: string }) {
         ? 3000
         : false,
   });
-  const count = data?.awaiting_human ?? 0;
+  const count = data?.answerable_count ?? 0;
   return (
     <>
       Approvals &amp; input

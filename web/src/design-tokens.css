@@ -78,15 +78,9 @@
 }
 
 .workbench-header nav a:has(.approval-count) {
-  background: #ffdf83;
-  color: #5c3600;
-  white-space: nowrap;
+  background: transparent;
+  color: light-dark(#995303, #ffc573);
 }
 .workbench-header .approval-count {
-  border-radius: 1em;
-  padding-inline: 0.4em;
-  margin-inline-start: 0.25em;
-  background: #674000;
-  color: white;
   font-variant-numeric: tabular-nums;
 }

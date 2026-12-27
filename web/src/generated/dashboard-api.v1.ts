@@ -3695,6 +3695,12 @@ export interface components {
         RunLitePage: {
             /** Active */
             active: number;
+            /**
+             * Answerable Count
+             * @description Answerable Runs across all matching pages at query time.
+             * @default 0
+             */
+            answerable_count: number;
             /** Awaiting Human */
             awaiting_human: number;
             /**

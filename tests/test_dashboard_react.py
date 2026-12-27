@@ -317,7 +317,8 @@ class DashboardReactTests(unittest.TestCase):
                 list_reads.append(parts.query)
                 if parts.query == 'limit=1&view=lite':
                     route.fulfill(content_type='application/vnd.evolis.run-lite+json',
-                                  body=json.dumps(dict(items=[], total=12, active=10, awaiting_human=2,
+                                  body=json.dumps(dict(items=[], total=51, active=10, awaiting_human=41,
+                                                       answerable_count=2,
                                                        complete=True, next_cursor=None)))
                     return
             if path in payloads:
@@ -364,7 +365,11 @@ class DashboardReactTests(unittest.TestCase):
                 self.assertGreaterEqual(page.locator('.run-list').evaluate('el => el.scrollTop'), scroll_y - 2)
                 approvals = page.get_by_role('link', name='Approvals & input', exact=True)
                 expect(approvals.locator('.approval-count')).to_have_text('2')
-                expect(approvals).to_have_css('background-color', 'rgb(255, 223, 131)')
+                for theme, color in [('light', 'rgb(153, 83, 3)'), ('dark', 'rgb(255, 197, 115)')]:
+                    page.evaluate('(theme) => { document.documentElement.dataset.theme = theme }', theme)
+                    for element in (approvals, approvals.locator('.approval-count')):
+                        expect(element).to_have_css('background-color', 'rgba(0, 0, 0, 0)')
+                        expect(element).to_have_css('color', color)
                 self.assertCountEqual(list_reads, ['limit=1&view=lite',
                                                    'sort=updated_desc&workflow_id=delivery&view=workbench'])
             finally:

@@ -267,7 +267,9 @@ ORDER BY ordered.sort_rank DESC, ordered.asc_at ASC, ordered.desc_at DESC, run_i
 
 _LITE_ANCHOR = 'SELECT 1 FROM filtered WHERE run_id=:anchor'
 _LITE_COUNTS = """SELECT COUNT(*), COUNT(CASE WHEN activity='active' THEN 1 END),
-                  COUNT(CASE WHEN activity='awaiting_human' THEN 1 END) FROM filtered"""
+                  COUNT(CASE WHEN activity='awaiting_human' THEN 1 END),
+                  COUNT(CASE WHEN NOT :preview AND answerable AND (answer_deadline IS NULL OR answer_deadline > :now)
+                             THEN 1 END) FROM filtered"""
 
 
 def _list_lite(views, params):
@@ -296,7 +298,7 @@ def _list_lite(views, params):
         if anchor is not None and not db.execute(_LITE_FILTER + _LITE_ANCHOR, args).fetchone():
             raise ValueError('Cursor no longer identifies an item')
         rows = db.execute(_LITE_FILTER + _LITE_WINDOW, args).fetchall()
-        total, active, awaiting = db.execute(_LITE_FILTER + _LITE_COUNTS, args).fetchone()
+        total, active, awaiting, answerable_count = db.execute(_LITE_FILTER + _LITE_COUNTS, args).fetchone()
         complete = db.execute("SELECT 1 FROM metadata WHERE key='runs_complete' AND value='1'").fetchone() is not None
     page = page_window(views, resource, rows, limit, identity=lambda row: row['run_id'])
     if rich:
@@ -308,7 +310,7 @@ def _list_lite(views, params):
     leases = turn_leases(root, session_ids, now)
     return RunLitePage(items=[_lite_item(row, preview=preview, now=now, leases=leases) for row in page['items']],
                        next_cursor=page['next_cursor'], total=total, active=active,
-                       awaiting_human=awaiting, complete=complete)
+                       awaiting_human=awaiting, answerable_count=answerable_count, complete=complete)
 
 
 def _questions(spec):
