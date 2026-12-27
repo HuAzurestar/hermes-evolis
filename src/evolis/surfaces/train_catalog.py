@@ -41,7 +41,7 @@ def catalog(root: Path, *, workspace: Workspace | None = None) -> Catalog:
                                  for slug in _repositories(root)})
 
 
-def pick(root: Path, query: Query) -> Page:
+def pick(root: Path, query: Query, *, fresh: bool = False) -> Page:
     if query.kind == 'run':
         if query.workspace:
             raise ValueError('invalid_run_scope')
@@ -54,4 +54,4 @@ def pick(root: Path, query: Query) -> Page:
         return issues(root, query)
     if query.workspace or query.project_id or query.repository not in _repositories(root):
         raise ValueError('invalid_repository_scope')
-    return github_page(root, query)
+    return github_page(root, query, fresh=fresh)

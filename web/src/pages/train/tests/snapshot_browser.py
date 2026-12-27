@@ -121,6 +121,11 @@ def guard(route, site, record):
     query = parse_qs(url.query)
     allowed = req.url.startswith(site + "/") and req.method == "GET"
     if url.path.endswith("/train/pick"):
+        if allowed and query.get("kind", [""])[0] in ("git_tag", "github_issue", "github_pr"):
+            # Keep speculative tab reads isolated, including from public GitHub.
+            route.fulfill(json={"items": [], "next_cursor": None, "search_scope": "repository",
+                                "association_only": query["kind"] != ["github_issue"], "revalidate": True})
+            return
         allowed &= query.get("kind") == ["run"]
     if url.path.endswith("/train/catalog"):
         allowed &= not url.query

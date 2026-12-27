@@ -315,6 +315,11 @@ class DashboardReactTests(unittest.TestCase):
             path = parts.path.removeprefix('/api/v1/profiles/evolis')
             if path == '/runs':
                 list_reads.append(parts.query)
+                if parts.query == 'limit=1&view=lite':
+                    route.fulfill(content_type='application/vnd.evolis.run-lite+json',
+                                  body=json.dumps(dict(items=[], total=12, active=10, awaiting_human=2,
+                                                       complete=True, next_cursor=None)))
+                    return
             if path in payloads:
                 route.fulfill(json=payloads[path])
             else:
@@ -357,6 +362,10 @@ class DashboardReactTests(unittest.TestCase):
                 expect(table.get_by_role('link', name='Work item 7')).to_have_attribute('aria-current', 'page')
                 self.assertEqual(page.evaluate('window.__runWorkbenchSentinel'), 42)
                 self.assertGreaterEqual(page.locator('.run-list').evaluate('el => el.scrollTop'), scroll_y - 2)
-                self.assertEqual(list_reads, ['sort=updated_desc&workflow_id=delivery&view=workbench'])
+                approvals = page.get_by_role('link', name='Approvals & input', exact=True)
+                expect(approvals.locator('.approval-count')).to_have_text('2')
+                expect(approvals).to_have_css('background-color', 'rgb(255, 223, 131)')
+                self.assertCountEqual(list_reads, ['limit=1&view=lite',
+                                                   'sort=updated_desc&workflow_id=delivery&view=workbench'])
             finally:
                 browser.close()

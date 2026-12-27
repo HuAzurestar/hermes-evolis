@@ -2908,7 +2908,7 @@ export interface components {
              * Search Scope
              * @enum {string}
              */
-            search_scope: "profile" | "current_page";
+            search_scope: "profile" | "current_page" | "repository";
         };
         /** Pause */
         Pause: {
@@ -2968,6 +2968,11 @@ export interface components {
             project_id: string | null;
             /** Scope */
             scope: string;
+            /**
+             * Source Url
+             * @default null
+             */
+            source_url: string | null;
             /** Title */
             title: string;
             /** Version */

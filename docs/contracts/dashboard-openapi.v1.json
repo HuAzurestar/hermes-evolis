@@ -5307,7 +5307,8 @@
           "search_scope": {
             "enum": [
               "profile",
-              "current_page"
+              "current_page",
+              "repository"
             ],
             "title": "Search Scope",
             "type": "string"
@@ -5449,6 +5450,18 @@
             "minLength": 1,
             "title": "Scope",
             "type": "string"
+          },
+          "source_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Url"
           },
           "title": {
             "maxLength": 1000,

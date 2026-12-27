@@ -2,6 +2,7 @@ import { useState, useEffect } from "react";
 import { dashboardMeta } from "../../route.js";
 import { getIntegrations, multicaDiagnostic } from "../../api/client.js";
 import {
+  useQueryClient,
   keepPreviousData,
   useQuery,
   queryOptions,
@@ -311,19 +312,17 @@ export function useWorkspaceList(
     missing: saved.isSuccess && !connection,
   };
 }
-export function pickerOptions(
-  profile: string,
-  args: Discovery = {
-    kind: "run",
-    workspace: null,
-    project_id: null,
-    repository: null,
-    limit: 5,
-    hot_only: false,
-    keyword: "",
-    cursor: "",
-  },
-) {
+const firstPage: Discovery = {
+  kind: "run",
+  workspace: null,
+  project_id: null,
+  repository: null,
+  limit: 5,
+  hot_only: false,
+  keyword: "",
+  cursor: "",
+};
+export function pickerOptions(profile: string, args: Discovery = firstPage) {
   return queryOptions({
     queryKey: [profile, "train-pick", args],
     queryFn: ({ signal }) => pick(profile, args, signal),
@@ -343,7 +342,7 @@ export function useResults(
   useEffect(() => {
     const timer = setTimeout(() => {
       search(input.trim());
-    }, 300);
+    }, 175);
     return () => {
       clearTimeout(timer);
     };
@@ -417,6 +416,14 @@ export function useDraft(profile: string, train?: Entry) {
   );
   const branches = executable ? repos[executable] : [];
   const sourceRepo = repo || executable || slugs[0];
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!sourceRepo) return;
+    for (const kind of ["git_tag", "github_pr", "github_issue"] as const) {
+      const args = { ...firstPage, kind, repository: sourceRepo };
+      void client.query(pickerOptions(profile, args)).catch(() => undefined);
+    }
+  }, [profile, sourceRepo, client]);
   const github = kind !== "run" && kind !== "multica_issue";
   const filter = {
     kind,

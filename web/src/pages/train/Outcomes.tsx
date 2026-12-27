@@ -310,7 +310,11 @@ export function FleetOutcomes({
       )}
       {(node.placeholder || !runId.test(node.run_id)) &&
         node.status === "pending" && (
-          <p className="warn">占位项尚未绑定，请在组装列车中选择 Run。</p>
+          <p className="warn">
+            {node.source?.kind === "github_issue"
+              ? "GitHub 工单仅作占位，不会自动启动，也不支持直接绑定。"
+              : "此占位项不会自动启动。请在组装列车中选择同一工单的可绑定热测 Run，再选择「绑定占位」。"}
+          </p>
         )}
       {receipt?.status === "post_smoke_failed" && (
         <p className="warn">

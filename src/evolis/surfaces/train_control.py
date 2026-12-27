@@ -63,7 +63,7 @@ class TrainControl:
         allowed = ('github_pr', 'git_tag') if isinstance(edit, Associate) else ('multica_issue', 'github_issue')
         if edit.query.kind not in allowed:
             raise QueueChanged('issue_required')
-        for item in pick(self.root, edit.query).items:
+        for item in pick(self.root, edit.query, fresh=True).items:
             if item.key == edit.key and item.version == edit.version:
                 return item
         raise QueueChanged('source_mismatch')

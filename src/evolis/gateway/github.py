@@ -6,6 +6,7 @@ import re
 from collections.abc import Callable
 from http.client import HTTPException, HTTPSConnection
 from time import monotonic
+from urllib.parse import quote
 
 __all__ = ['GitHubRead']
 
@@ -43,22 +44,32 @@ class GitHubRead:
         # list and let a partial check set be interpreted as success.
         return b'[' + data + b']' if args[3:-1] == _PAGE_FLAGS else data
 
-    def train_page(self, repository: str, resource: str, page: int, limit: int) -> tuple[bytes, bool]:
+    def train_page(self, repository: str, resource: str, page: int, limit: int,
+                   keyword: str = '') -> tuple[bytes, bool]:
         """One bounded public page; never follow a provider-supplied URL."""
         if (not re.fullmatch(r'[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+', repository)
                 or repository.split('/')[1] in ('.', '..') or resource not in ('issues', 'pulls', 'tags')
                 or type(page) is not int or page < 1 or type(limit) is not int or not 1 <= limit <= _MAX_PAGE):
             raise self.error('unsupported_read')
-        state = '' if resource == 'tags' else '&state=all'
+        state = '&state=all'
         path = f'/repos/{repository}/{resource}?page={page}&per_page={limit}{state}'
         try:
-            if resource == 'issues':
-                query = f'repo%3A{repository}%20is%3Aissue'
+            if resource == 'tags':
+                return self._page(f'/repos/{repository}/git/matching-refs/tags/', 15, allow_next=False)
+            if resource == 'issues' or (resource == 'pulls' and keyword):
+                kind = 'issue' if resource == 'issues' else 'pr'
+                text = ' '.join(keyword.replace('"', ' ').replace(chr(92), ' ').split())
+                term = f' "{text}"' if text else ''
+                query = quote(f'repo:{repository} is:{kind}{term}')
                 path = f'/search/issues?page={page}&per_page={limit}&sort=created&order=desc&q={query}'
                 raw, more = self._page(path, 15, allow_next=True)
                 result = json.loads(raw)
                 if not isinstance(result, dict) or result.get('incomplete_results') is not False:
                     raise self.error('incomplete_response')
+                for row in result['items']:
+                    url = row.get('repository_url') if isinstance(row, dict) else None
+                    if url and str(url).casefold() != f'https://api.github.com/repos/{repository}'.casefold():
+                        raise self.error('invalid_repository_scope')
                 return json.dumps(result['items']).encode(), more
             return self._page(path, 15, allow_next=True)
         except (HTTPException, OSError) as exc:

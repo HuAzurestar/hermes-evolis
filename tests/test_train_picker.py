@@ -130,7 +130,7 @@ class PickerTests(TestCase):
             with _reject(ValueError, 'incomplete_workflow_history'):
                 api(['api', '--hostname', 'github.com', 'repos/team/repo/pulls/12'], 2)
             reply.read1.assert_not_called()
-            _check(api.train_page(REPOSITORY, 'tags', 1, 10) == (b'[]', True))
+            _check(api.train_page(REPOSITORY, 'pulls', 1, 10) == (b'[]', True))
 
     def test_github_kind_switch_and_link_pagination(self):
         api = self.replace(GitHubRead, '_page', (b'[]', False))
@@ -156,9 +156,9 @@ class PickerTests(TestCase):
             _check(pr.association_only)
             _check(not pr.items[0].can_declare)
             _check(pr.items[0].key != item.key)
-            api.return_value = json.dumps([dict(name='v1', commit={'sha': '1' * 40})]).encode(), False
+            api.return_value = json.dumps([dict(ref='refs/tags/v1', object={'sha': '1' * 40})]).encode(), False
             tag = TrainBoard.pick(self.root, Query(kind='git_tag', repository=REPOSITORY))
-            _check('/tags?' in api.call_args.args[0])
+            _check('/git/matching-refs/tags/' in api.call_args.args[0])
             _check(tag.items[0].native_id == 'v1')
             _check(not tag.items[0].can_bind)
 

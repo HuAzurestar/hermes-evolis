@@ -1,5 +1,6 @@
 """Workspace-scoped Train discovery. Only display fields leave the connector."""
 
+import re
 from pathlib import Path
 
 from evolis.contracts.train_picker import Page, Pick, Project, Query, Workspace
@@ -37,7 +38,11 @@ def _item(row: dict, scope: Workspace, generation: str) -> Pick:
     key = identity('multica_issue', scope.connection, generation, scope.workspace_id, row['id'])
     project = row.get('project_id')
     version = identity(key, row['identifier'], row['title'], project)
-    return Pick(kind='multica_issue', scope=scope.workspace_id, native_id=row['id'], key=key, title=row['title'],
+    url = row.get('web_url') or row.get('url')
+    if not isinstance(url, str) or not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?::[0-9]+)?/[a-zA-Z0-9_./%~-]+', url):
+        url = None
+    return Pick(source_url=url, kind='multica_issue', scope=scope.workspace_id, native_id=row['id'], key=key,
+                title=row['title'],
                 project_id=project, number=row['identifier'], version=version, can_declare=bool(project))
 
 

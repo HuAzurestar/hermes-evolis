@@ -60,6 +60,7 @@ class Pick(WireModel):
     title: Label
     version: Digest
     project_id: Identifier | None = None
+    source_url: str | None = None
     can_bind: bool = False
     can_declare: bool = False
 
@@ -67,7 +68,7 @@ class Pick(WireModel):
 class Page(WireModel):
     items: Annotated[list[Pick], Field(max_length=100)]
     next_cursor: str | None
-    search_scope: Literal['profile', 'current_page']
+    search_scope: Literal['profile', 'current_page', 'repository']
     association_only: bool
     revalidate: bool = True
 

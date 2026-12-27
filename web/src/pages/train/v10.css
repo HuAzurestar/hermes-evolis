@@ -551,3 +551,18 @@
     }
   }
 }
+
+.v10 .v10-source-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.v10 .v10-source-row .v10-entry {
+  flex: 1;
+  min-width: 0;
+}
+.v10 .v10-source-link {
+  white-space: nowrap;
+  font-size: 12px;
+  text-decoration: underline;
+}

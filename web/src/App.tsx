@@ -6,6 +6,7 @@ import {
 } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { listProfiles, subscribe } from "./api/client.js";
+import { ApprovalLabel } from "./ApprovalLabel.js";
 import { Disclosure } from "./Disclosure.js";
 import { CurrentSession } from "./pages/OpenSession.js";
 import ReleaseNotice from "./ReleaseNotice.js";
@@ -191,6 +192,10 @@ export default function App() {
             {nav.map(([key, label]) => (
               <a
                 key={key}
+                aria-label={key === "approvals" ? label : undefined}
+                aria-describedby={
+                  key === "approvals" ? "pending-approval-count" : undefined
+                }
                 onPointerEnter={key === "train" ? previewTrain : undefined}
                 onFocus={key === "train" ? previewTrain : undefined}
                 href={
@@ -208,7 +213,11 @@ export default function App() {
                     : undefined
                 }
               >
-                {label}
+                {key === "approvals" ? (
+                  <ApprovalLabel profile={profile} />
+                ) : (
+                  label
+                )}
               </a>
             ))}
           </nav>

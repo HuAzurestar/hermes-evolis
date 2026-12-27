@@ -1,3 +1,4 @@
+import { SourceLink } from "./SourceLink.js";
 import type { Entry, Car } from "../../api/fleet.js";
 import { DispatchReceipt } from "./Dispatch.js";
 import { SchedulingHistory } from "./SchedulingHistory.js";
@@ -63,7 +64,7 @@ function FleetAssembly({ train, profile }: FleetProps) {
       <h3>当前组装方案</h3>
       {train.associations?.map((a) => (
         <p key={a.key}>
-          仅关联 · {a.number} {a.title}
+          仅关联 · {a.number} {a.title} <SourceLink item={a} />
         </p>
       ))}
       <p>

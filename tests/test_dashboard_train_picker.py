@@ -3,6 +3,7 @@
 import asyncio
 import json
 from http import HTTPStatus
+from threading import Event
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
@@ -53,6 +54,9 @@ class DashboardPickerTests(TestCase):
         self.scope = dict(connection='private', workspace_id=self.workspace)
 
     def request(self, method, target, headers, data=b''):
+        return asyncio.run(self.async_request(method, target, headers, data))
+
+    async def async_request(self, method, target, headers, data=b''):
         path, _, query = target.partition('?')
         fields = {'host': 'fixture.local', 'content-type': 'application/json', 'content-length': str(len(data)),
                   **headers}
@@ -66,7 +70,7 @@ class DashboardPickerTests(TestCase):
         async def send(message):
             messages.append(message)
 
-        asyncio.run(self.app(scope, receive, send))
+        await self.app(scope, receive, send)
         return messages[0]['status'], b''.join(msg.get('body', b'') for msg in messages[1:])
 
     def post(self, data, leaf, expected=200):
@@ -131,13 +135,13 @@ class DashboardPickerTests(TestCase):
             for kind, resource in [('github_issue', 'issues'), ('github_pr', 'pulls'), ('git_tag', 'tags')]:
                 page = self.read('pick', kind=kind, repository=REPOSITORY, limit=10)
                 _check(page['association_only'] == (kind != 'github_issue'))
-                github.assert_called_with(REPOSITORY, resource, 1, 10)
+                github.assert_called_with(REPOSITORY, resource, 1, 100 if resource == 'tags' else 10)
 
     def test_tag_is_only_an_association(self):
         train = self.post(dict(action='create', name='Refs', expected_revision=0,
                                idempotency_key=str(uuid4())), 'fleet')
         query = dict(kind='git_tag', repository=REPOSITORY)
-        tags = json.dumps([dict(name='v1', commit=dict(sha='a' * 40))])
+        tags = json.dumps([dict(ref='refs/tags/v1', object=dict(sha='a' * 40))])
         with (patch('evolis.surfaces.train_catalog.repository_registry', return_value={'one': (REPOSITORY, (), None)}),
               patch.object(GitHubRead, 'train_page', return_value=(tags, False))):
             item = self.read('pick', **query)['items'][0]
@@ -198,3 +202,57 @@ class DashboardPickerTests(TestCase):
             _check(self.post(bind, 'draft')['action'] == 'bind')
         bound = self.read('overview', train_id=train['train_id'])['trains'][0]['nodes'][0]
         _check((bound['node_id'], bound['run_id']) == (node, hot['native_id']))
+
+    def test_search_and_concurrent_snapshot(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        tags = [dict(ref=f'refs/tags/v{i}', object=dict(sha='b' * 40)) for i in range(100)]
+        old = dict(ref='refs/tags/0.2.11', object=dict(sha='a' * 40))
+
+        def search(_):
+            return self.read('pick', kind='git_tag', repository=REPOSITORY, keyword='0.2.11', limit=5)
+
+        with (patch('evolis.surfaces.train_catalog.repository_registry', return_value={'one': (REPOSITORY, (), None)}),
+              patch.object(GitHubRead, '_page') as api, ThreadPoolExecutor(max_workers=4) as pool):
+            api.side_effect = [(json.dumps([*tags, old]), False)]
+            for result in pool.map(search, range(8)):
+                _check(result['search_scope'] == 'repository')
+                _check(result['items'][0]['source_url'] == f'https://github.com/{REPOSITORY}/tree/0.2.11')
+            _check(api.call_count == 1)
+            api.side_effect = None
+            api.return_value = json.dumps(dict(items=[dict(number=3, id=7, title='body match')],
+                                               incomplete_results=False)), False
+            for kind, label in [('github_issue', 'issue'), ('github_pr', 'pr')]:
+                params = dict(kind=kind, repository=REPOSITORY, keyword='a & b repo:other/repo')
+                result = self.read('pick', **params)
+                path = api.call_args.args[0]
+                _check('/search/issues?' in path and f'is%3A{label}%20%22a%20%26' in path)
+                _check(result['items'][0]['number'] == '#3')
+                _check(self.read('pick', **params) == result)
+            _check(api.call_count == 3)
+            with patch('evolis.gateway.train_picker.monotonic', return_value=1e12):
+                self.read('pick', **params)
+            _check(api.call_count == 4)
+
+    def test_slow_remote_pick_leaves_local_reads_available_on_same_event_loop(self):
+        entered, release = Event(), Event()
+
+        def provider(*_args):
+            entered.set()
+            _check(release.wait(5), 'Local request could not proceed during remote read')
+            return b'[]', False
+
+        async def scenario():
+            path = _BASE + 'pick?kind=github_pr&repository=' + REPOSITORY
+            remote = asyncio.create_task(self.async_request('GET', path, _OPERATOR))
+            try:
+                _check(await asyncio.to_thread(entered.wait, 3))
+                code, _ = await self.async_request('GET', _BASE + 'pick?kind=run', _OPERATOR)
+                _check(code == 200)
+            finally:
+                release.set()
+                _check((await remote)[0] == 200)
+
+        with (patch('evolis.surfaces.train_catalog.repository_registry', return_value={'one': (REPOSITORY, (), None)}),
+              patch.object(GitHubRead, 'train_page', side_effect=provider)):
+            asyncio.run(scenario())

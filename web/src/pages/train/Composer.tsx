@@ -1,3 +1,4 @@
+import { SourceLink } from "./SourceLink.js";
 import { useEffect, useRef, type ReactNode } from "react";
 import type {
   Candidate,
@@ -132,7 +133,7 @@ function WorkspaceSelect({ profile, choose, scope }: { profile: string; choose: 
           {list.isFetching ? "查询中…" : "获取工作区"}
         </button>
       </div>
-      {missing && <small>未配置默认 Multica 连接，请先在设置中配置或输入已保存的连接名。</small>}
+      {missing && <small>未配置默认 Multica 连接，请到 Projects / Integrations 配置，或切换到 Run / GitHub。</small>}
       {list.isError && <small role="alert">工作区查询失败，请检查连接和权限。</small>}
       {list.data && (
         <label>
@@ -198,7 +199,7 @@ function Results({
       />
       <div className="v10-row v10-pages">
         <small>
-          {data?.search_scope === "profile" ? "全 Profile 搜索" : "本页筛选"} · 每页 {args.limit} 项
+          {data?.search_scope === "profile" ? "全 Profile 搜索" : data?.search_scope === "repository" ? "全仓搜索" : "本页筛选"} · 每页 {args.limit} 项
         </small>
         <button
           aria-label="上一页"
@@ -240,9 +241,9 @@ function Results({
           const exists = train?.associations?.some(a => a.key === item.key) || train?.nodes.some((n) => n.source?.key === item.key || (item.kind === "run" && n.run_id === item.native_id));
           const allowed = data.association_only || (item.kind === "run" ? item.can_bind : item.can_declare);
           return (
+            <div key={item.key} className="v10-source-row">
             <button
               className="v10-entry"
-              key={item.key}
               title={description(item)}
               aria-pressed={!!selected}
               disabled={transitioning || exists || (!allowed && !selected)}
@@ -263,6 +264,8 @@ function Results({
                 {item.number} · {item.kind === "run" ? item.native_id.slice(-7) : item.scope}
               </small>
             </button>
+            <SourceLink item={item} />
+            </div>
           );
         })
       )}
@@ -345,7 +348,7 @@ export function Composer({
               </label>
             )}
             {kind === "multica_issue" && !filter.workspace ? (
-              <small>选择工作区后可检索工单和关联项目。</small>
+              <small>请选择工作区以检索工单，或切换到 Run / GitHub。</small>
             ) : github && !sourceRepo ? (
               <small>没有可用的来源仓库。</small>
             ) : (

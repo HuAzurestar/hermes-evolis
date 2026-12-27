@@ -1,11 +1,15 @@
-"""Bounded discovery pages. Provider reads are single pages, not global text searches."""
+"""Bounded discovery pages. Repository-wide GitHub search with short-lived display snapshots."""
 
 import json
 import re
+from collections import OrderedDict
 from datetime import datetime, timezone
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
+from threading import Lock
+from time import monotonic
+from urllib.parse import quote
 
 from evolis.contracts.train_picker import Page, Pick, Query
 
@@ -42,16 +46,20 @@ def _matches(query: Query, item: Pick) -> bool:
 def page(query: Query, fence: str, items: list[Pick], following: int | None) -> Page:
     if len({item.key for item in items}) != len(items) or len(items) > query.limit:
         raise ValueError('invalid_source_page')
-    return Page(items=[item for item in items if _matches(query, item)],
+    remote = query.kind in _RESOURCES
+    return Page(items=items if remote else [item for item in items if _matches(query, item)],
                 next_cursor=_token(query, fence, following) if following else None,
-                search_scope='profile' if query.kind == 'run' else 'current_page',
+                search_scope='profile' if query.kind == 'run' else ('repository' if remote else 'current_page'),
                 association_only=query.kind in ('github_pr', 'git_tag'))
 
 
 def _github_item(query: Query, row: dict) -> Pick:
     if query.kind == 'git_tag':
-        number = native = title = row['name']
-        pin = row['commit']['sha']
+        ref = row['ref']
+        if not isinstance(ref, str) or not ref.startswith('refs/tags/'):
+            raise ValueError('invalid_tag_ref')
+        number = native = title = ref.removeprefix('refs/tags/')
+        pin = row['object']['sha']
         if not re.fullmatch('[0-9a-f]{40}', pin):
             raise ValueError('invalid_tag_pin')
     else:
@@ -61,19 +69,68 @@ def _github_item(query: Query, row: dict) -> Pick:
         pin = row.get('updated_at')
     scope = query.repository or ''
     key = identity(query.kind, scope.casefold(), native)
-    return Pick(kind=query.kind, native_id=native, scope=scope, number=number, title=title, key=key,
+    path = {'github_issue': 'issues', 'github_pr': 'pull', 'git_tag': 'tree'}[query.kind]
+    url = f'https://github.com/{scope}/{path}/{quote(number.removeprefix("#") if path != "tree" else native, safe="")}'
+    return Pick(source_url=url, kind=query.kind, native_id=native, scope=scope, number=number, title=title, key=key,
                 version=identity(key, number, title, pin), can_declare=query.kind == 'github_issue')
 
 
-def github_page(root: Path, query: Query) -> Page:
-    fence = identity(str(root.resolve()), query.repository)
-    index = offset(query, fence)
+_CACHE: OrderedDict[tuple, tuple[float, tuple[list[Pick], bool, str]]] = OrderedDict()
+_GUARD = Lock()
+_LOCKS = tuple(Lock() for _ in range(64))
+_TTL = 45
+_CAPACITY = 64
+_MAX_TAGS = 20000
+
+
+def _load(query: Query, index: int) -> tuple[list[Pick], bool, str]:
     reader = GitHubRead(ValueError)
-    raw, more = reader.train_page(query.repository or '', _RESOURCES[query.kind], index + 1, query.limit)
+    tags = query.kind == 'git_tag'
+    size = 100 if tags else query.limit
+    args = (query.repository or '', _RESOURCES[query.kind], index + 1, size)
+    keyword = query.keyword.strip() if not tags else ''
+    raw, more = reader.train_page(*args, keyword=keyword) if keyword else reader.train_page(*args)
     rows = json.loads(raw)
-    if not isinstance(rows, list) or len(rows) > query.limit or not all(isinstance(row, dict) for row in rows):
+    if (not isinstance(rows, list) or len(rows) > (_MAX_TAGS if tags else size)
+            or not all(isinstance(r, dict) for r in rows)):
         raise ValueError('invalid_source_page')
-    items = [_github_item(query, row) for row in rows if query.kind != 'github_issue' or 'pull_request' not in row]
+    items = [_github_item(query, row) for row in rows
+             if query.kind != 'github_issue' or 'pull_request' not in row]
+    if len({item.key for item in items}) != len(items):
+        raise ValueError('invalid_source_page')
+    return items, more, identity([item.version for item in items])
+
+
+def _snapshot(key: tuple, query: Query, index: int, fresh: bool):
+    # Coalesce identical reads without holding the shared cache lock during network I/O.
+    with _LOCKS[hash(key) % len(_LOCKS)]:
+        with _GUARD:
+            entry = _CACHE.get(key)
+            if not fresh and entry and entry[0] > monotonic():
+                _CACHE.move_to_end(key)
+                return entry[1]
+        result = _load(query, index)
+        with _GUARD:
+            _CACHE[key] = monotonic() + _TTL, result
+            _CACHE.move_to_end(key)
+            if len(_CACHE) > _CAPACITY:
+                _CACHE.popitem(last=False)
+        return result
+
+
+def github_page(root: Path, query: Query, *, fresh: bool = False) -> Page:
+    fence = identity(str(root.resolve()), query.repository)
+    if query.kind == 'git_tag':
+        items, _, version = _snapshot((fence, query.kind), query, 0, fresh)
+        fence = identity(fence, version)
+        start = offset(query, fence)
+        end = start + query.limit
+        term = query.keyword.strip().casefold()
+        matches = [item for item in items if term in item.native_id.casefold()]
+        return page(query, fence, matches[start:end], end if end < len(matches) else None)
+    index = offset(query, fence)
+    key = (fence, query.kind, query.keyword.strip(), query.limit, index)
+    items, more, _ = _snapshot(key, query, index, fresh)
     return page(query, fence, items, index + 1 if more else None)
 
 

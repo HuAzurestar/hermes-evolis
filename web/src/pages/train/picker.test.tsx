@@ -93,3 +93,39 @@ it("loads the saved connection automatically and reuses the page after reopening
     vi.unstubAllGlobals();
   }
 });
+
+it("links an explicit HTTPS source independently of the selection button", async () => {
+  const { SourceLink } = await import("./SourceLink.js");
+  const box = document.createElement("div");
+  const root = createRoot(box);
+  function render(source_url: string) {
+    flushSync(() => {
+      root.render(
+        <SourceLink
+          item={{
+            kind: "github_issue",
+            native_id: "123",
+            number: "#103",
+            title: "Example",
+            scope: "team/project",
+            key: "abc",
+            version: "xyz",
+            project_id: null,
+            can_bind: false,
+            can_declare: true,
+            source_url,
+          }}
+        />,
+      );
+    });
+  }
+  try {
+    render("https://github.com/team/project/issues/103");
+    expect(box.querySelector("a")?.target).toBe("_blank");
+    expect(box.querySelector("a")?.rel).toContain("noreferrer");
+    render("http://example.org/insecure");
+    expect(box.querySelector("a")).toBeNull();
+  } finally {
+    root.unmount();
+  }
+});

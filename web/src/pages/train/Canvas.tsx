@@ -1,3 +1,4 @@
+import { SourceLink } from "./SourceLink.js";
 import { FleetOutcomes } from "./Outcomes.js";
 import { useState } from "react";
 import { useSelectedViewport } from "./useSelectedViewport.js";
@@ -240,6 +241,7 @@ export function Canvas({
             {selected ? (
               <>
                 <h3>{name(id)}</h3>
+                <SourceLink item={selected.source} />
                 <small>
                   {issue(id)} · {state(selected)}
                   {(selected.effective_no_pack || selected.no_pack) &&
