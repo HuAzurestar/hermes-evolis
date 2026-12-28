@@ -93,6 +93,7 @@ class ActiveFirstTests(DashboardHTTPCase):
         self.refresh()
         views = RunViews(self.profile, profile='evolis')
         preview = RunViews(self.profile, scope='/p/evolis', platform_preview=True)
+        self.assertEqual(list_runs(preview, {'view': 'lite'}).answerable_count, 0)
         for params in ({}, {'view': 'lite'}, {'view': 'workbench'}):
             with self.subTest(params=params):
                 current = list_runs(views, params).items
@@ -107,6 +108,7 @@ class ActiveFirstTests(DashboardHTTPCase):
                 ):
                     clock.now.return_value = deadline
                     expired = list_runs(views, params).items
+                    self.assertEqual(list_runs(views, {'view': 'lite'}).answerable_count, 0)
                 self.assertEqual([row.run_id for row in expired], [self.run_id, restricted, approval])
                 self.assertFalse(any(row.answerable for row in expired))
 
@@ -122,6 +124,8 @@ class ActiveFirstTests(DashboardHTTPCase):
         # A tie spans the first-page boundary. Newer creation must not bury old, recently updated blocks.
         tied = [self.stamp(self.store.create('demo', self.registry)['run_id'], n, 32) for n in range(2, 28)]
         self.refresh()
+        lite = self.page(view='lite', limit=1)
+        self.assertEqual((lite['awaiting_human'], lite['answerable_count']), (3, 2))
         expected = [recent, self.run_id, older, restricted, *sorted(tied)]
         for params in ({}, {'view': 'lite'}, {'view': 'workbench'}):
             with self.subTest(params=params):

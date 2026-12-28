@@ -76,3 +76,11 @@
     }
   }
 }
+
+.workbench-header nav a:has(.approval-count) {
+  background: transparent;
+  color: light-dark(#995303, #ffc573);
+}
+.workbench-header .approval-count {
+  font-variant-numeric: tabular-nums;
+}

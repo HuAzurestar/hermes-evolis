@@ -33,6 +33,10 @@ def _integer(value: str, schema: dict) -> int:
 
 
 def _parameter(value: str, schema: dict) -> str | int | datetime:
+    if schema.get('type') == 'boolean':
+        if value not in ('true', 'false'):
+            raise APIError(400)
+        return value == 'true'
     if schema.get('type') == 'integer':
         return _integer(value, schema)
     if (len(value) < schema.get('minLength', 0) or ('pattern' in schema and not re.fullmatch(schema['pattern'], value))

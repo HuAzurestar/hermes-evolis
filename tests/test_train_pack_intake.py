@@ -74,6 +74,7 @@ class PackFixture(board.discovery.DashboardHTTPCase):
         repo = 'HuAzurestar/hermes-evolis'
         binding = dict(kind='task_tool_finished', tool_name='evolis_multica_issue_bind', status='ok',
                        multica_binding=dict(project_id=self.project, issue_id=issue, repository=repo,
+                                            issue_url=f"https://example.org/workspace/issues/{issue}",
                                             workspace_id=self.project, connection='fixture',
                                             connection_fingerprint='fixture'))
         scope = dict(task_name='landing', claim_id=uuid4().hex, binding_id=uuid4().hex)

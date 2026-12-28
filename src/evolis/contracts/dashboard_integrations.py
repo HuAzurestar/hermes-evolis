@@ -46,6 +46,7 @@ class MulticaConnectionTest(WireModel):
 
 
 class _MulticaWorkspace(WireModel):
+    is_default: bool = False
     id: _UUID
     slug: NonEmpty | None
     name: NonEmpty | None

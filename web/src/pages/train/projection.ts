@@ -1,3 +1,4 @@
+import type { Car } from "../../api/fleet.js";
 import type { components } from "../../api.js";
 
 // UI projection only. No proposed POLA-246 fields are sent to v1.
@@ -133,4 +134,30 @@ export function liveBoard(graph: Graph, plan: Plan | null): Board {
     }
   });
   return { origin: "live", tiles, edges, sequence: null, slot: null };
+}
+
+// Keep history available for deep links and dependency edits on the original entry.
+export function isArchived(node: Car) {
+  if (node.group === "history" || node.group === "active")
+    return node.group === "history";
+  return (
+    node.status === "landed" ||
+    node.status === "replaced" ||
+    node.status === "ejected"
+  );
+}
+
+export function partitionTrain(nodes: readonly Car[]) {
+  const active: Car[] = [];
+  const archive: Car[] = [];
+  for (const node of nodes) {
+    (isArchived(node) ? archive : active).push(node);
+  }
+  // Legacy fleet-only responses have no archive classification. Keep a
+  // completed train inspectable when it has no current work.
+  const current =
+    active.length || archive.some((n) => n.group === "history")
+      ? active
+      : archive;
+  return { active, archive, current };
 }

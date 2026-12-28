@@ -321,6 +321,8 @@ def _workspaces(connection, command, env):
         ids.add(wid)
         if _policy_allows(connection, wid):
             result.append({'id': wid, 'slug': slug, 'name': row['name'] if _text(row.get('name')) else slug})
+            if row.get('is_default') is True:
+                result[-1]['is_default'] = True
     return result
 
 
@@ -345,6 +347,16 @@ def _workspace_row(connection, workspace_id, command, env):
             if row['id'] == workspace_id:
                 return row
     raise WorkspaceError('The Multica workspace is outside the configured or accessible scope.')
+
+
+def workspace_reader(root, name, workspace_id):
+    """Resolve once, verify membership and pin the same connection for subsequent reads."""
+    cfg = _active(_load(root))
+    connection = _named(cfg, name)
+    # Standalone discovery reads use the same transport as list_workspaces, without creating a Profile ledger.
+    command, env = _command(connection, cfg)
+    _require_workspace(connection, workspace_id, command, env)
+    return command, env, _bound_fingerprint(cfg, name, cli=command[0])
 
 
 def _platform(row):

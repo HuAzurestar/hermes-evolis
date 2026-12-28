@@ -1,4 +1,25 @@
-# Train v10 (POLA-274, slice 3)
+# Train v10 integrated acceptance (POLA-274)
+
+Build the Dashboard and run the tests from the repository root. Use a private,
+standalone SQLite backup with a sibling runs directory containing the matching
+run.json files. Keep screenshots and the database outside the repository.
+
+```sh
+pnpm --filter @evolis/dashboard test
+pnpm --filter @evolis/dashboard build
+python scripts/train_v10_snapshot.py "$BACKUP/storage.sqlite3" "$REPORT" --bundle src/evolis/surfaces/dashboard/static/react
+```
+
+Inspect browser_complete in trace.json and compare the five pairs per viewport
+in index.html. The test uses disposable copies and local HTTP only. Verify the
+single navigation row, active cards, archive, DAG focus, Run pagination and
+round trip to the selected Run. The HTML includes playback controls and sample
+data. Actual counts, statuses and panel height follow the snapshot. PR and tag
+selections are references only. Live dispatch and approval require separate
+operator checks.
+
+## Historical slice 3 fixture
+
 
 Run `pnpm -C web test` and `pnpm -C web build`. Use a disposable lab under the Run worktree, with `REPO` set to the checkout and `PYTHON` to an isolated candidate interpreter with Playwright. `TRAIN_CHROMIUM` may point at its matching Chromium executable.
 

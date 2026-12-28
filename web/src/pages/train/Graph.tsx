@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSelectedViewport } from "./useSelectedViewport.js";
 import { graphLayers } from "../WorkflowGraph.js";
 import type { Graph, Node } from "./types.js";
 
@@ -43,6 +44,7 @@ export function Canvas({
   const [layer, setLayer] = useState<
     "All" | "Dependencies" | "Batches" | "Focus"
   >("All");
+  const viewport = useSelectedViewport(selected?.run_id);
   const [fold, setFold] = useState(false);
   const groups = (batches ?? []).filter((ids) => ids.length > 1);
   const batchIndex = new Map(
@@ -58,7 +60,7 @@ export function Canvas({
     ...(peers ?? []),
   ]);
   const nodes = graph.dag.nodes.filter(
-    (n) => layer !== "Focus" || focus.has(n.run_id),
+    (n) => layer !== "Focus" || !selected || focus.has(n.run_id),
   );
   const byParents = new Map<string, Node[]>();
   for (const node of nodes) {
@@ -76,7 +78,9 @@ export function Canvas({
     nodes.map((n) => ({
       id: n.run_id,
       task: n.workflow_id,
-      depends_on: n.after.filter((id) => layer !== "Focus" || focus.has(id)),
+      depends_on: n.after.filter(
+        (id) => layer !== "Focus" || !selected || focus.has(id),
+      ),
     })),
   );
   const rows = Math.max(...layers.map((layer) => layer.length));
@@ -109,7 +113,10 @@ export function Canvas({
               key={option}
               type="button"
               className="segment"
-              disabled={option === "Batches" && !batches}
+              disabled={
+                (option === "Batches" && !batches) ||
+                (option === "Focus" && !selected)
+              }
               aria-pressed={layer === option}
               onClick={() => {
                 setLayer(option);
@@ -121,6 +128,7 @@ export function Canvas({
         )}
       </div>
       <div
+        ref={viewport}
         className="train-canvas"
         role="region"
         aria-label="Dependency canvas"

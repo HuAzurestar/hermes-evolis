@@ -55,6 +55,7 @@ class RunLitePage(WireModel):
     total: Count
     active: Count
     awaiting_human: Count
+    answerable_count: Count = Field(default=0, description='Answerable Runs across all matching pages at query time.')
     complete: bool = Field(description='False while the background index is catching up.')
 
 

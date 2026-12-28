@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from statistics import median
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from types import SimpleNamespace
@@ -131,12 +132,16 @@ class DisclosureTests(IsolatedAsyncioTestCase):
         self.assertGreater(self.object_path.stat().st_size, 10 * 1024 * 1024)
         self.object_path.unlink()  # Metadata already committed; absence cannot affect L1 or L2.
         with patch.object(ProfileBlobStore, 'open_original', side_effect=AssertionError('original opened')):
-            start = perf_counter()
-            summary = get_run_summary(self.views, _RUN, {})
-            l1 = perf_counter() - start
-            start = perf_counter()
-            page = get_run_milestones(self.views, _RUN, {'stage': 'attempt'})
-            l2 = perf_counter() - start
+            # A single descheduled sample should not dominate the shared-runner budget.
+            summaries, milestones = [], []
+            for _ in range(5):
+                start = perf_counter()
+                summary = get_run_summary(self.views, _RUN, {})
+                summaries.append(perf_counter() - start)
+                start = perf_counter()
+                page = get_run_milestones(self.views, _RUN, {'stage': 'attempt'})
+                milestones.append(perf_counter() - start)
+            l1, l2 = median(summaries), median(milestones)
             preview = get_blob_preview(self.views, _RUN, {'blob_id': self.digest})
         self.assertLess(l1, 0.030)
         self.assertLess(l2, 0.100)

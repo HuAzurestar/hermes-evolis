@@ -10,7 +10,7 @@ from .state import append_audit, load_run, save_run
 from .train_events import train_transaction
 
 __all__ = ['DispatchIndex', 'QueueChanged', 'admissions', 'commit_assembly', 'commit_board', 'commit_selection',
-           'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
+           'commit_automatic', 'commit_start', 'commit_handoff', 'commit_isolation', 'defer_admission', 'retire_tail']
 
 
 class QueueChanged(RuntimeError):
@@ -262,6 +262,9 @@ class DispatchIndex:
         with train_transaction(self.database, target) as conn:
             conn.execute('BEGIN IMMEDIATE')
             _check_fleet_lock(conn, target)
+            auto = load_run(conn, 'train-auto:' + target) or {}
+            if auto.get('active') and auto.get('pack_id') != manifest['pack_id']:
+                raise QueueChanged('target_reserved')
             identity = 'train-dispatch:' + target
             active = load_run(conn, identity)
             if active is not None and active['phase'] not in {'completed', 'released'}:
@@ -345,6 +348,19 @@ class DispatchIndex:
                          details={'pack_id': pack_id, 'promotion_run_id': promotion_run_id})
             return bound
 
+    @staticmethod
+    def replay_outcome(previous: dict, active: dict, smoke: dict) -> dict:
+        """Compare the entire reservation, not just the owner and a smoke result."""
+        phase = 'completed' if smoke.get('status') == 'passed' else 'post_smoke_failed'
+        expected = dict(active, run_id='train-outcome:' + active['pack_id'], revision=0,
+                        queue_revision=active['queue_revision'] + 1, phase=phase, smoke=smoke)
+        if 'dispatch_revision' in previous:
+            expected['dispatch_revision'] = active['revision']
+        if (active.get('phase') != 'pending_promotion' or active.get('run_id') != 'train-dispatch:' + active['target']
+                or not active.get('promotion_run_id') or expected != previous):
+            raise QueueChanged('A different landing outcome is already committed for the pack')
+        return previous
+
     def finish(self, active: dict[str, Any], queue_state: str, smoke: dict[str, Any]) -> dict[str, Any]:
         """Commit exact terminal smoke evidence and the corresponding queue update together."""
         target, pack_id = active['target'], active['pack_id']
@@ -355,9 +371,7 @@ class DispatchIndex:
             conn.execute('BEGIN IMMEDIATE')
             outcome_id = 'train-outcome:' + pack_id
             if previous := load_run(conn, outcome_id):
-                if previous['smoke'] == smoke and previous['promotion_run_id'] == active['promotion_run_id']:
-                    return previous
-                raise QueueChanged('A different landing outcome is already committed for the pack')
+                return self.replay_outcome(previous, active, smoke)
             identity = 'train-dispatch:' + target
             if active['phase'] != 'pending_promotion' or load_run(conn, identity) != active:
                 raise QueueChanged('Train reservation changed before landing completion')
@@ -369,7 +383,7 @@ class DispatchIndex:
                 raise QueueChanged('Train queue changed before landing completion')
             result = {**active, 'phase': phase, 'smoke': smoke, 'queue_revision': active['queue_revision'] + 1}
             _record(conn, identity, result, phase, revision=active['revision'] + 1)
-            return _record(conn, outcome_id, result, 'landing_outcome')
+            return _record(conn, outcome_id, dict(result, dispatch_revision=active['revision']), 'landing_outcome')
 
     def recover(self, active: dict[str, Any], revision: int, queue_state: str,
                 rollback: dict[str, str]) -> dict[str, Any]:
@@ -388,6 +402,13 @@ class DispatchIndex:
             receipt = {**active, 'phase': 'released', 'rollback': rollback, 'queue_revision': revision + 1}
             _record(conn, identity, receipt, 'rollback_reconciled', revision=active['revision'] + 1)
             return _record(conn, 'train-recovery:' + active['pack_id'], receipt, 'rollback_outcome')
+
+
+def commit_automatic(conn, record):
+    if not save_run(conn, record):
+        raise QueueChanged('stale_automatic_step')
+    append_audit(conn, 'merge_train.automatic', actor='daemon', run_id=record['run_id'], details=record)
+    return record
 
 
 def _record(conn: sqlite3.Connection, identity: str, manifest: dict[str, Any], event: str,

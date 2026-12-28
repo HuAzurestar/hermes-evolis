@@ -157,14 +157,15 @@ class Pola240IntegrationTests(TestCase):
             self.assertEqual(self._multica('agents', {**select, 'workspace_id': _BLOCKED}).status_code, 403)
             self.assertEqual(self._multica('agents', {**select, 'workspace_id': 'NOT-A-UUID'}).status_code, 400)
             provider.assert_not_called()
-            workspaces = [{'id': _ALLOWED, 'slug': 'sample', 'name': '/private/display/path', 'extra': 'omit-me'},
+            workspaces = [{'id': _ALLOWED, 'slug': 'sample', 'name': '/private/display/path',
+                           'is_default': True, 'extra': 'omit-me'},
                           {'id': _BLOCKED, 'slug': 'outside', 'name': 'Outside'}]
             provider.return_value = workspaces
             tested = self._multica('test', select)
             self.assertEqual((tested.status_code, tested.json()), (200, {'ok': True, 'workspace_count': 1}))
             listed = self._multica('workspaces', select)
             self.assertEqual((listed.status_code, listed.json()), (200, {'workspaces': [
-                {'id': _ALLOWED, 'slug': 'sample', 'name': None},
+                {'id': _ALLOWED, 'slug': 'sample', 'name': None, 'is_default': True},
             ]}))
             provider.side_effect = [workspaces, [
                 {'id': _AGENT, 'workspace_id': _ALLOWED, 'name': 'Agent', 'status': 'idle', 'platform': 'Linux',

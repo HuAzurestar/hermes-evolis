@@ -15,6 +15,8 @@ const [a, b, c, d] = ["a", "b", "c", "d"].map((x) => x.repeat(32));
 function car(run_id: string, after: string[] = []): Car {
   return {
     run_id,
+    landing_sha: null,
+    promotion_run_id: null,
     after,
     status: "completed",
     fixed_tag: "0.3.70.20261225010101.abc",
@@ -33,6 +35,7 @@ const train: Entry = {
   paused: true,
   pause_reason: "draft",
   target_busy: false,
+  dispatch_receipt: null,
   reservation: null,
   ready: [],
   batches: [],
@@ -58,6 +61,18 @@ it("orders dependencies independently from plan membership", () => {
   ).toEqual([[a], [b, c], [d]]);
   expect(graph([car(a, [b]), car(b, [a])]).valid).toBe(false);
   expect(graph([car(a, [b])]).valid).toBe(false);
+});
+it("keeps landed pairs together without merging unbound or unrelated cars", () => {
+  const landed = (id: string, owner: string | null): Car => ({
+    ...car(id),
+    status: "landed",
+    promotion_run_id: owner,
+    landing_sha: "f".repeat(40),
+  });
+  const nodes = [landed(a, c), landed(b, d), landed(c, c), landed(d, null)];
+  expect(
+    groups({ ...train, nodes }).map((g) => g.map((n) => n.run_id)),
+  ).toEqual([[a, c], [b], [d]]);
 });
 it("isolates profile queries and denies writes without CSRF", async () => {
   expect(trainQuery("stage").queryKey).not.toEqual(

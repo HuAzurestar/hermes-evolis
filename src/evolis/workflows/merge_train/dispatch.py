@@ -19,7 +19,8 @@ from . import reconciliation, sources
 from .fleet import Fleet, QueueChanged, QueueSnapshot
 from .queue import RunNode
 
-__all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'reserve_dispatch',
+__all__ = ['LandingBlocked', 'check_dispatch_live', 'live_train_base', 'release_cancelled', 'release_terminal',
+           'reserve_dispatch',
            'verify_candidate', 'check_admission', 'register_source', 'check_batch', 'requires_native_pack',
            'verify_reservation']
 
@@ -79,13 +80,18 @@ def register_source(root: Path, target: str, run_id: str, *, priority: int = 0, 
 
 
 def release_cancelled(root: Path, fleet: Fleet, revision: int, pack_id: str) -> dict[str, Any]:
+    return release_terminal(root, fleet, revision, pack_id, cancelled_only=True)
+
+
+def release_terminal(root, fleet, revision, pack_id, *, cancelled_only=False):
     target = fleet.storage.target
     index = DispatchIndex(fleet.storage.database)
     active = index.current(target)
     if not active or active['pack_id'] != pack_id or not (owner := active.get('promotion_run_id')):
         raise QueueChanged('No bound promotion owns this dispatch')
     snapshot = RunStore(root).read(owner)
-    if snapshot['definition']['id'] != 'evolis-release-promote' or terminal_state(snapshot) != 'cancelled':
+    allowed = {'cancelled'} if cancelled_only else {'cancelled', 'failed'}
+    if snapshot['definition']['id'] != 'evolis-release-promote' or terminal_state(snapshot) not in allowed:
         raise QueueChanged('Cancel the owning promotion Run before releasing this dispatch')
     ready_key = 'ready:' + active['head_sha']
     if any(event.get('kind') == 'delivery_write_intent' and event.get('tool_name') == 'evolis_land_promote'
